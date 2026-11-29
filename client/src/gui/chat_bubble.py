@@ -194,37 +194,27 @@ class ChatBubble(QWidget):
             layout.addWidget(self._label)
             layout.addSpacing(0)
             layout.addWidget(self.content_widget)
-        else: # agent
-            # 如果有本地音频：
-            if has_wav_file(self.conv_uuid):
-                self._label = ClickableLabel()
-                self._label.setFixedSize(24, 24)
-                self._label.setStyleSheet("background-color: transparent;")
-                self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                self._label.setPixmap(agent_play_icon)
-                self._label.setCursor(Qt.CursorShape.PointingHandCursor)
-                self._label.clicked.connect(self._on_agent_label_clicked)
-            
-                layout.addWidget(self.content_widget)
-                layout.addSpacing(0)
-                layout.addWidget(self._label)
-                layout.addStretch()
-            else:
-                layout.addWidget(self.content_widget)
-                layout.addStretch()
+        else:
+            layout.addWidget(self.content_widget)
+            layout.addStretch()
 
         self.setLayout(layout)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
 
     def _on_agent_label_clicked(self):
-        if self.is_user:
-            return
         if not self.conv_uuid:
             return
         if not self.playback_manager:
             return
 
         self.playback_manager.on_bubble_clicked(self)
+
+    def enable_audio(self):
+        if self._label:
+            self._label.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._label.clicked.connect(self._on_agent_label_clicked)
+            self.set_play_icon()
+        else:self.add_audio_label()
 
     def set_play_icon(self):
         # 设置Agent消息的播放图标，表示当前可以点击播放文本转语音

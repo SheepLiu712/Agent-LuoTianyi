@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
@@ -34,7 +34,8 @@ async def process_input(
     try:
         if event.event_type == "user_voice":
             targets = input_targets(event, default_character_id)
-            return await voice_uploads.process(event=event, user_id=user_id, character_id=targets[0])
+            upload_event = replace(event, payload={k: v for k, v in event.payload.items() if k != "history_epoch"})
+            return await voice_uploads.process(event=upload_event, user_id=user_id, character_id=targets[0])
         candidate = _prepare_input(event, user_id, default_character_id, media_store)
         return candidate.stimulus, {"state": "complete"}
     except (MediaResolutionError, VoiceUploadError, KeyError, TypeError, ValueError) as error:

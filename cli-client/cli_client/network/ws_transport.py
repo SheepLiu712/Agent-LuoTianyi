@@ -76,6 +76,10 @@ class WsTransport:
         self._ws = None
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
+        self._chat_ready_event = threading.Event()
+        self.history_listener = None
+        self.prepare_message = None
+        self.confirm_message = None
         self._connected_event = threading.Event()
         self._auth_rejected_credentials: tuple[str | None, str | None] | None = None
 
@@ -91,6 +95,7 @@ class WsTransport:
             return
         self._stop_event.clear()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._thread = threading.Thread(target=self._thread_entry, daemon=True)
         self._thread.start()
@@ -99,6 +104,7 @@ class WsTransport:
     def stop(self) -> None:
         self._stop_event.set()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._notify_ack_failure(
             "WebSocket stopped",
@@ -114,8 +120,8 @@ class WsTransport:
                 pass
 
     def wait_until_ready(self, timeout: float) -> bool:
-        """Wait for the existing transport thread to complete WebSocket auth."""
-        return self._ready_event.wait(timeout=max(0.0, timeout))
+        """等待聊天绑定完成及首次摘要检查，鉴权成功本身还不表示可同步。"""
+        return self._chat_ready_event.wait(timeout=max(0.0, timeout))
 
     def is_ready(self) -> bool:
         return self._ready_event.is_set()
@@ -291,6 +297,8 @@ class WsTransport:
     ) -> dict:
         event = build_event(event_type, payload=payload, client_msg_id=client_msg_id)
         request_id = event.client_msg_id
+        if self.prepare_message is not None:
+            self.prepare_message(event)
 
         self.start()
         deadline = time.monotonic() + self.READY_TIMEOUT_SECONDS
@@ -360,6 +368,8 @@ class WsTransport:
             with self._lock:
                 if self._ack_waiter is waiter:
                     self._ack_waiter = None
+            if self.confirm_message is not None:
+                self.confirm_message(event, result)
             return result
 
     def _send_event(self, event: WSMessage) -> bool:
@@ -395,6 +405,7 @@ class WsTransport:
                     self._client_mode = {"types": []}
                     self._connected_event.set()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
 
                     await self._authenticate(ws)
                     if self._is_auth_rejected():
@@ -434,6 +445,7 @@ class WsTransport:
                 self._ws = None
                 self._connected_event.clear()
                 self._ready_event.clear()
+                self._chat_ready_event.clear()
 
     async def _authenticate(self, ws) -> None:
         # 服务端首次会发 system_ready；如未发也继续鉴权流程
@@ -502,6 +514,17 @@ class WsTransport:
                 continue
             event_type = msg.event_type
 
+            if event_type in {WSEventType.CHAT_READY, WSEventType.HISTORY_CHANGED, WSEventType.MESSAGE_COMMITTED}:
+                if self.history_listener is not None:
+                    await asyncio.to_thread(self.history_listener, event_type.value, msg.payload)
+                if event_type == WSEventType.CHAT_READY:
+                    self._chat_ready_event.set()
+                continue
+
+            if event_type == WSEventType.MESSAGE_PROCESSING_FAILED:
+                self._emit_system_message(f"消息已保存，角色处理失败：{msg.payload.get('message_uuid', '')}")
+                continue
+
             if event_type == WSEventType.SERVER_ACK:
                 self.logger.debug(f"Received ack for request_id {msg.reply_to}")
                 ack = normalize_server_ack(msg.payload)
@@ -549,6 +572,7 @@ class WsTransport:
                 if is_auth_rejection:
                     self._mark_auth_rejected()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
                 consumed = self._complete_ack_waiter(
                     ok=False,
                     error=f"[{error_msg.code}] {error_msg.message}",
@@ -568,16 +592,22 @@ class WsTransport:
 
         async def on_delta(text):
             nonlocal sequence
-            event = build_event(WSEventType.LLM_RESPONSE, payload={
-                "request_id": payload.get("request_id"), "sequence": sequence, "delta": text,
-            })
+            event = build_event(
+                WSEventType.LLM_RESPONSE,
+                payload={
+                    "request_id": payload.get("request_id"),
+                    "sequence": sequence,
+                    "delta": text,
+                },
+            )
             await ws.send(json.dumps(event.__dict__(), ensure_ascii=False))
             sequence += 1
 
         try:
             result = (
                 self._llm_request_listener(payload, on_delta=on_delta)
-                if payload.get("stream") is True else self._llm_request_listener(payload)
+                if payload.get("stream") is True
+                else self._llm_request_listener(payload)
             )
             if asyncio.iscoroutine(result):
                 result = await result

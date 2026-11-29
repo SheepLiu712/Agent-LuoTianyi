@@ -1,3 +1,4 @@
+import {activeCache} from '../features/cache/cache';
 import * as FileSystem from 'expo-file-system/legacy';
 import React from 'react';
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
@@ -81,14 +82,19 @@ describe('recording and playback through chat, processor and native voice manage
       return null;
     }
     const originalFetch = global.fetch;
-    const fetchHistory = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ start_index: 0, history: [
-      { uuid: 'old', type: 'text', source: 'agent', content: 'stale server copy' },
-      { uuid: 'persisted-uuid', call_id: 'call-1', type: 'call', source: 'user',
-        content: '[语音通话] 00:02', timestamp: '2026-10-21 12:00:00', outcome: 'connected', active_duration_ms: 2500 },
-    ] }) });
+    const historyRows = [
+      {uuid:'old',index:1,type:'text',source:'agent',content:'stale server copy',timestamp:'2026-10-21 11:00:00',media:[]},
+      {uuid:'persisted-uuid',index:2,call_id:'call-1',type:'call',source:'user',content:'[语音通话] 00:02',
+        timestamp:'2026-10-21 12:00:00',outcome:'connected',active_duration_ms:2500,media:[]},
+    ];
+    const fetchHistory = jest.fn(async (url:string)=>({ok:true,status:200,json:async()=>url.includes('/history/state')?
+      {user_id:'call-history-user',history_epoch:'epoch',latest_index:2}:
+      {history_epoch:'epoch',items:historyRows,covered_range:{after_index:0,through_index:2}}}));
     global.fetch = fetchHistory as unknown as typeof fetch;
     try {
       await act(async () => { root = create(<Combined />); });
+      await act(async () => { await activeCache().activate(); });
+      fetchHistory.mockClear();
       act(() => state.addHistoryMessage([{ uuid: 'old', type: 'text', isUser: false, content: 'live local copy', audioPlayState: 'playing' }]));
       await new Promise((resolve) => setTimeout(resolve, 20));
       const scrollToIndex = jest.fn();
@@ -138,7 +144,7 @@ describe('recording and playback through chat, processor and native voice manage
     await act(async () => { await state.voiceInput.pressIn(event); });
     now.mockReturnValue(2000);
     await act(async () => { await state.voiceInput.pressOut(); await flush(); });
-    expect(state.messages.find((m) => m.uuid === 'recording')?.sendStatus).toBe('submitted');
+    expect(state.messages.find((m) => m.uuid === 'server-recording')?.sendStatus).toBe('submitted');
     expect(fs.files.has(VoicePlaybackManager.cacheUri('recording'))).toBe(false);
     expect(fs.files.get(VoicePlaybackManager.cacheUri('server-recording'))?.data.toString()).toBe('audio');
     await act(async () => { state.addHistoryMessage([{ uuid: 'server-recording', type: 'audio',

@@ -1,3 +1,5 @@
+import { MobileCache, setActiveCache } from '../cache/cache';
+import { server_config } from '../../config';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -26,6 +28,9 @@ export const useChatLogic = (
   const [inputText, setInputText] = useState('');
   const [thinking, setThinking] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const cacheRef=useRef<MobileCache|null>(null);
+  const [autoHistory,setAutoHistory] = useState(true);
+  const [cacheReady,setCacheReady] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
   const historyRevisionRef = useRef(0);
   const flatListRef = useRef<FlatList>(null);
@@ -143,11 +148,15 @@ export const useChatLogic = (
       return;
     }
 
+    const cache = new MobileCache(server_config.BASE_URL,username,messageToken,characterId);
+    setActiveCache(cache);cacheRef.current=cache;
     const networkClient = new NetworkClient();
     chatConnectionGenerationRef.current += 1;
     networkClientRef.current = networkClient;
 
     const feedback: ChatFeedback = {
+      emitMessageIdentity: (localId,uuid) => setMessages(previous=>previous.filter(msg=>msg.uuid!==uuid||msg.uuid===localId)
+        .map(msg=>msg.uuid===localId?{...msg,uuid}:msg)),
       emitAgentMessage: (payload) => {
         appendOrMergeAgentMessage(payload);
       },
@@ -197,10 +206,19 @@ export const useChatLogic = (
     );
 
     messageProcessorRef.current = processor;
-    void voicePlaybackManager.initialize().catch((error) =>
-      addDebugTrace('audio', 'initialize voice cache failed', { error: String(error) }));
+    // 新版会话只使用作用域缓存，不能运行旧目录的扫描、淘汰及索引重写。
+    // 在 onChatReady 中接入新版缓存；此处不初始化旧 voice_cache。
 
+    const unsubscribeCache = cache.subscribe((all,reason)=>{ if(all){
+      setAutoHistory(reason!=="clear");
+      historyRevisionRef.current++;setHistoryRevision(historyRevisionRef.current);
+      setMessages(previous=>previous.filter(msg=>msg.sendStatus==='waiting'||msg.sendStatus==='failed'));
+    }});
     const callbacks: ConnectCallbacks = {
+      onChatReady: () => { processor.cache=cache;voicePlaybackManager.useCache(cache);void cache.activate().then(()=>setCacheReady(true)).catch(error=>feedback.emitErrorText(String(error))); },
+      onHistoryEvent: (type,payload) => { void cache.event(type,payload).catch(error=>feedback.emitErrorText(String(error))); },
+      prepareOutgoing: (type,id,payload)=>cache.prepare(type,id,payload),
+      confirmOutgoing: (id,payload)=>cache.confirm(id,payload),
       onAgentMessage: (payload) => {
         processor.onAgentMessage(payload);
       },
@@ -223,6 +241,8 @@ export const useChatLogic = (
       processor.stop();
       void stopUserVoicePlayback();
       networkClient.disconnectWs();
+      unsubscribeCache();setCacheReady(false);
+      setActiveCache(null);
       chatCallbacksRef.current = null;
       messageProcessorRef.current = null;
       networkClientRef.current = null;
@@ -512,6 +532,12 @@ export const useChatLogic = (
   return {
     inputText,
     messages,
+    retryCache: async()=>{
+      try{await cacheRef.current?.activate();setCacheReady(true);return true;}
+      catch(error){appendSystemMessage(String(error));return false;}
+    },
+    autoHistory,
+    cacheReady,
     historyRevision,
     flatListRef,
     canSend,

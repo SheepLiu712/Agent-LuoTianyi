@@ -51,9 +51,12 @@ class PreparedAgentMessage:
 
 
 class MessageProcessor:
+    server_audio_started: Callable[[], None] | None = None
     def __init__(self,
                 network_client: "NetworkClient",
                 ):
+        self.server_audio_started = None
+        self.network_client = network_client
         self._event_queue: queue.Queue = queue.Queue() # 收到的WS消息会被放入这个队列，等待处理线程处理
         self._playback_queue: queue.Queue = queue.Queue() # 已完成音频聚合/落盘、等待展示和播放的消息
         self._send_queue: deque[OutgoingMessage] = deque() # 需要发送的消息会被放入这个队列
@@ -218,7 +221,14 @@ class MessageProcessor:
             self.logger.error(f"Unsafe uuid for local tts: {conv_uuid}")
             return False
 
-        wav_path = os.path.join(os.getcwd(), "temp", "tts_output", f"{conv_uuid}.wav")
+        lookup = getattr(self.network_client, "cached_reply", None)
+        if lookup is not None:
+            reply = lookup(conv_uuid)
+            if reply is None or reply[1] is None:
+                return False
+            wav_path = str(reply[1])
+        else:
+            wav_path = os.path.join(os.getcwd(), "temp", "tts_output", f"{conv_uuid}.wav")
         if not os.path.exists(wav_path):
             return False
         # WAV header is typically 44 bytes; smaller/equal indicates no usable audio payload.
@@ -311,6 +321,8 @@ class MessageProcessor:
                 item.result = ack
                 item.done_event.set()
                 if durable:
+                    if ack.get("message_uuid"):
+                        self.update_bubble_signal(item.local_id, "identity:" + ack["message_uuid"])
                     self.update_bubble_signal(item.local_id, "submitted")
                 continue
 
@@ -365,6 +377,7 @@ class MessageProcessor:
         if getattr(payload, "audio", "") and self.multimedia_stream:
             # 在监听线程排队之前就停止消息回放，服务端在线音频始终拥有优先权。
             self.multimedia_stream.reserve_server_audio()
+            if self.server_audio_started:self.server_audio_started()
         self._event_queue.put(payload)
     
     def change_agent_state(self, state: str):
@@ -555,6 +568,8 @@ class MessageProcessor:
         return prepare_image_payload(image_path)
     
     def _save_audio_to_temp(self, audio_data: bytes, uuid: str | None, postfix: str) -> str:
+        if uuid and hasattr(self.network_client, "save_cached_tts"):
+            return self.network_client.save_cached_tts(uuid, audio_data)
         try:
             cwd = os.getcwd()
             if uuid and not self._is_safe_uuid(uuid):

@@ -1,3 +1,4 @@
+import type { MobileCache } from '../cache/cache';
 import { Audio } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy';
 import { server_config } from '../../config/index';
@@ -28,6 +29,11 @@ async function responseToBase64(response: Response): Promise<string> {
 }
 
 export class VoicePlaybackManager {
+  private shared: MobileCache | null = null;
+  private sharedPin: string | null = null;
+  private pendingLocal = new Map<string,string>();
+  useCache(cache:MobileCache|null){if(this.shared!==cache){this.pendingLocal.clear();this.aliases.clear();}this.shared=cache;}
+
   private readonly entries = new Map<string, CacheEntry>();
   private readonly downloads = new Map<string, Promise<string>>();
   private readonly aliases = new Map<string, string>();
@@ -105,6 +111,7 @@ export class VoicePlaybackManager {
   }
 
   async initialize(): Promise<void> {
+    if(this.shared)return;
     const generation = this.generation;
     return this.onDisk(async () => { this.checkGeneration(generation); await this.restore(); });
   }
@@ -119,6 +126,7 @@ export class VoicePlaybackManager {
   }
 
   async getCachedUri(uuid: string): Promise<string | null> {
+    if(this.shared)return (await this.pendingUri(uuid))||this.shared.local(this.canonical(uuid),"user_audio");
     const generation = this.generation;
     return this.onDisk(async () => {
       this.checkGeneration(generation);
@@ -129,7 +137,18 @@ export class VoicePlaybackManager {
     });
   }
 
+  private async pendingUri(uuid: string): Promise<string | null> {
+    const uri = this.pendingLocal.get(uuid);
+    if (!uri) return null;
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info.exists) return uri;
+    // 界面可能保留已清理文件的路径；缺失时重新走统一缓存的按需下载。
+    if (this.pendingLocal.get(uuid) === uri) this.pendingLocal.delete(uuid);
+    return null;
+  }
+
   async cacheLocal(uuid: string, sourceUri: string): Promise<string> {
+    if(this.shared){this.pendingLocal.set(uuid,sourceUri);return sourceUri;}
     const generation = this.generation;
     return this.onDisk(async () => {
       this.checkGeneration(generation);
@@ -151,6 +170,9 @@ export class VoicePlaybackManager {
   }
 
   async finalizeUpload(uploadId: string, messageUuid: string): Promise<string | null> {
+    if(this.shared){const source=this.pendingLocal.get(uploadId);this.aliases.set(uploadId,messageUuid);
+      if(!source)return this.shared.local(messageUuid,'user_audio');
+      const uri=await this.shared.importFile(messageUuid,'user_audio',source);this.pendingLocal.delete(uploadId);await this.shared.trim();return uri;}
     const generation = this.generation;
     // Queued behind cacheLocal even if ACK beats the original copy operation.
     return this.onDisk(async () => {
@@ -173,6 +195,8 @@ export class VoicePlaybackManager {
   }
 
   async ensureCached(uuid: string, token: string): Promise<string> {
+    if(this.shared){const local=await this.pendingUri(uuid);if(local){this.shared.pin(local);return local;}
+      return this.shared.media(this.canonical(uuid),'user_audio');}
     this.checkGeneration(this.generation);
     uuid = this.canonical(uuid);
     const existing = this.downloads.get(uuid);
@@ -222,8 +246,10 @@ export class VoicePlaybackManager {
     try {
       await stopped;
       if (id !== this.requestId) return;
+      const owner=this.shared;
       const uri = await this.ensureCached(uuid, token);
-      if (id !== this.requestId) return;
+      if (id !== this.requestId) {if(owner)await owner.release(uri);return;}
+      if(owner)this.sharedPin=uri;
       sound = new Audio.Sound();
       await sound.loadAsync({ uri }, { shouldPlay: false }, false);
       if (id !== this.requestId) { await sound.unloadAsync(); return; }
@@ -252,6 +278,7 @@ export class VoicePlaybackManager {
   async stop(): Promise<void> {
     ++this.requestId;
     const sound = this.sound;
+    const pin=this.sharedPin;this.sharedPin=null;const owner=this.shared;
     const uuid = this.playingUuid;
     const notify = this.onState;
     this.onState = undefined;
@@ -259,9 +286,11 @@ export class VoicePlaybackManager {
     if (uuid) { const entry = this.entries.get(uuid); if (entry) entry.playing = false; }
     notify?.('idle');
     if (sound) { await sound.stopAsync().catch(() => undefined); await sound.unloadAsync().catch(() => undefined); }
+    if(pin && owner)await owner.release(pin);
   }
 
   async clear(): Promise<void> {
+    if(this.shared){await this.stop();return;}
     if (this.clearing) return this.clearing;
     ++this.generation;
     const stopped = this.stop();

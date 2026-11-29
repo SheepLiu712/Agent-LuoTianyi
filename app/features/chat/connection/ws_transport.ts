@@ -31,6 +31,10 @@ interface WebSocketTransportOptions {
 export interface WsCallbacks {
   onAgentMessage: (payload: AgentMessagePayload) => void;
   onAgentStateChanged: (state: string) => void;
+  onHistoryEvent?: (type:string,payload:Record<string,unknown>) => void;
+  prepareOutgoing?: (type:string,id:string,payload:Record<string,unknown>) => Promise<void>;
+  confirmOutgoing?: (id:string,payload:Record<string,unknown>) => Promise<void>;
+
   onError: (errorText: string) => void;
 
   onLlmRequest?: (
@@ -576,6 +580,7 @@ export class WebSocketTransport {
       };
     }
 
+    await this.callbacks.prepareOutgoing?.(eventType, requestId, payload);
     return new Promise<AckResult>((resolve) => {
       const timer = setTimeout(() => {
         this.ackWaiters.delete(requestId);
@@ -698,13 +703,22 @@ export class WebSocketTransport {
         return;
       }
 
+      if(eventType === 'history.changed' || eventType === 'message.committed') {
+        this.callbacks.onHistoryEvent?.(eventType,payload);return;
+      }
+      if(eventType === 'message.processing_failed') {this.callbacks.onError('消息已保存，但角色处理失败');return;}
       if (eventType === WSEventType.SERVER_ACK) {
         const replyTo = envelope.reply_to;
         if (replyTo && this.ackWaiters.has(replyTo)) {
           const waiter = this.ackWaiters.get(replyTo)!;
           clearTimeout(waiter.timer);
           this.ackWaiters.delete(replyTo);
-          waiter.resolve(normalizeServerAck(payload, replyTo));
+          const result = normalizeServerAck(payload, replyTo);
+          if(result.ok && payload.message_uuid && this.callbacks.confirmOutgoing) {
+            void this.callbacks.confirmOutgoing(replyTo,payload).then(()=>waiter.resolve(result)).catch(error=>{
+              this.callbacks.onError(String(error));waiter.resolve({ok:false,request_id:replyTo,error:String(error),drop:true});
+            });
+          } else waiter.resolve(result);
         }
         return;
       }

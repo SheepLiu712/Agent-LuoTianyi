@@ -1,3 +1,4 @@
+from agentluo_cache.network import CachedNetworkMixin
 import os
 import re
 from dataclasses import dataclass, field, fields
@@ -21,13 +22,7 @@ def _is_safe_uuid(value: str | None) -> bool:
 
 
 def _conversation_item_from_dict(item: dict) -> ConversationItem:
-    return ConversationItem(
-        **{
-            key: value
-            for key, value in item.items()
-            if key in _CONVERSATION_ITEM_FIELDS
-        }
-    )
+    return ConversationItem(**{key: value for key, value in item.items() if key in _CONVERSATION_ITEM_FIELDS})
 
 
 @dataclass(frozen=True)
@@ -80,7 +75,7 @@ class DynamicUnreadRequest:
         }
 
 
-class NetworkClient:
+class NetworkClient(CachedNetworkMixin):
     def __init__(self, base_url: str | None = None, verify_ssl: bool = True):
         self.logger = get_logger(self.__class__.__name__)
         if not base_url:
@@ -104,8 +99,11 @@ class NetworkClient:
             verify_ssl=self.verify_ssl,
         )
 
+        self.initialize_cache(_conversation_item_from_dict)
+
     def set_base_url(self, base_url: str, verify_ssl: bool) -> None:
         """更新服务器地址，同步更新 AuthApi、WsTransport 和 HTTP 会话。"""
+        self.close_cache()
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = True
         self._account_revision += 1
@@ -114,16 +112,13 @@ class NetworkClient:
         self.ws_transport.set_base_url(self.base_url, verify_ssl=self.verify_ssl)
         self.logger.info(f"Base URL updated to: {self.base_url}")
 
-    def login(
-        self, username: str, password: str, request_token: bool = False
-    ) -> Tuple[bool, str]:
+    def login(self, username: str, password: str, request_token: bool = False) -> Tuple[bool, str]:
         try:
-            success, msg, data = self.auth_api.login(
-                username, password, request_token=request_token
-            )
+            success, msg, data = self.auth_api.login(username, password, request_token=request_token)
             if not success:
                 return False, msg
 
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -139,15 +134,12 @@ class NetworkClient:
         except Exception as exc:
             return False, str(exc)
 
-    def login_with_details(
-        self, username: str, password: str, request_token: bool = False
-    ):
+    def login_with_details(self, username: str, password: str, request_token: bool = False):
         try:
-            success, msg, data = self.auth_api.login(
-                username, password, request_token=request_token
-            )
+            success, msg, data = self.auth_api.login(username, password, request_token=request_token)
             if not success:
                 return False, msg, data
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -166,6 +158,7 @@ class NetworkClient:
             if not success:
                 return False
 
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -182,6 +175,7 @@ class NetworkClient:
             success, data = self.auth_api.auto_login(username, token)
             if not success:
                 return False, data.get("message", "登录失败"), data
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -200,9 +194,7 @@ class NetworkClient:
         token: str | None = None,
     ):
         try:
-            return self.auth_api.accept_agreement(
-                username, version, password=password, token=token
-            )
+            return self.auth_api.accept_agreement(username, version, password=password, token=token)
         except Exception as exc:
             return False, str(exc), {"code": "AGREEMENT_RESULT_UNKNOWN"}
 
@@ -240,6 +232,7 @@ class NetworkClient:
         if not success:
             return False, message
         if request.action in {"login", "agreement_login"}:
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -280,9 +273,7 @@ class NetworkClient:
         except Exception as exc:
             return RegisterOutcome(False, str(exc))
 
-    def reset_account(
-        self, invite_code: str, new_username: str, new_password: str
-    ) -> Tuple[bool, str]:
+    def reset_account(self, invite_code: str, new_username: str, new_password: str) -> Tuple[bool, str]:
         """通过邀请码重置账号的用户名和密码。"""
         try:
             return self.auth_api.reset_account(invite_code, new_username, new_password)
@@ -431,9 +422,7 @@ class NetworkClient:
                 "drop": True,
             }
         try:
-            return self.ws_transport.submit_image_selecting_cancel(
-                ack_timeout=ack_timeout
-            )
+            return self.ws_transport.submit_image_selecting_cancel(ack_timeout=ack_timeout)
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
             return {
@@ -495,9 +484,7 @@ class NetworkClient:
             self.logger.error(f"保存偏好设置失败: {exc}")
             return {"status": "error", "message": str(exc)}
 
-    def get_history(
-        self, count: int, end_index: int
-    ) -> Tuple[List[ConversationItem], int]:
+    def get_history(self, count: int, end_index: int) -> Tuple[List[ConversationItem], int]:
         if not self.user_id:
             return [], -1
 
@@ -524,9 +511,7 @@ class NetworkClient:
             if "history" not in data:
                 return [], -1
 
-            history_items = [
-                _conversation_item_from_dict(item) for item in data.get("history", [])
-            ]
+            history_items = [_conversation_item_from_dict(item) for item in data.get("history", [])]
             history_items = self._clean_history(history_items)
             return history_items, data.get("start_index", 0)
         except Exception as exc:
@@ -590,9 +575,7 @@ class NetworkClient:
 
     ###### Internal methods ######
 
-    def _clean_history(
-        self, history_items: List[ConversationItem]
-    ) -> List[ConversationItem]:
+    def _clean_history(self, history_items: List[ConversationItem]) -> List[ConversationItem]:
         modified_history = []
         for item in history_items:
             if item.type != "image":
@@ -658,7 +641,5 @@ class NetworkClient:
                     f"Failed to update image path for history item {item.uuid}, status code: {update_resp.status_code}"
                 )
         except Exception as exc:
-            self.logger.error(
-                f"Failed to retrieve image for history item {item.uuid}: {exc}"
-            )
+            self.logger.error(f"Failed to retrieve image for history item {item.uuid}: {exc}")
         return item

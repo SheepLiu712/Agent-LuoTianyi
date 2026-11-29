@@ -15,6 +15,7 @@ jest.mock('../../features/chat/useVoiceInput', () => {
 jest.mock('../../features/chat/connection/network_client', () => ({ NetworkClient: jest.fn() }));
 jest.mock('../../features/chat/message_processor', () => ({ MessageProcessor: jest.fn() }));
 jest.mock('../../features/chat/voice_playback_manager', () => ({ voicePlaybackManager: {
+  useCache: jest.fn(),
   initialize: jest.fn().mockResolvedValue(undefined), stop: jest.fn().mockResolvedValue(undefined),
 } }));
 

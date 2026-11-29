@@ -1,11 +1,14 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import {server_config} from '../../config';
+import {addDebugTrace} from '../../utils/debug_trace';
+import { activeCache } from '../cache/cache';
 import { ChatMessage } from '../../types/chat';
-import { server_config } from '../../config/index';
-import { addDebugTrace } from '../../utils/debug_trace';
 
 export interface HistoryResponse {
     messages: ChatMessage[];
     startIndex: number;
+    valid?: () => void;
+    warning?: string;
 }
 
 export interface ImageResponse {
@@ -13,6 +16,56 @@ export interface ImageResponse {
     error?: string;
     newClientPath?: string; // 确定的新的缓存路径，实际上是URI，包含了文件协议头
 }
+
+export function mapHistoryMessage(msg: any): ChatMessage {
+    const isCall = msg.type === 'call' || msg.type === 'voice_call';
+    const outcome = msg.outcome ?? msg.call_outcome;
+    const callOutcome = outcome === 'connected' || outcome === 'cancelled_before_answer' || outcome === 'declined'
+        ? outcome === 'cancelled_before_answer' ? 'cancelled' : outcome
+        : undefined;
+    // Persisted call times use the server's naive Beijing datetime format.
+    const callTimestamp = isCall && typeof msg.timestamp === 'string'
+        ? Date.parse(`${msg.timestamp.replace(' ', 'T')}+08:00`) : msg.timestamp;
+    return {
+        uuid: msg.uuid || "unknown_id",
+        content: isCall ? '[语音通话]' : msg.content || (msg.type === 'audio' ? '[语音消息]' : ''),
+        isUser: msg.source === 'user',
+        type: isCall ? 'call' : msg.type,
+        timestamp: isCall && !Number.isFinite(callTimestamp) ? undefined : callTimestamp,
+        durationMs: isCall ? msg.active_duration_ms : msg.duration_ms ?? msg.durationMs,
+        ...(isCall ? { callOutcome, callId: typeof msg.call_id === 'string' ? msg.call_id : undefined } : {}),
+        audioAvailable: msg.type === 'audio' ? msg.audio_available !== false : undefined,
+        audioPlayState: msg.type === 'audio' ? 'idle' : undefined,
+    };
+}
+
+export async function getCachedHistory(username: string, token: string, count: number, end_index: number): Promise<HistoryResponse> {
+    const cache = activeCache();
+    if(cache.username !== username || cache.token !== token) throw new Error('登录范围已改变');
+    const page = await cache.history(count, end_index);
+    const statuses = page.warning ? [] : await cache.statuses(page.items);
+    const messages = await Promise.all(page.items.map(async (row) => {
+        const audio = statuses.find(item => item.message_uuid === row.uuid && item.purpose === 'user_audio');
+        const local = row.type === 'audio' ? await cache.local(row.uuid, 'user_audio', false) : null;
+        const message = mapHistoryMessage({...row, duration_ms: audio?.duration_ms,
+            audio_available: !!local || audio?.available === true});
+        if(local) message.audioLocalUri = local;
+        if(!message.isUser) {
+            const tts = await cache.local(row.uuid, 'assistant_tts', false);
+            if(tts) Object.assign(message,{audioAvailable:true,audioLocalUri:tts,audioPlayState:'idle'});
+        }
+        return message;
+    }));
+    cache.check(page.generation);
+    return {messages, startIndex:page.boundary, warning:page.warning, valid:()=>cache.check(page.generation)};
+}
+export async function getImage(username:string, token:string, message_id:string):Promise<ImageResponse> {
+    const cache = activeCache();
+    if(cache.username!==username||cache.token!==token)throw new Error('登录范围已改变');
+    const path=await cache.media(message_id,'image');
+    return {success:true,newClientPath:path};
+}
+export async function updateImagePath(_username:string,_token:string,_message_id:string,_newClientPath:string){return true;}
 
 async function attachLocalAudioIfExists(msg: any, baseMessage: ChatMessage): Promise<ChatMessage> {
     // 历史音频使用固定本地缓存路径，重启后按 uuid 回连。
@@ -40,28 +93,6 @@ async function attachLocalAudioIfExists(msg: any, baseMessage: ChatMessage): Pro
     }
 
     return baseMessage;
-}
-
-export function mapHistoryMessage(msg: any): ChatMessage {
-    const isCall = msg.type === 'call' || msg.type === 'voice_call';
-    const outcome = msg.outcome ?? msg.call_outcome;
-    const callOutcome = outcome === 'connected' || outcome === 'cancelled_before_answer' || outcome === 'declined'
-        ? outcome === 'cancelled_before_answer' ? 'cancelled' : outcome
-        : undefined;
-    // Persisted call times use the server's naive Beijing datetime format.
-    const callTimestamp = isCall && typeof msg.timestamp === 'string'
-        ? Date.parse(`${msg.timestamp.replace(' ', 'T')}+08:00`) : msg.timestamp;
-    return {
-        uuid: msg.uuid || "unknown_id",
-        content: isCall ? '[语音通话]' : msg.content || (msg.type === 'audio' ? '[语音消息]' : ''),
-        isUser: msg.source === 'user',
-        type: isCall ? 'call' : msg.type,
-        timestamp: isCall && !Number.isFinite(callTimestamp) ? undefined : callTimestamp,
-        durationMs: isCall ? msg.active_duration_ms : msg.duration_ms ?? msg.durationMs,
-        ...(isCall ? { callOutcome, callId: typeof msg.call_id === 'string' ? msg.call_id : undefined } : {}),
-        audioAvailable: msg.type === 'audio' ? msg.audio_available !== false : undefined,
-        audioPlayState: msg.type === 'audio' ? 'idle' : undefined,
-    };
 }
 
 export async function getHistory(username: string, token: string, count: number, end_index: number): Promise<HistoryResponse> {
@@ -106,113 +137,5 @@ export async function getHistory(username: string, token: string, count: number,
             messages: [],
             startIndex: 0,
         };
-    }
-}
-
-export async function getImage(username: string, token: string, message_id: string): Promise<ImageResponse> {
-    try {
-        const response = await fetch(`${server_config.BASE_URL}/get_image`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                username: username,
-                token,
-                uuid: message_id,
-            }),
-        });
-
-        if (!response.ok) {
-            let errorMessage = '获取图片失败';
-            try {
-                const errorData = await response.json();
-                errorMessage = errorData.detail || errorMessage;
-            } catch {
-                // ignore json parse error and fallback to status text
-                errorMessage = response.statusText || errorMessage;
-            }
-            return {
-                success: false,
-                error: errorMessage,
-            };
-        }
-
-        const blob = await response.blob();
-        const contentType = (response.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-
-        const base64Data: string = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-                const result = reader.result;
-                if (typeof result !== 'string') {
-                    reject(new Error('图片转换失败'));
-                    return;
-                }
-                const base64 = result.split(',')[1];
-                if (!base64) {
-                    reject(new Error('图片数据为空'));
-                    return;
-                }
-                resolve(base64);
-            };
-            reader.onerror = () => reject(new Error('读取图片失败'));
-            reader.readAsDataURL(blob);
-        });
-
-        const extensionMap: Record<string, string> = {
-            'image/jpeg': 'jpg',
-            'image/jpg': 'jpg',
-            'image/png': 'png',
-            'image/webp': 'webp',
-            'image/gif': 'gif',
-            'image/bmp': 'bmp',
-            'image/heic': 'heic',
-        };
-        const ext = extensionMap[contentType] || 'jpg';
-
-        const baseDir = `${FileSystem.documentDirectory}image_cache`;
-        await FileSystem.makeDirectoryAsync(baseDir, { intermediates: true });
-
-        const newClientPath = `${baseDir}/${message_id}.${ext}`; // 事实上，它是个URI，包含了文件协议头，但python客户端用的是path，我们就管他叫路径吧
-        await FileSystem.writeAsStringAsync(newClientPath, base64Data, {
-            encoding: FileSystem.EncodingType.Base64,
-        });
-
-
-        return {
-            success: true,
-            newClientPath,
-        };
-    } catch (error) {
-        addDebugTrace('history', 'getImage error', { error: String(error) });
-        return {
-            success: false,
-            error: error instanceof Error ? error.message : '获取图片失败',
-        };
-    }
-}
-export async function updateImagePath(username: string, token: string, message_id: string, newClientPath: string): Promise<boolean> {
-    try {
-        const response = await fetch(`${server_config.BASE_URL}/update_image_client_path`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                username: username,
-                token : token,
-                uuid: message_id,
-                image_client_path: newClientPath,
-            }),
-        });
-        if (!response.ok) {
-            addDebugTrace('history', 'updateImagePath failed', { status: response.statusText });
-            return false;
-        }
-        return true;
-    } catch(error) {
-        addDebugTrace('history', 'updateImagePath error', { error: String(error) });
-        return false;
     }
 }
