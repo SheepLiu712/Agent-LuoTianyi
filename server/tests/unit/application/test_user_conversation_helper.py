@@ -7,11 +7,11 @@ from src.domain.conversation_type import ConversationItem
 
 
 class _ConversationService:
-    def get_total_conversation_count(self, user_id):
+    def get_visible_history_count(self, user_id):
         assert user_id == "user"
         return 1
 
-    def get_history_from_db(self, user_id, start, end):
+    def get_visible_history(self, user_id, start, end):
         assert (user_id, start, end) == ("user", 0, 1)
         return [
             ConversationItem(
@@ -56,10 +56,10 @@ async def test_audio_history_hides_understanding_metadata_and_reports_availabili
         data={"media_id": "media", "duration_ms": 15320, "transcript": "不应公开"},
     )
     service = SimpleNamespace(
-        get_total_conversation_count=lambda _user_id: 1,
-        get_history_from_db=lambda *_args: [item],
+        get_visible_history_count=lambda _user_id: 1,
+        get_visible_history=lambda *_args: [item],
     )
-    resolver = SimpleNamespace(resolve=lambda *_args, **_kwargs: SimpleNamespace(data=b"audio"))
+    resolver = SimpleNamespace(inspect=lambda *_args, **_kwargs: SimpleNamespace(byte_length=5))
 
     result = await UserConversationHelper(
         SimpleNamespace(conversation_service=service), resolver
@@ -97,8 +97,8 @@ async def test_call_history_exposes_stable_identity_but_not_summary(outcome):
         },
     )
     service = SimpleNamespace(
-        get_total_conversation_count=lambda _user_id: 1,
-        get_history_from_db=lambda *_args: [item],
+        get_visible_history_count=lambda _user_id: 1,
+        get_visible_history=lambda *_args: [item],
     )
     result = await UserConversationHelper(SimpleNamespace(conversation_service=service)).handle_history_request(
         "user", 10, -1

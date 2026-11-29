@@ -33,6 +33,7 @@ class _Storage:
     def __init__(self, database: "ConversationService", identity: ContextIdentity) -> None:
         self.database = database
         self.identity = identity
+        self._history_epoch = None
 
     def require_user(self) -> str:
         if self.identity.user_id is None:
@@ -79,6 +80,8 @@ class _Storage:
             self.identity.user_id,
             character_id=self.identity.character_id,
         )
+        if self._history_epoch is None:
+            self._history_epoch = data.get("history_epoch")
         entries = tuple(
             sorted(
                 (_decode_entry(item, self.identity.user_id) for item in data["conversations"]),
@@ -111,6 +114,10 @@ class _Storage:
 
     def append(self, entries: tuple[ConversationEntry, ...]) -> None:
         items = [_encode_entry(entry) for entry in entries]
+        for item in items:
+            if self._history_epoch is not None:
+                item.data = dict(item.data or {})
+                item.data.setdefault("_history_epoch", self._history_epoch)
         ids = self.database.add_conversations(
             self.require_user(),
             items,
@@ -203,6 +210,8 @@ def _encode_entry(entry: ConversationEntry) -> ConversationItem:
     }
     data = asdict(content)
     text = data.pop("text")
+    if entry.history_epoch is not None:
+        data["_history_epoch"] = entry.history_epoch
     if isinstance(content, AudioContent):
         data["understanding_status"] = content.understanding_status.value
     elif isinstance(content, CallContent):

@@ -35,12 +35,18 @@ def media_http(tmp_path):
         ),
         get_image_media_id=lambda owner, uuid: "picture" if (owner, uuid) == ("alice", "image") else None,
         get_image_server_path=lambda owner, uuid: str(legacy) if (owner, uuid) == ("alice", "legacy") else None,
-        get_total_conversation_count=lambda owner: len(items),
-        get_history_from_db=lambda owner, start, end: items[start:end],
+        get_visible_history_count=lambda owner: len(items),
+        get_visible_history=lambda owner, start, end: items[start:end],
     )
     calls = []
 
     class Resolver:
+        def inspect(self, ref, *, owner_user_id, expected_kind=None):
+            calls.append((ref.media_id, owner_user_id, expected_kind))
+            assert owner_user_id == "alice"
+            assert ref.media_id == "sound"
+            assert expected_kind == "audio"
+
         def resolve(self, ref, *, owner_user_id, expected_kind=None):
             calls.append((ref.media_id, owner_user_id, expected_kind))
             assert owner_user_id == "alice"

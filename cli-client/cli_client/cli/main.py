@@ -211,6 +211,21 @@ def main(argv=None, *, stdin=None, stdout=None, stderr=None) -> int:  # noqa: C9
                 record, exit_code = executor.execute(action)
                 emit(record)
                 final_exit = max(final_exit, exit_code)
+                if (
+                    action.get("action") == "cache.clear"
+                    and not action.get("params", {}).get("apply", False)
+                    and record.get("status") == "passed"
+                    and args.command is None
+                    and not args.jsonl
+                    and stdin is sys.stdin
+                    and stdin.isatty()
+                ):
+                    answer = input("确认清理以上缓存？天依 TTS 将保留。[y/N] ").strip().lower()
+                    if answer in {"y", "yes"}:
+                        confirmed = {**action, "params": {**action["params"], "apply": True}}
+                        result, result_code = executor.execute(confirmed)
+                        emit(result)
+                        final_exit = max(final_exit, result_code)
         return int(final_exit)
     finally:
         executor.close()
