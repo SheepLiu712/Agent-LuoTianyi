@@ -1,9 +1,9 @@
-import { MobileCache, setActiveCache } from '../cache/cache';
+import { CacheInvalidated, MobileCache, setActiveCache } from '../cache/cache';
 import { server_config } from '../../config';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList } from 'react-native';
+import { AppState, FlatList } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { setExpression } from '../../shared/character/live2d_helper';
 import { MessageProcessor, type ChatFeedback } from './message_processor';
@@ -14,6 +14,7 @@ import { useVoiceInput } from './useVoiceInput';
 import { voicePlaybackManager } from './voice_playback_manager';
 import { runImageSelection } from './image_selection';
 import { mergeLoadedHistory } from './mergeHistory';
+import { getCachedHistory } from './getHistory';
 
 function createUuid(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -28,11 +29,15 @@ export const useChatLogic = (
   const [inputText, setInputText] = useState('');
   const [thinking, setThinking] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const cacheRef=useRef<MobileCache|null>(null);
   const [autoHistory,setAutoHistory] = useState(true);
   const [cacheReady,setCacheReady] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
   const historyRevisionRef = useRef(0);
+  const historySyncAllowed = useRef(true);
+  const mergeRecentHistory = useRef<(items: ChatMessage[], recent?: boolean, beforeSync?: Set<string>) => void>(() => undefined);
   const flatListRef = useRef<FlatList>(null);
 
   const networkClientRef = useRef<NetworkClient | null>(null);
@@ -150,6 +155,7 @@ export const useChatLogic = (
 
     const cache = new MobileCache(server_config.BASE_URL,username,messageToken,characterId);
     setActiveCache(cache);cacheRef.current=cache;
+    historySyncAllowed.current = true;
     const networkClient = new NetworkClient();
     chatConnectionGenerationRef.current += 1;
     networkClientRef.current = networkClient;
@@ -209,13 +215,54 @@ export const useChatLogic = (
     // 新版会话只使用作用域缓存，不能运行旧目录的扫描、淘汰及索引重写。
     // 在 onChatReady 中接入新版缓存；此处不初始化旧 voice_cache。
 
+    let live = true;
+    let readyReceived = false;
+    let readySeen = false;
+    let syncing: Promise<void> | null = null;
+    let synchronizeAgain = false;
+    const synchronizeHistory = (afterReady = false) => {
+      if (!live || chatPausedForDataTransfer.current) return;
+      if (syncing) {
+        // 新连接就绪若晚于在途摘要，必须在就绪后再检查，不能沿用旧摘要。
+        if (afterReady) synchronizeAgain = true;
+        return;
+      }
+      syncing = (async () => {
+        do {
+          synchronizeAgain = false;
+          const firstReady = !readySeen;
+          const revision = historyRevisionRef.current;
+          const beforeSync = new Set(messagesRef.current.map((message) => message.uuid));
+          if (firstReady || !historySyncAllowed.current) {
+            await cache.activate();
+          } else {
+            const page = await getCachedHistory(username, messageToken, server_config.LOAD_HISTORY_COUNT, -1);
+            page.valid?.();
+            if (!live || revision !== historyRevisionRef.current || !historySyncAllowed.current) return;
+            mergeRecentHistory.current(page.messages, true, beforeSync);
+            if (page.warning) feedback.emitErrorText(page.warning);
+          }
+          readySeen = true;
+          if (live) setCacheReady(true);
+        } while (live && synchronizeAgain);
+      })().catch((error) => {
+        if (live && !(error instanceof CacheInvalidated)) feedback.emitErrorText(String(error));
+      }).finally(() => {
+        syncing = null;
+        if (live && synchronizeAgain) synchronizeHistory();
+      });
+    };
+    const foreground = AppState?.addEventListener('change', (state) => {
+      if (state === 'active' && readyReceived) synchronizeHistory();
+    });
     const unsubscribeCache = cache.subscribe((all,reason)=>{ if(all){
+      historySyncAllowed.current=reason!=="clear";
       setAutoHistory(reason!=="clear");
       historyRevisionRef.current++;setHistoryRevision(historyRevisionRef.current);
       setMessages(previous=>previous.filter(msg=>msg.sendStatus==='waiting'||msg.sendStatus==='failed'));
     }});
     const callbacks: ConnectCallbacks = {
-      onChatReady: () => { processor.cache=cache;voicePlaybackManager.useCache(cache);void cache.activate().then(()=>setCacheReady(true)).catch(error=>feedback.emitErrorText(String(error))); },
+      onChatReady: () => { if(!live)return;readyReceived=true;processor.cache=cache;voicePlaybackManager.useCache(cache);synchronizeHistory(true); },
       onHistoryEvent: (type,payload) => { void cache.event(type,payload).catch(error=>feedback.emitErrorText(String(error))); },
       prepareOutgoing: (type,id,payload)=>cache.prepare(type,id,payload),
       confirmOutgoing: (id,payload)=>cache.confirm(id,payload),
@@ -237,6 +284,8 @@ export const useChatLogic = (
     }
 
     return () => {
+      live = false;
+      foreground?.remove();
       chatConnectionGenerationRef.current += 1;
       processor.stop();
       void stopUserVoicePlayback();
@@ -426,9 +475,11 @@ export const useChatLogic = (
     setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: false }), 10);
   }, []);
 
-  const addHistoryMessage = useCallback((newMessages: ChatMessage[]) => {
+  const addHistoryMessage = useCallback((newMessages: ChatMessage[], recent = false, beforeSync?: Set<string>) => {
     // 旧分页请求可能在迁移后返回，丢弃它，避免把已替换的记录加回列表。
     if (historyRevision !== historyRevisionRef.current) return;
+    historySyncAllowed.current = true;
+    setAutoHistory(true);
     for (const msg of newMessages) {
       if (!msg.isUser && msg.audioAvailable && msg.audioLocalUri) {
         messageProcessorRef.current?.setLocalAudioPath(msg.uuid, msg.audioLocalUri);
@@ -453,6 +504,20 @@ export const useChatLogic = (
           audioDownloadState: msg.type === 'audio' ? 'idle' : msg.audioDownloadState,
         }));
       const next = mergeLoadedHistory(retained, normalized.reverse());
+      if (recent) {
+        // 最近页中的新记录放到下一条已知记录之前；保留同步期间新到的实时消息。
+        const known = new Set(retained.map((message) => message.uuid));
+        // 没有重叠时，新页在原历史之前，但不能越过同步期间新到的实时消息。
+        let firstHistory = retained.findIndex((message) => beforeSync?.has(message.uuid));
+        if (firstHistory < 0) firstHistory = retained.length;
+        for (let i = normalized.length - 1; i >= 0; i--) {
+          if (known.has(normalized[i].uuid)) continue;
+          const position = next.findIndex((message) => message.uuid === normalized[i].uuid);
+          const [message] = next.splice(position, 1);
+          const following = next.findIndex((item) => item.uuid === normalized[i + 1]?.uuid);
+          next.splice(following < 0 ? firstHistory : following, 0, message);
+        }
+      }
 
       if (nowScrollIndex >= 0) {
         // 快速滑动时目标 index 可能尚未渲染，scrollToIndex 会抛 invariant violation 导致应用闪退。
@@ -472,6 +537,7 @@ export const useChatLogic = (
       return next;
     });
   }, [historyRevision]);
+  mergeRecentHistory.current = addHistoryMessage;
 
   const retryVoice = async (uuid: string) => {
     if (chatPausedForDataTransfer.current) return;

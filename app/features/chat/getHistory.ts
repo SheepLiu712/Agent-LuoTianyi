@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import {server_config} from '../../config';
 import {addDebugTrace} from '../../utils/debug_trace';
-import { activeCache } from '../cache/cache';
+import { activeCache, CacheNetworkError } from '../cache/cache';
 import { ChatMessage } from '../../types/chat';
 
 export interface HistoryResponse {
@@ -43,12 +43,24 @@ export async function getCachedHistory(username: string, token: string, count: n
     const cache = activeCache();
     if(cache.username !== username || cache.token !== token) throw new Error('登录范围已改变');
     const page = await cache.history(count, end_index);
-    const statuses = page.warning ? [] : await cache.statuses(page.items);
+    let warning = page.warning;
+    let statuses: Awaited<ReturnType<typeof cache.statuses>> = [];
+    if(!warning) {
+        try { statuses = await cache.statuses(page.items); }
+        catch(error) {
+            if(!(error instanceof CacheNetworkError)) throw error;
+            cache.check(page.generation);
+            warning = '媒体状态查询失败，未缓存媒体的可用状态暂时未知';
+            addDebugTrace('history', 'media status network failure', {error:String(error)});
+        }
+    }
     const messages = await Promise.all(page.items.map(async (row) => {
         const audio = statuses.find(item => item.message_uuid === row.uuid && item.purpose === 'user_audio');
         const local = row.type === 'audio' ? await cache.local(row.uuid, 'user_audio', false) : null;
-        const message = mapHistoryMessage({...row, duration_ms: audio?.duration_ms,
+        const message = mapHistoryMessage({...row, duration_ms: audio?.duration_ms
+            ?? row.media.find(item => item.purpose === 'user_audio')?.duration_ms,
             audio_available: !!local || audio?.available === true});
+        if(row.type === 'audio') message.audioAvailable = local ? true : audio?.available;
         if(local) message.audioLocalUri = local;
         if(!message.isUser) {
             const tts = await cache.local(row.uuid, 'assistant_tts', false);
@@ -57,7 +69,7 @@ export async function getCachedHistory(username: string, token: string, count: n
         return message;
     }));
     cache.check(page.generation);
-    return {messages, startIndex:page.boundary, warning:page.warning, valid:()=>cache.check(page.generation)};
+    return {messages, startIndex:page.boundary, warning, valid:()=>cache.check(page.generation)};
 }
 export async function getImage(username:string, token:string, message_id:string):Promise<ImageResponse> {
     const cache = activeCache();

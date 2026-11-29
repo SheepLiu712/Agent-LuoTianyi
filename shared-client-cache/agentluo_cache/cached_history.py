@@ -111,13 +111,14 @@ class CachedHistory:
         return {(row["message_uuid"], row["purpose"]): row for row in result["items"]}
 
     def media(self, uuid, purpose):
+        generation = self.local.generation
         with self._sync_lock:
             lock = self._media_locks.setdefault((uuid, purpose), threading.Lock())
         with lock:
+            self.local.check_generation(generation)
             existing = self.local.media_path(uuid, purpose, pin=True)
             if existing is not None:
                 return existing
-            generation = self.local.generation
             response = self._request(
                 "GET",
                 f"/media/messages/{uuid}/{purpose}",

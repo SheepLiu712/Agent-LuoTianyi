@@ -315,12 +315,20 @@ export class MobileCache {
   }
   async statuses(items: HistoryItem[]) {
     const generation = this.generation;
-    const queries = items.flatMap((item) =>
-      item.media.map((media) => ({
-        message_uuid: item.uuid,
-        purpose: media.purpose,
-      })),
-    );
+    const queries: { message_uuid: string; purpose: Purpose }[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      for (const media of item.media) {
+        const key = JSON.stringify([item.uuid, media.purpose]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // 展示时检查文件完整性，不将状态查询记为实际使用。
+        if (!await this.local(item.uuid, media.purpose, false))
+          queries.push({ message_uuid: item.uuid, purpose: media.purpose });
+        this.check(generation);
+      }
+    }
+    this.check(generation);
     if (!queries.length) return [];
     const result = await (
       await this.request("/media/status", {
@@ -330,6 +338,17 @@ export class MobileCache {
       })
     ).json();
     this.check(generation);
+    if (!Array.isArray(result?.items) || result.items.some((item: {
+      message_uuid?: unknown; purpose?: unknown; available?: unknown; duration_ms?: unknown;
+    } | null) => !item || typeof item.message_uuid !== 'string'
+      || typeof item.purpose !== 'string'
+      || !['image', 'user_audio', 'assistant_tts'].includes(item.purpose)
+      || typeof item.available !== 'boolean'
+      || (item.duration_ms !== undefined && item.duration_ms !== null
+        && (typeof item.duration_ms !== 'number' || !Number.isFinite(item.duration_ms)
+          || item.duration_ms < 0)))) {
+      throw new Error('媒体状态响应格式错误');
+    }
     return result.items as {
       message_uuid: string;
       purpose: Purpose;

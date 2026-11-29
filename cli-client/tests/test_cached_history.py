@@ -1,11 +1,14 @@
 """通过可观察请求验证重启复用与语音懒加载。"""
 
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 import requests
 
+from agentluo_cache.cache import CacheInvalidated
 from agentluo_cache.cached_history import CachedHistory
 
 
@@ -124,6 +127,53 @@ def network(server):
     return SimpleNamespace(
         base_url="https://test", user_id="user", message_token="token", session=server, verify_ssl=True
     )
+
+
+def test_clear_invalidates_media_requests_waiting_for_another_download(tmp_path, monkeypatch):
+    server = Server()
+    cached = CachedHistory(network(server), root=tmp_path)
+    waiting = threading.Event()
+    cleared = threading.Event()
+    gate = threading.Lock()
+    gate.acquire()
+
+    class QueuedMediaLock:
+        def __enter__(self):
+            waiting.set()
+            gate.acquire()
+
+        def __exit__(self, *args):
+            gate.release()
+
+    cached._media_locks[("voice", "user_audio")] = QueuedMediaLock()
+    original_clear = cached.local.clear
+
+    def clear_local(*args, **kwargs):
+        result = original_clear(*args, **kwargs)
+        cleared.set()
+        return result
+
+    monkeypatch.setattr(cached.local, "clear", clear_local)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            old_request = workers.submit(cached.media, "voice", "user_audio")
+            try:
+                assert waiting.wait(2), "media request did not reach the download queue"
+                cleanup = workers.submit(cached.clear, "media", apply=True)
+                assert cleared.wait(2), "clear did not invalidate old media requests"
+            finally:
+                gate.release()
+            cleanup.result(timeout=2)
+            with pytest.raises(CacheInvalidated):
+                old_request.result(timeout=2)
+        assert cached.local.stats()["media_bytes"]["user_audio"] == 0
+        assert server.calls["/media/messages/voice/user_audio"] == 0
+        # Only a new, explicit request after clearing may restore the media.
+        restored = cached.media("voice", "user_audio")
+        assert restored.read_bytes() == b"voice bytes"
+        cached.local.unpin(restored)
+    finally:
+        cached.local.close()
 
 
 def test_restart_reuses_messages_and_only_play_downloads_audio(tmp_path):

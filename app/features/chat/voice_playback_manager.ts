@@ -195,8 +195,18 @@ export class VoicePlaybackManager {
   }
 
   async ensureCached(uuid: string, token: string): Promise<string> {
-    if(this.shared){const local=await this.pendingUri(uuid);if(local){this.shared.pin(local);return local;}
-      return this.shared.media(this.canonical(uuid),'user_audio');}
+    if(this.shared){
+      const cache = this.shared;
+      const generation = cache.generation;
+      // 已登记的历史语音必须更新统一缓存的实际使用时间。
+      const registered = await cache.local(this.canonical(uuid), 'user_audio');
+      cache.check(generation);
+      if(registered){this.pendingLocal.delete(uuid);cache.pin(registered);return registered;}
+      const local = await this.pendingUri(uuid);
+      cache.check(generation);
+      if(local){cache.pin(local);return local;}
+      return cache.media(this.canonical(uuid),'user_audio');
+    }
     this.checkGeneration(this.generation);
     uuid = this.canonical(uuid);
     const existing = this.downloads.get(uuid);

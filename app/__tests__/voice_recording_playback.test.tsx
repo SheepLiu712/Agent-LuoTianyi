@@ -251,7 +251,7 @@ describe('recording and playback through chat, processor and native voice manage
     await act(async () => {
       if (end === 'submit') await state.voiceInput.pressOut();
       else if (end === 'cancel') await state.voiceInput.cancelBySystem('gesture_cancel');
-      else (AppState.addEventListener as jest.Mock).mock.calls.at(-1)[1]('background');
+      else for (const [, listener] of (AppState.addEventListener as jest.Mock).mock.calls) listener('background');
       await flush();
       incoming({ uuid: 'old', audio: '', is_final_package: true });
       incoming({ uuid: 'during', audio: 'YXVkaW8=', is_final_package: true });
