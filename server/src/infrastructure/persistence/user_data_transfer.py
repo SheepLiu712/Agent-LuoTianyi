@@ -9,11 +9,13 @@ from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import func, or_
 
+from src.infrastructure.persistence.chat_history import begin_write, publish_conversation, reset_history
 from src.infrastructure.persistence.conversation_order import conversation_order_columns
 from src.infrastructure.persistence.database.sql_database import (
     AgentMemoryRecord,
     CallMaintenanceBatch,
     CallSession,
+    ChatHistoryMessage,
     CognitiveMaintenanceBatch,
     Conversation,
     ConversationContext,
@@ -126,6 +128,20 @@ class UserDataRepository:
                     _row_dict(row)
                     for row in db.query(Conversation).filter_by(user_id=user_id).order_by(*conversation_order_columns())
                 ]
+                known = {row["uuid"] for row in payload["conversations"]}
+                for row in db.query(ChatHistoryMessage).filter_by(user_id=user_id).order_by(ChatHistoryMessage.index):
+                    if row.uuid not in known:
+                        exported = _row_dict(row, exclude={"epoch", "client_request_id"})
+                        exported["meta_data"]["_transfer_history_only"] = True
+                        payload["conversations"].append(exported)
+                payload["conversations"].sort(
+                    key=lambda row: (
+                        row["index"] is not None,
+                        row["index"] or 0,
+                        row["timestamp"],
+                        row["uuid"],
+                    )
+                )
                 payload["contexts"] = list(self._context_states(db, user).values())
             if scope in {"memory", "all"}:
                 self._snapshot_memory(db, user_id, payload)
@@ -305,6 +321,7 @@ class UserDataRepository:
             raise ValueError("INVALID_TRANSFER_MODE_OR_SCOPE")
         vector_ids = {} if vector_ids is None else vector_ids
         with self._sessions() as db, db.begin():
+            begin_write(db)
             user = db.get(User, user_id)
             if user is None:
                 raise ValueError("USER_NOT_FOUND")
@@ -409,7 +426,9 @@ class UserDataRepository:
             metadata = as_json(values["meta_data"])
             metadata["_transfer_history_only"] = True
             values["meta_data"] = dump_json(metadata)
-        db.add(Conversation(**values))
+        conversation = Conversation(**values)
+        publish_conversation(db, conversation, allow_import=True)
+        db.add(conversation)
         db.flush()
         return True
 
@@ -590,6 +609,7 @@ class UserDataRepository:
     @staticmethod
     def _delete_scope(db, user_id, scope):
         if scope in {"all", "chat"}:
+            reset_history(db, user_id)
             for model in (
                 CognitiveMaintenanceBatch,
                 CallMaintenanceBatch,

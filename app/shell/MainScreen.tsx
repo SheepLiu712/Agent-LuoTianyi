@@ -1,3 +1,4 @@
+import CacheScreen from '../features/cache/CacheScreen';
 import AgreementScreen from '../features/account/AgreementScreen';
 import { ChatScreen } from '../features/chat/ChatScreen';
 import callAudio from '../modules/call-audio/src/CallAudioModule';
@@ -64,6 +65,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
   const [debugEntries, setDebugEntries] = useState<DebugTraceEntry[]>([]);
   const [showAgreement, setShowAgreement] = useState(false);
   const [showPreferences, setShowPreferences] = useState(false);
+  const [showCache,setShowCache]=useState(false);
   const [showLlmSettings, setShowLlmSettings] = useState(false);
   const [showDynamics, setShowDynamics] = useState(false);
   const [showDataTransfer, setShowDataTransfer] = useState(false);
@@ -409,6 +411,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
 
       {showAgreement ? <AgreementScreen onClose={() => setShowAgreement(false)} theme={theme} /> : null}
       {showPreferences ? <PreferencesScreen session={session} onClose={() => setShowPreferences(false)} theme={theme} /> : null}
+      {showCache && <CacheScreen onClose={()=>setShowCache(false)}/>}
       {showLlmSettings ? <LlmSettingsScreen onClose={() => setShowLlmSettings(false)} theme={theme} /> : null}
       {showDynamics ? (
         <DynamicsScreen session={session}
@@ -489,6 +492,10 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
             聊天与记忆迁移
           </Text>
         </TouchableOpacity>}
+
+        <TouchableOpacity style={[styles.drawerItem,{backgroundColor:theme.surfaceAlt}]} onPress={()=>{if(!chat.cacheReady){Alert.alert("聊天尚未就绪","请先连接聊天或重试加载历史。");return;}setShowCache(true);}}>
+          <Text style={[styles.drawerItemText,{color:theme.text}]}>缓存管理</Text>
+        </TouchableOpacity>
 
         <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]} onPress={handleToggleDebug} activeOpacity={0.78}>
           <Text style={[styles.drawerItemText, { color: theme.text }]}>{debugOpen ? '收起调试界面' : '打开调试界面'}</Text>

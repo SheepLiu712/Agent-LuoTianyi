@@ -126,6 +126,7 @@ class HeadlessSession:
         )
         self._transport = self._network_client.ws_transport
         self._audio_output_dir = Path(audio_output_dir or Path.cwd() / "temp" / "tts_output")
+        self._network_client.legacy_tts_directory = self._audio_output_dir
         self._condition = threading.Condition(threading.RLock())
         self._state = SessionState.NEW
         self._listeners: list[Callable[[SessionEvent], None]] = []
@@ -201,6 +202,9 @@ class HeadlessSession:
             if self._state == SessionState.CLOSED:
                 return
         self._transport.stop()
+        close_cache = getattr(self._network_client, "close_cache", None)
+        if close_cache is not None:
+            close_cache()
         self._set_state(SessionState.CLOSED)
 
     def subscribe(
@@ -306,8 +310,7 @@ class HeadlessSession:
         if total_chunks > self.VOICE_MAX_CHUNKS:
             raise SessionVoiceError("voice input exceeds the 32 chunk limit")
         chunks = [
-            data[offset : offset + self.VOICE_CHUNK_BYTES]
-            for offset in range(0, len(data), self.VOICE_CHUNK_BYTES)
+            data[offset : offset + self.VOICE_CHUNK_BYTES] for offset in range(0, len(data), self.VOICE_CHUNK_BYTES)
         ]
         deadline = time.monotonic() + max(0.0, retry_budget)
 
@@ -454,10 +457,16 @@ class HeadlessSession:
             raise SessionNotReadyError("session is not ready")
         return self._network_client.get_dynamics(limit=limit, cursor=cursor)
 
-    def get_history(self, count: int = 20, end_index: int = -1) -> tuple[list, int]:
+    def get_history(self, count: int = 50, end_index: int = -1) -> tuple[list, int]:
         if self.state != SessionState.READY:
             raise SessionNotReadyError("session is not ready")
-        return self._network_client.get_history(count, end_index)
+        getter = getattr(self._network_client, "get_cached_history", self._network_client.get_history)
+        return getter(count, end_index)
+
+    def cache_action(self, action, **params):
+        if self.state != SessionState.READY:
+            raise SessionNotReadyError("session is not ready")
+        return self._network_client.cache_action(action, **params)
 
     def get_dynamic_comments(
         self,
@@ -500,7 +509,25 @@ class HeadlessSession:
     def get_reply(self, reply_uuid: str) -> AggregatedReply | None:
         with self._condition:
             reply = self._replies.get(reply_uuid)
-            return reply.snapshot() if reply else None
+            if reply:
+                return reply.snapshot()
+        lookup = getattr(self._network_client, "cached_reply", None)
+        cached = lookup(reply_uuid) if lookup is not None else None
+        if cached is None:
+            return None
+        item, path = cached
+        return AggregatedReply(
+            uuid=reply_uuid,
+            texts=(item["content"],),
+            expressions=(),
+            complete=True,
+            audio_path=str(path) if path else None,
+            audio_error=False,
+            error_code=None,
+            display_in_chat=True,
+            is_ephemeral=False,
+            audio_byte_count=path.stat().st_size if path else 0,
+        )
 
     def read_events(self, after_seq: int = 0, kind: str | None = None) -> list[dict]:
         with self._condition:
@@ -594,9 +621,11 @@ class HeadlessSession:
             self._set_state(SessionState.DISCONNECTED)
             raise SessionReadyTimeout("WebSocket did not become ready before timeout")
         self._set_state(SessionState.READY)
-        getter = getattr(self._network_client, "get_history", None)
+        getter = getattr(self._network_client, "get_cached_history", None)
+        if getter is None:
+            getter = getattr(self._network_client, "get_history", None)
         if getter is not None:
-            items, start_index = getter(20, -1)
+            items, start_index = getter(50, -1)
             with self._condition:
                 self._initial_history = (list(items), start_index, 1)
             self._publish(SessionEvent("history_loaded", {"count": len(items), "start_index": start_index}))
@@ -661,6 +690,9 @@ class HeadlessSession:
         )
 
     def _save_audio(self, reply_uuid: str, audio: bytes) -> str | None:
+        save_cached = getattr(self._network_client, "save_cached_tts", None)
+        if save_cached is not None:
+            return save_cached(reply_uuid, audio)
         try:
             self._audio_output_dir.mkdir(parents=True, exist_ok=True)
             path = self._audio_output_dir / f"{reply_uuid}.wav"

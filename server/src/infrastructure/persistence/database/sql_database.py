@@ -112,6 +112,47 @@ class Conversation(Base):
     )
 
 
+class ChatHistoryState(Base):
+    """用户可见历史的版本与提交序号，不依赖认知处理进度。"""
+
+    __tablename__ = "chat_history_states"
+    user_id = Column(String, ForeignKey("users.uuid"), primary_key=True)
+    character_id = Column(String, primary_key=True)
+    epoch = Column(String, nullable=False)
+    latest_index = Column(Integer, nullable=False, default=0)
+
+
+class ChatHistoryMessage(Base):
+    """接纳后立即可查询的原始消息；理解结果仍存入 Conversation。"""
+
+    __tablename__ = "chat_history_messages"
+    uuid = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
+    character_id = Column(String, nullable=False)
+    epoch = Column(String, nullable=False)
+    index = Column(Integer, nullable=False)
+    timestamp = Column(DateTime, nullable=False)
+    source = Column(String, nullable=False)
+    type = Column(String, nullable=False)
+    content = Column(Text, nullable=False)
+    meta_data = Column(Text, nullable=False, default="{}")
+    client_request_id = Column(String, nullable=True)
+    __table_args__ = (UniqueConstraint("user_id", "character_id", "index", name="uq_chat_history_index"),)
+
+
+class ChatSubmission(Base):
+    """跨连接与重启保留的接纳回执；旧版本回执防止迟到输入复活。"""
+
+    __tablename__ = "chat_submissions"
+    user_id = Column(String, ForeignKey("users.uuid"), primary_key=True)
+    character_id = Column(String, primary_key=True)
+    epoch = Column(String, primary_key=True)
+    request_id = Column(String, primary_key=True)
+    message_uuid = Column(String, nullable=False, unique=True)
+    index = Column(Integer, nullable=False)
+    fingerprint = Column(String, nullable=False)
+
+
 class ConversationContext(Base):
     __tablename__ = "conversation_contexts"
 
@@ -616,10 +657,20 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
     # Agreement tables are additive to schema 1; old dev installations may not have them yet.
     Base.metadata.create_all(
         bind=engine,
-        tables=[AgreementVersion.__table__, AgreementSignature.__table__, RegistrationRequest.__table__],
+        tables=[
+            AgreementVersion.__table__,
+            AgreementSignature.__table__,
+            RegistrationRequest.__table__,
+            ChatHistoryState.__table__,
+            ChatHistoryMessage.__table__,
+            ChatSubmission.__table__,
+        ],
     )
     with engine.begin() as connection:
         _migrate_registration_schema(connection)
+    from src.infrastructure.persistence.chat_history import migrate_chat_history
+
+    migrate_chat_history(SessionLocal)
 
 
 def _migrate_sqlite_schema(db_engine: Engine) -> None:

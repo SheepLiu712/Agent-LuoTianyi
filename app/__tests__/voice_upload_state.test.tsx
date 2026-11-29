@@ -69,7 +69,7 @@ describe('voice upload result restores capture through chat, binder and send que
     await act(async () => { finish(status === 'submitted'
       ? { ok: true, message_uuid: 'server-first', duration_ms: 1000 }
       : { ok: false, drop: true, error: 'invalid voice' }); });
-    expect(state.messages.find((message) => message.uuid === 'first')?.sendStatus).toBe(status);
+    expect(state.messages.find((message) => message.uuid === (status === 'submitted' ? 'server-first' : 'first'))?.sendStatus).toBe(status);
     expect(state.voiceInput.captureState).toBe('VoiceReady');
     expect(state.voiceInput.elapsedMs).toBe(0);
     await act(async () => { state.voiceInput.toggleMode(); });
@@ -90,7 +90,7 @@ describe('voice upload result restores capture through chat, binder and send que
         await act(async () => { finish(retryStatus === 'submitted'
           ? { ok: true, message_uuid: 'server-first' }
           : { ok: false, drop: true, error: 'invalid voice' }); });
-        expect(state.messages.find((message) => message.uuid === 'first')?.sendStatus).toBe(retryStatus);
+        expect(state.messages.find((message) => message.uuid === (retryStatus === 'submitted' ? 'server-first' : 'first'))?.sendStatus).toBe(retryStatus);
         expect(state.voiceInput.captureState).toBe('TextMode');
       }
       const callsAfterSuccess = sendVoicePhase.mock.calls.length;

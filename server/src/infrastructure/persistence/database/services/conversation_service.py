@@ -10,6 +10,14 @@ from sqlalchemy.orm import aliased
 
 from src.domain import ConversationItem
 from src.domain.conversation_type import ContextInfo
+from src.infrastructure.persistence.chat_history import (
+    ChatHistoryStore,
+    begin_write,
+    check_epoch,
+    ensure_state,
+    publish_conversation,
+    reset_history,
+)
 from src.infrastructure.persistence.cognitive_maintenance import (
     ORIGIN_PROGRESS_KEY,
     CognitiveMaintenanceBatch,
@@ -18,12 +26,13 @@ from src.infrastructure.persistence.cognitive_maintenance import (
 from src.infrastructure.persistence.conversation_order import conversation_order_columns, conversation_row_key
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, WatchError
 from src.infrastructure.persistence.database.sql_database import (
-    CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
-)
-from src.infrastructure.persistence.database.sql_database import (
+    ChatHistoryMessage,
     Conversation,
     ConversationContext,
     User,
+)
+from src.infrastructure.persistence.database.sql_database import (
+    CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
 )
 from src.infrastructure.persistence.database.sql_writer import run_sql_write
 from src.utils.logger import get_logger
@@ -60,6 +69,7 @@ class ConversationService:
         self.user_store = user_store
         # 序号分配是读 MAX 再写入；SQLite 只在写入时加锁，进程内用窄锁避免同 MAX 并发。
         self._conversation_index_lock = threading.RLock()
+        self.history = ChatHistoryStore(sql_session_factory)
 
     def _new_session(self) -> Any:
         """创建一个新的 SQL 会话；调用者负责关闭。"""
@@ -373,6 +383,7 @@ class ConversationService:
         redis = self._ensure_redis()
         db = self._new_session()
         try:
+            begin_write(db)
             result_rows, new_rows, reordered = run_sql_write(
                 lambda: self._persist_conversations(db, user_id, character_id, conversation_data, commit)
             )
@@ -388,7 +399,7 @@ class ConversationService:
         except Exception as e:
             logger.error(f"add_conversations error: {e}")
             db.rollback()
-            return []
+            raise
         finally:
             db.close()
 
@@ -402,6 +413,7 @@ class ConversationService:
             raise ValueError("call conversation must be a user call item")
         db = self._new_session()
         try:
+            begin_write(db)
             existing = db.query(Conversation).filter(Conversation.uuid == item.uuid).first()
             if existing is not None:
                 self._validate_call_conversation_identity(existing, user_id, character_id, item)
@@ -905,6 +917,7 @@ class ConversationService:
         user = db.query(User).filter(User.uuid == user_id).first()
         if not user:
             return [], [], False
+        history_state = ensure_state(db, user_id, character_id)
         context = self._get_or_create_conversation_context(db, user, character_id)
         result_rows = []
         new_rows = []
@@ -921,6 +934,7 @@ class ConversationService:
         )
         next_index = int(next_index or 0)
         for item in conversation_data:
+            check_epoch(history_state, (item.data or {}).get("_history_epoch"))
             item_uuid = item.uuid or str(uuid.uuid4())
             existing = existing_by_uuid.get(item_uuid) or pending_by_uuid.get(item_uuid)
             if existing is not None:
@@ -928,10 +942,10 @@ class ConversationService:
                 result_rows.append(self._conversation_dict(existing))
                 continue
             timestamp = self._conversation_timestamp(item)
-            index = self._allocate_conversation_index(db, user_id, character_id, timestamp, next_index)
-            reordered = reordered or index <= next_index
-            next_index += 1
+            index = next_index + 1
             conversation, row = self._conversation_row(db, user_id, character_id, item, item_uuid, index, timestamp)
+            reordered = reordered or conversation.index <= next_index
+            next_index = max(next_index, conversation.index)
             db.flush()
             pending_by_uuid[item_uuid] = conversation
             result_rows.append(row)
@@ -950,40 +964,6 @@ class ConversationService:
             return datetime.fromisoformat(item.timestamp)
         except ValueError:
             return datetime.now()
-
-    def _allocate_conversation_index(self, db, user_id, character_id, timestamp, max_index):
-        """按事实时间定位插入点；只在并发晚到的旧时间消息出现时移动后续序号。"""
-        following = (
-            db.query(func.min(Conversation.index))
-            .filter(
-                Conversation.user_id == user_id,
-                Conversation.character_id == character_id,
-                Conversation.timestamp > timestamp,
-            )
-            .scalar()
-        )
-        if following is None:
-            return max_index + 1
-        target = int(following)
-        # 留出空位后整体后移，避免唯一索引在逐行 +1 时冲突。
-        offset = max_index + 1
-        scope = (
-            Conversation.user_id == user_id,
-            Conversation.character_id == character_id,
-        )
-        db.execute(
-            update(Conversation)
-            .where(*scope, Conversation.index >= target)
-            .values(index=Conversation.index + offset)
-            .execution_options(synchronize_session=False)
-        )
-        db.execute(
-            update(Conversation)
-            .where(*scope, Conversation.index > offset)
-            .values(index=Conversation.index - offset + 1)
-            .execution_options(synchronize_session=False)
-        )
-        return target
 
     @staticmethod
     def _conversation_row(db, user_id, character_id, item, item_uuid, index, timestamp):
@@ -1004,11 +984,14 @@ class ConversationService:
             meta_data=meta_data,
             uuid=item_uuid,
         )
+        conversation.index = publish_conversation(
+            db, conversation, expected_epoch=(item.data or {}).get("_history_epoch")
+        )
         db.add(conversation)
         return conversation, {
             "uuid": conversation.uuid,
             "timestamp": item.timestamp,
-            "index": index,
+            "index": conversation.index,
             "source": item.source,
             "content": item.content,
             "type": item.type,
@@ -1064,11 +1047,11 @@ class ConversationService:
         db = self._new_session()
         try:
             conv = (
-                db.query(Conversation)
+                db.query(ChatHistoryMessage)
                 .filter(
-                    Conversation.user_id == user_id,
-                    Conversation.uuid == conv_uuid,
-                    Conversation.type == "audio",
+                    ChatHistoryMessage.user_id == user_id,
+                    ChatHistoryMessage.uuid == conv_uuid,
+                    ChatHistoryMessage.type == "audio",
                 )
                 .first()
             )
@@ -1087,6 +1070,7 @@ class ConversationService:
         redis = self._ensure_redis()
         db = self._new_session()
         try:
+            begin_write(db)
             user = db.query(User).filter(User.uuid == user_id).first()
             if user is None:
                 return 0
@@ -1096,6 +1080,7 @@ class ConversationService:
                 .filter(ConversationContext.user_id == user_id)
                 .all()
             ]
+            reset_history(db, user_id)
             deleted = db.query(Conversation).filter(Conversation.user_id == user_id).delete(synchronize_session=False)
             db.query(CognitiveMaintenanceBatchRecord).filter(CognitiveMaintenanceBatchRecord.user_id == user_id).delete(
                 synchronize_session=False
@@ -1249,6 +1234,7 @@ class ConversationService:
         character_id: str = "luotianyi",
     ) -> Dict[str, Any]:
         """获取对话运行上下文的结构化状态。"""
+        history_epoch = self.history.state(user_id, character_id)["history_epoch"]
         context_data: ContextInfo = self._get_context_from_buffer(
             user_id,
             character_id=character_id,
@@ -1259,6 +1245,7 @@ class ConversationService:
                 "conversations": [],
                 "context_count": 0,
                 "version": "0:0:",
+                "history_epoch": history_epoch,
             }
 
         conversations = context_data.conversations or []
@@ -1269,6 +1256,7 @@ class ConversationService:
         last_uuid = conversations[-1].get("uuid", "") if conversations else ""
         return {
             "summary": context_data.summary or "",
+            "history_epoch": history_epoch,
             "conversations": conversations,
             "context_count": context_count,
             "version": f"{context_count}:{len(conversations)}:{last_uuid}",
@@ -1470,6 +1458,33 @@ class ConversationService:
         finally:
             db.close()
 
+    def get_visible_history(self, user_id: str, start: int, end: int) -> List[ConversationItem]:
+        """旧版 HTTP 的位置分页，读取已接纳消息，不等待认知理解。"""
+        with self._new_session() as db:
+            rows = (
+                db.query(ChatHistoryMessage)
+                .filter_by(user_id=user_id)
+                .order_by(ChatHistoryMessage.index, ChatHistoryMessage.timestamp, ChatHistoryMessage.uuid)
+                .offset(start)
+                .limit(max(0, end - start))
+                .all()
+            )
+            return [
+                ConversationItem(
+                    uuid=row.uuid,
+                    timestamp=row.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                    source=row.source,
+                    content=row.content,
+                    type=row.type,
+                    data=json.loads(row.meta_data),
+                )
+                for row in rows
+            ]
+
+    def get_visible_history_count(self, user_id: str) -> int:
+        with self._new_session() as db:
+            return db.query(ChatHistoryMessage).filter_by(user_id=user_id).count()
+
     def get_total_conversation_count(self, user_id: str, character_id: Optional[str] = None) -> int:
         """获取用户历史对话总数。"""
         db = self._new_session()
@@ -1535,11 +1550,11 @@ class ConversationService:
         db = self._new_session()
         try:
             conv = (
-                db.query(Conversation)
+                db.query(ChatHistoryMessage)
                 .filter(
-                    Conversation.user_id == user_id,
-                    Conversation.uuid == conv_uuid,
-                    Conversation.type == "image",
+                    ChatHistoryMessage.user_id == user_id,
+                    ChatHistoryMessage.uuid == conv_uuid,
+                    ChatHistoryMessage.type == "image",
                 )
                 .first()
             )
@@ -1554,38 +1569,9 @@ class ConversationService:
             db.close()
 
     def update_image_client_path(self, user_id: str, conv_uuid: str, new_client_path: str) -> bool:
-        """更新图片的客户端路径。"""
-        db = self._new_session()
-        try:
-
-            def _write() -> bool:
-                conv = (
-                    db.query(Conversation)
-                    .filter(
-                        Conversation.user_id == user_id,
-                        Conversation.uuid == conv_uuid,
-                        Conversation.type == "image",
-                    )
-                    .first()
-                )
-
-                if conv and conv.meta_data:
-                    meta_data = json.loads(conv.meta_data)
-                    meta_data["image_client_path"] = new_client_path
-                    conv.meta_data = json.dumps(meta_data, ensure_ascii=False)
-                    db.commit()
-                    return True
-                return False
-
-            success = run_sql_write(_write)
-            if not success:
-                logger.warning(
-                    f"Conversation with uuid {conv_uuid} not found for user {user_id} when updating image client path."
-                )
-            return success
-        except Exception as e:
-            logger.error(f"Failed to update image client path for conversation {conv_uuid}: {e}")
-            db.rollback()
-            return False
-        finally:
-            db.close()
+        """旧客户端兼容确认：验证消息归属，但不再持久保存设备路径。"""
+        with self._new_session() as db:
+            return (
+                db.query(ChatHistoryMessage).filter_by(user_id=user_id, uuid=conv_uuid, type="image").first()
+                is not None
+            )

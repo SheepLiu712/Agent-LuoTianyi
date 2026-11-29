@@ -210,6 +210,7 @@ class ConversationEntry:
     source: str
     content: TextContent | ImageContent | AudioContent | SongContent | CallContent
     index: int | None = field(default=None, compare=False)
+    history_epoch: str | None = field(default=None, compare=False)
 
     @property
     def sort_key(self):

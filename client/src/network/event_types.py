@@ -6,6 +6,10 @@ from enum import Enum
 from dataclasses import dataclass
 
 class WSEventType(str, Enum):
+    CHAT_READY = "chat.ready"
+    HISTORY_CHANGED = "history.changed"
+    MESSAGE_COMMITTED = "message.committed"
+    MESSAGE_PROCESSING_FAILED = "message.processing_failed"
     SYSTEM_READY = "system_ready"
     AUTH_SUCCESS = "auth_success"
     AUTH_FAILURE = "auth_failure"
