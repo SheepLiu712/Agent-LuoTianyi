@@ -1,3 +1,4 @@
+import type { MobileCache } from '../cache/cache';
 import { Buffer } from 'buffer';
 import { Audio } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -11,6 +12,7 @@ import { NetworkClient } from './connection/network_client';
 export interface ChatFeedback {
   emitAgentMessage(payload: AgentMessagePayload): void;
   emitMessageStatus(uuid: string, status: SendStatus): void;
+  emitMessageIdentity?(localId:string,uuid:string):void;
   emitAgentThinking(thinking: boolean): void;
   emitLocalTtsState(event: 'finished' | 'stopped', uuid: string): void;
   emitErrorText(message: string): void;
@@ -136,6 +138,7 @@ function mergeAudioChunksAsBase64(chunks: string[]) {
 }
 
 export class MessageProcessor {
+  cache:MobileCache|null=null;
   private readonly networkClient: NetworkClient;
   private readonly feedback: ChatFeedback;
   private readonly feedServerAudioChunk: (base64Audio: string, isFinal: boolean) => void;
@@ -792,6 +795,7 @@ export class MessageProcessor {
         addDebugTrace('send', 'send success', { kind: item.kind, queueLength: this.sendQueue.length });
         if (tracksMessageStatus) {
           this.feedback.emitMessageStatus(item.uuid, 'submitted');
+          if(result.message_uuid) this.feedback.emitMessageIdentity?.(item.uuid,result.message_uuid);
         }
         this.sendQueue.shift();
         continue;
@@ -953,12 +957,15 @@ export class MessageProcessor {
     const mergedBase64 = mergeAudioChunksAsBase64(chunks);
 
     try {
-      await FileSystem.makeDirectoryAsync(baseDir, { intermediates: true });
-      await FileSystem.writeAsStringAsync(fileUri, mergedBase64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      this.audioPathByUuid.set(convUuid, fileUri);
-      return fileUri;
+      let saved:string;
+      if(this.cache) saved=await this.cache.saveTts(convUuid,mergedBase64);
+      else {
+        await FileSystem.makeDirectoryAsync(baseDir,{intermediates:true});
+        await FileSystem.writeAsStringAsync(fileUri,mergedBase64,{encoding:FileSystem.EncodingType.Base64});
+        saved=fileUri;
+      }
+      this.audioPathByUuid.set(convUuid, saved);
+      return saved;
     } catch (error) {
       const errorMessage = getErrorMessage(error);
       addDebugTrace('audio', 'save local audio failed', {

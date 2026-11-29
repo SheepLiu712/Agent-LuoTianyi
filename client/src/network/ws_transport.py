@@ -7,10 +7,17 @@ from typing import Callable
 
 import websockets
 
-from .event_types import build_event, normalize_agent_message, normalize_error_message, parse_server_message, WSEventType, WSMessage, AgentMessage, AgentStateMessage
+from .event_types import (
+    build_event,
+    normalize_agent_message,
+    normalize_error_message,
+    parse_server_message,
+    WSEventType,
+    WSMessage,
+    AgentMessage,
+)
 from ..utils.logger import get_logger
 from ..utils.tls import create_default_ssl_context
-
 
 WS_CLIENT_CAPABILITIES = ("negative_ack_v1",)
 
@@ -54,8 +61,8 @@ class WsTransport:
         self._lock = threading.Lock()
         self._submit_lock = threading.Lock()
         self._ack_waiter: dict | None = None
-        self._agent_message_listener: Callable[[AgentMessage], None] | None = None # 收到的消息发送到哪里
-        self._agent_state_listener: Callable[[bool], None] | None = None # agent状态变化的监听器
+        self._agent_message_listener: Callable[[AgentMessage], None] | None = None  # 收到的消息发送到哪里
+        self._agent_state_listener: Callable[[bool], None] | None = None  # agent状态变化的监听器
         self._client_mode = {"types": []}  # 服务端当前客户端委托类型列表（随连接重置）
         self._system_message_listener: Callable[[str], None] | None = None
         self._llm_request_listener: Callable[..., object] | None = None
@@ -65,10 +72,13 @@ class WsTransport:
 
         self.logger = get_logger(self.__class__.__name__)
 
-        
         self._ws = None
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
+        self._chat_ready_event = threading.Event()
+        self.history_listener = None
+        self.prepare_message = None
+        self.confirm_message = None
         self._connected_event = threading.Event()
         self._auth_rejected_credentials: tuple[str | None, str | None] | None = None
 
@@ -84,6 +94,7 @@ class WsTransport:
             return
         self._stop_event.clear()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._thread = threading.Thread(target=self._thread_entry, daemon=True)
         self._thread.start()
@@ -92,6 +103,7 @@ class WsTransport:
     def request_reconnect(self) -> None:
         """迁移解绑后重新鉴权；仅排程关闭当前连接，不阻塞 UI 或重建运行线程。"""
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._notify_ack_failure("WebSocket reconnecting", drop=False, code="RECONNECTING", retryable=True)
         if not self._thread or not self._thread.is_alive():
@@ -120,6 +132,7 @@ class WsTransport:
     def stop(self) -> None:
         self._stop_event.set()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._notify_ack_failure(
             "WebSocket stopped",
@@ -137,6 +150,9 @@ class WsTransport:
     def wait_until_ready(self, timeout: float) -> bool:
         """Wait for the existing transport thread to complete WebSocket auth."""
         return self._ready_event.wait(timeout=max(0.0, timeout))
+
+    def wait_for_history_ready(self, timeout=20):
+        return self._chat_ready_event.wait(timeout=max(0.0, timeout))
 
     def is_ready(self) -> bool:
         return self._ready_event.is_set()
@@ -195,8 +211,10 @@ class WsTransport:
             ack_timeout=ack_timeout,
             client_msg_id=client_msg_id,
         )
-    
-    def submit_typing_event(self, text_length: int, ack_timeout: float = 10.0, client_msg_id: str | None = None) -> dict:
+
+    def submit_typing_event(
+        self, text_length: int, ack_timeout: float = 10.0, client_msg_id: str | None = None
+    ) -> dict:
         return self._submit_user_event(
             WSEventType.USER_TYPING,
             payload={"text_length": text_length},
@@ -234,6 +252,7 @@ class WsTransport:
     def submit_image_selecting_cancel(self, ack_timeout: float = 5.0) -> dict:
         """发送图片选择取消的事件，服务端重置等待时间。"""
         return self._submit_user_event(WSEventType.USER_IMAGE_SELECTING_CANCEL, payload={}, ack_timeout=ack_timeout)
+
     def _submit_user_event(
         self,
         event_type: WSEventType,
@@ -271,6 +290,8 @@ class WsTransport:
                 "drop": False,
             }
 
+        if self.prepare_message is not None:
+            self.prepare_message(event)
         with self._submit_lock:
             waiter = {
                 "request_id": request_id,
@@ -312,12 +333,13 @@ class WsTransport:
             with self._lock:
                 if self._ack_waiter is waiter:
                     self._ack_waiter = None
+            if self.confirm_message is not None:
+                self.confirm_message(event, result)
             return result
 
     def _send_event(self, event: WSMessage) -> bool:
         if not self._ready_event.is_set() or not self._loop:
             return False
-        
 
         async def _send() -> None:
             if not self._ws:
@@ -348,6 +370,7 @@ class WsTransport:
                     self._client_mode = {"types": []}
                     self._connected_event.set()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
 
                     await self._authenticate(ws)
                     if self._is_auth_rejected():
@@ -377,7 +400,7 @@ class WsTransport:
                 )
                 self.logger.debug("WebSocket connection closed, retrying...")
                 await asyncio.sleep(reconnect_delay)
-                reconnect_delay = min(reconnect_delay * 2, 30) # 指数退避，最大30秒
+                reconnect_delay = min(reconnect_delay * 2, 30)  # 指数退避，最大30秒
             finally:
                 tasks = tuple(self._llm_tasks.values())
                 for task in tasks:
@@ -387,6 +410,7 @@ class WsTransport:
                 self._ws = None
                 self._connected_event.clear()
                 self._ready_event.clear()
+                self._chat_ready_event.clear()
 
     async def _authenticate(self, ws) -> None:
         # 服务端首次会发 system_ready；如未发也继续鉴权流程
@@ -455,6 +479,15 @@ class WsTransport:
                 continue
             event_type = msg.event_type
 
+            if event_type in {WSEventType.CHAT_READY, WSEventType.HISTORY_CHANGED, WSEventType.MESSAGE_COMMITTED}:
+                if self.history_listener is not None:
+                    await asyncio.to_thread(self.history_listener, event_type.value, msg.payload)
+                if event_type == WSEventType.CHAT_READY:
+                    self._chat_ready_event.set()
+                continue
+            if event_type == WSEventType.MESSAGE_PROCESSING_FAILED:
+                self._emit_system_message("消息已保存，但处理失败：" + str(msg.payload.get("code")))
+                continue
             if event_type == WSEventType.SERVER_ACK:
                 self.logger.debug(f"Received ack for request_id {msg.reply_to}")
                 ack = normalize_server_ack(msg.payload)
@@ -465,6 +498,7 @@ class WsTransport:
                     drop=ack.get("drop"),
                     code=ack.get("code"),
                     retryable=ack.get("retryable"),
+                    payload=msg.payload,
                 )
                 continue
 
@@ -474,7 +508,6 @@ class WsTransport:
                 continue
 
             if event_type == WSEventType.HB_PONG:
-                ping_id = msg.payload.get("ping_id")
                 continue
 
             if event_type == WSEventType.LLM_REQUEST:
@@ -496,13 +529,13 @@ class WsTransport:
                 self._emit_agent_state(state)
                 continue
 
-
             if event_type in (WSEventType.SERVER_ERROR, WSEventType.AUTH_ERROR):
                 error_msg = normalize_error_message(msg)
                 is_auth_rejection = event_type == WSEventType.AUTH_ERROR
                 if is_auth_rejection:
                     self._mark_auth_rejected()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
                 consumed = self._complete_ack_waiter(
                     ok=False,
                     error=f"[{error_msg.code}] {error_msg.message}",
@@ -522,16 +555,22 @@ class WsTransport:
 
         async def on_delta(text):
             nonlocal sequence
-            event = build_event(WSEventType.LLM_RESPONSE, payload={
-                "request_id": payload.get("request_id"), "sequence": sequence, "delta": text,
-            })
+            event = build_event(
+                WSEventType.LLM_RESPONSE,
+                payload={
+                    "request_id": payload.get("request_id"),
+                    "sequence": sequence,
+                    "delta": text,
+                },
+            )
             await ws.send(json.dumps(event.__dict__(), ensure_ascii=False))
             sequence += 1
 
         try:
             result = (
                 self._llm_request_listener(payload, on_delta=on_delta)
-                if payload.get("stream") is True else self._llm_request_listener(payload)
+                if payload.get("stream") is True
+                else self._llm_request_listener(payload)
             )
             if asyncio.iscoroutine(result):
                 result = await result
@@ -576,6 +615,7 @@ class WsTransport:
         drop: bool | None = None,
         code: str | None = None,
         retryable: bool | None = None,
+        payload: dict | None = None,
     ) -> bool:
         with self._lock:
             waiter = self._ack_waiter
@@ -599,6 +639,8 @@ class WsTransport:
                 waiter["result"]["code"] = code
             if retryable is not None:
                 waiter["result"]["retryable"] = retryable
+            if ok and payload:
+                waiter["result"].update(payload)
             waiter["event"].set()
             self.logger.debug(f"ACK waiter completed for request_id {expected}")
             return True
@@ -665,7 +707,6 @@ class WsTransport:
             self._system_message_listener(text)
         except Exception:
             pass
-
 
     @staticmethod
     def _build_ws_url(base_url: str) -> str:

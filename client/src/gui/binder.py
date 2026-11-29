@@ -9,12 +9,13 @@ if TYPE_CHECKING:
 
 
 class AgentBinder(QObject):
+    server_audio_signal = Signal()
     response_signal = Signal(str, str)  # uuid, text
     system_message_signal = Signal(str)  # 不属于用户或 Agent 的界面提示
     update_signal = Signal(str, str)
     delete_signal = Signal()
     free_signal = Signal(bool)
-    history_signal = Signal(list, int)  # history_list, current_top_index
+    history_signal = Signal(object, int)  # history_list, current_top_index
     agent_thinking_signal = Signal(bool)  # 是否正在思考中
     local_tts_state_signal = Signal(str, str)  # event, conv_uuid
     expression_signal = Signal(str)  # Live2D expression command
@@ -33,9 +34,7 @@ class AgentBinder(QObject):
         auto_login_callback: Callable[[str, str], bool],
         login_callback: Callable[[str, str, bool], Tuple[bool, str]],
         register_callback: Callable[[str, str, str], Tuple[bool, str]],
-        reset_account_callback: (
-            Callable[[str, str, str], Tuple[bool, str]] | None
-        ) = None,
+        reset_account_callback: Callable[[str, str, str], Tuple[bool, str]] | None = None,
         send_proactive_text_callback: Callable[[str], str] | None = None,
         set_base_url_callback: Callable[[str, bool], None] | None = None,
         send_image_selecting_callback: Callable[[], None] | None = None,
@@ -80,9 +79,7 @@ class AgentBinder(QObject):
         self.apply_account_callback = apply_account_callback
         self.account_context_callback = account_context_callback
 
-        self.msg_to_bubble: Dict[str, ChatBubble] = (
-            {}
-        )  # 用于记录消息ID和气泡的对应关系，以便后续更新气泡内容
+        self.msg_to_bubble: Dict[str, ChatBubble] = {}  # 用于记录消息ID和气泡的对应关系，以便后续更新气泡内容
         # 将跨线程的更新请求通过 Qt 信号转发到主线程执行
         self.update_signal.connect(self._handle_update_signal)
 
@@ -108,6 +105,9 @@ class AgentBinder(QObject):
         if msg_id not in self.msg_to_bubble:
             return
         bubble = self.msg_to_bubble[msg_id]
+        if text.startswith("identity:"):
+            bubble.conv_uuid = text.split(":", 1)[1]
+            return
         if text == "failed":
             bubble.set_status(text)
             self.msg_to_bubble.pop(msg_id, None)  # 确认失败后移除映射关系
@@ -129,9 +129,7 @@ class AgentBinder(QObject):
             except Exception:
                 pass
             finally:
-                self.msg_to_bubble.pop(
-                    msg_id, None
-                )  # 无论成功与否都移除映射关系，避免内存泄漏
+                self.msg_to_bubble.pop(msg_id, None)  # 无论成功与否都移除映射关系，避免内存泄漏
 
     def emit_agent_thinking_signal(self, state: str):
         is_thinking = state == "thinking"
@@ -172,9 +170,7 @@ class AgentBinder(QObject):
         self.logger.error("Login callback not set")
         return False, "Login callback not set"
 
-    def on_login_with_details(
-        self, username: str, password: str, do_auto_login: bool = False
-    ):
+    def on_login_with_details(self, username: str, password: str, do_auto_login: bool = False):
         if self.login_details_callback:
             return self.login_details_callback(username, password, do_auto_login)
         return (*self.on_login(username, password, do_auto_login), {})
@@ -184,9 +180,7 @@ class AgentBinder(QObject):
             return self.accept_agreement_callback(username, version, **kwargs)
         return False, "当前客户端未接线协议签署", {"code": "AGREEMENT_NOT_SENT"}
 
-    def on_register(
-        self, username: str, password: str, invite_code: str
-    ) -> Tuple[bool, str]:
+    def on_register(self, username: str, password: str, invite_code: str) -> Tuple[bool, str]:
         if self.register_callback:
             return self.register_callback(username, password, invite_code)
         self.logger.error("Register callback not set")
@@ -233,9 +227,7 @@ class AgentBinder(QObject):
         touch_meta: dict = None,
     ):
         if self.send_touch_callback:
-            self.send_touch_callback(
-                touch_area, click_frequency=click_frequency, touch_meta=touch_meta
-            )
+            self.send_touch_callback(touch_area, click_frequency=click_frequency, touch_meta=touch_meta)
 
     def is_server_audio_active(self) -> bool:
         if self.is_server_audio_active_callback:
@@ -266,9 +258,7 @@ class AgentBinder(QObject):
         if self.send_image_selecting_cancel_callback:
             self.send_image_selecting_cancel_callback()
 
-    def on_reset_account(
-        self, invite_code: str, new_username: str, new_password: str
-    ) -> Tuple[bool, str]:
+    def on_reset_account(self, invite_code: str, new_username: str, new_password: str) -> Tuple[bool, str]:
         """通过邀请码重置账号。"""
         if self.reset_account_callback:
             return self.reset_account_callback(invite_code, new_username, new_password)
@@ -287,9 +277,7 @@ class AgentBinder(QObject):
         :param end_index: 结束索引（不包含），-1表示从最新开始
         """
         if self.fetch_history_callback:
-            thread = threading.Thread(
-                target=self._fetch_history, args=(count, end_index)
-            )
+            thread = threading.Thread(target=self._fetch_history, args=(count, end_index))
             thread.daemon = True
             thread.start()
 
@@ -303,9 +291,7 @@ class AgentBinder(QObject):
         if self.send_proactive_text_callback:
             msg_id = self.send_proactive_text_callback(text)
             return msg_id
-        self.logger.warning(
-            "send_proactive_text_callback not set, falling back to send_text"
-        )
+        self.logger.warning("send_proactive_text_callback not set, falling back to send_text")
         if self.send_text_callback:
             msg_id = self.send_text_callback(text)
             return msg_id
@@ -320,5 +306,10 @@ class AgentBinder(QObject):
 
     def _fetch_history(self, count, end_index):
         if self.fetch_history_callback:
-            history_data, start_index = self.fetch_history_callback(count, end_index)
-            self.history_signal.emit(history_data, start_index)
+            try:
+                history_data, start_index = self.fetch_history_callback(count, end_index)
+                self.history_signal.emit(history_data, start_index)
+            except Exception as error:
+                self.logger.exception("历史读取失败")
+                self.system_message_signal.emit(f"历史加载失败，请重试：{error}")
+                self.history_signal.emit([], -1)

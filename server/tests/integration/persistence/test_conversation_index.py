@@ -88,7 +88,7 @@ def test_legacy_rows_are_backfilled_in_previous_observable_order(tmp_path):
 def test_runtime_assigns_monotonic_index_per_user_and_character(tmp_path):
     service, engine = _service(tmp_path)
     try:
-        # 同时间消息按落库顺序编号；不同时间消息按事实时间插入。
+        # 缓存规格 A10：较早的展示时间不再改变已接纳顺序。
         assert service.add_conversations(
             "user",
             [
@@ -100,19 +100,19 @@ def test_runtime_assigns_monotonic_index_per_user_and_character(tmp_path):
         assert [row.uuid for row in service.get_history_from_db("user", 0, 10)] == ["third", "first", "second"]
         service.add_conversations("user", [_item("earlier", "2026-10-09 10:00:00")])
         assert [row.uuid for row in service.get_history_from_db("user", 0, 10)] == [
-            "earlier",
             "third",
             "first",
             "second",
+            "earlier",
         ]
         # 重复 UUID 保留原序号，不消耗新序号。
         service.add_conversations("user", [_item("first", "2026-10-09 10:02:00")])
         service.add_conversations("user", [_item("fourth", "2026-10-09 10:03:00")])
         assert [row.uuid for row in service.get_history_from_db("user", 0, 10)] == [
-            "earlier",
             "third",
             "first",
             "second",
+            "earlier",
             "fourth",
         ]
         assert service.add_conversations("user", [_item("other-role")], character_id="another") == ["other-role"]
@@ -145,7 +145,7 @@ def test_reopening_a_version_one_database_adds_and_backfills_the_index(tmp_path)
 
 
 async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path):
-    """先发图片理解较慢时，角色上下文仍与事实时间和数据库一致。"""
+    """缓存规格 A06：先接纳图片，再完成理解，正式序号不随处理先后变化。"""
     import asyncio
     from dataclasses import replace
     from datetime import datetime, timedelta, timezone
@@ -183,10 +183,21 @@ async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path)
     try:
         for index in range(2):
             incoming = image_request(str(index))
+            receipt = service.history.accept(
+                "user",
+                "luotianyi",
+                f"image-{index}",
+                ConversationItem("", "2026-10-09 10:00:00", "user", "image", "", {"media_id": str(index)}),
+            )
+            accepted_stimulus = replace(
+                incoming.stimulus, message_uuid=receipt.message_uuid, history_epoch=receipt.history_epoch
+            )
             incoming = replace(
                 incoming,
+                stimulus=accepted_stimulus,
                 interaction=replace(
                     incoming.interaction,
+                    pending_stimuli=(accepted_stimulus,),
                     user_id="user",
                     now=stamp + timedelta(seconds=index),
                     interaction_revision=index + 1,
@@ -195,10 +206,18 @@ async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path)
             tasks.append(asyncio.create_task(handler.handle(incoming, plans)))
         await asyncio.sleep(0)
         text = request()
+        receipt = service.history.accept(
+            "user", "luotianyi", "text", ConversationItem("", "2026-10-09 10:00:02", "user", "text", "你好")
+        )
+        accepted_stimulus = replace(
+            text.stimulus, message_uuid=receipt.message_uuid, history_epoch=receipt.history_epoch
+        )
         text = replace(
             text,
+            stimulus=accepted_stimulus,
             interaction=replace(
                 text.interaction,
+                pending_stimuli=(accepted_stimulus,),
                 user_id="user",
                 now=stamp + timedelta(seconds=2),
                 interaction_revision=3,
@@ -222,7 +241,7 @@ async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path)
         engine.dispose()
 
 
-def test_out_of_order_batch_rebuilds_cached_context(tmp_path):
+def test_older_display_times_preserve_committed_order_in_cached_context(tmp_path):
     service, engine = _service(tmp_path)
     try:
         service.add_conversations("user", [_item("last", "2026-10-09 10:03:00")])
@@ -235,7 +254,7 @@ def test_out_of_order_batch_rebuilds_cached_context(tmp_path):
             ],
         )
         state = service.get_conversation_context_state("user")
-        assert [row["uuid"] for row in state["conversations"]] == ["first", "middle", "last"]
+        assert [row["uuid"] for row in state["conversations"]] == ["last", "middle", "first"]
         assert [row["index"] for row in state["conversations"]] == [1, 2, 3]
     finally:
         engine.dispose()
@@ -247,15 +266,13 @@ def test_existing_index_gaps_do_not_move_new_messages_before_history(tmp_path):
 
     service, engine = _service(tmp_path)
     try:
-        service.add_conversations(
-            "user",
-            [
-                _item("first", "2026-10-09 10:01:00"),
-                _item("second", "2026-10-09 10:02:00"),
-            ],
-        )
+        # 模拟升级前已存在的稀疏序号，由迁移保存原顺序和编号。
         with engine.begin() as connection:
-            connection.execute(text('UPDATE conversations SET "index" = "index" + 10'))
+            connection.execute(text("""INSERT INTO conversations
+                (uuid, user_id, character_id, timestamp, "index", source, type, content)
+                VALUES ('first', 'user', 'luotianyi', '2026-10-09 10:01:00', 11, 'user', 'text', 'first'),
+                       ('second', 'user', 'luotianyi', '2026-10-09 10:02:00', 12, 'user', 'text', 'second')"""))
+            connection.execute(text("UPDATE users SET context_memory_count=2, all_memory_count=2"))
         service._redis.clear_user("user")
         service.get_conversation_context_state("user")
         service.add_conversations("user", [_item("third", "2026-10-09 10:03:00")])

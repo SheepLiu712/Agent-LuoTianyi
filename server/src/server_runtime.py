@@ -233,7 +233,11 @@ class ServerRuntime:
                 user_reset_fence=reset_fence,
                 config=config.get("stage_manager", {}),
             )
-            runtime.chat_adapter.initialize(runtime.stage_manager, client_executor=runtime.client_llm_executor)
+            runtime.chat_adapter.initialize(
+                runtime.stage_manager,
+                client_executor=runtime.client_llm_executor,
+                history=runtime.database_manager.conversation_service.history,
+            )
             runtime.call_adapter = CallWebSocketAdapter(
                 manager=runtime.stage_manager,
                 user_reset_fence=reset_fence,

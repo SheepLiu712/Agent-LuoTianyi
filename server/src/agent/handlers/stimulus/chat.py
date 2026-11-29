@@ -89,7 +89,8 @@ class ChatPreprocessingHandler:
             case d.TextMessage():
                 terms = self._text_understanding.recognize(stimulus.text)
                 entry = ConversationEntry(
-                    entry_id=str(uuid4()),
+                    entry_id=stimulus.message_uuid or str(uuid4()),
+                    history_epoch=stimulus.history_epoch,
                     timestamp=fact_time,
                     source=ConversationSource.USER.value,
                     content=TextContent(stimulus.text, terms),
@@ -113,7 +114,8 @@ class ChatPreprocessingHandler:
                 machine_text = f"[图片理解]: {description}"
                 terms = self._text_understanding.recognize(machine_text)
                 media_entry = ConversationEntry(
-                    entry_id=str(uuid4()),
+                    entry_id=stimulus.message_uuid or str(uuid4()),
+                    history_epoch=stimulus.history_epoch,
                     timestamp=fact_time,
                     source=ConversationSource.USER.value,
                     content=ImageContent(
@@ -152,6 +154,7 @@ class ChatPreprocessingHandler:
                 )
                 entry = ConversationEntry(
                     entry_id=stimulus.message_uuid,
+                    history_epoch=stimulus.history_epoch,
                     timestamp=fact_time,
                     source=ConversationSource.USER.value,
                     content=audio,

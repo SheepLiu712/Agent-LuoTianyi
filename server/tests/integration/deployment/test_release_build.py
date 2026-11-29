@@ -33,6 +33,7 @@ def create_release_repo(tmp_path):
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
         "src/infrastructure/persistence/database/sql_database.py",
+        "src/infrastructure/persistence/chat_history.py",
         "src/infrastructure/persistence/song_knowledge.py",
     ):
         (server / path).parent.mkdir(exist_ok=True, parents=True)

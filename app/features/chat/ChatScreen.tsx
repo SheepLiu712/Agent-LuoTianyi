@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Keyboard, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, Keyboard, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AccountSession } from '../account/credentials';
 import type { AppTheme } from '../../shared/ui/theme';
@@ -27,7 +27,8 @@ export function ChatScreen({ chat, session, theme, topOffset, avatars, onEditAva
   const insets = useSafeAreaInsets();
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [inputHeight, setInputHeight] = useState(40);
-  const { loadHistory, historyLoading } = useHistoryLogic(addHistoryMessage);
+  const [historyRequested, setHistoryRequested] = useState(false);
+  const { loadHistory, historyLoading } = useHistoryLogic(addHistoryMessage,chat.cacheReady);
   useEffect(() => {
     const showSubscription = Keyboard.addListener('keyboardDidShow', (e) => {
       setKeyboardHeight(e.endCoordinates.height);
@@ -47,15 +48,15 @@ export function ChatScreen({ chat, session, theme, topOffset, avatars, onEditAva
     if (historyLoadedRef.current) {
       return;
     }
-    if (username && token) {
+    if (username && token && chat.cacheReady && chat.autoHistory) {
       historyLoadedRef.current = true;
       loadHistory(username, token);
     }
-  }, [username, token, loadHistory]);
+  }, [username, token, loadHistory, chat.cacheReady, chat.autoHistory]);
 
   const renderFooter = () => {
     if (!historyLoading) {
-      return null;
+      return <TouchableOpacity onPress={()=>{void (async()=>{if(chat.cacheReady||await chat.retryCache()){setHistoryRequested(true);await loadHistory(username,token);}})();}} style={{padding:12}}><Text>加载历史 / 重试</Text></TouchableOpacity>;
     }
     return (
       <View style={{ paddingVertical: 20 }}>
@@ -78,7 +79,7 @@ export function ChatScreen({ chat, session, theme, topOffset, avatars, onEditAva
             </AvatarRow>}
             keyExtractor={(item) => item.uuid}
             onEndReached={() => {
-              if (username && token && !historyLoading) {
+              if (username && token && chat.cacheReady && !historyLoading && (chat.autoHistory || historyRequested)) {
                 loadHistory(username, token);
               }
             }}

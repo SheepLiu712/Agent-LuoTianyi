@@ -24,7 +24,7 @@ if __name__ == "__main__" and "--diagnose-tls" in sys.argv:
 
     sys.exit(diagnose_tls())
 
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog  # noqa: E402
 
 from src.utils.helpers import load_config  # noqa: E402
 from src.gui import ui_init, MainWindow  # noqa: E402
@@ -62,7 +62,7 @@ if __name__ == "__main__":
         play_local_tts_callback=message_processor.play_local_tts_by_uuid,
         stop_local_tts_callback=message_processor.stop_local_tts,
         set_volume_callback=message_processor.set_playback_volume,
-        fetch_history_callback=network_client.get_history,
+        fetch_history_callback=network_client.get_cached_history,
         set_model_callback=message_processor.set_model,
         auto_login_callback=network_client.auto_login,
         login_callback=network_client.login,
@@ -82,6 +82,7 @@ if __name__ == "__main__":
         apply_account_callback=network_client.apply_account_result,
         account_context_callback=network_client.account_context,
     )
+    message_processor.server_audio_started = binder.server_audio_signal.emit
     # 将Binder的信号传入消息处理器，以便消息处理器能通过信号与UI交互
     message_processor.set_signals(
         response_signal=binder.emit_response_signal,
@@ -98,10 +99,7 @@ if __name__ == "__main__":
         login_dialog = LoginDialog(binder)
         auto_login_result = login_dialog.try_auto_login()
         if not auto_login_result:
-            if (
-                getattr(login_dialog, "last_existing_agreement_result", None)
-                is ExistingAgreementResult.EXIT_CLIENT
-            ):
+            if getattr(login_dialog, "last_existing_agreement_result", None) is ExistingAgreementResult.EXIT_CLIENT:
                 raise SystemExit("Login cancelled")
             if login_dialog.exec() != QDialog.DialogCode.Accepted:
                 raise SystemExit("Login cancelled")
@@ -122,5 +120,7 @@ if __name__ == "__main__":
 
         traceback.print_exc()
     finally:
+        network_client.ws_transport.stop()
+        network_client.close_cache()
         live2d.dispose()
         sys.exit(ret)

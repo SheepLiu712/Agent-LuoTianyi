@@ -84,6 +84,11 @@ class AvatarTransport:
         parsed = urlsplit(request.url)
         response = requests.Response()
         response.request = request
+        if parsed.path == "/history/state":
+            username = request.headers["Authorization"].removeprefix("Bearer message-")
+            state = {"user_id": username, "history_epoch": f"{parsed.netloc}-{username}", "latest_index": 0}
+            response.status_code, response._content = 200, json.dumps(state).encode()
+            return response
         if "/avatars" not in parsed.path:
             response.status_code, response._content = 200, b'{"unread_count": 0}'
             return response
@@ -114,17 +119,19 @@ class AvatarTransport:
 
 @pytest.fixture
 def desktop(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     transport = AvatarTransport()
     monkeypatch.setattr(
         requests.Session,
         "send",
         lambda session, request, **options: transport.send(session, request, **options),
     )
-    controllers, windows = [], []
+    controllers, windows, networks = [], [], []
     path = str(tmp_path / "avatars.json")
 
     def create(username="alice", server="https://a.invalid", chat=False):
         network = NetworkClient(server)
+        networks.append(network)
         network.user_id, network.message_token = username, f"message-{username}"
         avatars = AvatarController(network, store=AvatarStore(path))
         controllers.append(avatars)
@@ -146,6 +153,8 @@ def desktop(qapp, tmp_path, monkeypatch):
         window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qapp.processEvents()
+    for network in networks:
+        network.close_cache()
 
 
 def test_offline_settings_update_history_and_survive_restart_then_retry(desktop, tmp_path, monkeypatch):
@@ -281,6 +290,8 @@ def test_server_switch_migrates_known_null_and_current_images_including_return(d
     transport.account("b.invalid")["agent"] = image_uri("blue")
     transport.offline = False
     network.set_base_url("https://B.INVALID:443/", True)
+    # 换服会清除会话；模拟在目标服务器重新登录同一账号。
+    network.user_id, network.message_token = "alice", "message-alice"
     wait_for(lambda: avatars.status == "头像已同步" and avatars.store.server_url == "https://b.invalid")
     b_writes = [request for request, _ in transport.calls if request.method == "PUT" and "b.invalid" in request.url]
     assert [urlsplit(request.url).path for request in b_writes] == ["/avatars/user"]
@@ -288,6 +299,7 @@ def test_server_switch_migrates_known_null_and_current_images_including_return(d
     avatars.save("agent", image_uri("purple"))
     wait_for(lambda: avatars.status == "头像已同步")
     network.set_base_url("https://a.invalid/", True)
+    network.user_id, network.message_token = "alice", "message-alice"
     wait_for(lambda: avatars.status == "头像已同步" and avatars.store.server_url == "https://a.invalid")
     assert transport.account()["agent"] == image_uri("purple")
     assert transport.account()["user"] is None

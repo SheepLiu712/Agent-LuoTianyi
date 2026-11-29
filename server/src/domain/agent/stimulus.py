@@ -120,6 +120,7 @@ class Stimulus(ABC, metaclass=_StimulusMeta):
     target_character_ids: tuple[str, ...]
     user_id: str | None
     ephemeral: bool
+    history_epoch: str | None = None
 
     @property
     @abstractmethod
@@ -146,6 +147,7 @@ class TextMessage(Stimulus):
 
     text: str
     client_msg_id: str
+    message_uuid: str | None = None
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -161,6 +163,7 @@ class ImageMessage(Stimulus):
 
     media_ref: MediaRef
     client_msg_id: str
+    message_uuid: str | None = None
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
