@@ -74,16 +74,18 @@
         <rect x="12" y="353" width="133" height="48" rx="8" fill="#f4f8fb"/>
         <text x="22" y="383">聊天与记忆迁移</text>
         <rect x="12" y="411" width="133" height="42" rx="8" fill="#f4f8fb"/>
-        <text x="22" y="438">打开调试界面</text>
+        <text x="22" y="438">缓存管理</text>
+        <rect x="12" y="463" width="133" height="42" rx="8" fill="#f4f8fb"/>
+        <text x="22" y="490">打开调试界面</text>
       </g>
-      <path d="M12 475.5H145" stroke="#d9e1e8"/>
-      <text x="12" y="498" font-size="12" font-weight="700" fill="#7b8794">颜色模式</text>
-      <rect x="12" y="510" width="133" height="34" rx="8" fill="#e8f6ff" stroke="#66ccff"/>
-      <text x="22" y="532" class="mode" font-weight="700" fill="#1674a3">浅色</text>
-      <rect x="12" y="550" width="133" height="34" rx="8" fill="#ffffff" stroke="#d9e1e8"/>
-      <text x="22" y="572" class="mode" fill="#4b5967">深色</text>
-      <rect x="12" y="590" width="133" height="34" rx="8" fill="#ffffff" stroke="#d9e1e8"/>
-      <text x="22" y="612" class="mode" fill="#4b5967">跟随系统</text>
+      <path d="M12 527.5H145" stroke="#d9e1e8"/>
+      <text x="12" y="550" font-size="12" font-weight="700" fill="#7b8794">颜色模式</text>
+      <rect x="12" y="562" width="133" height="34" rx="8" fill="#e8f6ff" stroke="#66ccff"/>
+      <text x="22" y="584" class="mode" font-weight="700" fill="#1674a3">浅色</text>
+      <rect x="12" y="602" width="133" height="34" rx="8" fill="#ffffff" stroke="#d9e1e8"/>
+      <text x="22" y="624" class="mode" fill="#4b5967">深色</text>
+      <rect x="12" y="642" width="133" height="34" rx="8" fill="#ffffff" stroke="#d9e1e8"/>
+      <text x="22" y="664" class="mode" fill="#4b5967">跟随系统</text>
       <g class="item" fill="#243447">
         <!-- PR #304: agreement follows the flexible spacer, directly above logout. -->
         <rect x="12" y="787" width="133" height="42" rx="8" fill="#f4f8fb"/>
@@ -138,16 +140,18 @@
         <rect x="12" y="353" width="133" height="48" rx="8" fill="#202a34"/>
         <text x="22" y="383">聊天与记忆迁移</text>
         <rect x="12" y="411" width="133" height="42" rx="8" fill="#202a34"/>
-        <text x="22" y="438">打开调试界面</text>
+        <text x="22" y="438">缓存管理</text>
+        <rect x="12" y="463" width="133" height="42" rx="8" fill="#202a34"/>
+        <text x="22" y="490">打开调试界面</text>
       </g>
-      <path d="M12 475.5H145" stroke="#2e3946"/>
-      <text x="12" y="498" font-size="12" font-weight="700" fill="#9aa8b7">颜色模式</text>
-      <rect x="12" y="510" width="133" height="34" rx="8" fill="#18202a" stroke="#2e3946"/>
-      <text x="22" y="532" class="mode" fill="#c6d0da">浅色</text>
-      <rect x="12" y="550" width="133" height="34" rx="8" fill="#12384b" stroke="#66ccff"/>
-      <text x="22" y="572" class="mode" font-weight="700" fill="#bdeeff">深色</text>
-      <rect x="12" y="590" width="133" height="34" rx="8" fill="#18202a" stroke="#2e3946"/>
-      <text x="22" y="612" class="mode" fill="#c6d0da">跟随系统</text>
+      <path d="M12 527.5H145" stroke="#2e3946"/>
+      <text x="12" y="550" font-size="12" font-weight="700" fill="#9aa8b7">颜色模式</text>
+      <rect x="12" y="562" width="133" height="34" rx="8" fill="#18202a" stroke="#2e3946"/>
+      <text x="22" y="584" class="mode" fill="#c6d0da">浅色</text>
+      <rect x="12" y="602" width="133" height="34" rx="8" fill="#12384b" stroke="#66ccff"/>
+      <text x="22" y="624" class="mode" font-weight="700" fill="#bdeeff">深色</text>
+      <rect x="12" y="642" width="133" height="34" rx="8" fill="#18202a" stroke="#2e3946"/>
+      <text x="22" y="664" class="mode" fill="#c6d0da">跟随系统</text>
       <g class="item" fill="#eef4f8">
         <!-- PR #304: agreement follows the flexible spacer, directly above logout. -->
         <rect x="12" y="787" width="133" height="42" rx="8" fill="#202a34"/>
@@ -161,5 +165,5 @@
   </g>
 
   <text x="44" y="1060" font-size="13" fill="#4b5967">日常功能 → 设置 → 维护 → 颜色模式；用户协议与登出按 PR #304 一起置底。</text>
-  <text x="44" y="1082" font-size="12" fill="#7b8794">颜色、圆角和字号参考现有实现；右侧聊天背景为示意。本图不含尚未合入 dev 的头像设置。</text>
+  <text x="44" y="1082" font-size="12" fill="#7b8794">维护组含合并 dev 后新增的「缓存管理」（#472）；颜色、圆角和字号参考现有实现，右侧聊天背景为示意，不含头像设置。</text>
 </svg>
