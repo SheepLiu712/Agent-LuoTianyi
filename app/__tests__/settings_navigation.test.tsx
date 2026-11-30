@@ -1,7 +1,10 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { BackHandler, Pressable, Text, TouchableOpacity } from 'react-native';
+import { BackHandler, Image, Pressable, Text, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAvatars } from '../features/avatars/useAvatars';
+import AvatarSettingsScreen from '../features/settings/AvatarSettingsScreen';
+import { UserIdentity } from '../shared/ui/UserIdentity';
 import MainScreen from '../shell/MainScreen';
 import SettingsScreen from '../features/settings/SettingsScreen';
 import { useDynamicsUnread } from '../features/dynamics/useDynamicsUnread';
@@ -21,6 +24,9 @@ jest.mock('react-native', () => ({
   Easing: { out: (v: unknown) => v, cubic: 0 }, PanResponder: { create: () => ({ panHandlers: {} }) },
   StyleSheet: { create: (v: unknown) => v, absoluteFillObject: {}, hairlineWidth: 1 },
 }));
+jest.mock('../features/avatars/useAvatars', () => ({ useAvatars: jest.fn() }));
+jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
+jest.mock('../features/avatars/avatar_image', () => ({ prepareAvatar: jest.fn(), loadAvatarSource: jest.fn() }));
 jest.mock('@expo/vector-icons/Feather', () => 'Feather');
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 24 }) }));
 jest.mock('react-native-webview', () => ({ WebView: 'WebView' }));
@@ -63,6 +69,8 @@ async function press(label: string) {
 beforeEach(async () => {
   jest.clearAllMocks();
   backListeners.length = 0;
+  (useAvatars as jest.Mock).mockReturnValue({ user: 'data:image/png;base64,user', agent: null, ready: true,
+    pending: false, syncing: false, error: null, check: jest.fn(async () => {}), save: jest.fn(async () => {}), retry: jest.fn(async () => {}) });
   (useDynamicsUnread as jest.Mock).mockReturnValue({ count: 3, hasUnread: true, refresh: refreshUnread });
   (BackHandler.addEventListener as jest.Mock).mockImplementation((_event, listener) => {
     backListeners.push(listener);
@@ -161,5 +169,24 @@ it.each(['缓存管理', '聊天和记忆迁移'])('%s 打开时由子页面处�
   const component = label === '缓存管理' ? 'CacheScreen' : 'DataTransferScreen';
   await act(async () => tree.root.findByType(component as any).props.onClose());
   await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(dispatchBack()).toBe(false);
+});
+
+
+it.each(['菜单', '设置'])('点击%s头像直接编辑本人头像，系统返回回到来源页面', async origin => {
+  if (origin === '菜单') await press('打开菜单');
+  else await press('设置');
+  const identity = tree.root.findAllByType(UserIdentity).find(n => Boolean(n.props.stacked) === (origin === '菜单'))!;
+  expect(identity.findByType(Image).props.source).toEqual({ uri: 'data:image/png;base64,user' });
+  await act(async () => identity.findByType(Pressable).props.onPress());
+  expect(tree.root.findAllByType(AvatarSettingsScreen)).toHaveLength(1);
+  expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(0);
+  expect(labels()).toContain('我的头像');
+  expect(labels()).not.toContain('天依头像');
+  expect(tree.root.findAll(n => n.props.accessibilityLabel === '更换天依头像')).toHaveLength(0);
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(tree.root.findAllByType(AvatarSettingsScreen)).toHaveLength(0);
+  expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(origin === '设置' ? 1 : 0);
+  if (origin === '设置') await act(async () => { expect(dispatchBack()).toBe(true); });
   expect(dispatchBack()).toBe(false);
 });

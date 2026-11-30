@@ -12,15 +12,16 @@ const entries: { key: SettingsDestination; label: string }[] = [
   { key: 'transfer', label: '聊天和记忆迁移' }, { key: 'agreement', label: '用户协议' },
 ];
 
-export default function SettingsScreen({ username, theme, onBack, onOpen, transferEnabled }: {
+export default function SettingsScreen({ username, theme, onBack, onOpen, transferEnabled, avatarUri, onEditAvatar }: {
   username: string; theme: AppTheme; onBack: () => void;
   onOpen: (destination: SettingsDestination) => void; transferEnabled: boolean;
+  avatarUri?: string | null; onEditAvatar: () => void;
 }) {
   const insets = useSafeAreaInsets();
   return <View style={[styles.screen, { backgroundColor: theme.root, paddingTop: insets.top }]} accessibilityViewIsModal>
     <SettingsHeader title="设置" theme={theme} onBack={onBack} />
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
-      <UserIdentity username={username} theme={theme} />
+      <UserIdentity username={username} theme={theme} avatarUri={avatarUri} onAvatarPress={onEditAvatar} />
       <View style={[styles.list, { backgroundColor: theme.surfaceAlt }]}>
         {entries.map(({ key, label }, index) => {
           const disabled = key === 'transfer' && !transferEnabled;

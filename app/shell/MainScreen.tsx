@@ -43,6 +43,8 @@ import DynamicsScreen from '../features/dynamics/DynamicsScreen';
 import { DataTransferScreen } from '../features/data-transfer/DataTransferScreen';
 import PreferencesScreen from '../features/settings/PreferencesScreen';
 import LlmSettingsScreen from '../features/settings/ModelSettingsScreen';
+import AvatarSettingsScreen from '../features/settings/AvatarSettingsScreen';
+import { useAvatars } from '../features/avatars/useAvatars';
 import { useCallFeature } from '../features/call/useCallFeature';
 import { CallScreen } from '../features/call/CallScreen';
 import { createCallMouthBridge } from '../features/call/call_audio/playback_progress';
@@ -73,6 +75,8 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
   const [showPreferences, setShowPreferences] = useState(false);
   const [showCache,setShowCache]=useState(false);
   const [showLlmSettings, setShowLlmSettings] = useState(false);
+  const [showAvatarSettings, setShowAvatarSettings] = useState(false);
+  const avatars = useAvatars(session);
   const [showDynamics, setShowDynamics] = useState(false);
   const [showDataTransfer, setShowDataTransfer] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -117,11 +121,16 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     onCallRecord: addLocalCallRecord,
   });
   callHangupRef.current = call.hangup;
-  const page = showAgreement ? 'agreement' : showDataTransfer ? 'data-transfer'
+  const page = showAvatarSettings ? 'avatars' : showAgreement ? 'agreement' : showDataTransfer ? 'data-transfer'
     : showPreferences ? 'preferences' : showLlmSettings ? 'models' : showDynamics ? 'dynamics'
       : showCache ? 'cache' : showDisplay ? 'display' : showSettings ? 'settings'
         : call.state.phase === 'IDLE' ? 'chat' : 'call';
   const showNotice = usePageNotices(page);
+  const { error: avatarError, retry: retryAvatars } = avatars;
+  useEffect(() => {
+    if (avatarError) return showNotice({ title: '头像同步', message: avatarError, theme,
+      primary: { label: '重试', action: () => { void retryAvatars(); } } });
+  }, [avatarError, retryAvatars, showNotice, theme]);
   const { failureNotice, dismissFailure } = call;
   useEffect(() => {
     if (failureNotice && page !== 'call' && page !== 'chat') dismissFailure();
@@ -305,6 +314,13 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     closeDrawer();
   };
 
+  const handleOpenAvatarSettings = () => {
+    Keyboard.dismiss();
+    voiceInput.leavePermissionPage();
+    setShowAvatarSettings(true);
+    closeDrawer();
+  };
+
   const handleOpenSettings = () => {
     Keyboard.dismiss();
     voiceInput.leavePermissionPage();
@@ -335,7 +351,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
   }, [refreshDynamicsUnread]);
 
   useEffect(() => {
-    if (showDataTransfer || showCache || showDynamics || (!drawerOpen && !showSettings)) return;
+    if (showAvatarSettings || showDataTransfer || showCache || showDynamics || (!drawerOpen && !showSettings)) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawerOpen) closeDrawer();
       else if (showAgreement) setShowAgreement(false);
@@ -346,7 +362,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
       return true;
     });
     return () => subscription.remove();
-  }, [drawerOpen, closeDrawer, showDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
+  }, [showAvatarSettings, drawerOpen, closeDrawer, showDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
 
   const handleLogout = () => {
     closeDrawer();
@@ -454,15 +470,16 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         ) : null}
       </View>
 
-      {showSettings && !showAgreement && !showPreferences && !showLlmSettings && !showDisplay && !showCache && !showDataTransfer &&
+      {showSettings && !showAvatarSettings && !showAgreement && !showPreferences && !showLlmSettings && !showDisplay && !showCache && !showDataTransfer &&
         <SettingsScreen username={username} theme={theme} onBack={() => setShowSettings(false)}
-          onOpen={handleSettingsDestination} transferEnabled={Platform.OS === 'android' && call.state.phase === 'IDLE'} />}
+          onOpen={handleSettingsDestination} avatarUri={avatars.user} onEditAvatar={handleOpenAvatarSettings} transferEnabled={Platform.OS === 'android' && call.state.phase === 'IDLE'} />}
       {showDisplay && <DisplaySettingsScreen theme={theme} colorMode={colorMode}
         onChange={handleColorMode} onBack={() => setShowDisplay(false)} />}
       {showAgreement ? <AgreementScreen onClose={() => setShowAgreement(false)} theme={theme} /> : null}
       {showPreferences ? <PreferencesScreen session={session} onClose={() => setShowPreferences(false)} theme={theme} /> : null}
       {showCache && <CacheScreen theme={theme} onClose={()=>setShowCache(false)}/>}
       {showLlmSettings ? <LlmSettingsScreen onClose={() => setShowLlmSettings(false)} theme={theme} /> : null}
+      {showAvatarSettings && <AvatarSettingsScreen avatars={avatars} onClose={() => setShowAvatarSettings(false)} theme={theme} />}
       {showDynamics ? (
         <DynamicsScreen session={session}
           onClose={handleCloseDynamics}
@@ -496,7 +513,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         ]}
       >
         <ScrollView style={styles.drawerScroll} contentContainerStyle={styles.drawerScrollContent}>
-        <UserIdentity username={username} theme={theme} stacked />
+        <UserIdentity username={username} theme={theme} stacked avatarUri={avatars.user} onAvatarPress={handleOpenAvatarSettings} />
         <View style={[styles.drawerDivider, { backgroundColor: theme.border }]} />
 
         <MenuImageButton kind="dynamics" label="动态" theme={theme} onPress={handleOpenDynamics}
