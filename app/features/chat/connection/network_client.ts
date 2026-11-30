@@ -14,8 +14,13 @@ interface SendResult {
 }
 
 export interface ConnectCallbacks {
+  onChatReady?: (payload: {characterId:string;interactionId:string}) => void;
   onAgentMessage: (payload: AgentMessagePayload) => void;
   onAgentStateChanged: (state: string) => void;
+  onHistoryEvent?: (type:string,payload:Record<string,unknown>) => void;
+  prepareOutgoing?: (type:string,id:string,payload:Record<string,unknown>) => Promise<void>;
+  confirmOutgoing?: (id:string,payload:Record<string,unknown>) => Promise<void>;
+
   onError: (errorText: string) => void;
 
   onLlmRequest?: (

@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 /**
  * 用户协议只读查阅页（UA-1 · issue #295）。
  *
@@ -37,7 +38,6 @@ import { AgreementPayload } from '../../utils/agreement';
 import { AppTheme } from '../../shared/ui/theme';
 
 const TEXT_TITLE = '用户协议';
-const TEXT_BACK = '返回';
 const TEXT_RETRY = '重试';
 const TEXT_LOAD_FAILED = '用户协议加载失败，请重试';
 
@@ -94,18 +94,7 @@ export default function AgreementScreen({ onClose, theme }: Props) {
         },
       ]}
     >
-      <View
-        style={[
-          styles.header,
-          { backgroundColor: theme.surface, borderBottomColor: theme.border },
-        ]}
-      >
-        <TouchableOpacity style={styles.backButton} onPress={onClose} activeOpacity={0.72}>
-          <Text style={[styles.backText, { color: theme.accentText }]}>{TEXT_BACK}</Text>
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.text }]}>{TEXT_TITLE}</Text>
-        <View style={styles.headerSpacer} />
-      </View>
+      <SettingsHeader title={TEXT_TITLE} theme={theme} onBack={onClose} />
 
       <View style={styles.body}>
         {failure === '' ? (

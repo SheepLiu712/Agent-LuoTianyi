@@ -17,6 +17,7 @@ from .actions import ExitCode
 READ_ONLY_ACTIONS = frozenset(
     {
         "session.status",
+        "cache.stats",
         "history.initial",
         "history.load",
         "events.read",

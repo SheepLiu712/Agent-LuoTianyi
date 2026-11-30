@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 /** 客户端自定义 LLM/VLM 配置页。服务端只下发调用需求，不下发模型目录。 */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -131,24 +132,11 @@ export default function LlmSettingsScreen({
           },
         ]}
       >
-        <View
-          style={[
-            styles.header,
-            { backgroundColor: theme.surface, borderBottomColor: theme.border },
-          ]}
-        >
-          <TouchableOpacity onPress={onClose} style={styles.headerButton} activeOpacity={0.72}>
-            <Text style={[styles.headerButtonText, { color: theme.accentText }]}>返回</Text>
-          </TouchableOpacity>
-          <Text style={[styles.title, { color: theme.text }]}>LLM 模型设置</Text>
-          <TouchableOpacity
-            onPress={() => void load()}
-            style={[styles.headerButton, styles.headerButtonRight]}
-            activeOpacity={0.72}
-          >
+        <SettingsHeader title="LLM模型设置" theme={theme} onBack={onClose} action={
+          <TouchableOpacity onPress={() => void load()} style={styles.headerButton} activeOpacity={0.72}>
             <Text style={[styles.headerButtonText, { color: theme.accentText }]}>刷新</Text>
           </TouchableOpacity>
-        </View>
+        } />
 
         <ScrollView
           style={styles.scrollView}

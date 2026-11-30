@@ -161,6 +161,9 @@ class ActionExecutor:
             "session.close": self._close,
             "history.initial": self._initial_history,
             "history.load": self._load_history,
+            "cache.stats": lambda params: (self._require_session().cache_action("stats"), None),
+            "cache.limit": self._cache_limit,
+            "cache.clear": self._cache_clear,
             "events.read": self._read_events,
             "events.wait": self._wait_event,
             "chat.send_text": self._send_text,
@@ -315,7 +318,7 @@ class ActionExecutor:
         return self._history_data(items, start_index, attempts), None
 
     def _load_history(self, params: dict) -> tuple[dict, None]:
-        count = params.get("count", 20)
+        count = params.get("count", 50)
         end_index = params.get("end_index", -1)
         if type(count) is not int or not 1 <= count <= 200:
             raise ValueError("count must be an integer between 1 and 200")
@@ -330,6 +333,15 @@ class ActionExecutor:
                 "auth_transport",
             )
         return self._history_data(items, start_index, 1), None
+
+    def _cache_limit(self, params):
+        return self._require_session().cache_action("limit", mib=params.get("mib")), None
+
+    def _cache_clear(self, params):
+        apply = params.get("apply", False)
+        if type(apply) is not bool:
+            raise ValueError("apply 必须为布尔值")
+        return self._require_session().cache_action("clear", mode=params.get("mode"), apply=apply), None
 
     @staticmethod
     def _history_data(items: list, start_index: int, attempts: int) -> dict:

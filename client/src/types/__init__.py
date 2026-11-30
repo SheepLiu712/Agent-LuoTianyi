@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+
 @dataclass
 class ConversationItem:
     timestamp: str
@@ -8,12 +9,16 @@ class ConversationItem:
     type: str
     content: str
     uuid: str = None
+    duration_ms: int | None = None
+    audio_available: bool | None = None
+
     def __repr__(self) -> str:
         elapsed_time: str = self._timestamp_to_elapsed_time()
         return f"[{elapsed_time}] {self.source} ({self.type}): {self.content}"
+
     def __str__(self):
         return self.__repr__()
-    
+
     def _timestamp_to_elapsed_time(self) -> str:
         """
         将时间戳转换为距离现在的时间差字符串：
@@ -27,8 +32,7 @@ class ConversationItem:
         Returns:
             时间差字符串
         """
-        time_format = "%Y-%m-%d %H:%M:%S"
-        past_time = datetime.strptime(self.timestamp, time_format)
+        past_time = datetime.fromisoformat(self.timestamp)
         now = datetime.now()
         delta = now - past_time
 

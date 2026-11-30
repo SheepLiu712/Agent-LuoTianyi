@@ -18,9 +18,21 @@ class HistoryRequest(BaseModel):
 
 
 class HistoryQuery(BaseModel):
-    username: str
+    username: str | None = None
     count: int = 10
     end_index: int = -1
+    protocol_version: int = Field(default=1, ge=1, le=2)
+    character_id: str | None = None
+    history_epoch: str | None = None
+    after_index: int = 0
+    through_index: int | None = None
+    direction: Literal["asc", "desc"] = "desc"
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class AvatarUpdateRequest(BaseModel):
+    # A null image explicitly restores the bundled default on every device.
+    image: str | None = Field(max_length=2_796_236)
 
 
 class CallCapabilityQuery(BaseModel):

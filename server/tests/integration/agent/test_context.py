@@ -193,23 +193,47 @@ async def test_call_factory_uses_read_only_seed_and_ephemeral_working_copy(datab
 
 
 @pytest.mark.asyncio
-async def test_conversation_read_orders_parallel_appends_by_fact_time(database):
+@pytest.mark.parametrize("preaccepted", [False, True])
+async def test_conversation_read_keeps_admission_order_after_parallel_processing(database, preaccepted):
+    """缓存规格 A06/A10：认知完成顺序及展示时间都不改写正式接纳顺序。"""
+    from dataclasses import replace
+
+    from src.domain import ConversationItem
+
     contexts = factory(database)
     context = await contexts.create("i", mode=ConversationMode.CHAT, user_id="u")
     earlier = entry(1, ImageContent("", mime_type="image/png", media_id="image"))
     later = entry(2)
+    if preaccepted:
+        accepted = []
+        for item in (earlier, later):
+            receipt = database.history.accept(
+                "u",
+                "luotianyi",
+                item.entry_id,
+                ConversationItem(
+                    "",
+                    item.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                    "user",
+                    "image" if isinstance(item.content, ImageContent) else "text",
+                    item.content.text,
+                    {"media_id": "image"} if isinstance(item.content, ImageContent) else None,
+                ),
+            )
+            accepted.append(replace(item, entry_id=receipt.message_uuid, history_epoch=receipt.history_epoch))
+        earlier, later = accepted
 
     await context.conversation.append((later,))
     await context.conversation.append((earlier,))
 
-    assert context.conversation.read().entries == (earlier, later)
-    assert [item.content for item in database.get_history_from_db("u", 0, 2)] == [
-        earlier.content.text,
-        later.content.text,
-    ]
+    expected = (earlier, later) if preaccepted else (later, earlier)
+    assert context.conversation.read().entries == expected
+    persisted = database.get_history_from_db("u", 0, 2)
+    assert [item.uuid for item in persisted] == [item.entry_id for item in expected]
+    assert [item.content for item in persisted] == [item.content.text for item in expected]
     database._redis.delete("user_context:u:luotianyi")
     restored = await contexts.create("restored", mode=ConversationMode.CHAT, user_id="u")
-    assert restored.conversation.read().entries == (earlier, later)
+    assert restored.conversation.read().entries == expected
 
 
 def compaction_for(snapshot, covered=1, text="新的总结"):
@@ -533,6 +557,38 @@ async def test_context_owns_call_memory_and_close_rejects_late_recall(database):
     await second.close()
 
 
+def _delivery_socket():
+    from tests.integration.stage.test_chat_stage import Socket
+
+    class DeliverySocket(Socket):
+        def __init__(self):
+            super().__init__()
+            self.agent_delivered = asyncio.Event()
+
+        async def send_json(self, event):
+            await super().send_json(event)
+            if event["type"] == "agent_message":
+                self.agent_delivered.set()
+
+    return DeliverySocket()
+
+
+async def _wait_for_agent_delivery(chat, socket):
+    # 本用例验证恢复与持久化，不要求整条真实 SQLite 链路在 1 秒内完成（issue #471）。
+    try:
+        await asyncio.wait_for(socket.agent_delivered.wait(), 10)
+    except asyncio.TimeoutError:
+        import io
+
+        stacks = io.StringIO()
+        for task in asyncio.all_tasks():
+            task.print_stack(file=stacks)
+        pytest.fail(
+            f"恢复聊天后未交付主动消息：handles={chat._handles!r}, "
+            f"plans={chat._plans!r}, realizing={chat._realizing!r}\n{stacks.getvalue()}"
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refresh_fails", [False, True])
 async def test_cancelled_call_restores_same_chat_with_committed_history(database, monkeypatch, caplog, refresh_fails):
@@ -549,7 +605,6 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
     from src.domain.stage.lifecycle import StageEndReason, StageLifecycleState, StageStartAborted
     from src.utils.logger import get_logger
     from tests.integration.stage.test_call_stage import _eventually
-    from tests.integration.stage.test_chat_stage import Socket
     from tests.integration.websocket.test_call_websocket_adapter import start_message
 
     class LateSpeech(FakeRealtimeSpeechSessionFactory):
@@ -580,7 +635,7 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
         realtime_speech_factory=speech,
     )
     calls = make_call_adapter(manager=stages, enabled=True, supports_character=lambda _: True)
-    connection = StubChatConnection(Socket(), "u", "device")
+    connection = StubChatConnection(_delivery_socket(), "u", "device")
     chat = await chat_adapter._open(connection, "luotianyi")
     original_context = chat.context
     if refresh_fails:
@@ -639,7 +694,7 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
             assert not chat._can_dispatch_proactive()
             assert not generation_calls
             assert "Chat rollback refresh failed" in caplog.text
-            connection = StubChatConnection(Socket(), "u", "replacement")
+            connection = StubChatConnection(_delivery_socket(), "u", "replacement")
             resumed = await chat_adapter._open(connection, "luotianyi")
             assert resumed is not chat
         else:
@@ -651,7 +706,8 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
         resumed._proactive_timer.get_user_stimulus()
         resumed._proactive_timer.start_timer()
         resumed._proactive_timer._expire(resumed._proactive_timer._generation)
-        await _eventually(lambda: any(item["type"] == "agent_message" for item in connection.websocket.events))
+        await _wait_for_agent_delivery(resumed, connection.websocket)
+        assert any(item["type"] == "agent_message" for item in connection.websocket.events)
         assert generation_calls["extract"]["conversation_history"].count(records[0].text) == 1
         assert generation_calls["replier"]["conversation_history"].count(records[0].text) == 1
         assert all(provider.closed for provider in speech.sessions.values())
@@ -664,6 +720,7 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
 
 def _reminder_agent():
     from types import SimpleNamespace
+
     """真实提醒生成与交付链路，仅替换模型响应和语音输出。"""
     import src.domain.agent as d
     from src.agent import Agent

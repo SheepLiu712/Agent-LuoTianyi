@@ -1,17 +1,20 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from src.application.admin import get_admin_shell
 from src.utils.logger import get_logger
 
+from .data_transfer_routes import register_data_transfer_routes
+from .history_routes import history_v2, register_history_routes
 from .runtime_access import require_bearer_token, runtime_not_ready_detail
 from .types import (
     AgreementAcceptRequest,
     AutoLoginRequest,
+    AvatarUpdateRequest,
     CallCapabilityQuery,
     CallCapabilityResponse,
     DynamicCommentCreateRequest,
@@ -45,6 +48,10 @@ def get_runtime() -> "ServerRuntime":
     if runtime is None:
         raise HTTPException(status_code=503, detail=runtime_not_ready_detail())
     return runtime
+
+
+register_data_transfer_routes(router, get_runtime)
+register_history_routes(router, get_runtime)
 
 
 @router.get("/auth/public_key")
@@ -140,6 +147,38 @@ async def login(
     return await server_runtime.user_interface.login(req, background_tasks, server_runtime, request)
 
 
+@router.get("/avatars")
+async def get_avatars(
+    username: str,
+    authorization: str | None = Header(default=None),
+    if_none_match: str | None = Header(default=None),
+    server_runtime: "ServerRuntime" = Depends(get_runtime),
+):
+    snapshot = await server_runtime.user_interface.get_avatars(username, require_bearer_token(authorization))
+    headers = {
+        "ETag": f'"{snapshot["revision"]}"',
+        "Cache-Control": "no-store",
+        "X-Avatar-Token": snapshot["sync_token"],
+    }
+    if if_none_match and if_none_match.strip('"') == snapshot["revision"]:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(snapshot, headers=headers)
+
+
+@router.put("/avatars/{side}")
+async def put_avatar(
+    side: Literal["user", "agent"],
+    username: str,
+    request: AvatarUpdateRequest,
+    authorization: str | None = Header(default=None),
+    server_runtime: "ServerRuntime" = Depends(get_runtime),
+):
+    snapshot = await server_runtime.user_interface.put_avatar(
+        username, require_bearer_token(authorization), side, request.image
+    )
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store", "ETag": f'"{snapshot["revision"]}"'})
+
+
 @router.post("/preference/get")
 async def get_preference(
     req: PreferenceGetRequest,
@@ -161,9 +200,23 @@ async def get_history(
     request: HistoryQuery = Depends(),
     authorization: str | None = Header(default=None),
     server_runtime: "ServerRuntime" = Depends(get_runtime),
+    raw_request: Request = None,
 ):
-    logger.info("Server received: Get history request from %s", request.username)
     token = require_bearer_token(authorization)
+    supplied = set(raw_request.query_params) if raw_request is not None else request.model_fields_set
+    if request.protocol_version == 2:
+        if supplied & {"count", "end_index"}:
+            raise HTTPException(status_code=422, detail="不能混用新旧分页参数")
+        return await history_v2(request, token, server_runtime)
+    if not request.username or supplied & {
+        "character_id",
+        "history_epoch",
+        "after_index",
+        "through_index",
+        "direction",
+        "limit",
+    }:
+        raise HTTPException(status_code=422, detail="旧版历史参数无效")
     return await server_runtime.user_interface.get_history(
         request.username,
         token,

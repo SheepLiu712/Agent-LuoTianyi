@@ -6,7 +6,7 @@
 >
 > 规格阶段只新增本文与 [AI_DECISIONS.md](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/b50ab5309b3c0a5ec99d7d5fbc856c85d30bdb29/AI_DECISIONS.md)；没有修改运行代码、测试、现用配置或密钥，没有进行业务启动、资源测量或 GitHub 写操作。lead 已单独授权本次两文档原子提交；未授权推送。下文“必须”是目标契约，不表示现状已支持。
 >
-> 按 [spec 文档模板](<../模板/spec文档模板.md>)组织；流程依据为 [开发守则](<../开发守则.md#人与ai的行为边界>)。2026-11-17 非作者 D3 attempt 2/3 报告确认 N1/M1-S 和 N2 均闭合，G1–G6 无新增必修，完整规格可进入分阶段实施。审查冻结输入为原 418 行 spec SHA-256 `9a60e13c4f23447f5bb093347476354f38e36222976f918c9805c66350cffae8`、260 行 AI_DECISIONS SHA-256 `39d63748ffafd4c911a10ac25738c7e6aef50b07f74c9d6a9a399b17a47770db`；本次仅机械登记审核状态，不改已审契约。文内“待 attempt 2”等措辞保留为修稿历程，均由此状态与文末裁定覆盖；不代表仍有未决产品选择，也不表示 A1–A6 或实现已通过。
+> 按 [spec 文档模板](<../../../模板/spec文档模板.md>)组织；流程依据为 [开发守则](<../../../开发守则.md#人与ai的行为边界>)。2026-11-17 非作者 D3 attempt 2/3 报告确认 N1/M1-S 和 N2 均闭合，G1–G6 无新增必修，完整规格可进入分阶段实施。审查冻结输入为原 418 行 spec SHA-256 `9a60e13c4f23447f5bb093347476354f38e36222976f918c9805c66350cffae8`、260 行 AI_DECISIONS SHA-256 `39d63748ffafd4c911a10ac25738c7e6aef50b07f74c9d6a9a399b17a47770db`；本次仅机械登记审核状态，不改已审契约。文内“待 attempt 2”等措辞保留为修稿历程，均由此状态与文末裁定覆盖；不代表仍有未决产品选择，也不表示 A1–A6 或实现已通过。
 
 ## 用户故事
 
@@ -14,7 +14,7 @@
 2. **作为测试维护者，我希望**不增加开关键时仍获得原有全量行为，显式禁用时才发生有说明的降级，**以便**现有部署和测试不会被偷偷切到另一种运行模式。
 3. **作为管理员，我希望**在管理控制台分别勾选两项能力并点击“修改”，沿用现有校验、保存和业务运行时重启，刷新后能读回配置，**以便**不手改 JSON、不误以为能力已经热切换。
 4. **作为需要保留记忆的用户，我希望**向量检索关闭时，“请记住”仍可靠保存内容，但不会被误告知可以相似检索，**以便**关闭开发资源不等于无声丢弃记忆。
-5. **作为运维人员，我希望**仅看 [服务端 README](<../../server/README.md>)就能找到每项开关、默认值、降级、重新启用限制和核心聊天联调步骤，**以便**不读源码也能配置、验证及回退。
+5. **作为运维人员，我希望**仅看 [服务端 README](<../../../../server/README.md>)就能找到每项开关、默认值、降级、重新启用限制和核心聊天联调步骤，**以便**不读源码也能配置、验证及回退。
 
 ### 操作界面草图
 
@@ -74,13 +74,13 @@
 
 | 责任/事实 | 基线证据 | 对设计的限制 |
 | --- | --- | --- |
-| 业务 runtime 与进程不是同一生命周期；管理壳可在业务配置不全时运行 | [ServerRuntime](<../../server/src/server_runtime.py#L118-L225>)、[RuntimeSupervisor](<../../server/src/application/admin/runtime_supervisor.py#L174-L264>) | 复用 Supervisor，禁止另开旁路启动或热切换。 |
-| 每角色 SpeakingSkill 构造 worker；SAY 预制与 TTS 两分支均可输出音频 | [技能](<../../server/src/agent/skills/expression/speaking/skill.py#L44-L119>)、[后端](<../../server/src/agent/skills/expression/speaking/backend.py#L15-L32>)、[SAY](<../../server/src/agent/handlers/action/say.py#L27-L112>) | 必须在创建昂贵资源前选择禁用实现，并在普通 SAY 选择纯文字成功分支；只令 TTS 流为空不够。 |
-| 向量库必建，初始化会创建目录、线程池、embedding 与 PersistentClient | [AgentRuntime](<../../server/src/agent_runtime/agent_runtime.py#L123-L139>)、[向量库](<../../server/src/infrastructure/persistence/database/vector_store.py#L127-L199>) | disabled 不是 `None`、空配置兜底或先创建后关闭。 |
-| 召回可能先 embed_query；写入要求真实 upsert ID，再链接正本 | [召回](<../../server/src/agent/skills/adapters/memory/facade.py#L139-L164>)、[显式写入](<../../server/src/agent/skills/memory_write.py#L126-L175>) | 必须绕过 embedding、投影与链接，不返回伪造 ID。 |
-| 维护先整批 embedding 后写正本，供应商依赖失败会跳过记忆但保留其他维护 | [维护写入](<../../server/src/agent/skills/adapters/memory/writer.py#L251-L319>)、[维护结算](<../../server/src/agent/skills/cognitive_maintenance/skill.py#L284-L321>) | disabled 与 `SKIPPED_EMBEDDING` 不同；不能触发已有“故障跳过”而丢失本来可保存的正本。 |
-| AMAP 仍与 JWT 并列 core 必需，另又有 world disabled 检查 | [validator](<../../server/src/infrastructure/config/validation.py#L41-L129>)、[world 检查](<../../server/src/infrastructure/config/validation.py#L444-L508>)、[管理 Secrets](<../../server/src/web/admin/admin_interface.py#L244-L261>) | **目前缺 AMAP 仍阻断业务启动。** 本草案提出条件化改动，不能描述成已解决。B站/QQ缺凭据已有 world 降级，不照抄“任缺一个都不能启动”的旧概述。 |
-| 现有管理面板保留局部草稿、校验后落盘并重启 | [视图/映射](<../../server/src/infrastructure/config/model_editor.py>)、[apply 路由](<../../server/src/web/admin/admin_interface.py#L296-L338>)、[前端](<../../server/res/admin_ui/src/main.tsx#L1521-L1649>) | 新开关应加入同一安全链，局部修改不覆盖模型参数或其他面板。 |
+| 业务 runtime 与进程不是同一生命周期；管理壳可在业务配置不全时运行 | [ServerRuntime](<../../../../server/src/server_runtime.py#L118-L225>)、[RuntimeSupervisor](<../../../../server/src/application/admin/runtime_supervisor.py#L174-L264>) | 复用 Supervisor，禁止另开旁路启动或热切换。 |
+| 每角色 SpeakingSkill 构造 worker；SAY 预制与 TTS 两分支均可输出音频 | [技能](<../../../../server/src/agent/skills/expression/speaking/skill.py#L44-L119>)、[后端](<../../../../server/src/agent/skills/expression/speaking/backend.py#L15-L32>)、[SAY](<../../../../server/src/agent/handlers/action/say.py#L27-L112>) | 必须在创建昂贵资源前选择禁用实现，并在普通 SAY 选择纯文字成功分支；只令 TTS 流为空不够。 |
+| 向量库必建，初始化会创建目录、线程池、embedding 与 PersistentClient | [AgentRuntime](<../../../../server/src/agent_runtime/agent_runtime.py#L123-L139>)、[向量库](<../../../../server/src/infrastructure/persistence/database/vector_store.py#L127-L199>) | disabled 不是 `None`、空配置兜底或先创建后关闭。 |
+| 召回可能先 embed_query；写入要求真实 upsert ID，再链接正本 | [召回](<../../../../server/src/agent/skills/adapters/memory/facade.py#L139-L164>)、[显式写入](<../../../../server/src/agent/skills/memory_write.py#L126-L175>) | 必须绕过 embedding、投影与链接，不返回伪造 ID。 |
+| 维护先整批 embedding 后写正本，供应商依赖失败会跳过记忆但保留其他维护 | [维护写入](<../../../../server/src/agent/skills/adapters/memory/writer.py#L251-L319>)、[维护结算](<../../../../server/src/agent/skills/cognitive_maintenance/skill.py#L284-L321>) | disabled 与 `SKIPPED_EMBEDDING` 不同；不能触发已有“故障跳过”而丢失本来可保存的正本。 |
+| AMAP 仍与 JWT 并列 core 必需，另又有 world disabled 检查 | [validator](<../../../../server/src/infrastructure/config/validation.py#L41-L129>)、[world 检查](<../../../../server/src/infrastructure/config/validation.py#L444-L508>)、[管理 Secrets](<../../../../server/src/web/admin/admin_interface.py#L244-L261>) | **目前缺 AMAP 仍阻断业务启动。** 本草案提出条件化改动，不能描述成已解决。B站/QQ缺凭据已有 world 降级，不照抄“任缺一个都不能启动”的旧概述。 |
+| 现有管理面板保留局部草稿、校验后落盘并重启 | [视图/映射](<../../../../server/src/infrastructure/config/model_editor.py>)、[apply 路由](<../../../../server/src/web/admin/admin_interface.py#L296-L338>)、[前端](<../../../../server/res/admin_ui/src/main.tsx#L1521-L1649>) | 新开关应加入同一安全链，局部修改不覆盖模型参数或其他面板。 |
 
 #### 1.2 先检索再选择
 
@@ -127,7 +127,7 @@ flowchart TD
 | 管理前后端 / `application.admin` | 两项开关编辑及现有校验→保存→重启→状态反馈 | 不新增热应用端点、preset 或第二套进程管理。 |
 | README/配置模板 | 可复制的逐项键、默认及资源/数据语义、隔离运行路线 | 不放真实密钥，不把完整资产部署流程降低为可缺资源的生产发布。 |
 
-实现后的文件归属以 [代码地图](<../代码地图.md#3-server-模块职责与边界>) 为准。本文不是改动清单的强制逐文件拆分；小型能力事实、禁用 Adapter 和必要测试可放在上述现有 owner 内，不新建全局“轻量 runtime”框架。
+实现后的文件归属以 [代码地图](<../../../代码地图.md#3-server-模块职责与边界>) 为准。本文不是改动清单的强制逐文件拆分；小型能力事实、禁用 Adapter 和必要测试可放在上述现有 owner 内，不新建全局“轻量 runtime”框架。
 
 ### 3. 接口规范
 
@@ -182,10 +182,10 @@ flowchart TD
 
 **已尽力核实，无现成“全关但不改装配”的解法：**
 
-- [WorldRuntime](<../../server/src/world/world_runtime.py#L66-L118>) 无条件构造 song_knowledge、proactive_topic_check、expired_event_cleanup；[WorldTask](<../../server/src/world/types/world_task.py>) 未统一识别 enabled。
+- [WorldRuntime](<../../../../server/src/world/world_runtime.py#L66-L118>) 无条件构造 song_knowledge、proactive_topic_check、expired_event_cleanup；[WorldTask](<../../../../server/src/world/types/world_task.py>) 未统一识别 enabled。
 - 现有 `_task_enabled` 能在构造前门控其他六类，故同一装配接缝可扩展到三类；不是往任务内部塞判断。
-- [WorldClock](<../../server/src/world/world_clock.py#L50-L93>) 要求 interval > 0，daily 时间为合法时分。设 `0` 是错误，设超大周期只是延期，未知 type 会产生告警且仍构造/初始化任务；均不是合法 disable。
-- `crawler.activated=false` 不是整个歌曲知识任务关闭；[候选采集](<../../server/src/world/get_new_songs/daily_new_song_fetcher.py#L149-L166>) 仍先 fetch 远端歌曲列表。不能据此承诺“不联网”。
+- [WorldClock](<../../../../server/src/world/world_clock.py#L50-L93>) 要求 interval > 0，daily 时间为合法时分。设 `0` 是错误，设超大周期只是延期，未知 type 会产生告警且仍构造/初始化任务；均不是合法 disable。
+- `crawler.activated=false` 不是整个歌曲知识任务关闭；[候选采集](<../../../../server/src/world/get_new_songs/daily_new_song_fetcher.py#L149-L166>) 仍先 fetch 远端歌曲列表。不能据此承诺“不联网”。
 
 | task / 完整键前缀 | 基线已有构造门控 | 关闭后不再发生 | 依赖/注意 |
 | --- | --- | --- | --- |
@@ -199,13 +199,13 @@ flowchart TD
 | `world.proactive_topic_check.enabled` | **否，候选新增** | world 主动提醒扫描 | 不等价于关闭 ChatStage 自有 deadline/登录欢迎。 |
 | `world.expired_event_cleanup.enabled` | **否，候选新增** | 过期事件清理任务 | 关闭会积累过期数据，启用后仍沿原清理语义。 |
 
-**方案 A（world 范围原则已获 D3 attempt 1 接受，尚未实现）：**只在 `WorldRuntime` 按已有 `_task_enabled` 约定给上述三类**构造与注册**补门控，缺省 true；`tasks=[]` 在已完成装配时是合法依赖，不再触发当前 [空 tasks 拒绝](<../../server/src/world/world_runtime.py#L138-L155>)。全部 false 时不得构造/初始化任何 WorldTask，WorldClock 注册/执行数量都是 0。可保留一个空 WorldClock 对象及原启停 Interface；它不应产生定时动作。
+**方案 A（world 范围原则已获 D3 attempt 1 接受，尚未实现）：**只在 `WorldRuntime` 按已有 `_task_enabled` 约定给上述三类**构造与注册**补门控，缺省 true；`tasks=[]` 在已完成装配时是合法依赖，不再触发当前 [空 tasks 拒绝](<../../../../server/src/world/world_runtime.py#L138-L155>)。全部 false 时不得构造/初始化任何 WorldTask，WorldClock 注册/执行数量都是 0。可保留一个空 WorldClock 对象及原启停 Interface；它不应产生定时动作。
 
 - **排除项解释及已接受边界**：工单排除“world 任务代码改动”；D3 attempt 1 接受“组合根装配/注册可纳入，不编辑任务类/基类/算法、启用项周期、`run_immediately` 或内部触发规则”的解释。它沿用六类任务已有约定，可满足 A5 且保持缺省兼容；这是非作者方案审核结论，不新增或放宽用户既定排除项。
 - **本轮补充仍待审**：§3.5.7 的 mixed citywalk 依赖降级是 N1 新修订，不能凭 G1 原则接受就宣称它已过完整 gate。若没有这个装配级接缝，禁止作者直接改任务内部来保留 report/SQL。
 - **不含 A 的保留边界 B**：只交付 TTS/向量开关、AMAP 条件校验、管理台、现有六类 world 文档及真实资源对比，覆盖 A1–A4 和准确的 A6；三类常驻定时任务仍存在，**A5 不满足，#412 不能按全部验收关闭**。B 仅保留作审查/范围退回时的准确边界，当前不是对 A5 的缩减。不得通过伪配置、猴补丁生产代码、测试专用 runtime、改系统时钟或大周期来伪装 A5。
 
-**一次性启动工作单列**：[start_background_services](<../../server/src/world/world_runtime.py#L120-L164>) 还启动节假日正本初始化，这不是定时任务。保持该次初始化及原错误日志/关闭语义；[ensure_holidays](<../../server/src/infrastructure/persistence/database/services/event_store.py#L675-L744>) 使用 `source="system"` 的精确匹配与 SQL 保存，不据此推导会调用 LLM。九类定时任务全关仍不等于整个进程“零后台工作/零网络”；观测采样、Stage 回收、WS 心跳也不在九类任务中。本工单不为它们新增开关，不暗改 A5。
+**一次性启动工作单列**：[start_background_services](<../../../../server/src/world/world_runtime.py#L120-L164>) 还启动节假日正本初始化，这不是定时任务。保持该次初始化及原错误日志/关闭语义；[ensure_holidays](<../../../../server/src/infrastructure/persistence/database/services/event_store.py#L675-L744>) 使用 `source="system"` 的精确匹配与 SQL 保存，不据此推导会调用 LLM。九类定时任务全关仍不等于整个进程“零后台工作/零网络”；观测采样、Stage 回收、WS 心跳也不在九类任务中。本工单不为它们新增开关，不暗改 A5。
 
 #### 3.4 语音禁用 Interface 与输出契约
 
@@ -214,7 +214,7 @@ flowchart TD
 1. `SayHandler` 在普通非 CALL 路由，**在 prepared/TTS 二分支之前**检查禁用事实；不调用 `speak`、`read_audio` 或 `read_call_pcm`。正常启用分支不受影响。
 2. `delivery=CONVERSATION` 且 `action.content` 非空白：按原正文输出 `TextFinalDraft`；不把 `sound_content` 当新正文、不删改或重复正文。有表情时按原规则输出 `ExpressionDraft`。随后仅一个 `MessageEndDraft(status=COMPLETED,error_code=None)`，`ActionResult=COMPLETED`。原本纯文字 SAY 也按该成功路径完成。
 3. prepared SAY 的正文仍按同一规则送达；音频引用只被抑制，不读取预制音频内容。`EPHEMERAL_REACTION`/空正文 prepared SAY 保持“不显示聊天气泡”，可输出表情且仍有唯一成功终态。不伪造朗读文字，不恢复表情时序。
-4. WS 外部协议不新增类型。成功最终包沿 [现有转换](<../../server/src/adapter/websocket/chat/_protocol_translate.py#L118-L133>)，核心字段如下；完整包仍有原 `uuid`/序号/显示属性，`audio` 默认空串由 [投递层](<../../server/src/adapter/websocket/chat/_delivery.py#L177-L192>) 填充：
+4. WS 外部协议不新增类型。成功最终包沿 [现有转换](<../../../../server/src/adapter/websocket/chat/_protocol_translate.py#L118-L133>)，核心字段如下；完整包仍有原 `uuid`/序号/显示属性，`audio` 默认空串由 [投递层](<../../../../server/src/adapter/websocket/chat/_delivery.py#L177-L192>) 填充：
 
 ```jsonl
 {"text":"你好，412","audio":"","is_final_package":false}
@@ -268,7 +268,7 @@ flowchart TD
 
 ##### 3.5.5 数据重置的隐私边界
 
-[UserResetService](<../../server/src/application/user/user_reset.py#L69-L103>) 包含严格向量删除步骤。禁用时无旧索引的隔离实例可返回删除数 `0` 并继续清理 SQL/媒体等；**磁盘有旧向量数据时不能这样宣称全部删除**，尤其 [legacy 向量兜底](<../../server/src/agent/skills/adapters/memory/facade.py#L211-L225>) 可能在重新启用后恢复召回。
+[UserResetService](<../../../../server/src/application/user/user_reset.py#L69-L103>) 包含严格向量删除步骤。禁用时无旧索引的隔离实例可返回删除数 `0` 并继续清理 SQL/媒体等；**磁盘有旧向量数据时不能这样宣称全部删除**，尤其 [legacy 向量兜底](<../../../../server/src/agent/skills/adapters/memory/facade.py#L211-L225>) 可能在重新启用后恢复召回。
 
 D3 attempt 1 已接受的保守契约：disabled Adapter 可对配置的持久目录做只读存在性检查；目录不存在/确认为空时视为没有需清除的向量。目录非空、旧资料存在或无法判断时，严格删除抛 `VectorDeletionUnavailable`（候选异常名），不打开 Chroma。沿现有 reset 汇总返回 `vectors.success=false`、`vectors.error="VectorDeletionUnavailable"`、HTTP 500 `USER_DATA_RESET_FAILED`；当前聚合器只保留异常类型，因此不假称接口已能返回异常正文。README 必须把该错误解释为“向量检索关闭且有旧索引；请先启用向量库后重试重置”，无需为本工单新增长文本错误字段。其他步骤遵循既有部分成功规则，不能据此声称事务回滚。
 
@@ -280,13 +280,13 @@ D3 attempt 1 已接受的保守契约：disabled Adapter 可对配置的持久�
 
 ##### 3.5.7 组合 M1：向量关闭而 citywalk 请求开启（D3 N1 修订候选）
 
-**真实调用链与原风险**：[CitywalkTask.initialize/_build_citywalk_service](<../../server/src/world/citywalk/task.py#L87-L108>)、[直接构建服务](<../../server/src/world/citywalk/task.py#L233-L248>) → [CitywalkRuntimeService.run_once](<../../server/src/world/citywalk/runtime_scheduler.py#L19-L36>) 先保存报告/历史，再直接构造 Ingestor → [ingest_session](<../../server/src/world/citywalk/memory_ingestor.py#L93-L118>) 调用 `vector_store.add_documents(docs)`，无视返回 ID 而返回 `len(docs)`。当前 service/ingestor 没有可注入的投影策略 Interface。若 disabled Adapter 一律拒绝写入，异常发生在报告已落盘但 Task 后续 SQL travel/观察事实尚未提交之前；若把 `add_documents` 变成 `[]` no-op，又会日志虚报“记忆写入=N”。两者都不能称混合组合已得到正常降级。
+**真实调用链与原风险**：[CitywalkTask.initialize/_build_citywalk_service](<../../../../server/src/world/citywalk/task.py#L87-L108>)、[直接构建服务](<../../../../server/src/world/citywalk/task.py#L233-L248>) → [CitywalkRuntimeService.run_once](<../../../../server/src/world/citywalk/runtime_scheduler.py#L19-L36>) 先保存报告/历史，再直接构造 Ingestor → [ingest_session](<../../../../server/src/world/citywalk/memory_ingestor.py#L93-L118>) 调用 `vector_store.add_documents(docs)`，无视返回 ID 而返回 `len(docs)`。当前 service/ingestor 没有可注入的投影策略 Interface。若 disabled Adapter 一律拒绝写入，异常发生在报告已落盘但 Task 后续 SQL travel/观察事实尚未提交之前；若把 `add_documents` 变成 `[]` no-op，又会日志虚报“记忆写入=N”。两者都不能称混合组合已得到正常降级。
 
 **推荐最小候选 M1-S（仅组合根依赖降级，不改任务内部）**：
 
 1. 保持 `world.citywalk.enabled=true` 的 raw 配置和有效请求事实；不自动设置 false、不拒绝整个服务启动。validator 增加 `scope="world",name="citywalk.vector_projection",status="warning"`，明确文字“城市漫步已请求开启，但向量库关闭；本次运行跳过整个城市漫步，未生成报告、SQL travel 或观察事实；启用向量库并重启可恢复”。该条不是 `disabled`，`apply_world_disablements` 不得借此自动改配置。AMAP 仍按请求 `citywalk.enabled=true` 的 §3.2 条件校验，不因执行跳过暗中改变已审的 AMAP 规则。
 2. 在 `WorldRuntime` 已有任务初始化/依赖派发接缝中，当向量 `enabled=false` 时，为所构造的城市任务选择既有 `citywalk_service=None` 的不可用依赖状态，且在注册/启动前完成；不编辑或猴补丁 Task/RuntimeService/Ingestor 的方法，不传递假 vector_store。任务仍按既有 enabled/角色覆盖保留注册、名称、周期，组合根记录一次明确降级原因；任务内部原有 `run_once` 早返回路径自然生效。
-3. 每次触发输出沿 [既有 unavailable 分支](<../../server/src/world/citywalk/task.py#L105-L108>) 与 [WorldTaskResult](<../../server/src/world/types/task_result.py#L19-L21>)：`ok=true,skipped=true,message="citywalk service is unavailable",data={}`。这是**未执行的跳过**而非城市漫步完成；不会进入 `CitywalkRuntimeService.run_once`，不产生报告/城市历史文件、不写 SQL travel、不投递观察事实、不调用向量写入；不存在可报告的 ID 或“写入 N 条”。既有依赖构造产生的轻量对象不等于执行，不能宣称 citywalk 专属配置全免。
+3. 每次触发输出沿 [既有 unavailable 分支](<../../../../server/src/world/citywalk/task.py#L105-L108>) 与 [WorldTaskResult](<../../../../server/src/world/types/task_result.py#L19-L21>)：`ok=true,skipped=true,message="citywalk service is unavailable",data={}`。这是**未执行的跳过**而非城市漫步完成；不会进入 `CitywalkRuntimeService.run_once`，不产生报告/城市历史文件、不写 SQL travel、不投递观察事实、不调用向量写入；不存在可报告的 ID 或“写入 N 条”。既有依赖构造产生的轻量对象不等于执行，不能宣称 citywalk 专属配置全免。
 4. 其他 world 任务、聊天、显式记忆和 SQL-only 维护独立保持其契约；此依赖不可用不得传播成整条对话链失败。配置保存和重启恢复 `vector_store.enabled=true` 后重新装配原 citywalk service，沿原采样/周期执行，不承诺补跑跳过轮次。
 5. README、validation 和验收必须显式说“请求开启但因依赖关闭而整个执行跳过”，**不写“citywalk 正常但只少了向量索引”**。M1-S 限制了该混合组合的城市漫步能力，但保留服务及聊天可用；它不偷偷自动关闭用户选择，仍需 D3 attempt 2 接受这一组合降级。A5 的 citywalk 本已 false，不受此候选影响；A1 默认向量 true 也不受影响。
 
@@ -328,16 +328,16 @@ D3 attempt 1 已接受的保守契约：disabled Adapter 可对配置的持久�
 
 ### README 的最小可操作内容
 
-实现阶段必须更新 [配置模板](<../../server/config/config.json.template>) 与 [服务端 README](<../../server/README.md>)，**本轮未修改它们**。主目录现用配置不能由代理顺手替换。README 必须包含：
+实现阶段必须更新 [配置模板](<../../../../server/config/config.json.template>) 与 [服务端 README](<../../../../server/README.md>)，**本轮未修改它们**。主目录现用配置不能由代理顺手替换。README 必须包含：
 
 1. 两项新键和九项 world 键的逐项表、默认 true、候选获准后的当前支持状态及全部降级，强调无 preset/新 env。
-2. **从源码隔离联调**的路线：使用已有 Python 环境和当前源码运行入口；从模板建立独立 config 副本，以现有 `AGENTLUO_CONFIG_DIR/DATA_DIR/RUNTIME_DIR/ASSET_DIR/RESOURCE_DIR` 路径隔离机制选实例，不为能力新增环境变量；密钥仅由操作者放在该隔离实例原有 SecretStore 中。具体来源见 [ServerPaths](<../../server/src/utils/server_paths.py#L20-L60>)。
-3. 提供明确可复制的启动命令及 cwd：进入 `server/`，选择已安装项目依赖的 Python，执行 `python server_main.py`；Linux 亦可沿现有启动器，Windows 沿 [start_server.bat](<../../server/scripts/deploy/startup/start_server.bat>)。说明默认端口与如何避免同现用服务冲突；不要启动替代服务冒称现用实例更新。
+2. **从源码隔离联调**的路线：使用已有 Python 环境和当前源码运行入口；从模板建立独立 config 副本，以现有 `AGENTLUO_CONFIG_DIR/DATA_DIR/RUNTIME_DIR/ASSET_DIR/RESOURCE_DIR` 路径隔离机制选实例，不为能力新增环境变量；密钥仅由操作者放在该隔离实例原有 SecretStore 中。具体来源见 [ServerPaths](<../../../../server/src/utils/server_paths.py#L20-L60>)。
+3. 提供明确可复制的启动命令及 cwd：进入 `server/`，选择已安装项目依赖的 Python，执行 `python server_main.py`；Linux 亦可沿现有启动器，Windows 沿 [start_server.bat](<../../../../server/scripts/deploy/startup/start_server.bat>)。说明默认端口与如何避免同现用服务冲突；不要启动替代服务冒称现用实例更新。
 4. 保留角色/模型引用、静态歌曲知识/曲库、预制文字/表情资源、SQL/媒体等 §3.2 条件；只免所选禁用资源，非“零依赖”服务。`--check-startup` 只检查配置解析和监听设置，不证明真实 A5。
 5. 从管理员初始化到邀请码、RSA 注册/登录、WS 鉴权、发送文字及历史查询的完整操作者步骤；可引用已有 CLI 的操作说明，不要求操作者猜协议。例用 `spec412_user` 与“请只回复：核心链路412”，密码/邀请码由隔离实例操作者提供，不放真实凭据。逐字“核心链路412”只适用于离线固定生成器；真实模型只验证非空正文、成功终态、无音频及历史与实际回复一致，不要求自由模型逐字服从该示例。
 6. 管理两项复选框→修改→自动重启/未运行状态→刷新→行为复核；JSON 手改后需显式重启；启用失败如何查看 validation/last_error。
 7. 明确关闭期间 SQL 仍保存，长期召回为空但公共歌曲资料可查；禁用时历史索引重置限制、重新启用不自动回填；Sing 非全局静音；Call 准确不可用；`citywalk=true + vector=false` 的 M1-S 明确跳过整个城市任务，不产生报告/SQL travel/观察、没有索引写入成功数，恢复需启向量并重启。
-8. **与全量部署分开**：[现有全量资产安装](<../../server/scripts/deploy/release/bootstrap.py#L103-L153>) 仍检查完整 `tts/`、`song_learner/` 清单。本工单不保证全量生产 install/apply 能略过资产校验；“无需 TTS 权重”验收走隔离源码实例，不弱化发布锁和资产安全检查。依赖安装耗时/体积不是启动开关的验收指标。
+8. **与全量部署分开**：[现有全量资产安装](<../../../../server/scripts/deploy/release/bootstrap.py#L103-L153>) 仍检查完整 `tts/`、`song_learner/` 清单。本工单不保证全量生产 install/apply 能略过资产校验；“无需 TTS 权重”验收走隔离源码实例，不弱化发布锁和资产安全检查。依赖安装耗时/体积不是启动开关的验收指标。
 
 ### 验证计划与预算
 
@@ -349,8 +349,8 @@ D3 attempt 1 已接受的保守契约：disabled Adapter 可对配置的持久�
 
 | 验证组 / 单一 owner | 最小非重复证据 | 预算与升级条件 |
 | --- | --- | --- |
-| V1 配置/装配 owner | 省略/true/false/非法值矩阵；TTS、embedding、Chroma 构造陷阱；九项任务独立关闭/缺省/全关；禁用清理/部分初始化回滚 | 离线针对性测试一轮，先复用既有 [WorldRuntime 测试](<../../server/tests/unit/world/test_world_runtime.py>)、[Speaking 测试](<../../server/tests/unit/agent/test_speaking.py>)、[管理 runtime 测试](<../../server/tests/integration/system/test_admin_runtime.py>)。只对失败或实质变化重跑；不借此下载权重。 |
-| V2 行为 owner | 真实 SQL 的显式记忆/维护/权限/旧索引重置；M1-S 混合组合的真实 citywalk 注册+skipped/无报告/无 SQL travel/无观察事实；真实 SAY→WS 无音频成功终态、连续消息、prepared/瞬时反应；enabled 故障回归；Call capability | 使用现有 [记忆写入](<../../server/tests/integration/persistence/test_memory_write_skill.py>)、[投影维护](<../../server/tests/integration/persistence/test_maintenance_memory_projection.py>)、[检索](<../../server/tests/integration/persistence/test_memory_retrieval_skill.py>) 及 WebSocket 回归；新增用例以公开 Interface 为断言，不固定私有调用次序。新文件/命令由实现阶段固定。 |
+| V1 配置/装配 owner | 省略/true/false/非法值矩阵；TTS、embedding、Chroma 构造陷阱；九项任务独立关闭/缺省/全关；禁用清理/部分初始化回滚 | 离线针对性测试一轮，先复用既有 [WorldRuntime 测试](<../../../../server/tests/unit/world/test_world_runtime.py>)、[Speaking 测试](<../../../../server/tests/unit/agent/test_speaking.py>)、[管理 runtime 测试](<../../../../server/tests/integration/system/test_admin_runtime.py>)。只对失败或实质变化重跑；不借此下载权重。 |
+| V2 行为 owner | 真实 SQL 的显式记忆/维护/权限/旧索引重置；M1-S 混合组合的真实 citywalk 注册+skipped/无报告/无 SQL travel/无观察事实；真实 SAY→WS 无音频成功终态、连续消息、prepared/瞬时反应；enabled 故障回归；Call capability | 使用现有 [记忆写入](<../../../../server/tests/integration/persistence/test_memory_write_skill.py>)、[投影维护](<../../../../server/tests/integration/persistence/test_maintenance_memory_projection.py>)、[检索](<../../../../server/tests/integration/persistence/test_memory_retrieval_skill.py>) 及 WebSocket 回归；新增用例以公开 Interface 为断言，不固定私有调用次序。新文件/命令由实现阶段固定。 |
 | V3 闭环 owner | 隔离 A5：注册→登录→WS→历史；无 world timer 的直接注册/执行记录；媒体回归；进程退出清理 | 离线固定生成器逐字断言“核心链路412”先证明主链；随后用操作者已具备的真实模型接入，只要求实际非空正文+成功终态+无音频+历史一致，不固定自由生成文案。两路分别报告，前者不替代后者。外部资源缺失只报告缺证，不安装 pip 或改现用密钥。真实供应商/设备未测不得说全量通过。 |
 | V4 控制台非作者 | A4 两项依次保存/刷新/重启、其他草稿保留、非法值/启用失败；A6 只看 README 复现 | 一次真实浏览器会话，在隔离实例；保存截图/响应/动作记录，不以 TypeScript 检查替代交互。 |
 | V5 性能 owner | 同机同基线全量与最小配置的原始启动耗时、主进程内存、递归子进程清单/数量及关闭证据 | 每种配置至少 3 次受控启动，固定采样/就绪定义，报告全部原始值和中位数；存在资源/宿主/模型差异就分组或重测，不混表。 |
@@ -363,7 +363,7 @@ python -m pytest tests/integration/persistence/test_memory_write_skill.py tests/
 python -m pytest tests/integration/system/test_admin_runtime.py tests/integration/websocket/test_websocket_adapter.py
 ```
 
-范围稳定后的离线门禁由统一 verifier 调度，避免多个 lane 重复跑全量；仓库入口规范见 [AGENTS](<../../AGENTS.md>)。实际执行还须遵守 lead 指定的主工作区现行门禁：推送/PR 前使用统一验证入口完成与 CI 对齐的离线检查，不得据工作树内较旧的规范快照豁免。文档本身不提供任何提交/推送授权。
+范围稳定后的离线门禁由统一 verifier 调度，避免多个 lane 重复跑全量；仓库入口规范见 [AGENTS](<../../../../AGENTS.md>)。实际执行还须遵守 lead 指定的主工作区现行门禁：推送/PR 前使用统一验证入口完成与 CI 对齐的离线检查，不得据工作树内较旧的规范快照豁免。文档本身不提供任何提交/推送授权。
 
 #### 资源测量口径（不拿静态估值当实测）
 

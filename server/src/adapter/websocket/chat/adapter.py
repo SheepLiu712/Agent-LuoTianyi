@@ -15,13 +15,15 @@ from src.domain.stage import StageOutput
 from src.domain.stage.connection import InteractionConnection
 from src.domain.stage.transport import StageOutputSink
 from src.infrastructure.media import MediaResolutionError, MediaResolutionErrorCode, PermanentMediaStore
+from src.infrastructure.persistence.chat_history import HistoryEpochMismatch, SubmissionConflict
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
 
 from ..connection import AdapterConnection, AdapterConnectionError, OutboundDelivery
 from ._binding import Binding
 from ._delivery import DeliveryConfig
-from ._input import _INPUT_EVENTS, input_targets, materialize_input, process_input
+from ._history_admission import accept_input
+from ._input import _INPUT_EVENTS, _TEXT_EVENTS, input_targets, materialize_input, process_input
 from ._messages import WSMessage
 from ._protocol_translate import (
     ack,
@@ -107,18 +109,27 @@ class WebSocketAdapter:
         self._stage_manager: StageManager | None = None
         self._admission_locks = WeakValueDictionary()
         self._bindings: dict[AdapterConnection, Binding] = {}
+        self._closing_bindings: set[Binding] = set()
         self._output_sink = _ChatOutputSink(self)
         self._client_executor = None
+        self._history = None
+        self._unsubscribe_history = None
         self._closed = False
         self._max_inbound_bytes = (config or {}).get("max_inbound_frame_bytes", 128 * 1024)
         self._max_image_bytes = (config or {}).get("max_image_frame_bytes", 8 * 1024 * 1024 + 128 * 1024)
 
-    def initialize(self, stage_manager: StageManager, *, client_executor=None) -> None:
+    def initialize(self, stage_manager: StageManager, *, client_executor=None, history=None) -> None:
         """绑定 StageManager 和可选客户端模型执行器；不允许替换已绑定的管理器。"""
         if self._stage_manager is not None and self._stage_manager is not stage_manager:
             raise RuntimeError("adapter already initialized")
         self._stage_manager = stage_manager
         self._client_executor = client_executor
+        self._history = history
+        if history is not None and self._unsubscribe_history is None:
+            loop = asyncio.get_running_loop()
+            self._unsubscribe_history = history.subscribe(
+                lambda notice: loop.call_soon_threadsafe(self._history_changed, notice)
+            )
         if client_executor is not None:
             client_executor.bind(self._live_binding)
 
@@ -231,7 +242,11 @@ class WebSocketAdapter:
         if binding is not None:
             if self._client_executor is not None:
                 self._client_executor.clear_user(binding.user_uuid, binding)
-            await complete_owned(self._close_connection(binding))
+            self._closing_bindings.add(binding)
+            try:
+                await complete_owned(self._close_connection(binding))
+            finally:
+                self._closing_bindings.discard(binding)
 
     async def close(self) -> None:
         """等待 Adapter 自有的关闭操作完成，清理连接与投递任务。"""
@@ -239,8 +254,38 @@ class WebSocketAdapter:
 
     async def _close(self) -> None:
         self._closed = True
+        if self._unsubscribe_history is not None:
+            self._unsubscribe_history()
+            self._unsubscribe_history = None
         for connection in tuple(self._bindings):
             await self.disconnect(connection)
+
+    def _history_changed(self, notice):
+        if self._closed:
+            return
+        for binding in tuple(self._routes.values()):
+            if (
+                binding.user_uuid == notice["user_id"]
+                and binding.stage is not None
+                and binding.stage.character_id == notice["character_id"]
+                and not binding.is_closed
+            ):
+                enqueue_event(
+                    binding,
+                    notice["event_type"],
+                    {key: value for key, value in notice.items() if key not in {"user_id", "event_type"}},
+                )
+
+    def connection_diagnostics(self, user_id: str) -> dict:
+        bindings = [
+            binding for binding in (*self._bindings.values(), *self._closing_bindings) if binding.user_uuid == user_id
+        ]
+        return {
+            "user_id": user_id,
+            "connection_count": len(bindings),
+            "connections": [binding.diagnostic_snapshot() for binding in bindings[:100]],
+            "truncated": len(bindings) > 100,
+        }
 
     async def _open(self, connection: Binding, character_id: str) -> ChatStage:
         if self._stage_manager is None:
@@ -250,7 +295,9 @@ class WebSocketAdapter:
         if admission_lock is None:
             admission_lock = asyncio.Lock()
             self._admission_locks[key] = admission_lock
+        connection.diagnostics.enter("waiting_admission_lock")
         async with admission_lock:
+            connection.diagnostics.enter("getting_stage")
             stage = await self._stage_manager.try_to_get_stage(
                 user_id=connection.user_uuid,
                 character_id=character_id,
@@ -326,10 +373,22 @@ class WebSocketAdapter:
                 message="chat input is suspended while call switching is pending",
                 retryable=True,
             )
+        return await self._receive_validated_event(connection, event)
+
+    async def _receive_validated_event(self, connection, event):
         try:
-            if event.event_type != "user_voice" and self._is_duplicate_client_message(connection, event):
+            persistent_message = self._history is not None and event.event_type in (_TEXT_EVENTS | {"user_image"})
+            if (
+                not persistent_message
+                and event.event_type != "user_voice"
+                and self._is_duplicate_client_message(connection, event)
+            ):
                 return _ChatEventAcceptance.DUPLICATE
             accepted = await self._receive_event(connection, event)
+        except HistoryEpochMismatch:
+            return _EventRejection("HISTORY_EPOCH_MISMATCH", "历史已改变，请重新同步")
+        except SubmissionConflict:
+            return _EventRejection("SUBMISSION_CONTENT_CONFLICT", "发送请求标识与已有内容冲突")
         except VoiceUploadError as error:
             return _EventRejection(error.code, error.message, error.retryable)
         except MediaResolutionError as error:
@@ -426,25 +485,57 @@ class WebSocketAdapter:
         if status["state"] == "error":
             raise status["error"]
         if status["state"] == "complete":
-            if "binding" in status:
-                binding = status["binding"]
-            if not await self._admit_input(event, stimulus, binding):
-                return self._reject_input_admission(event)
-            if event.event_type == "user_voice":
-                await self._voice_uploads.commit(connection)
+            return await self._complete_input(connection, event, stimulus, status)
         elif status["state"] not in {"partial", "duplicate"}:
             raise RuntimeError("unknown input processing state")
         if event.event_type == "user_voice":
-            return VoiceUploadAck(status.get("ack_payload", {}), status.get("duplicate", False))
+            return await self._voice_ack(binding, event, status)
         return True
 
-    async def _admit_input(self, event: WSMessage, stimulus: d.Stimulus, binding: Binding) -> bool:
+    async def _complete_input(self, connection, event, stimulus, status):
+        admission = await self._admit_input(event, stimulus, status.get("binding", connection))
+        if not admission:
+            return self._reject_input_admission(event)
+        if event.event_type == "user_voice":
+            await self._voice_uploads.commit(connection)
+        if isinstance(admission, VoiceUploadAck):
+            return VoiceUploadAck({**status.get("ack_payload", {}), **admission.payload}, admission.duplicate)
+        return VoiceUploadAck(status.get("ack_payload", {})) if event.event_type == "user_voice" else True
+
+    async def _voice_ack(self, binding, event, status):
+        payload = status.get("ack_payload", {})
+        if self._history is not None and payload.get("message_uuid"):
+            receipt = await asyncio.to_thread(
+                self._history.receipt,
+                binding.user_uuid,
+                binding.stage.character_id,
+                payload["message_uuid"],
+                expected_epoch=event.payload.get("history_epoch"),
+            )
+            if receipt is not None:
+                payload = {**payload, **receipt.payload()}
+        return VoiceUploadAck(payload, status.get("duplicate", False))
+
+    async def _admit_input(self, event: WSMessage, stimulus: d.Stimulus, binding: Binding) -> bool | VoiceUploadAck:
         if not binding.can_accept(stimulus):
             return False
         if isinstance(stimulus, d.ImageMessage):
             await asyncio.to_thread(materialize_input, event, stimulus, self._media_store)
         if not binding.can_accept(stimulus):
             return False
+        if self._history is not None and isinstance(stimulus, (d.TextMessage, d.ImageMessage, d.VoiceMessage)):
+            stimulus, receipt = await complete_owned(accept_input(self._history, binding, event, stimulus))
+            if not receipt.duplicate and not binding.submit(stimulus):
+                logger.error("已保存消息无法投递 Stage: %s", receipt.message_uuid)
+                enqueue_event(
+                    binding,
+                    "message.processing_failed",
+                    {
+                        **receipt.payload(),
+                        "code": "STAGE_REJECTED",
+                    },
+                )
+            return VoiceUploadAck(receipt.payload(), receipt.duplicate)
         return binding.submit(stimulus)
 
     @staticmethod
@@ -458,7 +549,10 @@ class WebSocketAdapter:
         await complete_owned(self._unbind(stage, connection))
 
     async def _bind(self, stage: ChatStage, connection: Binding) -> None:
+        connection.diagnostics.stage = stage
+        connection.diagnostics.enter("initializing_stage")
         await stage.start()
+        connection.diagnostics.enter("waiting_binding_lock")
         async with self._binding_lock(stage.interaction_id):
             self._require_binding_candidate(stage, connection)
             if connection.stage is not None and (connection.stage is not stage or not connection.accepting):
@@ -471,19 +565,24 @@ class WebSocketAdapter:
                     if not await stage.connection_changed(True, connection.generation):
                         raise ValueError("stage is no longer connectable")
                     return
+                connection.diagnostics.previous_connection_id = old.diagnostics.connection_id
+                connection.diagnostics.enter("cleaning_previous_connection")
                 await self._disconnect(old)
             self._require_binding_candidate(stage, connection)
+            connection.diagnostics.enter("binding_stage")
             connection.prepare(stage, stage.connection_generation + 1)
             self._routes[stage.interaction_id] = connection
             try:
                 if not await stage.connection_changed(True, connection.generation):
                     raise ValueError("stage is no longer connectable")
                 self._require_binding_candidate(stage, connection)
-                enqueue_event(
+                connection.diagnostics.enter("sending_ready")
+                ready = enqueue_event(
                     connection,
                     "chat.ready",
                     {"character_id": stage.character_id, "interaction_id": stage.interaction_id, "schema_version": 1},
                 )
+                ready.add_done_callback(connection.diagnostics.ready)
                 connection.activate()
             except BaseException:
                 # 失败候选不会再交付网络层，先唤醒等待就绪或发送完成的任务。
@@ -512,13 +611,16 @@ class WebSocketAdapter:
                 await self._disconnect(binding)
 
     async def _disconnect(self, binding) -> None:
+        binding.diagnostics.enter("stopping_stage_tasks")
         binding.revoke()
         try:
             # 通知期间保留路由，让 Stage 的取消输出仍能完成。
             await binding.stage.connection_changed(False, binding.generation)
         finally:
             try:
+                binding.diagnostics.enter("draining_delivery")
                 await binding.detach()
             finally:
+                binding.diagnostics.close()
                 if self._routes.get(binding.stage.interaction_id) is binding:
                     self._routes.pop(binding.stage.interaction_id)

@@ -132,6 +132,8 @@ jobs:
       - name: 安装离线歌曲测试使用的音频解码工具
         uses: ./.github/actions/setup-ffmpeg
       - run: python -m pip install -e '.[dev]' httpx
+      - name: 安装跨客户端端到端测试使用的 CLI 依赖
+        run: python -m pip install -r ../cli-client/requirements.txt
       - name: 安装真实语言分段回归测试的轻量依赖
         # Tests load LangSegment.py directly, without the audio/GPU package entrypoint.
         # numpy>=2 is already supplied by the server's base dependencies.

@@ -59,7 +59,7 @@ TEXT_RIGHT_GUTTER = 12
 LINE_HEIGHT_PERCENT = 150
 """正文行距（百分比）。中文长段落按 150% 行距更易读。"""
 
-# 配色取自设计稿标注（docs/开发进程文档/assets/用户协议签署-ui.svg）
+# 配色取自设计稿标注（docs/归档/SPEC/assets/用户协议签署-ui.svg）
 COLOR_TEXT = "#17283d"
 COLOR_MUTED = "#64748b"
 COLOR_DIVIDER = "#e2e8f0"

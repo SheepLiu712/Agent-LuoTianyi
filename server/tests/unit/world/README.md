@@ -4,7 +4,7 @@
 
 ## VCPedia
 
-- [进行中spec](../../../../docs/开发进程文档/vcpedia-wikitext-migration.md)：唯一业务契约。
+- [历史 SPEC](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/62c0bd735380201a71a049e25fbc2367991aff49/docs/开发进程文档/vcpedia-wikitext-migration.md)：保留迁移时的业务约束；当前行为以实现和测试为准。
 - [审查记录](../../support/vcpedia_review/README.md)：未完成项与历史报告，不维护审核框架。
 - [样本与比较说明](../../support/vcpedia_corpus/README.md)：manifest、独立oracle、权利及内容/性能命令。
 

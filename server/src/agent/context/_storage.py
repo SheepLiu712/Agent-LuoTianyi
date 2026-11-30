@@ -33,6 +33,7 @@ class _Storage:
     def __init__(self, database: "ConversationService", identity: ContextIdentity) -> None:
         self.database = database
         self.identity = identity
+        self._history_epoch = None
 
     def require_user(self) -> str:
         if self.identity.user_id is None:
@@ -79,10 +80,12 @@ class _Storage:
             self.identity.user_id,
             character_id=self.identity.character_id,
         )
+        if self._history_epoch is None:
+            self._history_epoch = data.get("history_epoch")
         entries = tuple(
             sorted(
-                (_decode_entry(item) for item in data["conversations"]),
-                key=lambda entry: (entry.timestamp, entry.entry_id),
+                (_decode_entry(item, self.identity.user_id) for item in data["conversations"]),
+                key=lambda entry: entry.sort_key,
             )
         )
         return ConversationSnapshot(ConversationSummary(data["summary"]), entries), data["context_count"]
@@ -101,8 +104,8 @@ class _Storage:
         try:
             entries = tuple(
                 sorted(
-                    (_decode_entry(item) for item in conversations),
-                    key=lambda entry: (entry.timestamp, entry.entry_id),
+                    (_decode_entry(item, self.identity.user_id) for item in conversations),
+                    key=lambda entry: entry.sort_key,
                 )
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -111,6 +114,10 @@ class _Storage:
 
     def append(self, entries: tuple[ConversationEntry, ...]) -> None:
         items = [_encode_entry(entry) for entry in entries]
+        for item in items:
+            if self._history_epoch is not None:
+                item.data = dict(item.data or {})
+                item.data.setdefault("_history_epoch", self._history_epoch)
         ids = self.database.add_conversations(
             self.require_user(),
             items,
@@ -130,7 +137,7 @@ class _Storage:
             raise RuntimeError("对话总结保存失败或上下文已经改变")
 
 
-def _decode_entry(item: dict) -> ConversationEntry:
+def _decode_entry(item: dict, user_id: str = "") -> ConversationEntry:
     data = item.get("meta_data") or {}
     if isinstance(data, str):
         data = json.loads(data)
@@ -170,7 +177,13 @@ def _decode_entry(item: dict) -> ConversationEntry:
         content = _decode_call_content(data, text)
     else:
         raise ValueError(f"不支持的历史对话类型：{kind}")
-    return ConversationEntry(item["uuid"], datetime.fromisoformat(item["timestamp"]), item["source"], content)
+    return ConversationEntry(
+        item["uuid"],
+        datetime.fromisoformat(item["timestamp"]),
+        item["source"],
+        content,
+        item.get("index"),
+    )
 
 
 def _decode_call_content(data: dict, text: str) -> CallContent:
@@ -197,6 +210,8 @@ def _encode_entry(entry: ConversationEntry) -> ConversationItem:
     }
     data = asdict(content)
     text = data.pop("text")
+    if entry.history_epoch is not None:
+        data["_history_epoch"] = entry.history_epoch
     if isinstance(content, AudioContent):
         data["understanding_status"] = content.understanding_status.value
     elif isinstance(content, CallContent):

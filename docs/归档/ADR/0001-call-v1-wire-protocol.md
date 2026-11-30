@@ -5,7 +5,7 @@
 - 最近修订：2026-10-10
 - 决策者：待非作者开发者审核
 
-2026-10-21 状态说明：协议实现和共享夹具已随 PR #361 集成到 dev；下文“阶段 A 候选”是原决策背景，不再表示生产代码尚未接线。此轮文档清理不自动将正式审核状态改为 Accepted，审核状态核对由 [#362](https://github.com/SheepLiu712/Agent-LuoTianyi/issues/362) 承接。共享契约与夹具见 [contracts/call_v1](../../contracts/call_v1)。
+2026-10-21 状态说明：协议实现和共享夹具已随 PR #361 集成到 dev；下文“阶段 A 候选”是原决策背景，不再表示生产代码尚未接线。此轮文档清理不自动将正式审核状态改为 Accepted，审核状态核对由 [#362](https://github.com/SheepLiu712/Agent-LuoTianyi/issues/362) 承接。共享契约与夹具见 [contracts/call_v1](../../../contracts/call_v1)。
 
 ## 背景
 
