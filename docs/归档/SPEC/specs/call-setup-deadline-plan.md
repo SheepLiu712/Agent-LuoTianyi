@@ -32,11 +32,11 @@
 
 ### 当前证据与最小修改面
 
-- [Manager 配置/登记](<../../server/src/stage/stage_manager.py#L57-L95>) 已有唯一的 `stage_manager.call_setup_timeout`，默认 10；[登记逻辑](<../../server/src/stage/stage_manager.py#L736-L785>) 将原 deadline 放进 claim/ownership。**不需要新建第二个预算配置，也不重写登记算法**。
-- [CallStage 建立](<../../server/src/stage/call/call_stage.py#L472-L508>) 目前依次创建 context、供应商会话、结束源聊天、进入 RINGING；[_await_setup](<../../server/src/stage/call/call_stage.py#L2012-L2053>) 已按原截止时间计算余额并拥有取消/迟到清理。
-- [Agent.open_omni_session](<../../server/src/agent/facade.py#L65-L77>) → [OmniSessionFactory.open](<../../server/src/domain/call/omni.py#L113-L114>) → [Qwen provider](<../../server/src/infrastructure/models/realtime_speech/omni.py#L48-L75>) 是预算尚未下传的接缝。
-- [Qwen 启动](<../../server/src/infrastructure/models/realtime_speech/omni.py#L101-L140>) 仍使用独立 connect/session 值；[配置类](<../../server/src/infrastructure/models/realtime_speech/config.py#L18-L94>) 和 [控制台](<../../server/res/admin_ui/src/main.tsx#L1679-L1729>) 仍暴露旧键。
-- [配置视图/局部合并](<../../server/src/infrastructure/config/model_editor.py#L7-L87>)、[管理 apply](<../../server/src/web/admin/admin_interface.py#L305-L338>) 需增加单一叶子字段的读取、校验与合并；不得覆盖整份 stage_manager。
+- [Manager 配置/登记](<../../../../server/src/stage/stage_manager.py#L57-L95>) 已有唯一的 `stage_manager.call_setup_timeout`，默认 10；[登记逻辑](<../../../../server/src/stage/stage_manager.py#L736-L785>) 将原 deadline 放进 claim/ownership。**不需要新建第二个预算配置，也不重写登记算法**。
+- [CallStage 建立](<../../../../server/src/stage/call/call_stage.py#L472-L508>) 目前依次创建 context、供应商会话、结束源聊天、进入 RINGING；[_await_setup](<../../../../server/src/stage/call/call_stage.py#L2012-L2053>) 已按原截止时间计算余额并拥有取消/迟到清理。
+- [Agent.open_omni_session](<../../../../server/src/agent/facade.py#L65-L77>) → [OmniSessionFactory.open](<../../../../server/src/domain/call/omni.py#L113-L114>) → [Qwen provider](<../../../../server/src/infrastructure/models/realtime_speech/omni.py#L48-L75>) 是预算尚未下传的接缝。
+- [Qwen 启动](<../../../../server/src/infrastructure/models/realtime_speech/omni.py#L101-L140>) 仍使用独立 connect/session 值；[配置类](<../../../../server/src/infrastructure/models/realtime_speech/config.py#L18-L94>) 和 [控制台](<../../../../server/res/admin_ui/src/main.tsx#L1679-L1729>) 仍暴露旧键。
+- [配置视图/局部合并](<../../../../server/src/infrastructure/config/model_editor.py#L7-L87>)、[管理 apply](<../../../../server/src/web/admin/admin_interface.py#L305-L338>) 需增加单一叶子字段的读取、校验与合并；不得覆盖整份 stage_manager。
 
 ```text
 登记请求（Manager）                         诊断脚本（无 Manager）
@@ -65,7 +65,7 @@
 - 连接完成后重新调用余额，以其包裹 `session.update` 发送及等待 `session.updated` 的整个就绪阶段（不能只限最后 `_ready.wait()` 而让 send 阶段另有无界等待）。使用 Python 3.10 的 `asyncio.wait_for`，而非 3.11 才有的 `asyncio.timeout_at`。
 - CallStage 原 `_await_setup` 仍包裹整个 provider open，保持绝对总 deadline 的最终约束；库 connect timer 和 ready timer 只使用当时余额，不重新配置、更不续期。接通前响铃仍由原 watcher 控制。
 - Phase 诊断保持在失败的所有者：provider 在 connect/ready 的失败或取消边界记录 `call_id / phase / outcome / 安全错误码`；若取消发生时已无余额，可记录 `setup_timeout`，若尚有余额记录 `cancelled`，不把所有 CancelledError 当超时。CallStage 仍拥有 `context/source_handoff/ringing` 耗尽阶段及最终 `SETUP_TIMEOUT`，两层用同一 call_id 关联；无需为观测再加 phase setter 回调或通用状态机。
-- 调用者清点：生产仅CallStage→Agent→QwenFactory；直接测试入口还包括 [test_call_omni.py](<../../server/tests/integration/stage/test_call_omni.py>) 的factory.open、[test_call_prompt.py:49、100](<../../server/tests/integration/agent/test_call_prompt.py#L49-L100>) 的Sessions/Agent，以及 [call_session支持](<../../server/tests/support/call_session.py#L14-L25>) / [其open_session闭包](<../../server/tests/support/call_session.py#L76-L96>)、[网络E2E厂](<../../server/tests/support/call_network_success_server.py#L70-L85>)。共享配置还被 [realtime取消诊断](<../../server/scripts/diagnose_realtime_cancel_timing.py#L156>) 读取，移旧键校验须保留该独立诊断显式限时，不能只改Fun-ASR路径。
+- 调用者清点：生产仅CallStage→Agent→QwenFactory；直接测试入口还包括 [test_call_omni.py](<../../../../server/tests/integration/stage/test_call_omni.py>) 的factory.open、[test_call_prompt.py:49、100](<../../../../server/tests/integration/agent/test_call_prompt.py#L49-L100>) 的Sessions/Agent，以及 [call_session支持](<../../../../server/tests/support/call_session.py#L14-L25>) / [其open_session闭包](<../../../../server/tests/support/call_session.py#L76-L96>)、[网络E2E厂](<../../../../server/tests/support/call_network_success_server.py#L70-L85>)。共享配置还被 [realtime取消诊断](<../../../../server/scripts/diagnose_realtime_cancel_timing.py#L156>) 读取，移旧键校验须保留该独立诊断显式限时，不能只改Fun-ASR路径。
 
 **备选（不推荐）**：传 `setup_deadline` 与另一个 clock 参数。它会迫使三个接缝同时理解时钟域，还可能测试/生产使用不同 clock；现有 Stage 已有权威 monotonic，单一余额回调更小。
 
@@ -73,7 +73,7 @@
 
 ### Python / websockets 官方依据与版本边界
 
-本机只读核对：Python **3.10.21**，websockets **16.1.1**；[pyproject](<../../server/pyproject.toml#L10-L42>) 要求 Python `>=3.10,<3.11`、websockets `>=14`。Context7 查到的 stable 文档已覆盖较新 17.x，不据此引入 16.1.1 没有的新参数；本方案只用 `await connect`、`open_timeout`、`close_timeout`、`additional_headers`。
+本机只读核对：Python **3.10.21**，websockets **16.1.1**；[pyproject](<../../../../server/pyproject.toml#L10-L42>) 要求 Python `>=3.10,<3.11`、websockets `>=14`。Context7 查到的 stable 文档已覆盖较新 17.x，不据此引入 16.1.1 没有的新参数；本方案只用 `await connect`、`open_timeout`、`close_timeout`、`additional_headers`。
 
 - [websockets asyncio client](https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html)：`open_timeout` 默认 10，显式浮点值为开连接上限，None 关闭限时；单次 await 与自动重连 iterator 是不同入口。
 - [websockets 16.0 官方文档](https://github.com/python-websockets/websockets/blob/16.0/docs/reference/asyncio/client.md)：`process_exception` 的重连分类只作用于 `async for ... in connect(...)`；本设计不使用该入口，因此鉴权/拒连失败直接传播。
@@ -102,8 +102,8 @@
 
 - 建议模型配置视图只新增 `call_setup_timeout: number` 这一叶子，不把整份 `stage_manager` 暴露给模型面板。
 - `build_llm_config_view` 返回**有效值**；`apply_llm_config_draft` 仅当 payload 包含该叶子时写到现有 `next_config['stage_manager']['call_setup_timeout']`，保留 stage/termination 等兄弟节点。
-- 实时面板 select 纳入 `call_transport` 与这个叶子，其他三面板不纳入；[当前局部草稿实现](<../../server/res/admin_ui/src/main.tsx#L1521-L1645>) 的提交串行、只撤当前草稿、保存后保留其他草稿均不重构。
-- [ConfigStore](<../../server/src/infrastructure/config/store.py#L31-L47>) 的原子写/备份、整份校验和按需 restart 保持；新叶子非法时不能写盘。真实演示仅用隔离配置/实例，不操作用户当前配置或 Key。
+- 实时面板 select 纳入 `call_transport` 与这个叶子，其他三面板不纳入；[当前局部草稿实现](<../../../../server/res/admin_ui/src/main.tsx#L1521-L1645>) 的提交串行、只撤当前草稿、保存后保留其他草稿均不重构。
+- [ConfigStore](<../../../../server/src/infrastructure/config/store.py#L31-L47>) 的原子写/备份、整份校验和按需 restart 保持；新叶子非法时不能写盘。真实演示仅用隔离配置/实例，不操作用户当前配置或 Key。
 
 ### 旧 connect/session 键（推荐迁移策略）
 
@@ -127,7 +127,7 @@
 
 明确鉴权/拒连在发生时立即抛出且Stage锁定SYSTEM_FAILURE；Factory不先await close，旧watcher不能因关闭跨deadline重分类。阶段诊断读取remaining若抛TimeoutError，只在独立日志小try中记0，不覆盖原CancelledError/cause。清理失败独立记录，不能掩盖原建立原因。只修本次provider建立路径，不重写全部旧异常。
 
-[CallStage._dispose_late_setup](<../../server/src/stage/call/call_stage.py#L2036-L2050>) 对context仍维持原迟到处置；provider因已早交owner不再经第二cleanup入口。不得为了准时返回提前释放仍在关闭中的资源。
+[CallStage._dispose_late_setup](<../../../../server/src/stage/call/call_stage.py#L2036-L2050>) 对context仍维持原迟到处置；provider因已早交owner不再经第二cleanup入口。不得为了准时返回提前释放仍在关闭中的资源。
 - 接收明确 provider error 的 `_ready` 事件会结束等待并 `_check_open` 抛错误，不把“_ready 被唤醒”误认为“成功就绪”。诊断原因只记录供应商 code/type、HTTP status 等安全字段，不保存带 Key 的 URL/header。
 - #411 owner 已反馈拟复用 `StageTerminationResult`，ChatStage 分 tasks_stopped / maintenance / context_closed，只有已确认安全清理时 `resources_released=true`；Manager 阻断 cleanup_error 或未释放，保留维护失败日志。该方案仍待其独立 gate，**#410 不修改这个结果契约或其判断条件**。
 - 本项不后台化维护、不调整其 90 秒期限、不改变建立顺序；源维护耗时仍从同一个建立总预算扣除，不保证每次维护失败都能在预算内继续接通。
@@ -165,7 +165,7 @@ lead 已确认：**Manager 公开接入 → 真实 Agent → provider factory**�
 ## 当前执行记录
 
 - 已核对分支/HEAD/依赖版本与官方 API；HEAD仍固定SHA。D2后仅4个授权生产文件改provider预算/owner接缝，Manager、UI、配置和脚本未改。
-- 新增 [test_call_setup_deadline.py](<../../server/tests/integration/stage/test_call_setup_deadline.py>) 一个参数化行为测试：现有 Manager公开入口→真实Context/Agent/Qwen，局部推进loop.time（不替换sleep/wait_for），第10.25虚拟秒检查；30秒路径之后预定第15秒模型就绪并验证ACTIVE。只替换外部WS、空存储端口与时钟，不真实等待30秒。
+- 新增 [test_call_setup_deadline.py](<../../../../server/tests/integration/stage/test_call_setup_deadline.py>) 一个参数化行为测试：现有 Manager公开入口→真实Context/Agent/Qwen，局部推进loop.time（不替换sleep/wait_for），第10.25虚拟秒检查；30秒路径之后预定第15秒模型就绪并验证ACTIVE。只替换外部WS、空存储端口与时钟，不真实等待30秒。
 - 干净红基线（job `pwsh-7b6420a064f44074`，已收集）：**1 failed, 1 passed, 1 warning in 0.61s**；10秒场景的公开终态与可查账本确为SETUP_TIMEOUT；30秒场景精确失败于“30秒总预算不能被遗留10秒会话上限提前终止”的业务断言。当前只能证明旧session ready限时提前截断；假connector立即连上，**尚不能证明真实库连接默认已被测试覆盖**。
 - 首跑曾因测试finally错误调用不存在的Agent.stop产生夹具错误，已删该错误清理调用；该次2 failed不计入有效红证据。Manager/stage真实收尾保留，生产未改。随后仅调整import排序后复跑（job `pwsh-e5100541cf1e4bd7`）仍1 failed,1 passed in0.62s，同一业务断言；最终把socket.closed清理断言移进finally使失败路径也检查回收，该断言移动未重跑业务，不扩报原结果。Ruff/Black对最终新增测试通过，git diff --check通过。
 - warning为当前环境pydub未发现ffmpeg；本测试不处理音频，未因它跳过。未启动业务服务、真实ASR、管理配置写入或完整CI；4秒鉴权、连接余额、实际控制台与诊断两路径仍列后续待测，不冒称已覆盖。

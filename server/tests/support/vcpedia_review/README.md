@@ -1,6 +1,6 @@
 # VCPedia PR #195 审查记录
 
-关联 [PR #195](https://github.com/SheepLiu712/Agent-LuoTianyi/pull/195) / [Issue #196](https://github.com/SheepLiu712/Agent-LuoTianyi/issues/196)。产品约束只维护[进行中 spec](../../../../docs/开发进程文档/vcpedia-wikitext-migration.md)；操作见[World 测试说明](../../unit/world/README.md)和[语料说明](../vcpedia_corpus/README.md)。
+关联 [PR #195](https://github.com/SheepLiu712/Agent-LuoTianyi/pull/195) / [Issue #196](https://github.com/SheepLiu712/Agent-LuoTianyi/issues/196)。历史业务约束见[历史 SPEC](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/62c0bd735380201a71a049e25fbc2367991aff49/docs/开发进程文档/vcpedia-wikitext-migration.md)；操作见[World 测试说明](../../unit/world/README.md)和[语料说明](../vcpedia_corpus/README.md)。
 
 ## 2026-10-07 单版本歌词修复
 
