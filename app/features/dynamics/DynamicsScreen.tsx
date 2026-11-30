@@ -1,7 +1,9 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Image,
   Platform,
@@ -231,6 +233,16 @@ export default function DynamicsScreen({
       ],
     );
   }, []);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (createSubmitting) return true;
+      if (createEditorOpen) handleRequestCloseCreateEditor();
+      else onClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [createSubmitting, createEditorOpen, handleRequestCloseCreateEditor, onClose]);
 
   const updateCommentBucket = useCallback((dynamicId: string, updater: (current: CommentBucket) => CommentBucket) => {
     setCommentStateMap((current) => {
@@ -507,9 +519,12 @@ export default function DynamicsScreen({
 
   if (initialLoading) {
     return (
-      <View style={[styles.overlayRoot, styles.loadingRoot, { backgroundColor: theme.root }]}>
-        <ActivityIndicator size="large" color={theme.accent} />
-        <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载动态...</Text>
+      <View style={[styles.overlayRoot, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
+        <SettingsHeader title="动态" theme={theme} onBack={onClose} />
+        <View style={styles.loadingRoot}>
+          <ActivityIndicator size="large" color={theme.accent} />
+          <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载动态...</Text>
+        </View>
       </View>
     );
   }
@@ -522,7 +537,7 @@ export default function DynamicsScreen({
       <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <TouchableOpacity style={styles.backButton} onPress={onClose} activeOpacity={0.72}>
-            <Text style={[styles.backButtonText, { color: theme.accentText }]}>返回</Text>
+            <Text style={[styles.backButtonText, { color: theme.name === 'dark' ? theme.accentText : '#66BDE8' }]}>返回</Text>
           </TouchableOpacity>
           <Pressable style={styles.headerTitlePressable} onPress={handleHeaderTap}>
             <Text style={[styles.headerTitle, { color: theme.text }]}>动态</Text>
@@ -571,6 +586,7 @@ export default function DynamicsScreen({
               bottom: Math.max(insets.bottom + 20, 32),
             },
           ]}
+          accessibilityLabel="发布新动态"
           onPress={() => setCreateEditorOpen(true)}
           activeOpacity={0.82}
         >
@@ -635,6 +651,7 @@ const styles = StyleSheet.create({
     zIndex: 130,
   },
   loadingRoot: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,

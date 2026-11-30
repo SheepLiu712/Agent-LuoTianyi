@@ -30,6 +30,7 @@ jest.mock('react-native', () => ({
   },
   Text: 'Text',
   TouchableOpacity: 'TouchableOpacity',
+  Pressable: 'Pressable',
   View: 'View',
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
 }));
@@ -103,7 +104,7 @@ function viewsWithText(instance: ReactTestInstance, text: string): ReactTestInst
 
 function buttonLabeled(tree: ReactTestRenderer, label: string): ReactTestInstance {
   const button = tree.root
-    .findAllByType(TOUCHABLE)
+    .findAll(node => node.type === TOUCHABLE || node.type === ('Pressable' as unknown as ElementType))
     .find((node) => node.findAll((child) => child.props.children === label).length > 0);
   if (!button) {
     throw new Error(`未找到“${label}”按钮`);
