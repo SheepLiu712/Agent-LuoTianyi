@@ -335,10 +335,9 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
   }, [refreshDynamicsUnread]);
 
   useEffect(() => {
-    if (showDataTransfer || showCache || (!drawerOpen && !showDynamics && !showSettings)) return;
+    if (showDataTransfer || showCache || showDynamics || (!drawerOpen && !showSettings)) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawerOpen) closeDrawer();
-      else if (showDynamics) handleCloseDynamics();
       else if (showAgreement) setShowAgreement(false);
       else if (showPreferences) setShowPreferences(false);
       else if (showLlmSettings) setShowLlmSettings(false);
@@ -347,9 +346,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
       return true;
     });
     return () => subscription.remove();
-  }, [drawerOpen, closeDrawer, showDynamics, handleCloseDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
-
-
+  }, [drawerOpen, closeDrawer, showDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
 
   const handleLogout = () => {
     closeDrawer();

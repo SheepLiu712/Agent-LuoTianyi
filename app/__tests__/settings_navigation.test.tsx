@@ -134,10 +134,11 @@ it('系统返回先关闭菜单，聊天页面不再拦截返回', async () => {
   expect(dispatchBack()).toBe(false);
 });
 
-it('系统返回关闭动态并刷新未读数，然后交还聊天返回', async () => {
+it('动态由子页面处理返回，退出后刷新未读数并交还聊天返回', async () => {
   await press('打开菜单');
   await press('动态');
-  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(dispatchBack()).toBe(false);
+  await act(async () => tree.root.findByType('DynamicsScreen' as any).props.onClose());
   expect(tree.root.findAllByType('DynamicsScreen' as any)).toHaveLength(0);
   expect(refreshUnread).toHaveBeenCalledTimes(1);
   expect(dispatchBack()).toBe(false);

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Image,
   Platform,
@@ -232,6 +233,16 @@ export default function DynamicsScreen({
       ],
     );
   }, []);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (createSubmitting) return true;
+      if (createEditorOpen) handleRequestCloseCreateEditor();
+      else onClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [createSubmitting, createEditorOpen, handleRequestCloseCreateEditor, onClose]);
 
   const updateCommentBucket = useCallback((dynamicId: string, updater: (current: CommentBucket) => CommentBucket) => {
     setCommentStateMap((current) => {
@@ -575,6 +586,7 @@ export default function DynamicsScreen({
               bottom: Math.max(insets.bottom + 20, 32),
             },
           ]}
+          accessibilityLabel="发布新动态"
           onPress={() => setCreateEditorOpen(true)}
           activeOpacity={0.82}
         >
