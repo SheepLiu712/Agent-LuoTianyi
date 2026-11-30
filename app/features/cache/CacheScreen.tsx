@@ -1,3 +1,4 @@
+import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import { type AppTheme, THEMES } from '../../shared/ui/theme';
@@ -22,6 +23,7 @@ const choices = [
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2) + " MiB";
 export default function CacheScreen({ onClose, theme = THEMES.light }: { onClose: () => void; theme?: AppTheme }) {
   const insets = useSafeAreaInsets();
+  const primary = actionButtonStyles(theme);
   const [stats, setStats] = useState<Awaited<
     ReturnType<ReturnType<typeof activeCache>["stats"]>
   > | null>(null);
@@ -89,14 +91,13 @@ export default function CacheScreen({ onClose, theme = THEMES.light }: { onClose
     <TouchableOpacity
       disabled={busy}
       onPress={press}
-      style={{
-        padding: 14,
-        marginVertical: 6,
-        backgroundColor: theme.accentSoft,
-        borderRadius: 8,
-      }}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: busy }}
+      activeOpacity={0.8}
+      style={[primary.container, { marginVertical: 6 }, busy && actionButtonDisabled]}
     >
-      <Text style={{ color: theme.text, textAlign: "center" }}>{label}</Text>
+      <Text style={primary.text}>{label}</Text>
     </TouchableOpacity>
   );
   return (

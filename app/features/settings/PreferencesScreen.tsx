@@ -1,3 +1,4 @@
+import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
 import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useEffect, useState } from 'react';
 import {
@@ -39,6 +40,8 @@ function pickPersonalityText(prefs: UserPreferences) {
 
 export default function PreferencesScreen({ session, onClose, theme = THEMES.light }: PreferencesScreenProps) {
   const insets = useSafeAreaInsets();
+  const primary = actionButtonStyles(theme);
+  const secondary = actionButtonStyles(theme, 'secondary');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -199,11 +202,11 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
           />
 
           <View style={styles.buttonRow}>
-            <TouchableOpacity style={[styles.cancelButton, { backgroundColor: theme.surfaceAlt }]} onPress={onClose} activeOpacity={0.8}>
-              <Text style={[styles.cancelButtonText, { color: theme.textSoft }]}>取消</Text>
+            <TouchableOpacity style={[secondary.container, styles.action]} onPress={onClose} activeOpacity={0.8}>
+              <Text style={secondary.text}>取消</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.saveButton, { backgroundColor: theme.accent }, saving && styles.buttonDisabled]} onPress={handleSave} disabled={saving} activeOpacity={0.8}>
-              <Text style={[styles.saveButtonText, { color: theme.name === 'dark' ? '#0F1419' : '#ffffff' }]}>{saving ? '保存中...' : '保存设置'}</Text>
+            <TouchableOpacity style={[primary.container, styles.action, saving && actionButtonDisabled]} onPress={handleSave} disabled={saving} activeOpacity={0.8}>
+              <Text style={primary.text}>{saving ? '保存中...' : '保存设置'}</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -329,31 +332,5 @@ const styles = StyleSheet.create({
     marginTop: 14,
     gap: 12,
   },
-  cancelButton: {
-    flex: 1,
-    backgroundColor: '#e8edf2',
-    borderRadius: 10,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  cancelButtonText: {
-    color: '#4b5967',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  saveButton: {
-    flex: 1,
-    backgroundColor: '#43a65b',
-    borderRadius: 10,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  saveButtonText: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  buttonDisabled: {
-    opacity: 0.6,
-  },
+  action: { flex: 1 },
 });

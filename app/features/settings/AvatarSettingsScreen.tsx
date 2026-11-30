@@ -1,3 +1,4 @@
+import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
 import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useEffect, useRef, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
@@ -65,6 +66,7 @@ export default function AvatarSettingsScreen({ avatars, theme, onClose }: {
     const transform = cropTransform(source, size, next);
     setCrop({ zoom: next.zoom, x: transform.x, y: transform.y });
   };
+  const primary = actionButtonStyles(theme);
   const name = '我的头像';
   const dirty = Boolean(source) || draft !== undefined;
   return <View style={[styles.root, { backgroundColor: theme.root, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -83,11 +85,11 @@ export default function AvatarSettingsScreen({ avatars, theme, onClose }: {
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="缩小照片" disabled={busy} onPress={() => zoom(1 / 1.2)} style={styles.button}><Text style={{ color: theme.accentText }}>缩小</Text></TouchableOpacity>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="放大照片" disabled={busy} onPress={() => zoom(1.2)} style={styles.button}><Text style={{ color: theme.accentText }}>放大</Text></TouchableOpacity>
       </View>}
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`从相册选择${name}`} disabled={!avatars.ready || busy} onPress={() => { void choose(); }} style={styles.button}>
-        <Text style={{ color: theme.accentText }}>{busy ? '处理中…' : '从相册选择'}</Text>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`从相册选择${name}`} disabled={!avatars.ready || busy} onPress={() => { void choose(); }} activeOpacity={0.8} style={[primary.container, { alignSelf: 'stretch' }, (!avatars.ready || busy) && actionButtonDisabled]}>
+        <Text style={primary.text}>{busy ? '处理中…' : '从相册选择'}</Text>
       </TouchableOpacity>
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`恢复默认${name}`} disabled={!avatars.ready || busy} onPress={() => { setSource(undefined); setDraft(null); }} style={styles.button}>
-        <Text style={{ color: theme.accentText }}>恢复默认</Text>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`恢复默认${name}`} disabled={!avatars.ready || busy} onPress={() => { setSource(undefined); setDraft(null); }} activeOpacity={0.8} style={[primary.container, { alignSelf: 'stretch' }, (!avatars.ready || busy) && actionButtonDisabled]}>
+        <Text style={primary.text}>恢复默认</Text>
       </TouchableOpacity>
       {avatars.error && <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>{avatars.error}</Text>}
       {avatars.error && <TouchableOpacity accessibilityRole="button" onPress={() => { void avatars.retry(); }} style={styles.button}>

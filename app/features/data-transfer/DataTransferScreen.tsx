@@ -1,3 +1,4 @@
+import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
 import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
@@ -44,11 +45,12 @@ function Action({ label, onPress, disabled, theme, tone = 'neutral' }: {
   theme: AppTheme;
   tone?: 'neutral' | 'primary' | 'danger';
 }) {
-  const backgroundColor = tone === 'danger' ? theme.dangerSurface : tone === 'primary' ? theme.accentSoft : theme.surfaceAlt;
+  const button = actionButtonStyles(theme, tone === 'primary' ? 'primary' : 'secondary');
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
     onPress={onPress} disabled={disabled}
-    style={({ pressed }) => [styles.action, { backgroundColor, opacity: disabled ? 0.55 : pressed ? 0.75 : 1 }]}>
-    <Text style={[styles.buttonText, { color: tone === 'danger' ? theme.dangerText : theme.text }]}>{label}</Text>
+    style={({ pressed }) => [button.container, tone === 'danger' && { backgroundColor: theme.dangerSurface },
+      { opacity: pressed ? 0.8 : 1 }, disabled && actionButtonDisabled]}>
+    <Text style={[button.text, tone === 'danger' && { color: theme.dangerText }]}>{label}</Text>
   </Pressable>;
 }
 
@@ -379,7 +381,6 @@ const styles = StyleSheet.create({
   group: { gap: 8 },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   option: { minHeight: 48, justifyContent: 'center', borderRadius: 8, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8 },
-  action: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   buttonText: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
   preview: { borderRadius: 8, padding: 12, gap: 12 },
   progress: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 8 },

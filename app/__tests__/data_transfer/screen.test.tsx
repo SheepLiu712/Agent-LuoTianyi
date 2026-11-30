@@ -162,8 +162,8 @@ it.each([THEMES.light, THEMES.dark])('沿用$name主题，小屏大字使用可�
   await mount(theme);
   const button = label('选择文件并预览');
   expect(button.props.accessibilityState).toEqual({ disabled: false });
-  expect(button.props.style({ pressed: false })[0]).toMatchObject({ minHeight: 48 });
-  expect(button.props.style({ pressed: false })[1].backgroundColor).toBe(theme.accentSoft);
+  const style = Object.assign({}, ...button.props.style({ pressed: false }).flat(Infinity).filter(Boolean));
+  expect(style).toMatchObject({ minHeight: 48, backgroundColor: theme.accent });
   await press('导出');
   await press('展开导出高级设置');
   const group = root.root.findByProps({ accessibilityRole: 'radiogroup', accessibilityLabel: '导出范围' });
