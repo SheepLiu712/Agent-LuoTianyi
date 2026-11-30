@@ -84,7 +84,7 @@ python3 scripts/deploy/deploy.py --config "$INSTALL_DIR/deployments/deploy.toml"
   --instance production --json
 ```
 
-检查 `status` 的 `healthy` 为真，再通过客户端发送消息、试听回复。`apply` 会备份配置和迁移涉及的数据库，保留实例密钥与第三方凭据；普通 `config.json` 由发布模板覆盖，因此需要保留的普通配置改动应纳入目标版本模板。配置或凭据在计划生成后变化，需重新生成计划。失败后的备份位置和恢复方式见下文 [apply 与 status](#apply-与-status)。
+检查 `status` 的 `healthy` 为真，再通过客户端发送消息、试听回复。`apply` 会备份配置和迁移涉及的数据库，保留实例密钥与第三方凭据；普通 `config.json` 由发布模板覆盖，因此需要保留的普通配置改动应纳入目标版本模板。配置或凭据在计划生成后变化，需重新生成计划。原版备份位置和恢复说明见[历史部署工具说明](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/d52ade352213ba0fc7440f27f8e163c36415ae2a/server/scripts/deploy/README.md#apply-与-status)，实际操作应核对当前部署记录。
 
 安装器、启动器内部均以自身位置定位服务端根目录。Linux 依赖项目位于 `environment/`，
 其本地服务端依赖相对路径为 `../../..`；修改目录时须同时调整 `pyproject.toml` 与 `uv.lock`。

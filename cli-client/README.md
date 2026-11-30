@@ -62,4 +62,4 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-动作与验收边界见 [CLI 规格](../docs/开发进程文档/CLI端到端测试客户端-spec.md)。本地回复音频保存在 `temp/tts_output/`。
+动作与验收边界见 [历史 CLI 规格](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/03d3b76990a31a58eeca9fd20b5093dbf41657bc/docs/开发进程文档/CLI端到端测试客户端-spec.md)。本地回复音频保存在 `temp/tts_output/`。

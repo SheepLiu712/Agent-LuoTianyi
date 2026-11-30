@@ -2,7 +2,7 @@
 
 使用以下模板撰写文档以保证人类可读性：
 - 创建SPEC文档时，使用[spec文档模板](docs/模板/spec文档模板.md)撰写。
-- 提交PR时，使用[pr描述模板](docs\模板\pr描述模板.md)撰写PR描述，确保PR的目的、改动内容、改动范围、关键调用链和验证方法清晰可读。
+- 提交PR时，使用[pr描述模板](docs/模板/pr描述模板.md)撰写PR描述，确保PR的目的、改动内容、改动范围、关键调用链和验证方法清晰可读。
 - AI 审查或复审 PR 时，必须读取并执行仓库内的 [PR 审查技能](docs/模板/skills/pr-review-report/SKILL.md)。它是 AI 执行项目 PR 审查的唯一流程标准，并要求按 [PR 审查结论模板](docs/模板/pr审查结论模板.md)撰写报告。
 
 ## 仓库架构
@@ -21,4 +21,4 @@
 
 运行时消息链：客户端 → `web.websocket` → `adapter.websocket` → `ChatStage` → `Agent.handle_stimulus` → 计划队列 → `Agent.realize_action_plan` → 输出 sink → `adapter.websocket` → 客户端。
 
-改动代码前先读 [《代码地图》](docs/代码地图.md)（模块职责、边界、关键设计理由与测试入口）；领域术语见 [CONTEXT.md](CONTEXT.md)；路线图见 [docs/TODO.md](docs/TODO.md)；当前功能文档见 [docs/开发进程文档/](docs/开发进程文档/)。
+改动代码前先读 [《代码地图》](docs/代码地图.md)（模块职责、边界、关键设计理由与测试入口）；领域术语见 [CONTEXT.md](CONTEXT.md)；路线图见 [docs/TODO.md](docs/TODO.md)；进行中的功能文档见[开发进程文档](docs/开发进程文档/README.md)，历史 SPEC 与决策记录见[归档目录](docs/归档/README.md)。
