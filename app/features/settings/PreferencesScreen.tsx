@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -110,6 +111,7 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
   if (loading) {
     return (
       <View style={[styles.overlayRoot, styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
+        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.accent} />
           <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载偏好设置...</Text>
@@ -121,13 +123,7 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
   return (
     <KeyboardAvoidingView style={[styles.overlayRoot, { backgroundColor: theme.root }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
-        <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <TouchableOpacity style={styles.backButton} onPress={onClose} activeOpacity={0.7}>
-            <Text style={[styles.backButtonText, { color: theme.accentText }]}>返回</Text>
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>和天依的相处模式</Text>
-          <View style={styles.headerPlaceholder} />
-        </View>
+        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
 
         <ScrollView style={styles.scrollArea} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <Text style={[styles.description, { color: theme.textMuted }]}>告诉天依你们之间的关系和相处方式，她会更好地理解你。</Text>
