@@ -2,6 +2,8 @@ import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { Alert, BackHandler, FlatList, Pressable, Text, TextInput, TouchableOpacity } from 'react-native';
 import DynamicsScreen from '../features/dynamics/DynamicsScreen';
+import { SettingsHeader } from '../shared/ui/SettingsHeader';
+import { THEMES } from '../shared/ui/theme';
 import { createDynamic, getDynamics } from '../features/dynamics/dynamics';
 
 jest.mock('react-native', () => ({
@@ -110,4 +112,22 @@ it('发布请求未完成时系统返回不会退出或弹出放弃草稿确认'
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(tree.root.findByType(TextInput).props.value).toBe('待发布');
   await act(async () => tree.unmount());
+});
+
+
+it.each(['light', 'dark'] as const)('%s 模式下动态列表与设置页返回按钮颜色一致', async mode => {
+  jest.mocked(getDynamics).mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null });
+  let tree!: ReactTestRenderer;
+  let header!: ReactTestRenderer;
+  await act(async () => {
+    tree = create(<DynamicsScreen session={{ username: 'alice', token: 'token', serverUrl: 'https://test' }}
+      markRead={jest.fn()} onClose={jest.fn()} theme={THEMES[mode]} />);
+    header = create(<SettingsHeader title="设置" theme={THEMES[mode]} onBack={jest.fn()} />);
+  });
+  const color = (root: ReactTestRenderer) => {
+    const text = root.root.findAllByType(Text).find(n => n.props.children === '返回')!;
+    return Object.assign({}, ...text.props.style.filter(Boolean)).color;
+  };
+  expect(color(tree)).toBe(color(header));
+  await act(async () => { tree.unmount(); header.unmount(); });
 });

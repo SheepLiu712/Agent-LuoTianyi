@@ -537,7 +537,7 @@ export default function DynamicsScreen({
       <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <TouchableOpacity style={styles.backButton} onPress={onClose} activeOpacity={0.72}>
-            <Text style={[styles.backButtonText, { color: theme.accentText }]}>返回</Text>
+            <Text style={[styles.backButtonText, { color: theme.name === 'dark' ? theme.accentText : '#66BDE8' }]}>返回</Text>
           </TouchableOpacity>
           <Pressable style={styles.headerTitlePressable} onPress={handleHeaderTap}>
             <Text style={[styles.headerTitle, { color: theme.text }]}>动态</Text>
