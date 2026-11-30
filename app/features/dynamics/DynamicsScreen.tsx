@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -507,9 +508,12 @@ export default function DynamicsScreen({
 
   if (initialLoading) {
     return (
-      <View style={[styles.overlayRoot, styles.loadingRoot, { backgroundColor: theme.root }]}>
-        <ActivityIndicator size="large" color={theme.accent} />
-        <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载动态...</Text>
+      <View style={[styles.overlayRoot, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
+        <SettingsHeader title="动态" theme={theme} onBack={onClose} />
+        <View style={styles.loadingRoot}>
+          <ActivityIndicator size="large" color={theme.accent} />
+          <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载动态...</Text>
+        </View>
       </View>
     );
   }
@@ -635,6 +639,7 @@ const styles = StyleSheet.create({
     zIndex: 130,
   },
   loadingRoot: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,

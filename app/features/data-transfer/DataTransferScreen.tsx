@@ -102,10 +102,7 @@ function Disclosure({ title, theme, children, inline = false }: React.PropsWithC
     {open && inline && <View style={styles.group}>{children}</View>}
     {open && !inline && <Modal visible animationType="slide" onRequestClose={() => setOpen(false)}>
       <View style={[styles.secondary, { backgroundColor: theme.surface, paddingTop: insets.top }]}>
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <Action label="返回迁移页面" disabled={false} onPress={() => setOpen(false)} theme={theme} />
-          <Text accessibilityRole="header" style={[styles.pageTitle, { color: theme.text }]}>{title}</Text>
-        </View>
+        <SettingsHeader title={title} theme={theme} onBack={() => setOpen(false)} />
         <ScrollView contentContainerStyle={[styles.content, { paddingBottom: Math.max(24, insets.bottom + 16) }]}>
           {children}
         </ScrollView>

@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { Alert, Modal, Text, TouchableOpacity } from 'react-native';
+import { Alert, Modal, Text, TouchableOpacity, View } from 'react-native';
 import CacheScreen from '../features/cache/CacheScreen';
 import { activeCache } from '../features/cache/cache';
 
@@ -67,4 +67,28 @@ it('选择媒体规则不触发清理，点击清理并确认后才执行选定�
   const confirm = (Alert.alert as jest.Mock).mock.calls[0][2][1];
   await act(async () => confirm.onPress());
   expect(cache.clear).toHaveBeenLastCalledWith('older-3m', true);
+});
+
+
+it('下拉展开时从无障碍树隐藏底层操作，收起后恢复', async () => {
+  await press('选择媒体清理规则');
+  const content = () => tree.root.findAllByType(View).find(node => node.props.importantForAccessibility)!;
+  expect(content().props.importantForAccessibility).toBe('no-hide-descendants');
+  expect(content().props.accessibilityElementsHidden).toBe(true);
+  await act(async () => tree.root.findByType(Modal).props.onRequestClose());
+  expect(content().props.importantForAccessibility).toBe('auto');
+  expect(content().props.accessibilityElementsHidden).toBe(false);
+});
+
+it('等待清理确认时不能退出，取消后可正常返回且不执行清理', async () => {
+  const clearButton = tree.root.findAllByType(TouchableOpacity).find(n =>
+    n.findAllByType(Text).some(t => t.props.children === '清理'))!;
+  await act(async () => clearButton.props.onPress());
+  await act(async () => tree.root.findByType(Modal).props.onRequestClose());
+  expect(close).not.toHaveBeenCalled();
+  const cancel = (Alert.alert as jest.Mock).mock.calls[0][2][0];
+  await act(async () => cancel.onPress());
+  await act(async () => tree.root.findByType(Modal).props.onRequestClose());
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(cache.clear.mock.calls).toEqual([['older-6m']]);
 });

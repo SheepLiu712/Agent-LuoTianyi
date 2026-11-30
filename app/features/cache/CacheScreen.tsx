@@ -104,6 +104,8 @@ export default function CacheScreen({ onClose, theme = THEMES.light }: { onClose
       onRequestClose={goBack}
     >
       <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.root }}>
+      <View style={{ flex: 1 }} accessibilityElementsHidden={menu !== null}
+        importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}>
       <SettingsHeader title="缓存管理" theme={theme} onBack={goBack} disabled={busy} />
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: insets.bottom + 24 }}>
         <Text style={{ marginVertical: 16, color: theme.textMuted }}>
@@ -148,6 +150,7 @@ export default function CacheScreen({ onClose, theme = THEMES.light }: { onClose
           void clear("all");
         })}
       </ScrollView>
+      </View>
       {menu && (
         <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}>
           <Pressable accessibilityRole="button" accessibilityLabel="收起下拉菜单"

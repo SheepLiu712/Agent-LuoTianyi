@@ -4,6 +4,7 @@ import { BackHandler, Pressable, Text, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MainScreen from '../shell/MainScreen';
 import SettingsScreen from '../features/settings/SettingsScreen';
+import { useDynamicsUnread } from '../features/dynamics/useDynamicsUnread';
 import { COLOR_MODE_STORAGE_KEY } from '../shared/ui/theme';
 
 jest.mock('@react-native-async-storage/async-storage', () => jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'));
@@ -36,7 +37,7 @@ jest.mock('../features/call/CallScreen', () => ({ CallScreen: () => null }));
 jest.mock('../features/chat/useChatLogic', () => ({ useChatLogic: () => ({
   voiceInput: { leavePermissionPage: jest.fn(), cancelBySystem: async () => {} }, cacheReady: true,
 }) }));
-jest.mock('../features/dynamics/useDynamicsUnread', () => ({ useDynamicsUnread: () => ({ count: 3, hasUnread: true }) }));
+jest.mock('../features/dynamics/useDynamicsUnread', () => ({ useDynamicsUnread: jest.fn() }));
 jest.mock('../features/call/useCallFeature', () => ({ useCallFeature: () => ({ state: { phase: 'IDLE' }, canStart: true }) }));
 jest.mock('../features/call/call_audio/playback_progress', () => ({ createCallMouthBridge: () => ({}) }));
 jest.mock('../features/settings/PreferencesScreen', () => ({ __esModule: true, default: 'PreferencesScreen' }));
@@ -47,6 +48,11 @@ jest.mock('../features/dynamics/DynamicsScreen', () => ({ __esModule: true, defa
 jest.mock('../features/data-transfer/DataTransferScreen', () => ({ DataTransferScreen: 'DataTransferScreen' }));
 
 let tree: ReactTestRenderer;
+const backListeners: (() => boolean)[] = [];
+const refreshUnread = jest.fn();
+function dispatchBack() {
+  return [...backListeners].reverse().some(listener => listener());
+}
 const labels = () => tree.root.findAllByType(Text).map(n => n.props.children).flat(Infinity);
 async function press(label: string) {
   const button = tree.root.findAll(n => n.type === TouchableOpacity || n.type === Pressable)
@@ -56,6 +62,12 @@ async function press(label: string) {
 }
 beforeEach(async () => {
   jest.clearAllMocks();
+  backListeners.length = 0;
+  (useDynamicsUnread as jest.Mock).mockReturnValue({ count: 3, hasUnread: true, refresh: refreshUnread });
+  (BackHandler.addEventListener as jest.Mock).mockImplementation((_event, listener) => {
+    backListeners.push(listener);
+    return { remove: () => { const index = backListeners.indexOf(listener); if (index >= 0) backListeners.splice(index, 1); } };
+  });
   await act(async () => { tree = create(<MainScreen session={{ username: '测试用户', token: 'token', serverUrl: 'https://test' }} onLogout={async () => {}} />); });
 });
 afterEach(async () => { await act(async () => tree.unmount()); });
@@ -92,7 +104,7 @@ it('显示选项保存颜色模式，系统返回键逐级返回', async () => {
   expect(await AsyncStorage.getItem(COLOR_MODE_STORAGE_KEY)).toBe('dark');
   const selected = tree.root.findAllByType(TouchableOpacity).find(n => n.props.accessibilityLabel === '深色')!;
   expect(selected.props.accessibilityState.checked).toBe(true);
-  const back = () => (BackHandler.addEventListener as jest.Mock).mock.calls.at(-1)[1]();
+  const back = dispatchBack;
   await act(async () => { expect(back()).toBe(true); });
   expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(1);
   await act(async () => { expect(back()).toBe(true); });
@@ -113,4 +125,40 @@ it('三个图片按钮在按住时背景变深，仍保留动态未读提示', a
   }
   const dynamics = tree.root.findAllByType(Pressable).find(node => node.props.accessibilityLabel === '动态')!;
   expect(dynamics.findAllByType(Text).map(node => node.props.children)).toContain('3');
+});
+
+
+it('系统返回先关闭菜单，聊天页面不再拦截返回', async () => {
+  await press('打开菜单');
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(dispatchBack()).toBe(false);
+});
+
+it('系统返回关闭动态并刷新未读数，然后交还聊天返回', async () => {
+  await press('打开菜单');
+  await press('动态');
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(tree.root.findAllByType('DynamicsScreen' as any)).toHaveLength(0);
+  expect(refreshUnread).toHaveBeenCalledTimes(1);
+  expect(dispatchBack()).toBe(false);
+});
+
+it.each([
+  ['LLM模型设置', 'ModelSettingsScreen'], ['偏好设置', 'PreferencesScreen'], ['用户协议', 'AgreementScreen'],
+])('%s 系统返回先回设置再回聊天且注销监听', async (label, component) => {
+  await press('设置'); await press(label);
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(tree.root.findAllByType(component as any)).toHaveLength(0);
+  expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(1);
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(dispatchBack()).toBe(false);
+});
+
+it.each(['缓存管理', '聊天和记忆迁移'])('%s 打开时由子页面处理返回，关闭后恢复设置返回', async label => {
+  await press('设置'); await press(label);
+  expect(dispatchBack()).toBe(false);
+  const component = label === '缓存管理' ? 'CacheScreen' : 'DataTransferScreen';
+  await act(async () => tree.root.findByType(component as any).props.onClose());
+  await act(async () => { expect(dispatchBack()).toBe(true); });
+  expect(dispatchBack()).toBe(false);
 });

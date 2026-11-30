@@ -329,10 +329,17 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     }
   };
 
+  const handleCloseDynamics = useCallback(() => {
+    setShowDynamics(false);
+    refreshDynamicsUnread();
+  }, [refreshDynamicsUnread]);
+
   useEffect(() => {
-    if (!showSettings || showDataTransfer || showCache) return;
+    if (showDataTransfer || showCache || (!drawerOpen && !showDynamics && !showSettings)) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (showAgreement) setShowAgreement(false);
+      if (drawerOpen) closeDrawer();
+      else if (showDynamics) handleCloseDynamics();
+      else if (showAgreement) setShowAgreement(false);
       else if (showPreferences) setShowPreferences(false);
       else if (showLlmSettings) setShowLlmSettings(false);
       else if (showDisplay) setShowDisplay(false);
@@ -340,12 +347,9 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
       return true;
     });
     return () => subscription.remove();
-  }, [showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
+  }, [drawerOpen, closeDrawer, showDynamics, handleCloseDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
 
-  const handleCloseDynamics = useCallback(() => {
-    setShowDynamics(false);
-    refreshDynamicsUnread();
-  }, [refreshDynamicsUnread]);
+
 
   const handleLogout = () => {
     closeDrawer();
@@ -418,7 +422,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
           </View>
         ) : null}
 
-        {!isCallPresentation ? <TouchableOpacity style={[styles.menuButton, { backgroundColor: theme.menuButton }]} onPress={openDrawer} activeOpacity={0.75}>
+        {!isCallPresentation ? <TouchableOpacity accessibilityLabel="打开菜单" style={[styles.menuButton, { backgroundColor: theme.menuButton }]} onPress={openDrawer} activeOpacity={0.75}>
           <Image source={require('../assets/images/menu.png')} style={[styles.menuIcon, { tintColor: theme.text }]} />
         </TouchableOpacity> : null}
 

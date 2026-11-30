@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { FlatList } from 'react-native';
+import { FlatList, Pressable } from 'react-native';
 import DynamicsScreen from '../features/dynamics/DynamicsScreen';
 import { getDynamics } from '../features/dynamics/dynamics';
 
@@ -38,4 +38,19 @@ it('列表到底后保留首页并追加下一页，末页停止请求', async (
   expect(getDynamics).toHaveBeenCalledTimes(2);
   expect(markRead).toHaveBeenCalledTimes(1);
   act(() => tree.unmount());
+});
+
+
+it('动态加载未完成时仍可使用页头返回', async () => {
+  jest.mocked(getDynamics).mockImplementationOnce(() => new Promise(() => {}));
+  const onClose = jest.fn();
+  let tree!: ReactTestRenderer;
+  await act(async () => {
+    tree = create(<DynamicsScreen session={{ username: 'alice', token: 'token', serverUrl: 'https://test' }}
+      markRead={jest.fn()} onClose={onClose} />);
+  });
+  const back = tree.root.findAllByType(Pressable).find(node => node.props.accessibilityLabel === '返回')!;
+  await act(async () => back.props.onPress());
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await act(async () => tree.unmount());
 });
