@@ -221,10 +221,61 @@ async def test_real_agent_cancel_cleanup_failure_does_not_release_handoff(databa
         await asyncio.gather(stages.close(), return_exceptions=True)
 
 
+class _MaintenanceDeadline:
+    """故障注入前只设防挂死期限，就绪后由真实 wait_for 触发维护超时。"""
+
+    def __init__(self, entered, phase):
+        self.entered = entered
+        self.phase = phase
+
+    def fail(self, label):
+        import io
+
+        stacks = io.StringIO()
+        for pending in asyncio.all_tasks():
+            pending.print_stack(file=stacks)
+        pytest.fail(f"{self.phase}: {label} 未完成，entered={self.entered.is_set()}\n{stacks.getvalue()}")
+
+    async def wait(self, awaitable, label):
+        task = asyncio.ensure_future(awaitable)
+        done, _ = await asyncio.wait({task}, timeout=10)
+        if not done:
+            task.cancel()
+            self.fail(label)
+        return task.result()
+
+    async def wait_for(self, awaitable, timeout):
+        worker = asyncio.ensure_future(awaitable)
+        ready = asyncio.create_task(self.entered.wait())
+        try:
+            done, _ = await asyncio.wait({worker, ready}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                self.fail("维护进入故障注入点")
+            if worker in done:
+                return worker.result()
+            return await asyncio.wait_for(worker, timeout)
+        finally:
+            ready.cancel()
+            if not worker.done():
+                worker.cancel()
+            await self.wait(asyncio.gather(worker, ready, return_exceptions=True), "维护任务清理")
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("preparation_delay", [0, 0.3])
 @pytest.mark.parametrize("phase", ["handler", "execution", "branch_failure"])
-async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(database, phase):  # noqa: F811
+async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
+    database, phase, preparation_delay, monkeypatch  # noqa: F811
+):
+    import src.stage.chat.chat_stage as chat_stage_module
+
     entered = asyncio.Event()
+    deadline = _MaintenanceDeadline(entered, phase)
+    if phase != "branch_failure":
+        # 不修改全局 asyncio 或生产配置；替换范围仅为本测试的 ChatStage 模块。
+        monkeypatch.setattr(
+            chat_stage_module, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait_for": deadline.wait_for})
+        )
 
     async def fail_on_cancel():
         try:
@@ -235,6 +286,7 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(dat
 
     class Ending:
         async def handle(self, request, plans):
+            await asyncio.sleep(preparation_delay)
             await fail_on_cancel()
 
     class Model(_Models):
@@ -291,30 +343,37 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(dat
         get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=database),
         call_sessions=InMemoryCallSessionRepository(),
         call_output_sink=output_sink(_Transport()),
-        config={"stage": {"termination_timeout": 1 if phase == "branch_failure" else 0.2}},
+        config={"stage": {"termination_timeout": 10 if phase == "branch_failure" else 0.2}},
     )
     connection, chat = await connected(stages, user="u")
     context = chat.context
     await context.conversation.append((entry(1), entry(2)) if phase == "branch_failure" else (entry(1),))
+    original_progress = context.conversation.read_maintenance_progress
+
+    async def delayed_progress():
+        await asyncio.sleep(preparation_delay)
+        return await original_progress()
+
+    monkeypatch.setattr(context.conversation, "read_maintenance_progress", delayed_progress)
     await stages.prepare_call_transition(connection, character_id="luotianyi", client_request_id="request-1")
     call = await stages.try_to_get_stage(
         stage_type="call", user_id="u", character_id="luotianyi", client_request_id="request-1"
     )
     try:
-        await asyncio.wait_for(entered.wait(), 1)
-        result = await chat.terminate(StageEndReason.SWITCH)
+        await deadline.wait(entered.wait(), "进入故障注入点")
+        result = await deadline.wait(chat.terminate(StageEndReason.SWITCH), "终止维护")
         assert result.finalization_error == (
             "interaction ending maintenance failed" if phase == "branch_failure" else "interaction ending timed out"
         )
         assert result.cleanup_error is not None and not result.resources_released
         assert context.conversation.read().entries
         with pytest.raises(RuntimeError, match="initialization failed"):
-            await call.start()
+            await deadline.wait(call.start(), "通话初始化")
         assert stages._lease_registry.current("u", "luotianyi").source is InteractionSource.CALL_TRANSITION
         with pytest.raises(StageShutdownFailed):
-            await stages.close()
+            await deadline.wait(stages.close(), "关闭管理器")
     finally:
-        await asyncio.gather(stages.close(), return_exceptions=True)
+        await deadline.wait(asyncio.gather(stages.close(), return_exceptions=True), "最终关闭")
 
 
 @pytest.mark.asyncio
