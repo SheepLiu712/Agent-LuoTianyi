@@ -1,8 +1,7 @@
 import React from 'react';
-import { BackHandler, Image } from 'react-native';
+import { BackHandler } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import * as ImagePicker from 'expo-image-picker';
-import { AvatarRow } from '../features/avatars/Avatar';
 import { AvatarCropper } from '../features/avatars/AvatarCropper';
 import { cropRegion, initialCrop, type CropView } from '../features/avatars/avatar_crop';
 import AvatarSettingsScreen from '../features/settings/AvatarSettingsScreen';
@@ -21,14 +20,6 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
 jest.mock('../shell/notices/AppNotices', () => ({ usePageNotices: () => jest.fn() }));
 jest.mock('../features/avatars/avatar_image', () => ({ prepareAvatar: jest.fn(), loadAvatarSource: jest.fn() }));
-
-it('聊天双方头像只作展示，系统消息没有头像', () => {
-  let tree!: ReactTestRenderer;
-  act(() => { tree = create(<><AvatarRow side="user" image={null} /><AvatarRow side="agent" image={null} /><AvatarRow side={null} image={null} /></>); });
-  expect(tree.root.findAllByType('Button' as React.ElementType)).toHaveLength(0);
-  expect(tree.root.findAllByType(Image)).toHaveLength(2);
-  act(() => tree.unmount());
-});
 
 it('仅编辑本人头像，取消不修改，保存按预览裁剪范围生效', async () => {
   const save = jest.fn(async () => {});

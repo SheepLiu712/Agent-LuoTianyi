@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
 import { TouchableOpacity, FlatList } from 'react-native';
+import { MessageItem } from '../features/chat/ChatBubbles';
 import { ChatScreen } from '../features/chat/ChatScreen';
 import { useHistoryLogic } from '../features/chat/useHistoryLogic';
 
@@ -36,4 +37,19 @@ it('全部清理后空列表不自动下载，用户显式加载后恢复分页'
   await act(async () => root.root.findByType(FlatList).props.onEndReached());
   expect(loadHistory).toHaveBeenCalledTimes(2);
   await act(async () => { footer.unmount(); root.unmount(); });
+});
+
+// 聊天记录仅展示消息内容；头像入口位于菜单和设置页。
+it.each([true, false])('聊天消息不附带双方头像（isUser=%s）', async (isUser) => {
+  (useHistoryLogic as jest.Mock).mockReturnValue({ loadHistory: jest.fn(), historyLoading: false });
+  const message = { uuid: 'message', isUser, type: 'text', text: '你好' };
+  const chat = { autoHistory: false, cacheReady: true, messages: [message], voiceInput: {} } as any;
+  let root!: ReactTestRenderer;
+  await act(async () => {
+    root = create(<ChatScreen chat={chat} session={{ username: 'test', token: 'token' } as any} theme={{} as any} topOffset={0} />);
+  });
+  const row = root.root.findByType(FlatList).props.renderItem({ item: message });
+  expect(row.type).toBe(MessageItem);
+  expect(row.props.message).toBe(message);
+  await act(async () => root.unmount());
 });

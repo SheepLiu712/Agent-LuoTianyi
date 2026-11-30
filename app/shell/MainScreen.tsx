@@ -488,7 +488,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         />
       ) : null}
 
-      <ChatScreen key={chat.historyRevision} chat={chat} session={session} theme={theme} topOffset={live2dHeight} avatars={avatars} />
+      <ChatScreen key={chat.historyRevision} chat={chat} session={session} theme={theme} topOffset={live2dHeight} />
 
       <Animated.View
         pointerEvents={drawerOpen ? 'auto' : 'none'}
