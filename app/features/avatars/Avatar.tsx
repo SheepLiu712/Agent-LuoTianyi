@@ -1,14 +1,12 @@
 import React from 'react';
-import { Image, TouchableOpacity, View } from 'react-native';
+import { Image, View } from 'react-native';
 import type { AvatarImage, AvatarSide } from './avatar_sync';
 
-export function AvatarRow({ side, image, onEdit, children }: React.PropsWithChildren<{
-  side: AvatarSide | null; image: AvatarImage; onEdit?(side: AvatarSide): void;
+export function AvatarRow({ side, image, children }: React.PropsWithChildren<{
+  side: AvatarSide | null; image: AvatarImage;
 }>) {
   if (!side) return <>{children}</>;
-  const avatar = <View style={{ paddingTop: 5 }}><TouchableOpacity accessibilityRole="button"
-    accessibilityLabel={side === 'user' ? '更换我的头像' : '更换天依头像'} hitSlop={4}
-    disabled={!onEdit} onPress={() => onEdit?.(side)}><Avatar side={side} image={image} /></TouchableOpacity></View>;
+  const avatar = <View style={{ paddingTop: 5 }}><Avatar side={side} image={image} /></View>;
   return <View style={{ flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 8 }}>
     {side === 'agent' && avatar}
     <View style={{ flex: 1 }}>{children}</View>

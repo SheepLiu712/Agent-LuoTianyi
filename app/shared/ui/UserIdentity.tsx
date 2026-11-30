@@ -1,12 +1,16 @@
 import React from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AppTheme } from './theme';
 
-export function UserIdentity({ username, theme, stacked = false }: {
-  username: string; theme: AppTheme; stacked?: boolean;
+export function UserIdentity({ username, theme, stacked = false, avatarUri, onAvatarPress }: {
+  username: string; theme: AppTheme; stacked?: boolean; avatarUri?: string | null; onAvatarPress?: () => void;
 }) {
   return <View style={[styles.identity, stacked && styles.stacked]}>
-    <Image source={require('../../assets/images/user_icon.png')} accessibilityLabel="用户头像" style={styles.avatar} />
+    <Pressable accessibilityRole="button" accessibilityLabel="更换头像" disabled={!onAvatarPress}
+      onPress={onAvatarPress} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
+      <Image source={avatarUri ? { uri: avatarUri } : require('../../assets/images/user_icon.png')}
+        accessibilityLabel="用户头像" style={styles.avatar} />
+    </Pressable>
     <Text style={[styles.username, { color: theme.text }]}>{username}</Text>
   </View>;
 }

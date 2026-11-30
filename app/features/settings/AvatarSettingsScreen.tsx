@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useEffect, useRef, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -12,7 +13,36 @@ import { loadAvatarSource, prepareAvatar } from '../avatars/avatar_image';
 import type { AvatarImage, AvatarSide } from '../avatars/avatar_sync';
 import type { Avatars } from '../avatars/useAvatars';
 
-export default function AvatarSettingsScreen({ avatars, side, theme, onClose }: {
+export default function AvatarSettingsScreen({ avatars, theme, onClose }: {
+  avatars: Avatars; theme: AppTheme; onClose(): void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [side, setSide] = useState<AvatarSide>();
+  const checkAvatars = avatars.check;
+  useEffect(() => { void checkAvatars(); }, [checkAvatars]);
+  useEffect(() => {
+    if (side) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { onClose(); return true; });
+    return () => subscription.remove();
+  }, [side, onClose]);
+  if (side) return <AvatarEditor key={side} side={side} avatars={avatars} theme={theme} onClose={() => setSide(undefined)} />;
+  return <View style={[styles.root, { backgroundColor: theme.root, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <SettingsHeader title="更换头像" theme={theme} onBack={onClose} />
+    <ScrollView contentContainerStyle={{ padding: 20, gap: 12 }}>
+      {(['user', 'agent'] as const).map(value => <TouchableOpacity key={value}
+        accessibilityRole="button" accessibilityLabel={value === 'user' ? '更换我的头像' : '更换天依头像'}
+        onPress={() => setSide(value)} style={{ flexDirection: 'row', alignItems: 'center', gap: 16,
+          padding: 16, borderRadius: 12, backgroundColor: theme.surfaceAlt }}>
+        <Avatar side={value} image={avatars[value]} size={56} />
+        <Text style={{ flex: 1, color: theme.text, fontSize: 16 }}>{value === 'user' ? '我的头像' : '天依头像'}</Text>
+        <Text style={{ color: theme.textMuted }}>›</Text>
+      </TouchableOpacity>)}
+      {avatars.error && <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>{avatars.error}</Text>}
+    </ScrollView>
+  </View>;
+}
+
+function AvatarEditor({ avatars, side, theme, onClose }: {
   avatars: Avatars; side: AvatarSide; theme: AppTheme; onClose(): void;
 }) {
   const insets = useSafeAreaInsets();
@@ -24,8 +54,6 @@ export default function AvatarSettingsScreen({ avatars, side, theme, onClose }: 
   const [crop, setCrop] = useState(initialCrop);
   const [busy, setBusy] = useState(false);
   const active = useRef(true);
-  const checkAvatars = avatars.check;
-  useEffect(() => { void checkAvatars(); }, [checkAvatars]);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { onClose(); return true; });
@@ -66,13 +94,11 @@ export default function AvatarSettingsScreen({ avatars, side, theme, onClose }: 
   const name = side === 'user' ? '我的头像' : '天依头像';
   const dirty = Boolean(source) || draft !== undefined;
   return <View style={[styles.root, { backgroundColor: theme.root, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-    <View style={[styles.header, { borderBottomColor: theme.border }]}>
-      <TouchableOpacity accessibilityRole="button" onPress={onClose}><Text style={{ color: theme.accentText }}>返回</Text></TouchableOpacity>
-      <Text style={[styles.title, { color: theme.text }]}>{name}</Text>
+    <SettingsHeader title={name} theme={theme} onBack={onClose} action={
       <TouchableOpacity accessibilityRole="button" accessibilityLabel={`保存${name}`} disabled={!dirty || !avatars.ready || busy} onPress={() => { void save(); }}>
         <Text style={{ color: dirty && !busy ? theme.accentText : theme.textMuted }}>保存</Text>
       </TouchableOpacity>
-    </View>
+    } />
     <ScrollView contentContainerStyle={styles.content} scrollEnabled={!busy}>
       {source ? <AvatarCropper key={source.uri} source={source} size={size} value={crop} onChange={setCrop} /> :
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={`选择${name}`} disabled={!avatars.ready || busy} onPress={() => { void choose(); }}>
@@ -98,8 +124,6 @@ export default function AvatarSettingsScreen({ avatars, side, theme, onClose }: 
 }
 const styles = StyleSheet.create({
   root: { ...StyleSheet.absoluteFillObject, zIndex: 120 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18, borderBottomWidth: 1 },
-  title: { fontSize: 17, fontWeight: '700' },
   content: { padding: 24, gap: 16, alignItems: 'center' },
   zoom: { flexDirection: 'row', gap: 24 },
   button: { padding: 12, minHeight: 44, justifyContent: 'center' },

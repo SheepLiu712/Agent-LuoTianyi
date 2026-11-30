@@ -9,7 +9,7 @@ import { VoiceInputBar } from './VoiceInputBar';
 import { VoiceRecordingOverlay } from './VoiceRecordingOverlay';
 import type { useChatLogic } from './useChatLogic';
 import { useHistoryLogic } from './useHistoryLogic';
-import type { AvatarImage, AvatarSide } from '../avatars/avatar_sync';
+import type { AvatarImage } from '../avatars/avatar_sync';
 import { AvatarRow } from '../avatars/Avatar';
 
 interface Props {
@@ -18,9 +18,8 @@ interface Props {
   theme: AppTheme;
   topOffset: number;
   avatars?: { user: AvatarImage; agent: AvatarImage };
-  onEditAvatar?(side: AvatarSide): void;
 }
-export function ChatScreen({ chat, session, theme, topOffset, avatars, onEditAvatar }: Props) {
+export function ChatScreen({ chat, session, theme, topOffset, avatars }: Props) {
   const { username, token } = session;
   const { inputText, messages, flatListRef, canSend, canSendImage, setInputText, addHistoryMessage,
     handleSendText, handleSendImage, handleToggleAgentAudio, toggleVoicePlayback, retryVoice, voiceInput } = chat;
@@ -74,7 +73,7 @@ export function ChatScreen({ chat, session, theme, topOffset, avatars, onEditAva
             data={messages}
             extraData={avatars}
             inverted={true}
-            renderItem={({ item }) => <AvatarRow onEdit={onEditAvatar} side={item.type === 'system' ? null : item.isUser ? 'user' : 'agent'} image={avatars?.[item.isUser ? 'user' : 'agent'] ?? null}>
+            renderItem={({ item }) => <AvatarRow side={item.type === 'system' ? null : item.isUser ? 'user' : 'agent'} image={avatars?.[item.isUser ? 'user' : 'agent'] ?? null}>
               <MessageItem session={session} message={item} onToggleAgentAudio={handleToggleAgentAudio} onToggleVoicePlayback={toggleVoicePlayback} onRetryVoice={retryVoice} theme={theme} />
             </AvatarRow>}
             keyExtractor={(item) => item.uuid}
