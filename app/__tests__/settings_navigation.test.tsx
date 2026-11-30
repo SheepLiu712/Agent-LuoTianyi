@@ -173,7 +173,7 @@ it.each(['缓存管理', '聊天和记忆迁移'])('%s 打开时由子页面处�
 });
 
 
-it.each(['菜单', '设置'])('点击%s头像进入双方选择和编辑页，系统返回回到来源页面', async origin => {
+it.each(['菜单', '设置'])('点击%s头像直接编辑本人头像，系统返回回到来源页面', async origin => {
   if (origin === '菜单') await press('打开菜单');
   else await press('设置');
   const identity = tree.root.findAllByType(UserIdentity).find(n => Boolean(n.props.stacked) === (origin === '菜单'))!;
@@ -181,11 +181,9 @@ it.each(['菜单', '设置'])('点击%s头像进入双方选择和编辑页，�
   await act(async () => identity.findByType(Pressable).props.onPress());
   expect(tree.root.findAllByType(AvatarSettingsScreen)).toHaveLength(1);
   expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(0);
-  await press('更换天依头像');
-  expect(labels()).toContain('天依头像');
-  await act(async () => { expect(dispatchBack()).toBe(true); });
-  expect(tree.root.findAllByType(AvatarSettingsScreen)).toHaveLength(1);
-  expect(labels()).toContain('更换头像');
+  expect(labels()).toContain('我的头像');
+  expect(labels()).not.toContain('天依头像');
+  expect(tree.root.findAll(n => n.props.accessibilityLabel === '更换天依头像')).toHaveLength(0);
   await act(async () => { expect(dispatchBack()).toBe(true); });
   expect(tree.root.findAllByType(AvatarSettingsScreen)).toHaveLength(0);
   expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(origin === '设置' ? 1 : 0);

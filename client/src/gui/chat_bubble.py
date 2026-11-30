@@ -206,7 +206,7 @@ class ChatBubble(QWidget):
             "user" if self.is_user else "agent",
             34,
             avatars=self.avatars,
-            editable=self.avatars is not None,
+            editable=self.is_user and self.avatars is not None,
         )
         self.avatar_label.clicked.connect(self._on_avatar_clicked)
         if self.is_user:
@@ -217,7 +217,7 @@ class ChatBubble(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
 
     def _on_avatar_clicked(self, side: str):
-        if not self.avatars:
+        if side != "user" or not self.avatars:
             return
         AvatarSettingsDialog(self.avatars, side=side, parent=self).exec()
 

@@ -30,7 +30,7 @@ it('聊天双方头像只作展示，系统消息没有头像', () => {
   act(() => tree.unmount());
 });
 
-it('取消不改头像，选择后只预览，保存时按裁剪区域仅修改点击的一侧', async () => {
+it('仅编辑本人头像，取消不修改，保存按预览裁剪范围生效', async () => {
   const save = jest.fn(async () => {});
   const close = jest.fn();
   const avatars = { ...emptyAvatars, ready: true, save, check: jest.fn(async () => {}), retry: jest.fn(async () => {}) };
@@ -44,19 +44,16 @@ it('取消不改头像，选择后只预览，保存时按裁剪区域仅修改�
   act(() => { tree = create(<AvatarSettingsScreen avatars={avatars} theme={THEMES.light} onClose={close} />); });
   const button = (label: string) => tree.root.findByProps({ accessibilityLabel: label });
   expect(avatars.check).toHaveBeenCalledTimes(1);
-  await act(async () => button('更换天依头像').props.onPress());
-  await act(async () => { button('从相册选择天依头像').props.onPress(); });
+  expect(tree.root.findAll(n => String(n.props.accessibilityLabel || '').includes('天依'))).toHaveLength(0);
+  await act(async () => { button('从相册选择我的头像').props.onPress(); });
   expect(save).not.toHaveBeenCalled();
   expect(loadAvatarSource).not.toHaveBeenCalled();
-  await act(async () => { button('从相册选择天依头像').props.onPress(); });
+  await act(async () => { button('从相册选择我的头像').props.onPress(); });
   expect(tree.root.findByType(AvatarCropper).props.source).toEqual(source);
   expect(save).not.toHaveBeenCalled();
-  await act(async () => { button('保存天依头像').props.onPress(); });
+  await act(async () => { button('保存我的头像').props.onPress(); });
   expect(prepareAvatar).toHaveBeenCalledWith(source, { originX: 200, originY: 0, width: 400, height: 400 });
-  expect(save).toHaveBeenCalledWith('agent', 'data:image/png;base64,cropped');
-  expect(close).not.toHaveBeenCalled();
-  expect(button('更换天依头像')).toBeDefined();
-  await act(async () => button('返回').props.onPress());
+  expect(save).toHaveBeenCalledWith('user', 'data:image/png;base64,cropped');
   expect(close).toHaveBeenCalledTimes(1);
   act(() => tree.unmount());
 });
@@ -95,7 +92,7 @@ it('偏心双指缩放时保持两指中点下的照片位置', () => {
 });
 
 
-it('头像选择页与编辑页系统返回逐级处理，编辑中返回不保存草稿', async () => {
+it('本人头像编辑页系统返回取消草稿且注销监听', async () => {
   const listeners: (() => boolean)[] = [];
   (BackHandler.addEventListener as jest.Mock).mockImplementation((_event, listener) => {
     listeners.push(listener);
@@ -106,12 +103,9 @@ it('头像选择页与编辑页系统返回逐级处理，编辑中返回不保�
   const avatars = { ...emptyAvatars, ready: true, save, check: jest.fn(async () => {}), retry: jest.fn(async () => {}) };
   let tree!: ReactTestRenderer;
   await act(async () => { tree = create(<AvatarSettingsScreen avatars={avatars} theme={THEMES.light} onClose={close} />); });
-  await act(async () => tree.root.findByProps({ accessibilityLabel: '更换我的头像' }).props.onPress());
   await act(async () => tree.root.findByProps({ accessibilityLabel: '恢复默认我的头像' }).props.onPress());
   await act(async () => { expect(back()).toBe(true); });
-  expect(save).not.toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
-  expect(tree.root.findByProps({ accessibilityLabel: '更换我的头像' })).toBeDefined();
-  await act(async () => { expect(back()).toBe(true); });
+  expect(save).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledTimes(1);
   await act(async () => tree.unmount());
   expect(back()).toBe(false);

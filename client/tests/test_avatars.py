@@ -380,7 +380,7 @@ def test_avatar_crop_accepts_png_jpeg_and_rejects_unsupported_format(tmp_path, q
 
 
 @pytest.mark.parametrize("side", ["user", "agent"])
-def test_avatar_label_click_opens_single_side_editor(desktop, monkeypatch, side):
+def test_only_user_avatar_click_opens_editor(desktop, monkeypatch, side):
     create, _transport, _path, windows = desktop
     _network, avatars, chat = create(chat=True)
     bubble = chat.add_message("text", "hello", is_user=side == "user")
@@ -391,7 +391,7 @@ def test_avatar_label_click_opens_single_side_editor(desktop, monkeypatch, side)
         lambda dialog: opened.append(dialog.side),
     )
     QTest.mouseClick(bubble.avatar_label, Qt.MouseButton.LeftButton)
-    assert opened == [side]
+    assert opened == (["user"] if side == "user" else [])
 
 
 def test_crop_preview_zoom_and_cancel_do_not_save(desktop, tmp_path, monkeypatch):
