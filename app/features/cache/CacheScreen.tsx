@@ -1,3 +1,6 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
+import { type AppTheme, THEMES } from '../../shared/ui/theme';
 import React, { useEffect, useState } from "react";
 import {
   Alert,
@@ -15,7 +18,8 @@ const choices = [
   ["media", "全部"],
 ] as const;
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2) + " MiB";
-export default function CacheScreen({ onClose }: { onClose: () => void }) {
+export default function CacheScreen({ onClose, theme = THEMES.light }: { onClose: () => void; theme?: AppTheme }) {
+  const insets = useSafeAreaInsets();
   const [stats, setStats] = useState<Awaited<
     ReturnType<ReturnType<typeof activeCache>["stats"]>
   > | null>(null);
@@ -69,11 +73,11 @@ export default function CacheScreen({ onClose }: { onClose: () => void }) {
       style={{
         padding: 14,
         marginVertical: 6,
-        backgroundColor: "#e8f6ff",
+        backgroundColor: theme.accentSoft,
         borderRadius: 8,
       }}
     >
-      <Text>{label}</Text>
+      <Text style={{ color: theme.text }}>{label}</Text>
     </TouchableOpacity>
   );
   return (
@@ -82,14 +86,14 @@ export default function CacheScreen({ onClose }: { onClose: () => void }) {
         if (!busy) onClose();
       }}
     >
-      <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 50 }}>
-        {button("返回", onClose)}
-        <Text style={{ fontSize: 22 }}>缓存管理</Text>
-        <Text style={{ marginVertical: 16 }}>
+      <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.root }}>
+      <SettingsHeader title="缓存管理" theme={theme} onBack={onClose} disabled={busy} />
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: insets.bottom + 24 }}>
+        <Text style={{ marginVertical: 16, color: theme.textMuted }}>
           所有清理均不清理天依 TTS 缓存及必要索引。
         </Text>
         {stats && (
-          <Text>
+          <Text style={{ color: theme.text }}>
             消息：{stats.count} 条；数据库：{mib(stats.database)}
             {"\n"}图片：{mib(stats.sizes.image)}；用户语音：
             {mib(stats.sizes.user_audio)}
@@ -114,11 +118,11 @@ export default function CacheScreen({ onClose }: { onClose: () => void }) {
           ]),
         )}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text>清理</Text>
+          <Text style={{ color: theme.text }}>清理</Text>
           {button(choices.find((choice) => choice[0] === mode)![1] + " ▾", () =>
             setSelect(!select),
           )}
-          <Text>媒体</Text>
+          <Text style={{ color: theme.text }}>媒体</Text>
         </View>
         {select &&
           choices.map(([value, label]) => (
@@ -136,6 +140,7 @@ export default function CacheScreen({ onClose }: { onClose: () => void }) {
           void clear("all");
         })}
       </ScrollView>
+      </View>
     </Modal>
   );
 }

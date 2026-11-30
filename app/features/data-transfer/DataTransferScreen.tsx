@@ -1,3 +1,4 @@
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -269,10 +270,7 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
 
   return <View style={[styles.screen, { backgroundColor: theme.root, paddingTop: insets.top }]}
     accessibilityViewIsModal>
-    <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-      <Action label="返回" disabled={busy} onPress={goBack} theme={theme} />
-      <Text accessibilityRole="header" style={[styles.pageTitle, { color: theme.text }]}>聊天与记忆迁移</Text>
-    </View>
+    <SettingsHeader title="聊天和记忆迁移" theme={theme} onBack={goBack} disabled={busy} />
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: Math.max(24, insets.bottom + 16) }]}
       style={styles.scroll}>
       {operation && <View style={[styles.progress, { backgroundColor: theme.surfaceAlt }]}>
