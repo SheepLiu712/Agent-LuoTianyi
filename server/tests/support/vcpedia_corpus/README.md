@@ -1,6 +1,6 @@
 # VCPedia 离线样本与比较
 
-只使用已有本地原件，不抓取或扩充第三方正文。[进行中 spec](../../../../docs/开发进程文档/vcpedia-wikitext-migration.md)规定业务行为，[审查记录](../vcpedia_review/README.md)列历史报告与未完成项。
+只使用已有本地原件，不抓取或扩充第三方正文。[历史 SPEC](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/62c0bd735380201a71a049e25fbc2367991aff49/docs/开发进程文档/vcpedia-wikitext-migration.md)记录迁移时的业务约束，[审查记录](../vcpedia_review/README.md)列历史报告与未完成项。
 
 ## 输入与权利
 

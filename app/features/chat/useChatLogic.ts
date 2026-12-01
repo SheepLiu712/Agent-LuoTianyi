@@ -1,7 +1,9 @@
+import { CacheInvalidated, MobileCache, setActiveCache } from '../cache/cache';
+import { server_config } from '../../config';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList } from 'react-native';
+import { AppState, FlatList } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { setExpression } from '../../shared/character/live2d_helper';
 import { MessageProcessor, type ChatFeedback } from './message_processor';
@@ -12,6 +14,7 @@ import { useVoiceInput } from './useVoiceInput';
 import { voicePlaybackManager } from './voice_playback_manager';
 import { runImageSelection } from './image_selection';
 import { mergeLoadedHistory } from './mergeHistory';
+import { getCachedHistory } from './getHistory';
 
 function createUuid(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -26,11 +29,21 @@ export const useChatLogic = (
   const [inputText, setInputText] = useState('');
   const [thinking, setThinking] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const cacheRef=useRef<MobileCache|null>(null);
+  const [autoHistory,setAutoHistory] = useState(true);
+  const [cacheReady,setCacheReady] = useState(false);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const historyRevisionRef = useRef(0);
+  const historySyncAllowed = useRef(true);
+  const mergeRecentHistory = useRef<(items: ChatMessage[], recent?: boolean, beforeSync?: Set<string>) => void>(() => undefined);
   const flatListRef = useRef<FlatList>(null);
 
   const networkClientRef = useRef<NetworkClient | null>(null);
   const chatCallbacksRef = useRef<ConnectCallbacks | null>(null);
   const chatConnectionGenerationRef = useRef(0);
+  const chatPausedForDataTransfer = useRef(false);
   const messageProcessorRef = useRef<MessageProcessor | null>(null);
   const recordingAudioRef = useRef(false);
   const playbackGeneration = useRef(0);
@@ -140,11 +153,16 @@ export const useChatLogic = (
       return;
     }
 
+    const cache = new MobileCache(server_config.BASE_URL,username,messageToken,characterId);
+    setActiveCache(cache);cacheRef.current=cache;
+    historySyncAllowed.current = true;
     const networkClient = new NetworkClient();
     chatConnectionGenerationRef.current += 1;
     networkClientRef.current = networkClient;
 
     const feedback: ChatFeedback = {
+      emitMessageIdentity: (localId,uuid) => setMessages(previous=>previous.filter(msg=>msg.uuid!==uuid||msg.uuid===localId)
+        .map(msg=>msg.uuid===localId?{...msg,uuid}:msg)),
       emitAgentMessage: (payload) => {
         appendOrMergeAgentMessage(payload);
       },
@@ -194,10 +212,60 @@ export const useChatLogic = (
     );
 
     messageProcessorRef.current = processor;
-    void voicePlaybackManager.initialize().catch((error) =>
-      addDebugTrace('audio', 'initialize voice cache failed', { error: String(error) }));
+    // 新版会话只使用作用域缓存，不能运行旧目录的扫描、淘汰及索引重写。
+    // 在 onChatReady 中接入新版缓存；此处不初始化旧 voice_cache。
 
+    let live = true;
+    let readyReceived = false;
+    let readySeen = false;
+    let syncing: Promise<void> | null = null;
+    let synchronizeAgain = false;
+    const synchronizeHistory = (afterReady = false) => {
+      if (!live || chatPausedForDataTransfer.current) return;
+      if (syncing) {
+        // 新连接就绪若晚于在途摘要，必须在就绪后再检查，不能沿用旧摘要。
+        if (afterReady) synchronizeAgain = true;
+        return;
+      }
+      syncing = (async () => {
+        do {
+          synchronizeAgain = false;
+          const firstReady = !readySeen;
+          const revision = historyRevisionRef.current;
+          const beforeSync = new Set(messagesRef.current.map((message) => message.uuid));
+          if (firstReady || !historySyncAllowed.current) {
+            await cache.activate();
+          } else {
+            const page = await getCachedHistory(username, messageToken, server_config.LOAD_HISTORY_COUNT, -1);
+            page.valid?.();
+            if (!live || revision !== historyRevisionRef.current || !historySyncAllowed.current) return;
+            mergeRecentHistory.current(page.messages, true, beforeSync);
+            if (page.warning) feedback.emitErrorText(page.warning);
+          }
+          readySeen = true;
+          if (live) setCacheReady(true);
+        } while (live && synchronizeAgain);
+      })().catch((error) => {
+        if (live && !(error instanceof CacheInvalidated)) feedback.emitErrorText(String(error));
+      }).finally(() => {
+        syncing = null;
+        if (live && synchronizeAgain) synchronizeHistory();
+      });
+    };
+    const foreground = AppState?.addEventListener('change', (state) => {
+      if (state === 'active' && readyReceived) synchronizeHistory();
+    });
+    const unsubscribeCache = cache.subscribe((all,reason)=>{ if(all){
+      historySyncAllowed.current=reason!=="clear";
+      setAutoHistory(reason!=="clear");
+      historyRevisionRef.current++;setHistoryRevision(historyRevisionRef.current);
+      setMessages(previous=>previous.filter(msg=>msg.sendStatus==='waiting'||msg.sendStatus==='failed'));
+    }});
     const callbacks: ConnectCallbacks = {
+      onChatReady: () => { if(!live)return;readyReceived=true;processor.cache=cache;voicePlaybackManager.useCache(cache);synchronizeHistory(true); },
+      onHistoryEvent: (type,payload) => { void cache.event(type,payload).catch(error=>feedback.emitErrorText(String(error))); },
+      prepareOutgoing: (type,id,payload)=>cache.prepare(type,id,payload),
+      confirmOutgoing: (id,payload)=>cache.confirm(id,payload),
       onAgentMessage: (payload) => {
         processor.onAgentMessage(payload);
       },
@@ -211,13 +279,19 @@ export const useChatLogic = (
       getLlmMode: () => processor.getLlmMode(),
     };
     chatCallbacksRef.current = callbacks;
-    networkClient.connectWs(username, messageToken, characterId, callbacks);
+    if (!chatPausedForDataTransfer.current) {
+      networkClient.connectWs(username, messageToken, characterId, callbacks);
+    }
 
     return () => {
+      live = false;
+      foreground?.remove();
       chatConnectionGenerationRef.current += 1;
       processor.stop();
       void stopUserVoicePlayback();
       networkClient.disconnectWs();
+      unsubscribeCache();setCacheReady(false);
+      setActiveCache(null);
       chatCallbacksRef.current = null;
       messageProcessorRef.current = null;
       networkClientRef.current = null;
@@ -236,7 +310,7 @@ export const useChatLogic = (
       }
       if (data.type === 'touch') {
         // WebView 已经绘制触摸圆环；在线音频期间不再统计或发送触摸。
-        if (messageProcessorRef.current?.isServerAudioActive()) {
+        if (chatPausedForDataTransfer.current || messageProcessorRef.current?.isServerAudioActive()) {
           return;
         }
         const now = Date.now();
@@ -268,6 +342,7 @@ export const useChatLogic = (
   }, []);
 
   const handleInputChange = useCallback((text: string) => {
+    if (chatPausedForDataTransfer.current) return;
     setInputText(text);
     const trimmedLength = text.trim().length;
     // 清空输入时也发送 text_length=0 事件，通知服务端"用户已清空输入"并立即提取，而非继续等待补全
@@ -275,7 +350,7 @@ export const useChatLogic = (
   }, []);
 
   const handleSendText = useCallback(async () => {
-    if (!canSend) {
+    if (chatPausedForDataTransfer.current || !canSend) {
       return;
     }
 
@@ -300,6 +375,7 @@ export const useChatLogic = (
   }, [canSend, inputText]);
 
   const handleSendImage = useCallback(async () => {
+    if (chatPausedForDataTransfer.current) return;
     await runImageSelection({
       sendSelecting: async () => {
         await messageProcessorRef.current?.sendImageSelecting();
@@ -316,6 +392,7 @@ export const useChatLogic = (
         }),
       emitError: (message) => appendSystemMessage(message),
       onSelected: async (asset) => {
+        if (chatPausedForDataTransfer.current) return;
         const imageUri = asset.uri;
         const mimeType = asset.mimeType || 'image/jpeg';
         const uuid = createUuid('user-img');
@@ -341,7 +418,7 @@ export const useChatLogic = (
   // Both history controls share one toggle/preemption gate. The existing players
   // retain their own storage and native-load cancellation responsibilities.
   const toggleHistoryAudio = useCallback(async (uuid: string) => {
-    if (recordingAudioRef.current || messageProcessorRef.current?.isServerAudioActive()) return;
+    if (chatPausedForDataTransfer.current || recordingAudioRef.current || messageProcessorRef.current?.isServerAudioActive()) return;
     const target = messages.find((msg) => msg.uuid === uuid);
     if (!target || target.audioAvailable === false || (target.isUser && target.sendStatus === 'waiting')) return;
     const generation = ++playbackGeneration.current;
@@ -398,7 +475,11 @@ export const useChatLogic = (
     setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: false }), 10);
   }, []);
 
-  const addHistoryMessage = useCallback((newMessages: ChatMessage[]) => {
+  const addHistoryMessage = useCallback((newMessages: ChatMessage[], recent = false, beforeSync?: Set<string>) => {
+    // 旧分页请求可能在迁移后返回，丢弃它，避免把已替换的记录加回列表。
+    if (historyRevision !== historyRevisionRef.current) return;
+    historySyncAllowed.current = true;
+    setAutoHistory(true);
     for (const msg of newMessages) {
       if (!msg.isUser && msg.audioAvailable && msg.audioLocalUri) {
         messageProcessorRef.current?.setLocalAudioPath(msg.uuid, msg.audioLocalUri);
@@ -423,6 +504,23 @@ export const useChatLogic = (
           audioDownloadState: msg.type === 'audio' ? 'idle' : msg.audioDownloadState,
         }));
       const next = mergeLoadedHistory(retained, normalized.reverse());
+      if (recent) {
+        // 最近页中的新记录放到下一条已知记录之前；保留同步期间新到的实时消息。
+        const known = new Set(retained.map((message) => message.uuid));
+        // 没有重叠时，新页在原历史之前，但不能越过同步期间新到的实时消息。
+        let firstHistory = retained.findIndex((message) => beforeSync?.has(message.uuid));
+        if (firstHistory < 0) firstHistory = retained.length;
+        for (let i = normalized.length - 1; i >= 0; i--) {
+          if (known.has(normalized[i].uuid)) continue;
+          const position = next.findIndex((message) => message.uuid === normalized[i].uuid);
+          const [message] = next.splice(position, 1);
+          const following = next.findIndex((item) => item.uuid === normalized[i + 1]?.uuid);
+          next.splice(following < 0 ? firstHistory : following, 0, message);
+        }
+        // 前台恢复和重连只是校准最近消息，不是用户向上翻页。
+        // 保留当前阅读位置，不能滚到旧列表末尾并触发更早历史的加载。
+        return next;
+      }
 
       if (nowScrollIndex >= 0) {
         // 快速滑动时目标 index 可能尚未渲染，scrollToIndex 会抛 invariant violation 导致应用闪退。
@@ -441,9 +539,11 @@ export const useChatLogic = (
       }
       return next;
     });
-  }, []);
+  }, [historyRevision]);
+  mergeRecentHistory.current = addHistoryMessage;
 
   const retryVoice = async (uuid: string) => {
+    if (chatPausedForDataTransfer.current) return;
     const target = messages.find((message) => message.uuid === uuid);
     if (!target?.isUser || target.type !== 'audio' || target.sendStatus !== 'failed') return;
     if (!voiceInput.beginRetryUpload(uuid)) return;
@@ -462,9 +562,52 @@ export const useChatLogic = (
     }
   };
 
+  const pauseChatForDataTransfer = useCallback(() => {
+    if (chatPausedForDataTransfer.current || recordingAudioRef.current || messageProcessorRef.current?.queueLength()) {
+      return false;
+    }
+    chatPausedForDataTransfer.current = true;
+    chatConnectionGenerationRef.current += 1;
+    networkClientRef.current?.disconnectWs();
+    setThinking(false);
+    webviewRef.current?.injectJavaScript('window.stopServerAudio(); true;');
+    messageProcessorRef.current?.onServerAudioFinished();
+    void messageProcessorRef.current?.stopLocalTts().catch(() => undefined);
+    void stopUserVoicePlayback().catch(() => undefined);
+    return true;
+  }, [stopUserVoicePlayback, webviewRef]);
+
+  const resumeChat = useCallback(async () => {
+    const client = networkClientRef.current;
+    const callbacks = chatCallbacksRef.current;
+    if (chatPausedForDataTransfer.current || !client || !callbacks || !username || !messageToken) return false;
+    const generation = ++chatConnectionGenerationRef.current;
+    const ready = await client.reconnectWs(username, messageToken, characterId, callbacks);
+    return ready && generation === chatConnectionGenerationRef.current && client === networkClientRef.current;
+  }, [characterId, messageToken, username]);
+
+  const resumeChatAfterDataTransfer = useCallback((refreshHistory: boolean) => {
+    if (refreshHistory) {
+      historyRevisionRef.current += 1;
+      setHistoryRevision(historyRevisionRef.current);
+      voiceAckMapRef.current.clear();
+      voiceFilesRef.current.clear();
+      setMessages([]);
+    }
+    chatPausedForDataTransfer.current = false;
+    return resumeChat();
+  }, [resumeChat]);
+
   return {
     inputText,
     messages,
+    retryCache: async()=>{
+      try{await cacheRef.current?.activate();setCacheReady(true);return true;}
+      catch(error){appendSystemMessage(String(error));return false;}
+    },
+    autoHistory,
+    cacheReady,
+    historyRevision,
     flatListRef,
     canSend,
     canSendImage,
@@ -481,19 +624,14 @@ export const useChatLogic = (
     voiceInput,
     callSwitch: {
       prepare: async (clientRequestId: string, characterId: string) => {
+        if (chatPausedForDataTransfer.current) throw new Error('CHAT_PAUSED_FOR_DATA_TRANSFER');
         const client = networkClientRef.current;
         if (!client) throw new Error('CHAT_TRANSPORT_UNAVAILABLE');
         await client.prepareCallSwitch(clientRequestId, characterId);
       },
     },
-    resumeChat: async () => {
-      const client = networkClientRef.current;
-      const callbacks = chatCallbacksRef.current;
-      if (!client || !callbacks || !username || !messageToken) return false;
-      const generation = ++chatConnectionGenerationRef.current;
-      const ready = await client.reconnectWs(username, messageToken, characterId, callbacks);
-      return ready && generation === chatConnectionGenerationRef.current
-        && client === networkClientRef.current;
-    },
+    resumeChat,
+    pauseChatForDataTransfer,
+    resumeChatAfterDataTransfer,
   };
 };

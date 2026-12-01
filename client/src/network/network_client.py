@@ -1,15 +1,17 @@
+from agentluo_cache.network import CachedNetworkMixin
 import os
 import re
 from dataclasses import dataclass, field, fields
 from typing import Callable, List, Tuple
 
-from . import AuthApi, WsTransport
-from .auth import AccountRequest
-from .dynamics import DynamicRequest
-from ..types import ConversationItem
-from ..utils.logger import get_logger
-from ..utils.http_client import HttpClientFactory
+from .data_transfer import DataTransferRequest
 from ..safety import credential
+from ..types import ConversationItem
+from ..utils.http_client import HttpClientFactory
+from ..utils.logger import get_logger
+from . import AuthApi, WsTransport
+from .auth import AccountRequest, RegisterOutcome
+from .dynamics import DynamicRequest
 
 _SAFE_UUID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CONVERSATION_ITEM_FIELDS = {field.name for field in fields(ConversationItem)}
@@ -73,7 +75,7 @@ class DynamicUnreadRequest:
         }
 
 
-class NetworkClient:
+class NetworkClient(CachedNetworkMixin):
     def __init__(self, base_url: str | None = None, verify_ssl: bool = True):
         self.logger = get_logger(self.__class__.__name__)
         if not base_url:
@@ -97,8 +99,11 @@ class NetworkClient:
             verify_ssl=self.verify_ssl,
         )
 
+        self.initialize_cache(_conversation_item_from_dict)
+
     def set_base_url(self, base_url: str, verify_ssl: bool) -> None:
         """更新服务器地址，同步更新 AuthApi、WsTransport 和 HTTP 会话。"""
+        self.close_cache()
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = True
         self._account_revision += 1
@@ -113,6 +118,7 @@ class NetworkClient:
             if not success:
                 return False, msg
 
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -128,12 +134,31 @@ class NetworkClient:
         except Exception as exc:
             return False, str(exc)
 
+    def login_with_details(self, username: str, password: str, request_token: bool = False):
+        try:
+            success, msg, data = self.auth_api.login(username, password, request_token=request_token)
+            if not success:
+                return False, msg, data
+            self.close_cache()
+            self.user_id = data.get("user_id")
+            self.login_token = data.get("login_token")
+            self.message_token = data.get("message_token")
+            if request_token:
+                credential.save_credentials(self.user_id, self.login_token, True)
+            else:
+                credential.save_credentials(self.user_id, None, False)
+            self.ws_transport.start()
+            return True, msg, data
+        except Exception as exc:
+            return False, str(exc), {"code": "LOGIN_NOT_SENT"}
+
     def auto_login(self, username: str, token: str) -> bool:
         try:
             success, data = self.auth_api.auto_login(username, token)
             if not success:
                 return False
 
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -144,6 +169,34 @@ class NetworkClient:
         except Exception as exc:
             self.logger.error(f"Auto login error: {exc}")
             return False
+
+    def auto_login_with_details(self, username: str, token: str):
+        try:
+            success, data = self.auth_api.auto_login(username, token)
+            if not success:
+                return False, data.get("message", "登录失败"), data
+            self.close_cache()
+            self.user_id = data.get("user_id")
+            self.login_token = data.get("login_token")
+            self.message_token = data.get("message_token")
+            credential.save_credentials(self.user_id, self.login_token, True)
+            self.ws_transport.start()
+            return True, "登录成功", data
+        except Exception as exc:
+            return False, str(exc), {"code": "LOGIN_NOT_SENT"}
+
+    def accept_agreement(
+        self,
+        username: str,
+        version: str,
+        *,
+        password: str | None = None,
+        token: str | None = None,
+    ):
+        try:
+            return self.auth_api.accept_agreement(username, version, password=password, token=token)
+        except Exception as exc:
+            return False, str(exc), {"code": "AGREEMENT_RESULT_UNKNOWN"}
 
     def account_context(self) -> tuple:
         return (self._account_identity, self._account_revision, self.base_url, self.user_id, self.message_token)
@@ -156,9 +209,19 @@ class NetworkClient:
         invite: str = "",
         remember: bool = False,
         server_url: str | None = None,
+        agreement_version: str = "",
+        token: str | None = None,
     ) -> AccountRequest:
         return AccountRequest(
-            self.account_context(), action, server_url or self.base_url, username, password, invite, remember
+            self.account_context(),
+            action,
+            server_url or self.base_url,
+            username,
+            password,
+            invite,
+            remember,
+            agreement_version,
+            token,
         )
 
     def apply_account_result(self, request: AccountRequest, result: tuple) -> tuple[bool, str]:
@@ -168,7 +231,8 @@ class NetworkClient:
         success, message, data = result
         if not success:
             return False, message
-        if request.action == "login":
+        if request.action in {"login", "agreement_login"}:
+            self.close_cache()
             self.user_id = data.get("user_id")
             self.login_token = data.get("login_token")
             self.message_token = data.get("message_token")
@@ -186,6 +250,29 @@ class NetworkClient:
         except Exception as exc:
             return False, str(exc)
 
+    def register_with_agreement(
+        self,
+        username: str,
+        password: str,
+        invite_code: str,
+        *,
+        registration_request_id: str | None = None,
+        agreement_version: str | None = None,
+        accepted: bool | None = None,
+    ):
+        """带协议同意的注册；返回带错误码的结果对象（UA-2）。"""
+        try:
+            return self.auth_api.register_with_agreement(
+                username,
+                password,
+                invite_code,
+                registration_request_id=registration_request_id,
+                agreement_version=agreement_version,
+                accepted=accepted,
+            )
+        except Exception as exc:
+            return RegisterOutcome(False, str(exc))
+
     def reset_account(self, invite_code: str, new_username: str, new_password: str) -> Tuple[bool, str]:
         """通过邀请码重置账号的用户名和密码。"""
         try:
@@ -194,10 +281,19 @@ class NetworkClient:
             return False, str(exc)
 
     def send_chat(
-        self, text: str, is_proactive: bool = False, ack_timeout: float = 10.0, client_msg_id: str | None = None
+        self,
+        text: str,
+        is_proactive: bool = False,
+        ack_timeout: float = 10.0,
+        client_msg_id: str | None = None,
     ):
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": client_msg_id, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": "Not logged in",
+                "drop": True,
+            }
 
         return self.ws_transport.submit_user_text(
             text,
@@ -215,7 +311,12 @@ class NetworkClient:
         client_msg_id: str | None = None,
     ):
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": client_msg_id, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": "Not logged in",
+                "drop": True,
+            }
 
         try:
             return self.ws_transport.submit_user_image(
@@ -227,11 +328,25 @@ class NetworkClient:
             )
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
-            return {"ok": False, "request_id": client_msg_id, "error": f"Connection Error: {exc}"}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": f"Connection Error: {exc}",
+            }
 
-    def send_typing(self, text_length: int, ack_timeout: float = 10.0, client_msg_id: str | None = None):
+    def send_typing(
+        self,
+        text_length: int,
+        ack_timeout: float = 10.0,
+        client_msg_id: str | None = None,
+    ):
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": client_msg_id, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": "Not logged in",
+                "drop": True,
+            }
 
         try:
             return self.ws_transport.submit_typing_event(
@@ -241,7 +356,11 @@ class NetworkClient:
             )
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
-            return {"ok": False, "request_id": client_msg_id, "error": f"Connection Error: {exc}"}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": f"Connection Error: {exc}",
+            }
 
     def send_touch(
         self,
@@ -252,7 +371,12 @@ class NetworkClient:
         client_msg_id: str | None = None,
     ):
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": client_msg_id, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": "Not logged in",
+                "drop": True,
+            }
         try:
             return self.ws_transport.submit_user_touch(
                 touch_area=touch_area,
@@ -263,27 +387,49 @@ class NetworkClient:
             )
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
-            return {"ok": False, "request_id": client_msg_id, "error": f"Connection Error: {exc}"}
+            return {
+                "ok": False,
+                "request_id": client_msg_id,
+                "error": f"Connection Error: {exc}",
+            }
 
     def send_image_selecting(self, ack_timeout: float = 5.0):
         """通知服务端用户开始选择图片。"""
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": None, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": None,
+                "error": "Not logged in",
+                "drop": True,
+            }
         try:
             return self.ws_transport.submit_image_selecting(ack_timeout=ack_timeout)
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
-            return {"ok": False, "request_id": None, "error": f"Connection Error: {exc}"}
+            return {
+                "ok": False,
+                "request_id": None,
+                "error": f"Connection Error: {exc}",
+            }
 
     def send_image_selecting_cancel(self, ack_timeout: float = 5.0):
         """通知服务端用户取消了图片选择。"""
         if not self.user_id or not self.message_token:
-            return {"ok": False, "request_id": None, "error": "Not logged in", "drop": True}
+            return {
+                "ok": False,
+                "request_id": None,
+                "error": "Not logged in",
+                "drop": True,
+            }
         try:
             return self.ws_transport.submit_image_selecting_cancel(ack_timeout=ack_timeout)
         except Exception as exc:
             self.logger.error(f"Connection Error: {exc}")
-            return {"ok": False, "request_id": None, "error": f"Connection Error: {exc}"}
+            return {
+                "ok": False,
+                "request_id": None,
+                "error": f"Connection Error: {exc}",
+            }
 
     def get_preferences(self) -> dict | None:
         """读取偏好；成功的空偏好返回 {}，读取失败返回 None。"""
@@ -372,6 +518,10 @@ class NetworkClient:
             self.logger.error(f"History Error: {exc}")
             return [], -1
 
+    def prepare_data_transfer_request(self, action: str, **values) -> DataTransferRequest:
+        """冻结当前账号；文件与 HTTP 操作由窗口后台任务执行。"""
+        return DataTransferRequest(self.account_context(), action, self.base_url, self.message_token, **values)
+
     def prepare_dynamic_request(self, action: str, **values) -> DynamicRequest:
         return DynamicRequest(self.account_context(), action, self.base_url, self.user_id, self.message_token, **values)
 
@@ -446,7 +596,11 @@ class NetworkClient:
             if not _is_safe_uuid(item.uuid):
                 self.logger.error(f"Unsafe uuid from server: {item.uuid}")
                 return item
-            payload = {"username": self.user_id, "token": self.message_token, "uuid": item.uuid}
+            payload = {
+                "username": self.user_id,
+                "token": self.message_token,
+                "uuid": item.uuid,
+            }
             resp = self.session.post(
                 f"{self.base_url}/get_image",
                 json=payload,

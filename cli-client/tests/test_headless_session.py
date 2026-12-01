@@ -117,7 +117,7 @@ def test_connect_waits_for_ready_and_send_text_delegates_ack_contract(tmp_path):
 
     assert session.state == SessionState.READY
     assert network.login_calls == [("alice", "secret", False)]
-    assert network.history_calls == [(20, -1)]
+    assert network.history_calls == [(50, -1)]
     assert session.initial_history[2] == 1
     assert network.sent == [("hello", False, 2.5, "msg-1")]
     assert ack == {"ok": True, "request_id": "msg-1", "error": None}

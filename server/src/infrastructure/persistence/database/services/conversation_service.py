@@ -1,26 +1,38 @@
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from src.domain import ConversationItem
 from src.domain.conversation_type import ContextInfo
+from src.infrastructure.persistence.chat_history import (
+    ChatHistoryStore,
+    begin_write,
+    check_epoch,
+    ensure_state,
+    publish_conversation,
+    reset_history,
+)
 from src.infrastructure.persistence.cognitive_maintenance import (
     ORIGIN_PROGRESS_KEY,
     CognitiveMaintenanceBatch,
     CognitiveMaintenanceBatchDraft,
 )
+from src.infrastructure.persistence.conversation_order import conversation_order_columns, conversation_row_key
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, WatchError
 from src.infrastructure.persistence.database.sql_database import (
-    CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
-)
-from src.infrastructure.persistence.database.sql_database import (
+    ChatHistoryMessage,
     Conversation,
     ConversationContext,
     User,
+)
+from src.infrastructure.persistence.database.sql_database import (
+    CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
 )
 from src.infrastructure.persistence.database.sql_writer import run_sql_write
 from src.utils.logger import get_logger
@@ -32,6 +44,10 @@ if TYPE_CHECKING:
 
 
 logger = get_logger("database.conversation")
+# 外部归档只用于历史展示；提取必须走用户显式选择的迁移用例。
+_CONTEXT_ELIGIBLE = (func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_external"), 0) != 1) & (
+    func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_history_only"), 0) != 1
+)
 
 
 class ConversationIdentityConflict(RuntimeError):
@@ -51,6 +67,9 @@ class ConversationService:
         self._sql_session_factory = sql_session_factory
         self._redis = redis_buffer
         self.user_store = user_store
+        # 序号分配是读 MAX 再写入；SQLite 只在写入时加锁，进程内用窄锁避免同 MAX 并发。
+        self._conversation_index_lock = threading.RLock()
+        self.history = ChatHistoryStore(sql_session_factory)
 
     def _new_session(self) -> Any:
         """创建一个新的 SQL 会话；调用者负责关闭。"""
@@ -142,6 +161,7 @@ class ConversationService:
             db.query(Conversation.timestamp)
             .filter(Conversation.user_id == user_id)
             .filter(Conversation.character_id == character_id)
+            .filter(_CONTEXT_ELIGIBLE)
             .order_by(Conversation.timestamp.desc())
             .first()
         )
@@ -262,6 +282,10 @@ class ConversationService:
         types: List[str] = ["all"],
         character_id: str = "luotianyi",
     ) -> bool:
+        with self._conversation_index_lock:
+            return self._prefill_buffer_locked(user_id, types, character_id)
+
+    def _prefill_buffer_locked(self, user_id, types, character_id):
         """
         将用户的上下文信息预加载到 Redis 中，提升响应速度。
         """
@@ -283,7 +307,8 @@ class ConversationService:
                     db.query(Conversation)
                     .filter(Conversation.user_id == user_id)
                     .filter(Conversation.character_id == character_id)
-                    .order_by(Conversation.timestamp.desc(), Conversation.uuid.desc())
+                    .filter(_CONTEXT_ELIGIBLE)
+                    .order_by(*(column.desc() for column in conversation_order_columns()))
                     .limit(context_memory_count)
                     .all()
                 )
@@ -293,6 +318,7 @@ class ConversationService:
                         {
                             "uuid": conv.uuid,
                             "timestamp": conv.timestamp.isoformat(sep=" ", timespec="microseconds"),
+                            "index": conv.index,
                             "source": conv.source,
                             "content": conv.content,
                             "type": conv.type,
@@ -345,6 +371,10 @@ class ConversationService:
         commit: bool = True,
         character_id: str = "luotianyi",
     ) -> List[str]:
+        with self._conversation_index_lock:
+            return self._add_conversations_locked(user_id, conversation_data, commit, character_id)
+
+    def _add_conversations_locked(self, user_id, conversation_data, commit, character_id):
         """
         在数据库中增加对话记录，同时更新 user 的对话计数。
         在 Redis 中相应更新。
@@ -353,10 +383,15 @@ class ConversationService:
         redis = self._ensure_redis()
         db = self._new_session()
         try:
-            result_rows, new_rows = run_sql_write(
+            begin_write(db)
+            result_rows, new_rows, reordered = run_sql_write(
                 lambda: self._persist_conversations(db, user_id, character_id, conversation_data, commit)
             )
-            self._append_conversations_to_cache(redis, user_id, character_id, new_rows)
+            if commit and reordered:
+                # 旧缓存中的序号已失效；重建与写入共用锁，防止旧快照在提交后重新发布。
+                redis.delete(self._context_redis_key(user_id, character_id))
+            elif commit:
+                self._append_conversations_to_cache(redis, user_id, character_id, new_rows)
             return [conv["uuid"] for conv in result_rows]
         except ConversationIdentityConflict:
             db.rollback()
@@ -364,21 +399,28 @@ class ConversationService:
         except Exception as e:
             logger.error(f"add_conversations error: {e}")
             db.rollback()
-            return []
+            raise
         finally:
             db.close()
 
     def add_call_conversation(self, user_id: str, character_id: str, item: ConversationItem) -> str:
+        with self._conversation_index_lock:
+            return self._add_call_conversation_locked(user_id, character_id, item)
+
+    def _add_call_conversation_locked(self, user_id, character_id, item):
         """Persist one idempotent call record, rejecting any same-UUID content conflict."""
         if item.type != "call" or item.source != "user":
             raise ValueError("call conversation must be a user call item")
         db = self._new_session()
         try:
+            begin_write(db)
             existing = db.query(Conversation).filter(Conversation.uuid == item.uuid).first()
             if existing is not None:
                 self._validate_call_conversation_identity(existing, user_id, character_id, item)
                 return existing.uuid
-            result_rows, _ = run_sql_write(lambda: self._persist_conversations(db, user_id, character_id, [item], True))
+            result_rows, _, _ = run_sql_write(
+                lambda: self._persist_conversations(db, user_id, character_id, [item], True)
+            )
             if len(result_rows) != 1:
                 raise RuntimeError("call conversation owner does not exist")
             self._invalidate_context_cache(user_id, character_id)
@@ -490,49 +532,28 @@ class ConversationService:
         try:
 
             def _write() -> bool:
-                result = db.execute(
-                    text("""
-                    UPDATE conversation_contexts
-                    SET maintenance_entry_id = :new_entry_id
-                    WHERE user_id = :user_id
-                      AND character_id = :character_id
-                      AND (
-                          (:expected_entry_id IS NULL AND maintenance_entry_id IS NULL)
-                          OR maintenance_entry_id = :expected_entry_id
-                      )
-                      AND EXISTS (
-                          SELECT 1
-                          FROM conversations AS target
-                          WHERE target.uuid = :new_entry_id
-                            AND target.user_id = :user_id
-                            AND target.character_id = :character_id
-                      )
-                      AND (
-                          :expected_entry_id IS NULL
-                          OR EXISTS (
-                              SELECT 1
-                              FROM conversations AS current
-                              JOIN conversations AS target
-                                ON target.uuid = :new_entry_id
-                               AND target.user_id = :user_id
-                               AND target.character_id = :character_id
-                              WHERE current.uuid = :expected_entry_id
-                                AND current.user_id = :user_id
-                                AND current.character_id = :character_id
-                                AND (
-                                    target.timestamp > current.timestamp
-                                    OR (target.timestamp = current.timestamp AND target.uuid > current.uuid)
-                                )
-                          )
-                      )
-                        """),
-                    {
-                        "user_id": user_id,
-                        "character_id": character_id,
-                        "expected_entry_id": expected_entry_id,
-                        "new_entry_id": new_entry_id,
-                    },
+                target, current = aliased(Conversation), aliased(Conversation)
+                eligible_target = select(target.uuid).where(
+                    target.uuid == new_entry_id, target.user_id == user_id, target.character_id == character_id
                 )
+                if expected_entry_id is not None:
+                    eligible_target = eligible_target.where(
+                        current.uuid == expected_entry_id,
+                        current.user_id == user_id,
+                        current.character_id == character_id,
+                        tuple_(*conversation_order_columns(target)) > tuple_(*conversation_order_columns(current)),
+                    )
+                statement = (
+                    update(ConversationContext)
+                    .where(
+                        ConversationContext.user_id == user_id,
+                        ConversationContext.character_id == character_id,
+                        ConversationContext.maintenance_entry_id == expected_entry_id,
+                        eligible_target.exists(),
+                    )
+                    .values(maintenance_entry_id=new_entry_id)
+                )
+                result = db.execute(statement.execution_options(synchronize_session=False))
                 if result.rowcount != 1:
                     return False
                 db.commit()
@@ -781,17 +802,17 @@ class ConversationService:
     def _validate_draft_entry_order(by_id, previous_progress, draft) -> None:
         target = by_id[draft.target_entry_id]
         previous = by_id.get(previous_progress) if previous_progress is not None else None
-        if previous is not None and (target.timestamp, target.uuid) <= (previous.timestamp, previous.uuid):
+        if previous is not None and conversation_row_key(target) <= conversation_row_key(previous):
             raise ValueError("认知维护目标不能倒退")
         for entry_id in draft.covered_entry_ids:
             entry = by_id[entry_id]
-            if (entry.timestamp, entry.uuid) > (target.timestamp, target.uuid):
+            if conversation_row_key(entry) > conversation_row_key(target):
                 raise ValueError("认知维护记录不能超过目标记录")
         for entry_id in draft.maintained_entry_ids:
             entry = by_id[entry_id]
-            if previous is not None and (entry.timestamp, entry.uuid) <= (previous.timestamp, previous.uuid):
+            if previous is not None and conversation_row_key(entry) <= conversation_row_key(previous):
                 raise ValueError("认知维护记录必须位于 predecessor 之后")
-            if (entry.timestamp, entry.uuid) > (target.timestamp, target.uuid):
+            if conversation_row_key(entry) > conversation_row_key(target):
                 raise ValueError("认知维护记录不能超过目标记录")
 
     @staticmethod
@@ -818,7 +839,8 @@ class ConversationService:
         rows = (
             db.query(Conversation)
             .filter(Conversation.user_id == user_id, Conversation.character_id == character_id)
-            .order_by(Conversation.timestamp.desc(), Conversation.uuid.desc())
+            .filter(_CONTEXT_ELIGIBLE)
+            .order_by(*(column.desc() for column in conversation_order_columns()))
             .limit(context.context_memory_count)
             .all()
         )
@@ -850,7 +872,7 @@ class ConversationService:
             )
             .first()
         )
-        return previous is not None and (target.timestamp, target.uuid) > (previous.timestamp, previous.uuid)
+        return previous is not None and conversation_row_key(target) > conversation_row_key(previous)
 
     def _apply_maintenance_compaction(self, db, context, user, character_id, compaction) -> bool:
         if not all(hasattr(compaction, name) for name in ("previous_summary", "covered_entry_ids", "summary")):
@@ -866,7 +888,8 @@ class ConversationService:
         rows = (
             db.query(Conversation)
             .filter(Conversation.user_id == user.uuid, Conversation.character_id == character_id)
-            .order_by(Conversation.timestamp.desc(), Conversation.uuid.desc())
+            .filter(_CONTEXT_ELIGIBLE)
+            .order_by(*(column.desc() for column in conversation_order_columns()))
             .limit(count)
             .all()
         )
@@ -887,25 +910,43 @@ class ConversationService:
             logger.warning(f"Failed to invalidate conversation context cache: {error}")
 
     def _persist_conversations(self, db, user_id, character_id, conversation_data, commit):
+        with self._conversation_index_lock:
+            return self._persist_conversations_locked(db, user_id, character_id, conversation_data, commit)
+
+    def _persist_conversations_locked(self, db, user_id, character_id, conversation_data, commit):
         user = db.query(User).filter(User.uuid == user_id).first()
         if not user:
-            return [], []
+            return [], [], False
+        history_state = ensure_state(db, user_id, character_id)
         context = self._get_or_create_conversation_context(db, user, character_id)
         result_rows = []
         new_rows = []
+        reordered = False
         pending_by_uuid = {}
         requested_uuids = [item.uuid for item in conversation_data if item.uuid]
         existing_by_uuid = {
             row.uuid: row for row in db.query(Conversation).filter(Conversation.uuid.in_(requested_uuids)).all()
         }
+        next_index = (
+            db.query(func.max(Conversation.index))
+            .filter(Conversation.user_id == user_id, Conversation.character_id == character_id)
+            .scalar()
+        )
+        next_index = int(next_index or 0)
         for item in conversation_data:
+            check_epoch(history_state, (item.data or {}).get("_history_epoch"))
             item_uuid = item.uuid or str(uuid.uuid4())
             existing = existing_by_uuid.get(item_uuid) or pending_by_uuid.get(item_uuid)
             if existing is not None:
                 self._validate_conversation_identity(existing, user_id, character_id, item)
                 result_rows.append(self._conversation_dict(existing))
                 continue
-            conversation, row = self._conversation_row(db, user_id, character_id, item, item_uuid)
+            timestamp = self._conversation_timestamp(item)
+            index = next_index + 1
+            conversation, row = self._conversation_row(db, user_id, character_id, item, item_uuid, index, timestamp)
+            reordered = reordered or conversation.index <= next_index
+            next_index = max(next_index, conversation.index)
+            db.flush()
             pending_by_uuid[item_uuid] = conversation
             result_rows.append(row)
             new_rows.append(row)
@@ -915,14 +956,17 @@ class ConversationService:
             user.context_memory_count = context.context_memory_count
         if commit:
             db.commit()
-        return result_rows, new_rows
+        return result_rows, new_rows, reordered
 
     @staticmethod
-    def _conversation_row(db, user_id, character_id, item, item_uuid):
+    def _conversation_timestamp(item):
         try:
-            timestamp = datetime.fromisoformat(item.timestamp)
+            return datetime.fromisoformat(item.timestamp)
         except ValueError:
-            timestamp = datetime.now()
+            return datetime.now()
+
+    @staticmethod
+    def _conversation_row(db, user_id, character_id, item, item_uuid, index, timestamp):
         meta_data = None
         if item.data is not None:
             try:
@@ -933,16 +977,21 @@ class ConversationService:
             user_id=user_id,
             character_id=character_id,
             timestamp=timestamp,
+            index=index,
             source=item.source,
             content=item.content,
             type=item.type,
             meta_data=meta_data,
             uuid=item_uuid,
         )
+        conversation.index = publish_conversation(
+            db, conversation, expected_epoch=(item.data or {}).get("_history_epoch")
+        )
         db.add(conversation)
         return conversation, {
             "uuid": conversation.uuid,
             "timestamp": item.timestamp,
+            "index": conversation.index,
             "source": item.source,
             "content": item.content,
             "type": item.type,
@@ -954,6 +1003,7 @@ class ConversationService:
         return {
             "uuid": conversation.uuid,
             "timestamp": conversation.timestamp.isoformat(sep=" ", timespec="microseconds"),
+            "index": conversation.index,
             "source": conversation.source,
             "content": conversation.content,
             "type": conversation.type,
@@ -997,11 +1047,11 @@ class ConversationService:
         db = self._new_session()
         try:
             conv = (
-                db.query(Conversation)
+                db.query(ChatHistoryMessage)
                 .filter(
-                    Conversation.user_id == user_id,
-                    Conversation.uuid == conv_uuid,
-                    Conversation.type == "audio",
+                    ChatHistoryMessage.user_id == user_id,
+                    ChatHistoryMessage.uuid == conv_uuid,
+                    ChatHistoryMessage.type == "audio",
                 )
                 .first()
             )
@@ -1020,6 +1070,7 @@ class ConversationService:
         redis = self._ensure_redis()
         db = self._new_session()
         try:
+            begin_write(db)
             user = db.query(User).filter(User.uuid == user_id).first()
             if user is None:
                 return 0
@@ -1029,6 +1080,7 @@ class ConversationService:
                 .filter(ConversationContext.user_id == user_id)
                 .all()
             ]
+            reset_history(db, user_id)
             deleted = db.query(Conversation).filter(Conversation.user_id == user_id).delete(synchronize_session=False)
             db.query(CognitiveMaintenanceBatchRecord).filter(CognitiveMaintenanceBatchRecord.user_id == user_id).delete(
                 synchronize_session=False
@@ -1065,7 +1117,7 @@ class ConversationService:
                     updated = ContextInfo(
                         summary=data.summary,
                         conversations=sorted(
-                            [*data.conversations, *rows], key=lambda row: (row["timestamp"], row["uuid"])
+                            [*data.conversations, *rows], key=lambda row: conversation_row_key(row, user_id)
                         ),
                         context_count=(data.context_count or 0) + len(rows),
                     )
@@ -1182,6 +1234,7 @@ class ConversationService:
         character_id: str = "luotianyi",
     ) -> Dict[str, Any]:
         """获取对话运行上下文的结构化状态。"""
+        history_epoch = self.history.state(user_id, character_id)["history_epoch"]
         context_data: ContextInfo = self._get_context_from_buffer(
             user_id,
             character_id=character_id,
@@ -1192,6 +1245,7 @@ class ConversationService:
                 "conversations": [],
                 "context_count": 0,
                 "version": "0:0:",
+                "history_epoch": history_epoch,
             }
 
         conversations = context_data.conversations or []
@@ -1202,6 +1256,7 @@ class ConversationService:
         last_uuid = conversations[-1].get("uuid", "") if conversations else ""
         return {
             "summary": context_data.summary or "",
+            "history_epoch": history_epoch,
             "conversations": conversations,
             "context_count": context_count,
             "version": f"{context_count}:{len(conversations)}:{last_uuid}",
@@ -1233,9 +1288,11 @@ class ConversationService:
                 db.execute(
                     text("""
                     WITH scoped_conversations AS (
-                        SELECT uuid, timestamp, source, content, type, meta_data
+                        SELECT uuid, timestamp, "index", source, content, type, meta_data
                         FROM conversations
                         WHERE user_id = :user_id AND character_id = :character_id
+                          AND COALESCE(json_extract(meta_data, '$._transfer_external'), 0) != 1
+                          AND COALESCE(json_extract(meta_data, '$._transfer_history_only'), 0) != 1
                     ),
                     metadata AS (
                         SELECT
@@ -1254,11 +1311,12 @@ class ConversationService:
                         SELECT
                             uuid,
                             timestamp,
+                            "index",
                             source,
                             content,
                             type,
                             meta_data,
-                            ROW_NUMBER() OVER (ORDER BY timestamp DESC, uuid DESC) AS recency_rank
+                            ROW_NUMBER() OVER (ORDER BY "index" DESC, timestamp DESC, uuid DESC) AS recency_rank
                         FROM scoped_conversations
                         WHERE timestamp <= :requested_at
                     )
@@ -1271,6 +1329,7 @@ class ConversationService:
                         metadata.eligible_count,
                         ranked_eligible.uuid,
                         ranked_eligible.timestamp,
+                        ranked_eligible."index",
                         ranked_eligible.source,
                         ranked_eligible.content,
                         ranked_eligible.type,
@@ -1278,7 +1337,7 @@ class ConversationService:
                         ranked_eligible.recency_rank
                     FROM metadata
                     LEFT JOIN ranked_eligible ON ranked_eligible.recency_rank <= 30
-                    ORDER BY ranked_eligible.timestamp ASC, ranked_eligible.uuid ASC
+                    ORDER BY ranked_eligible.recency_rank DESC
                     """),
                     {
                         "user_id": user_id,
@@ -1333,6 +1392,7 @@ class ConversationService:
                 {
                     "uuid": row["uuid"],
                     "timestamp": timestamp.isoformat(sep=" ", timespec="microseconds"),
+                    "index": row["index"],
                     "source": row["source"],
                     "content": row["content"],
                     "type": row["type"],
@@ -1371,7 +1431,7 @@ class ConversationService:
         end: int,
         character_id: Optional[str] = None,
     ) -> List[ConversationItem]:
-        """从数据库获取指定范围的历史对话，按时间顺序排列 (0 is oldest)。"""
+        """从数据库获取指定范围的历史对话，按显式序号排列 (0 is oldest)。"""
         limit = end - start
         if limit <= 0:
             return []
@@ -1381,9 +1441,7 @@ class ConversationService:
             query = db.query(Conversation).filter(Conversation.user_id == user_id)
             if character_id is not None:
                 query = query.filter(Conversation.character_id == character_id)
-            conversations = (
-                query.order_by(Conversation.timestamp.asc(), Conversation.uuid.asc()).offset(start).limit(limit).all()
-            )
+            conversations = query.order_by(*conversation_order_columns()).offset(start).limit(limit).all()
             result = []
             for conv in conversations:
                 result.append(
@@ -1399,6 +1457,33 @@ class ConversationService:
             return result
         finally:
             db.close()
+
+    def get_visible_history(self, user_id: str, start: int, end: int) -> List[ConversationItem]:
+        """旧版 HTTP 的位置分页，读取已接纳消息，不等待认知理解。"""
+        with self._new_session() as db:
+            rows = (
+                db.query(ChatHistoryMessage)
+                .filter_by(user_id=user_id)
+                .order_by(ChatHistoryMessage.index, ChatHistoryMessage.timestamp, ChatHistoryMessage.uuid)
+                .offset(start)
+                .limit(max(0, end - start))
+                .all()
+            )
+            return [
+                ConversationItem(
+                    uuid=row.uuid,
+                    timestamp=row.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                    source=row.source,
+                    content=row.content,
+                    type=row.type,
+                    data=json.loads(row.meta_data),
+                )
+                for row in rows
+            ]
+
+    def get_visible_history_count(self, user_id: str) -> int:
+        with self._new_session() as db:
+            return db.query(ChatHistoryMessage).filter_by(user_id=user_id).count()
 
     def get_total_conversation_count(self, user_id: str, character_id: Optional[str] = None) -> int:
         """获取用户历史对话总数。"""
@@ -1465,11 +1550,11 @@ class ConversationService:
         db = self._new_session()
         try:
             conv = (
-                db.query(Conversation)
+                db.query(ChatHistoryMessage)
                 .filter(
-                    Conversation.user_id == user_id,
-                    Conversation.uuid == conv_uuid,
-                    Conversation.type == "image",
+                    ChatHistoryMessage.user_id == user_id,
+                    ChatHistoryMessage.uuid == conv_uuid,
+                    ChatHistoryMessage.type == "image",
                 )
                 .first()
             )
@@ -1484,38 +1569,9 @@ class ConversationService:
             db.close()
 
     def update_image_client_path(self, user_id: str, conv_uuid: str, new_client_path: str) -> bool:
-        """更新图片的客户端路径。"""
-        db = self._new_session()
-        try:
-
-            def _write() -> bool:
-                conv = (
-                    db.query(Conversation)
-                    .filter(
-                        Conversation.user_id == user_id,
-                        Conversation.uuid == conv_uuid,
-                        Conversation.type == "image",
-                    )
-                    .first()
-                )
-
-                if conv and conv.meta_data:
-                    meta_data = json.loads(conv.meta_data)
-                    meta_data["image_client_path"] = new_client_path
-                    conv.meta_data = json.dumps(meta_data, ensure_ascii=False)
-                    db.commit()
-                    return True
-                return False
-
-            success = run_sql_write(_write)
-            if not success:
-                logger.warning(
-                    f"Conversation with uuid {conv_uuid} not found for user {user_id} when updating image client path."
-                )
-            return success
-        except Exception as e:
-            logger.error(f"Failed to update image client path for conversation {conv_uuid}: {e}")
-            db.rollback()
-            return False
-        finally:
-            db.close()
+        """旧客户端兼容确认：验证消息归属，但不再持久保存设备路径。"""
+        with self._new_session() as db:
+            return (
+                db.query(ChatHistoryMessage).filter_by(user_id=user_id, uuid=conv_uuid, type="image").first()
+                is not None
+            )

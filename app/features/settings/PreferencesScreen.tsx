@@ -1,3 +1,5 @@
+import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
+import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -38,6 +40,8 @@ function pickPersonalityText(prefs: UserPreferences) {
 
 export default function PreferencesScreen({ session, onClose, theme = THEMES.light }: PreferencesScreenProps) {
   const insets = useSafeAreaInsets();
+  const primary = actionButtonStyles(theme);
+  const secondary = actionButtonStyles(theme, 'secondary');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -110,6 +114,7 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
   if (loading) {
     return (
       <View style={[styles.overlayRoot, styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
+        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.accent} />
           <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载偏好设置...</Text>
@@ -121,13 +126,7 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
   return (
     <KeyboardAvoidingView style={[styles.overlayRoot, { backgroundColor: theme.root }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
-        <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <TouchableOpacity style={styles.backButton} onPress={onClose} activeOpacity={0.7}>
-            <Text style={[styles.backButtonText, { color: theme.accentText }]}>返回</Text>
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>和天依的相处模式</Text>
-          <View style={styles.headerPlaceholder} />
-        </View>
+        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
 
         <ScrollView style={styles.scrollArea} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <Text style={[styles.description, { color: theme.textMuted }]}>告诉天依你们之间的关系和相处方式，她会更好地理解你。</Text>
@@ -203,11 +202,11 @@ export default function PreferencesScreen({ session, onClose, theme = THEMES.lig
           />
 
           <View style={styles.buttonRow}>
-            <TouchableOpacity style={[styles.cancelButton, { backgroundColor: theme.surfaceAlt }]} onPress={onClose} activeOpacity={0.8}>
-              <Text style={[styles.cancelButtonText, { color: theme.textSoft }]}>取消</Text>
+            <TouchableOpacity style={[secondary.container, styles.action]} onPress={onClose} activeOpacity={0.8}>
+              <Text style={secondary.text}>取消</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.saveButton, { backgroundColor: theme.accent }, saving && styles.buttonDisabled]} onPress={handleSave} disabled={saving} activeOpacity={0.8}>
-              <Text style={[styles.saveButtonText, { color: theme.name === 'dark' ? '#0F1419' : '#ffffff' }]}>{saving ? '保存中...' : '保存设置'}</Text>
+            <TouchableOpacity style={[primary.container, styles.action, saving && actionButtonDisabled]} onPress={handleSave} disabled={saving} activeOpacity={0.8}>
+              <Text style={primary.text}>{saving ? '保存中...' : '保存设置'}</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -333,31 +332,5 @@ const styles = StyleSheet.create({
     marginTop: 14,
     gap: 12,
   },
-  cancelButton: {
-    flex: 1,
-    backgroundColor: '#e8edf2',
-    borderRadius: 10,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  cancelButtonText: {
-    color: '#4b5967',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  saveButton: {
-    flex: 1,
-    backgroundColor: '#43a65b',
-    borderRadius: 10,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  saveButtonText: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  buttonDisabled: {
-    opacity: 0.6,
-  },
+  action: { flex: 1 },
 });

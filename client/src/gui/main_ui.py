@@ -1,3 +1,6 @@
+from .cache_dialog import CacheDialog
+from .cached_voice_player import CachedVoicePlayer
+from agentluo_cache.cache import CacheInvalidated
 '''
 Author: Dpon
 Data: 2026-04-07
@@ -25,6 +28,8 @@ from .chat_bubble import ChatBubble, ChatTextBubble, ChatImageBubble, SystemMess
 from .preferences_dialog import PreferencesDialog
 from .dynamics_dialog import DynamicsDialog
 from .llm_settings_dialog import LLMSettingsDialog
+from .data_transfer_dialog import DataTransferDialog
+from .agreement_dialog import AgreementDialog
 from .async_request import start_dynamic_unread_request
 from .styles import MENU_STYLE, PRIMARY_BUTTON_STYLE, SCROLLBAR_STYLE, TOOL_BUTTON_STYLE
 
@@ -456,31 +461,42 @@ class HoverButton(QPushButton):
             self.tooltip_widget = None
 
 class ChatWidget(QWidget):
+    cache_reset_signal=Signal()
     '''
     位于界面右侧的聊天窗口组件，包含消息显示区、输入区和工具栏。负责处理用户输入、显示聊天消息，并通过Binder与Agent进行交互。
     我不太会写UI，这部分主要是AI写的。关键的回调逻辑是我看过的，也比较trivial，不详细解释了。
     '''
 
-    def __init__(self, config: Dict, agent_binder: AgentBinder, network_client=None, parent=None):
+    def __init__(self, config: Dict, agent_binder: AgentBinder, network_client=None, parent=None, avatars=None):
         super().__init__(parent)
         self.config = config if config is not None else {}
         self.agent = agent_binder
         self.network_client = network_client
+        self.avatars = avatars
+        if network_client:
+            network_client.cache_reset_listener=self.cache_reset_signal.emit
+            self.cache_reset_signal.connect(self.reset_server_history)
         self.preferences_manager = None  # Will be set from main.py
         self.dynamic_dialog = None
         self.dynamic_unread_count = 0
         self.agent.response_signal.connect(self.on_agent_response)
         self.agent.system_message_signal.connect(self.on_system_message)
         self.agent.delete_signal.connect(self.on_agent_delete)
+        self.voice_player = CachedVoicePlayer(network_client,self) if network_client else None
+        self.audio_messages = set()
         self.playback_manager = BubblePlaybackManager(
-            play_audio_callback=self.agent.on_play_local_tts,
-            stop_audio_callback=self.agent.on_stop_local_tts,
+            play_audio_callback=self.play_cached_audio,
+            stop_audio_callback=self.stop_cached_audio,
         )
         self.agent.local_tts_state_signal.connect(self.playback_manager.on_local_tts_state_changed)
+        if self.voice_player:
+            self.voice_player.stopped.connect(self.playback_manager.on_local_tts_state_changed)
+            self.voice_player.failed.connect(self.on_system_message)
+            self.agent.server_audio_signal.connect(self.voice_player.stop)
         
         # History loading
         self.agent.history_signal.connect(self.on_history_loaded)
-        self.load_history_num = self.config.get("load_history_num", 20)
+        self.load_history_num = self.config.get("load_history_num", 50)
         self.current_history_index = -1
         self.is_loading_history = False
         self.first_load = True
@@ -693,6 +709,11 @@ class ChatWidget(QWidget):
         menu.setStyleSheet(MENU_STYLE)
         prefs_action = menu.addAction("相处模式设置")
         llm_action = menu.addAction("LLM 模型设置")
+        transfer_action = menu.addAction("聊天与记忆迁移")
+        cache_action = menu.addAction("缓存管理")
+        refresh_action = menu.addAction("刷新历史")
+        menu.addSeparator()
+        agreement_action = menu.addAction("用户协议")
         chosen = menu.exec(
             self.settings_btn.mapToGlobal(self.settings_btn.rect().bottomLeft())
         )
@@ -700,12 +721,68 @@ class ChatWidget(QWidget):
             PreferencesDialog(self.network_client, self).exec()
         elif chosen == llm_action:
             LLMSettingsDialog(self.network_client, self).exec()
+        elif chosen == cache_action:
+            dialog=CacheDialog(self.network_client,self)
+            dialog.cleared.connect(self.cache_cleared)
+            dialog.exec()
+        elif chosen == refresh_action:
+            self.agent.on_load_history(self.load_history_num,-1)
+        elif chosen == transfer_action:
+            dialog = DataTransferDialog(self.network_client, self)
+            dialog.refresh_requested.connect(self.refresh_transferred_history)
+            dialog.exec()
+            dialog.deleteLater()
+
+        elif chosen == agreement_action:
+            auth_api = self.network_client.auth_api
+            AgreementDialog(self, load_document=auth_api.fetch_current_agreement).exec()
+
+    def play_cached_audio(self,uuid):
+        self.stop_cached_audio()
+        if uuid in self.audio_messages and self.voice_player:
+            return self.voice_player.play(uuid)
+        return self.agent.on_play_local_tts(uuid)
+
+    def stop_cached_audio(self):
+        if self.voice_player:self.voice_player.stop()
+        return self.agent.on_stop_local_tts()
+
+    def reset_server_history(self):
+        self.stop_cached_audio()
+        self.cache_cleared(True)
+        self.agent.on_load_history(self.load_history_num,-1)
+
+    def cache_cleared(self,all_cache):
+        if not all_cache:return
+        pending=set(self.agent.msg_to_bubble.values())
+        for index in range(self.history_layout.count()-1,-1,-1):
+            widget=self.history_layout.itemAt(index).widget()
+            if widget and widget not in pending:self.history_layout.takeAt(index).widget().deleteLater()
+        self.agent_bubbles.clear();self.current_history_index=-1;self.first_load=True
+        self.on_system_message("本地消息缓存已清理，可从设置中刷新历史；天依 TTS 已保留。")
+
+    def refresh_transferred_history(self):
+        """迁移后显式重新取最新历史；沿用现有异步历史和 WS 自动重连入口。"""
+        self.network_client.ws_transport.request_reconnect()
+        if self.is_loading_history:
+            self.on_system_message("历史正在加载，请稍后再点击刷新历史。")
+            return
+        self.agent.on_stop_local_tts()
+        for index in range(self.history_layout.count() - 1, -1, -1):
+            item = self.history_layout.itemAt(index)
+            if item.widget() is not None:
+                self.history_layout.takeAt(index).widget().deleteLater()
+        self.agent_bubbles.clear()
+        self.current_history_index = -1
+        self.first_load = True
+        self.is_loading_history = True
+        self.agent.on_load_history(self.load_history_num, -1)
 
     def open_dynamics(self):
         if self.network_client:
             if self.dynamic_dialog is None:
                 self.dynamic_dialog = DynamicsDialog(
-                    self.network_client, on_read_callback=self.invalidate_dynamic_badge, parent=self
+                    self.network_client, on_read_callback=self.invalidate_dynamic_badge, parent=self, avatars=self.avatars
                 )
             self.dynamic_dialog.show()
             self.dynamic_dialog.raise_()
@@ -783,6 +860,8 @@ class ChatWidget(QWidget):
 
     def closeEvent(self, event):
         self.stop_dynamic_badge()
+        if self.avatars:
+            self.avatars.close()
         super().closeEvent(event)
     
     def on_scroll_value_changed(self, value):
@@ -792,6 +871,11 @@ class ChatWidget(QWidget):
 
     def on_history_loaded(self, history_list: List[ConversationItem], start_index):
         self.is_loading_history = False
+        try:
+            if hasattr(history_list,"validate"):history_list.validate()
+        except CacheInvalidated:
+            if hasattr(history_list,"release"):history_list.release()
+            return
         if not history_list:
             return
         
@@ -804,7 +888,10 @@ class ChatWidget(QWidget):
         old_value = scrollbar.value()
         
         # Prepend messages
+        visible={self.history_layout.itemAt(i).widget().conv_uuid for i in range(self.history_layout.count())
+                 if hasattr(self.history_layout.itemAt(i).widget(),"conv_uuid")}
         for item in reversed(history_list):
+            if item.uuid in visible:continue
             item_type = item.type
             is_user = (item.source == "user")
             if item_type == "image":
@@ -814,6 +901,7 @@ class ChatWidget(QWidget):
                     conv_uuid=item.uuid,
                     is_user=is_user,
                     playback_manager=self.playback_manager,
+                    avatars=self.avatars,
                 )
             else:
                 bubble = ChatTextBubble(
@@ -821,9 +909,16 @@ class ChatWidget(QWidget):
                     conv_uuid=item.uuid,
                     is_user=is_user,
                     playback_manager=self.playback_manager,
+                    avatars=self.avatars,
                 )
+            if item.type=="audio" and item.audio_available:
+                self.audio_messages.add(item.uuid);bubble.enable_audio()
+            elif not is_user and self.network_client:
+                reply=self.network_client.cached_reply(item.uuid)
+                if reply and reply[1]:bubble.add_audio_label()
             self.history_layout.insertWidget(0, bubble)
             
+        if hasattr(history_list,"release"):history_list.release()
         # Restore scroll position
         QApplication.processEvents()
         new_max = scrollbar.maximum()
@@ -906,6 +1001,7 @@ class ChatWidget(QWidget):
                 conv_uuid=conv_uuid,
                 is_user=is_user,
                 playback_manager=self.playback_manager,
+                avatars=self.avatars,
             )
         elif type == "text":
             bubble = ChatTextBubble(
@@ -913,6 +1009,7 @@ class ChatWidget(QWidget):
                 conv_uuid=conv_uuid,
                 is_user=is_user,
                 playback_manager=self.playback_manager,
+                avatars=self.avatars,
             )
         elif type == "system":
             bubble = SystemMessage(content)
@@ -980,7 +1077,7 @@ class ChatWidget(QWidget):
 
 
 class MainWindow(QWidget):
-    def __init__(self, gui_config, live2d_config, ui_binder: AgentBinder, network_client=None):
+    def __init__(self, gui_config, live2d_config, ui_binder: AgentBinder, network_client=None, avatars=None):
         super().__init__()
         self.setWindowTitle("Chat with Luo Tianyi")
         self.resize(1100, 800)
@@ -1001,7 +1098,9 @@ class MainWindow(QWidget):
         self.v_line.setFixedWidth(2)
 
         # Right Side (Chat)
-        self.chat_widget = ChatWidget(config=gui_config["chat_window"], agent_binder=ui_binder, network_client=network_client)
+        self.chat_widget = ChatWidget(
+            config=gui_config["chat_window"], agent_binder=ui_binder, network_client=network_client, avatars=avatars
+        )
         self.layout.addWidget(self.live2d_container)
         self.layout.addWidget(self.v_line)
         self.layout.addWidget(self.chat_widget)
@@ -1010,6 +1109,8 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event):
         self.chat_widget.stop_dynamic_badge()
+        if self.chat_widget.avatars:
+            self.chat_widget.avatars.close()
         super().closeEvent(event)
 
     def resizeEvent(self, event: QResizeEvent):

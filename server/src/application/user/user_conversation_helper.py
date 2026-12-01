@@ -26,7 +26,7 @@ class UserConversationHelper:
             return False
         try:
             await asyncio.to_thread(
-                self.media_resolver.resolve,
+                self.media_resolver.inspect,
                 MediaRef(media_id=media_id),
                 owner_user_id=user_id,
                 expected_kind="audio",
@@ -37,7 +37,7 @@ class UserConversationHelper:
 
     async def handle_history_request(self, user_id: str, count: int, end_index: int) -> dict[str, Any]:
         total_count = await asyncio.to_thread(
-            self.database_manager.conversation_service.get_total_conversation_count,
+            self.database_manager.conversation_service.get_visible_history_count,
             user_id,
         )
         if end_index == -1 or end_index > total_count:
@@ -48,7 +48,7 @@ class UserConversationHelper:
             return {"history": [], "start_index": 0}
 
         history_items: List[ConversationItem] = await asyncio.to_thread(
-            self.database_manager.conversation_service.get_history_from_db,
+            self.database_manager.conversation_service.get_visible_history,
             user_id,
             start_index,
             end_index,
@@ -59,7 +59,7 @@ class UserConversationHelper:
             extra = {}
             if item.type == "image":
                 # 图片理解文本只属于 Agent 上下文；用户历史只暴露图片缓存位置。
-                content = (item.data or {}).get("image_client_path") or ""
+                content = ""
             elif item.type == "audio":
                 content = "[语音消息]"
                 duration_ms = (item.data or {}).get("duration_ms")

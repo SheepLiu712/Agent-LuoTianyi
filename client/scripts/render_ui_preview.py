@@ -9,7 +9,7 @@ starts the microphone, Live2D runtime, or a real HTTP/WebSocket request.
 Example::
 
     python client/scripts/render_ui_preview.py \
-      --source C:/tmp/luotianyi-ui-dev-c54e4992/client \
+      --source C:/tmp/luotianyi-ui-dev/client \
       --output .artifacts/ui-style/before
 """
 
@@ -111,6 +111,10 @@ class FakeNetwork:
 
     def account_context(self):
         return self._context
+
+    def cached_reply(self, _uuid):
+        # Previews have no persisted replies or audio cache to restore.
+        return None
 
     def dynamic_unread_request(self):
         # Returning None keeps ChatWidget's periodic badge refresh offline.

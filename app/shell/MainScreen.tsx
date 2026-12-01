@@ -1,4 +1,10 @@
+import { MenuImageButton } from '../shared/ui/MenuImageButton';
+import SettingsScreen, { DisplaySettingsScreen, type SettingsDestination } from '../features/settings/SettingsScreen';
+import { UserIdentity } from '../shared/ui/UserIdentity';
+import CacheScreen from '../features/cache/CacheScreen';
+import AgreementScreen from '../features/account/AgreementScreen';
 import { ChatScreen } from '../features/chat/ChatScreen';
+import callAudio from '../modules/call-audio/src/CallAudioModule';
 import { VoicePermissionNotice } from '../features/chat/VoicePermissionNotice';
 import { CallFailureBanner } from '../features/call/CallFailureBanner';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -8,9 +14,11 @@ import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   Animated,
   Easing,
   Image,
+  Keyboard,
   PanResponder,
   Pressable,
   ScrollView,
@@ -30,10 +38,13 @@ import { usePageNotices } from './notices/AppNotices';
 import { useChatLogic } from '../features/chat/useChatLogic';
 import { useDynamicsUnread } from '../features/dynamics/useDynamicsUnread';
 import { addDebugTrace, clearDebugTrace, DebugTraceEntry, formatDebugTraceReport, subscribeDebugTrace } from '../utils/debug_trace';
-import { COLOR_MODE_LABELS, COLOR_MODE_STORAGE_KEY, ColorMode, resolveTheme } from '../shared/ui/theme';
+import { COLOR_MODE_STORAGE_KEY, ColorMode, resolveTheme } from '../shared/ui/theme';
 import DynamicsScreen from '../features/dynamics/DynamicsScreen';
+import { DataTransferScreen } from '../features/data-transfer/DataTransferScreen';
 import PreferencesScreen from '../features/settings/PreferencesScreen';
 import LlmSettingsScreen from '../features/settings/ModelSettingsScreen';
+import AvatarSettingsScreen from '../features/settings/AvatarSettingsScreen';
+import { useAvatars } from '../features/avatars/useAvatars';
 import { useCallFeature } from '../features/call/useCallFeature';
 import { CallScreen } from '../features/call/CallScreen';
 import { createCallMouthBridge } from '../features/call/call_audio/playback_progress';
@@ -53,10 +64,21 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
   const drawerWidth = useMemo(() => Math.round(screenWidth * 0.38), [screenWidth]);
   const [thinkingFrame, setThinkingFrame] = useState(0);
   const [debugOpen, setDebugOpen] = useState(false);
+  useEffect(() => {
+    const subscription = callAudio?.addListener('onRouteDiagnostic', ({ message }) => addDebugTrace('call-route', message));
+    return () => subscription?.remove();
+  }, []);
   const [debugEntries, setDebugEntries] = useState<DebugTraceEntry[]>([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showDisplay, setShowDisplay] = useState(false);
+  const [showAgreement, setShowAgreement] = useState(false);
   const [showPreferences, setShowPreferences] = useState(false);
+  const [showCache,setShowCache]=useState(false);
   const [showLlmSettings, setShowLlmSettings] = useState(false);
+  const [showAvatarSettings, setShowAvatarSettings] = useState(false);
+  const avatars = useAvatars(session);
   const [showDynamics, setShowDynamics] = useState(false);
+  const [showDataTransfer, setShowDataTransfer] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [colorMode, setColorMode] = useState<ColorMode>('light');
   const [live2dReady, setLive2dReady] = useState(false);
@@ -99,9 +121,16 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     onCallRecord: addLocalCallRecord,
   });
   callHangupRef.current = call.hangup;
-  const page = showPreferences ? 'preferences' : showLlmSettings ? 'models' : showDynamics ? 'dynamics'
-    : call.state.phase === 'IDLE' ? 'chat' : 'call';
+  const page = showAvatarSettings ? 'avatars' : showAgreement ? 'agreement' : showDataTransfer ? 'data-transfer'
+    : showPreferences ? 'preferences' : showLlmSettings ? 'models' : showDynamics ? 'dynamics'
+      : showCache ? 'cache' : showDisplay ? 'display' : showSettings ? 'settings'
+        : call.state.phase === 'IDLE' ? 'chat' : 'call';
   const showNotice = usePageNotices(page);
+  const { error: avatarError, retry: retryAvatars } = avatars;
+  useEffect(() => {
+    if (avatarError) return showNotice({ title: '头像同步', message: avatarError, theme,
+      primary: { label: '重试', action: () => { void retryAvatars(); } } });
+  }, [avatarError, retryAvatars, showNotice, theme]);
   const { failureNotice, dismissFailure } = call;
   useEffect(() => {
     if (failureNotice && page !== 'call' && page !== 'chat') dismissFailure();
@@ -276,10 +305,64 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     closeDrawer();
   };
 
+  const handleOpenDataTransfer = () => {
+    if (call.state.phase !== 'IDLE') return;
+    Keyboard.dismiss();
+    voiceInput.leavePermissionPage();
+    void voiceInput.cancelBySystem('data-transfer').catch(() => undefined);
+    setShowDataTransfer(true);
+    closeDrawer();
+  };
+
+  const handleOpenAvatarSettings = () => {
+    Keyboard.dismiss();
+    voiceInput.leavePermissionPage();
+    setShowAvatarSettings(true);
+    closeDrawer();
+  };
+
+  const handleOpenSettings = () => {
+    Keyboard.dismiss();
+    voiceInput.leavePermissionPage();
+    setShowSettings(true);
+    closeDrawer();
+  };
+
+  const handleSettingsDestination = (destination: SettingsDestination) => {
+    switch (destination) {
+      case 'models': handleOpenLlmSettings(); break;
+      case 'display': setShowDisplay(true); break;
+      case 'preferences': handleOpenPreferences(); break;
+      case 'cache':
+        if (!chat.cacheReady) {
+          Alert.alert('聊天尚未就绪', '请先连接聊天或重试加载历史。');
+          return;
+        }
+        setShowCache(true);
+        break;
+      case 'transfer': handleOpenDataTransfer(); break;
+      case 'agreement': setShowAgreement(true); break;
+    }
+  };
+
   const handleCloseDynamics = useCallback(() => {
     setShowDynamics(false);
     refreshDynamicsUnread();
   }, [refreshDynamicsUnread]);
+
+  useEffect(() => {
+    if (showAvatarSettings || showDataTransfer || showCache || showDynamics || (!drawerOpen && !showSettings)) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawerOpen) closeDrawer();
+      else if (showAgreement) setShowAgreement(false);
+      else if (showPreferences) setShowPreferences(false);
+      else if (showLlmSettings) setShowLlmSettings(false);
+      else if (showDisplay) setShowDisplay(false);
+      else setShowSettings(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [showAvatarSettings, drawerOpen, closeDrawer, showDynamics, showSettings, showDataTransfer, showCache, showAgreement, showPreferences, showLlmSettings, showDisplay]);
 
   const handleLogout = () => {
     closeDrawer();
@@ -300,8 +383,10 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
     });
   };
 
-  return (
-    <View style={[styles.root, { backgroundColor: theme.root }]}>
+  return <>
+    <View style={[styles.root, { backgroundColor: theme.root }]} pointerEvents={showDataTransfer ? 'none' : 'auto'}
+      accessibilityElementsHidden={showDataTransfer}
+      importantForAccessibility={showDataTransfer ? 'no-hide-descendants' : 'auto'}>
       <View style={{ height: insets.top, backgroundColor: theme.safeArea }} />
 
       {page === 'chat' && voiceInput.permissionNotice && <VoicePermissionNotice
@@ -350,7 +435,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
           </View>
         ) : null}
 
-        {!isCallPresentation ? <TouchableOpacity style={[styles.menuButton, { backgroundColor: theme.menuButton }]} onPress={openDrawer} activeOpacity={0.75}>
+        {!isCallPresentation ? <TouchableOpacity accessibilityLabel="打开菜单" style={[styles.menuButton, { backgroundColor: theme.menuButton }]} onPress={openDrawer} activeOpacity={0.75}>
           <Image source={require('../assets/images/menu.png')} style={[styles.menuIcon, { tintColor: theme.text }]} />
         </TouchableOpacity> : null}
 
@@ -385,8 +470,16 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         ) : null}
       </View>
 
+      {showSettings && !showAvatarSettings && !showAgreement && !showPreferences && !showLlmSettings && !showDisplay && !showCache && !showDataTransfer &&
+        <SettingsScreen username={username} theme={theme} onBack={() => setShowSettings(false)}
+          onOpen={handleSettingsDestination} avatarUri={avatars.user} onEditAvatar={handleOpenAvatarSettings} transferEnabled={Platform.OS === 'android' && call.state.phase === 'IDLE'} />}
+      {showDisplay && <DisplaySettingsScreen theme={theme} colorMode={colorMode}
+        onChange={handleColorMode} onBack={() => setShowDisplay(false)} />}
+      {showAgreement ? <AgreementScreen onClose={() => setShowAgreement(false)} theme={theme} /> : null}
       {showPreferences ? <PreferencesScreen session={session} onClose={() => setShowPreferences(false)} theme={theme} /> : null}
+      {showCache && <CacheScreen theme={theme} onClose={()=>setShowCache(false)}/>}
       {showLlmSettings ? <LlmSettingsScreen onClose={() => setShowLlmSettings(false)} theme={theme} /> : null}
+      {showAvatarSettings && <AvatarSettingsScreen avatars={avatars} onClose={() => setShowAvatarSettings(false)} theme={theme} />}
       {showDynamics ? (
         <DynamicsScreen session={session}
           onClose={handleCloseDynamics}
@@ -395,7 +488,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         />
       ) : null}
 
-      <ChatScreen chat={chat} session={session} theme={theme} topOffset={live2dHeight} />
+      <ChatScreen key={chat.historyRevision} chat={chat} session={session} theme={theme} topOffset={live2dHeight} />
 
       <Animated.View
         pointerEvents={drawerOpen ? 'auto' : 'none'}
@@ -419,76 +512,31 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
           },
         ]}
       >
-        <Text style={[styles.drawerTitle, { color: theme.text }]}>菜单</Text>
-        <Text style={[styles.drawerSubtitle, { color: theme.textMuted }]}>洛天依 Agent</Text>
+        <ScrollView style={styles.drawerScroll} contentContainerStyle={styles.drawerScrollContent}>
+        <UserIdentity username={username} theme={theme} stacked avatarUri={avatars.user} onAvatarPress={handleOpenAvatarSettings} />
+        <View style={[styles.drawerDivider, { backgroundColor: theme.border }]} />
+
+        <MenuImageButton kind="dynamics" label="动态" theme={theme} onPress={handleOpenDynamics}
+          badge={hasDynamicsUnread ? dynamicsUnreadCount : 0} />
+        {Platform.OS === 'android' && <MenuImageButton kind="call" label="语音通话" theme={theme}
+          accessibilityLabel="给天依打电话" disabled={!call.canStart} onPress={openCall} />}
+        <MenuImageButton kind="settings" label="设置" theme={theme} onPress={handleOpenSettings} />
+        <View style={styles.drawerSpacer} />
 
         <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]} onPress={handleToggleDebug} activeOpacity={0.78}>
           <Text style={[styles.drawerItemText, { color: theme.text }]}>{debugOpen ? '收起调试界面' : '打开调试界面'}</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]} onPress={handleOpenPreferences} activeOpacity={0.78}>
-          <Text style={[styles.drawerItemText, { color: theme.text }]}>配置偏好</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]} onPress={handleOpenLlmSettings} activeOpacity={0.78}>
-          <Text style={[styles.drawerItemText, { color: theme.text }]}>LLM 模型设置</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]} onPress={handleOpenDynamics} activeOpacity={0.78}>
-          <View style={styles.drawerItemRow}>
-            <Text style={[styles.drawerItemText, { color: theme.text }]}>动态</Text>
-            {hasDynamicsUnread ? (
-              <View style={[styles.drawerDotBadge, { backgroundColor: theme.accent }]}>
-                <Text style={[styles.drawerDotBadgeText, { color: theme.name === 'dark' ? '#0F1419' : '#ffffff' }]}>
-                  {dynamicsUnreadCount > 99 ? '99+' : String(dynamicsUnreadCount)}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </TouchableOpacity>
-
-        {Platform.OS === 'android' ? (
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="给天依打电话"
-            accessibilityState={{ disabled: !call.canStart }}
-            disabled={!call.canStart}
-            style={[styles.drawerItem, { backgroundColor: theme.surfaceAlt }]}
-            onPress={call.canStart ? openCall : undefined}
-            activeOpacity={0.78}
-          >
-            <Text style={[styles.drawerItemText, { color: call.canStart ? theme.text : theme.textMuted }]}>语音通话</Text>
-          </TouchableOpacity>
-        ) : null}
-
-        <View style={[styles.drawerSection, { borderTopColor: theme.border }]}>
-          <Text style={[styles.drawerSectionLabel, { color: theme.textMuted }]}>颜色模式</Text>
-          {(Object.keys(COLOR_MODE_LABELS) as ColorMode[]).map((mode) => (
-            <TouchableOpacity
-              key={mode}
-              style={[
-                styles.colorModeItem,
-                { backgroundColor: theme.surface, borderColor: theme.border },
-                colorMode === mode && { backgroundColor: theme.accentSoft, borderColor: theme.accent },
-              ]}
-              onPress={() => handleColorMode(mode)}
-              activeOpacity={0.78}
-            >
-              <Text style={[styles.colorModeText, { color: theme.textSoft }, colorMode === mode && { color: theme.accentText, fontWeight: '700' }]}>
-                {COLOR_MODE_LABELS[mode]}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <View style={styles.drawerSpacer} />
-
         <TouchableOpacity style={[styles.drawerItem, { backgroundColor: theme.dangerSurface }]} onPress={handleLogout} activeOpacity={0.78}>
           <Text style={[styles.drawerItemText, { color: theme.dangerText }]}>登出</Text>
         </TouchableOpacity>
+        </ScrollView>
       </Animated.View>
     </View>
-  );
+    {showDataTransfer && <DataTransferScreen session={session} characterId="luotianyi" theme={theme}
+      pauseChat={chat.pauseChatForDataTransfer} resumeChat={chat.resumeChatAfterDataTransfer}
+      onClose={() => setShowDataTransfer(false)} />}
+  </>;
 }
 
 const styles = StyleSheet.create({
@@ -627,17 +675,9 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 4, height: 0 },
   },
-  drawerTitle: {
-    fontSize: 19,
-    fontWeight: '700',
-    color: '#243447',
-  },
-  drawerSubtitle: {
-    marginTop: 3,
-    marginBottom: 18,
-    fontSize: 12,
-    color: '#7b8794',
-  },
+  drawerScroll: { flex: 1 },
+  drawerScrollContent: { flexGrow: 1 },
+  drawerDivider: { height: 1, marginBottom: 16 },
   drawerItem: {
     minHeight: 42,
     borderRadius: 8,
@@ -651,58 +691,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: '#243447',
-  },
-  drawerItemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  drawerDotBadge: {
-    minWidth: 22,
-    height: 22,
-    borderRadius: 11,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  drawerDotBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  drawerSection: {
-    marginTop: 2,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#edf1f5',
-  },
-  drawerSectionLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#778492',
-    marginBottom: 8,
-  },
-  colorModeItem: {
-    minHeight: 34,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    justifyContent: 'center',
-    marginBottom: 6,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e3e8ee',
-  },
-  colorModeItemSelected: {
-    backgroundColor: '#e8f6ff',
-    borderColor: '#66CCFF',
-  },
-  colorModeText: {
-    fontSize: 13,
-    color: '#4b5967',
-  },
-  colorModeTextSelected: {
-    color: '#1674a3',
-    fontWeight: '700',
   },
   drawerSpacer: {
     flex: 1,
