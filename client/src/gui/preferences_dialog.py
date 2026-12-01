@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QTime, QDate
 from PySide6.QtGui import QFont
 from typing import TYPE_CHECKING
 from ..utils.logger import get_logger
+from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE
 
 if TYPE_CHECKING:
     from ..network.network_client import NetworkClient
@@ -23,6 +24,7 @@ class PreferencesDialog(QDialog):
         self.setWindowTitle("设置与天依的相处模式")
         self.setMinimumSize(500, 480)
         self.setModal(True)
+        self.setStyleSheet(DIALOG_STYLE)
 
         self._preferences = {}
         self._preferences_loaded = False
@@ -32,18 +34,18 @@ class PreferencesDialog(QDialog):
     def init_ui(self):
         """初始化UI"""
         layout = QVBoxLayout()
-        layout.setSpacing(12)
+        layout.setSpacing(8)
         layout.setContentsMargins(24, 20, 24, 20)
 
         title = QLabel("和天依的相处模式")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #66CCFF;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet(TITLE_STYLE)
+        title.setAlignment(Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(title)
 
         desc = QLabel("你可以在这里告诉天依你们之间的关系和相处方式，"
                        "这样天依会更好地了解你！")
         desc.setWordWrap(True)
-        desc.setStyleSheet("font-size: 13px; color: #666; margin-bottom: 10px;")
+        desc.setStyleSheet("font-size: 13px; color: #526470;")
         layout.addWidget(desc)
 
         # 关系类型
@@ -54,7 +56,7 @@ class PreferencesDialog(QDialog):
         self.relationship_combo = QComboBox()
         self.relationship_combo.addItems(["朋友", "知己", "偶像", "搭档", "家人"])
         self.relationship_combo.setEditable(True)
-        self.relationship_combo.setStyleSheet("font-size: 14px; padding: 6px;")
+        self.relationship_combo.setStyleSheet("font-size: 14px;")
         layout.addWidget(self.relationship_combo)
 
         # 表达风格
@@ -65,7 +67,7 @@ class PreferencesDialog(QDialog):
         self.style_combo = QComboBox()
         self.style_combo.addItems(["活泼可爱", "温柔可人", "文静恬淡", ])
         self.style_combo.setEditable(True)
-        self.style_combo.setStyleSheet("font-size: 14px; padding: 6px;")
+        self.style_combo.setStyleSheet("font-size: 14px;")
         layout.addWidget(self.style_combo)
 
         # 性格特点
@@ -75,7 +77,7 @@ class PreferencesDialog(QDialog):
 
         self.personality_input = QLineEdit()
         self.personality_input.setPlaceholderText("例如：温柔、耐心、善解人意")
-        self.personality_input.setStyleSheet("font-size: 14px; padding: 6px;")
+        self.personality_input.setStyleSheet("font-size: 14px;")
         layout.addWidget(self.personality_input)
 
         # 自定义上下文
@@ -84,9 +86,10 @@ class PreferencesDialog(QDialog):
         layout.addWidget(ctx_label)
 
         self.custom_context_input = QTextEdit()
+        self.custom_context_input.setMinimumHeight(64)
         self.custom_context_input.setMaximumHeight(80)
         self.custom_context_input.setPlaceholderText("在这里添加任何你想让天依知道的关于你们关系的信息...")
-        self.custom_context_input.setStyleSheet("font-size: 13px; padding: 4px;")
+        self.custom_context_input.setStyleSheet("font-size: 14px;")
         layout.addWidget(self.custom_context_input)
 
         layout.addStretch()
@@ -100,7 +103,7 @@ class PreferencesDialog(QDialog):
 
         # 按钮区域
         btn_layout = QHBoxLayout()
-        btn_layout.setSpacing(16)
+        btn_layout.setSpacing(12)
 
         btn_layout.addStretch()
 
@@ -110,19 +113,7 @@ class PreferencesDialog(QDialog):
         btn_layout.addWidget(self.retry_btn)
 
         self.save_btn = QPushButton("保存设置")
-        self.save_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #5BB8E8;
-                color: white;
-                border: none;
-                padding: 12px 24px;
-                border-radius: 8px;
-                font-size: 14px;
-            }
-            QPushButton:hover {
-                background-color: #4AA8D8;
-            }
-        """)
+        self.save_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
         self.save_btn.clicked.connect(self.on_save)
         self.save_btn.setEnabled(False)  # 加载成功前禁止保存，防止默认值覆盖服务端偏好
         btn_layout.addWidget(self.save_btn)

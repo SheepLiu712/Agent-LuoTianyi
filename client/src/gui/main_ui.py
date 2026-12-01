@@ -26,6 +26,7 @@ from .preferences_dialog import PreferencesDialog
 from .dynamics_dialog import DynamicsDialog
 from .llm_settings_dialog import LLMSettingsDialog
 from .async_request import start_dynamic_unread_request
+from .styles import MENU_STYLE, PRIMARY_BUTTON_STYLE, SCROLLBAR_STYLE, TOOL_BUTTON_STYLE
 
 DYNAMIC_ICON_PATH = "res/gui/dynamic.png"
 DYNAMIC_HAS_NEW_ICON_PATH = "res/gui/dynamic_has_new.png"
@@ -406,11 +407,11 @@ class CustomToolTip(QLabel):
         self.setWindowOpacity(0.8)
         self.setStyleSheet("""
             QLabel {
-                background-color: #BBBBBB;
-                color: #222222;
-                border: 1px solid #76797C;
+                background-color: #FFFFFF;
+                color: #1F3340;
+                border: 1px solid #DBE7F0;
                 border-radius: 4px;
-                padding: 4px;
+                padding: 6px 8px;
                 font-size: 14px;
             }
         """)
@@ -507,13 +508,13 @@ class ChatWidget(QWidget):
         self.setObjectName("ChatWidget")
         self.setStyleSheet("""
             QWidget#ChatWidget {
-                background-color: #DDDDDD;
+                background-color: #F2F8FC;
             }
             QToolTip {
-                background-color: #66CCFF;
-                color: #000000;
-                border: 1px solid #76797C;
-                padding: 1px;
+                background-color: #FFFFFF;
+                color: #1F3340;
+                border: 1px solid #DBE7F0;
+                padding: 6px 8px;
             }
         """)
         self.setMinimumWidth(500)
@@ -526,38 +527,12 @@ class ChatWidget(QWidget):
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setStyleSheet("""
-            QScrollArea {
-                background-color: transparent;
-                border: none;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: transparent;
-                width: 10px;
-                margin: 0px 0px 0px 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #A8A8A8;
-                min-height: 20px;
-                border-radius: 5px;
-            }
-            QScrollBar::add-line:vertical {
-                height: 0px;
-                subcontrol-position: bottom;
-                subcontrol-origin: margin;
-            }
-            QScrollBar::sub-line:vertical {
-                height: 0px;
-                subcontrol-position: top;
-                subcontrol-origin: margin;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: none;
-            }
-        """)
+            QScrollArea { background-color: #F2F8FC; border: none; }
+        """ + SCROLLBAR_STYLE)
         
         self.history_container = QWidget()
-        self.history_container.setStyleSheet("background-color: transparent;")
+        self.history_container.setObjectName("chatHistoryContent")
+        self.history_container.setStyleSheet("QWidget#chatHistoryContent { background-color: #F2F8FC; }")
         self.history_layout = QVBoxLayout(self.history_container)
         self.history_layout.addStretch() # Push messages to bottom
         
@@ -568,29 +543,30 @@ class ChatWidget(QWidget):
         self.h_line = QFrame()
         self.h_line.setFrameShape(QFrame.Shape.HLine)
         self.h_line.setFrameShadow(QFrame.Shadow.Sunken)
-        self.h_line.setStyleSheet("background-color: #B9B9B9; border: none;") # DarkGray
-        self.h_line.setFixedHeight(2)
+        self.h_line.setStyleSheet("background-color: #DBE7F0; border: none;") # DarkGray
+        self.h_line.setFixedHeight(1)
 
         # Toolbar
         self.toolbar = QWidget()
-        self.toolbar.setStyleSheet("background-color: transparent; padding: 5px; border-radius: 0px; border: none;")
-        self.toolbar.setFixedHeight(30)
+        self.toolbar.setObjectName("chatToolbar")
+        self.toolbar.setStyleSheet("QWidget#chatToolbar { background: #FFFFFF; border: none; }")
+        self.toolbar.setFixedHeight(38)
         self.toolbar_layout = QHBoxLayout(self.toolbar)
         self.toolbar_layout.setContentsMargins(10, 0, 10, 0)
         
         # Picture Button
         self.picture_btn = HoverButton(tooltip_text="发送图片")
         self.picture_btn.setIcon(QIcon("res/gui/picture_icon.png"))
-        self.picture_btn.setFixedSize(24, 24)
-        self.picture_btn.setStyleSheet("QPushButton { border: none; background-color: transparent; } QPushButton:hover { background-color: #E0E0E0; border-radius: 4px; } QPushButton:focus { outline: none; }")
+        self.picture_btn.setFixedSize(28, 28)
+        self.picture_btn.setStyleSheet(TOOL_BUTTON_STYLE)
 
         self.picture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.picture_btn.clicked.connect(self.on_picture_clicked)
 
         self.volume_btn = HoverButton(tooltip_text="音量")
         self.volume_btn.setIcon(QIcon("res/gui/volume.png"))
-        self.volume_btn.setFixedSize(24, 24)
-        self.volume_btn.setStyleSheet("QPushButton { border: none; background-color: transparent; } QPushButton:hover { background-color: #E0E0E0; border-radius: 4px; } QPushButton:focus { outline: none; }")
+        self.volume_btn.setFixedSize(28, 28)
+        self.volume_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.volume_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.volume_btn.pressed.connect(self.on_volume_button_clicked)
 
@@ -600,7 +576,10 @@ class ChatWidget(QWidget):
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.NoDropShadowWindowHint,
         )
-        self.volume_popup.setStyleSheet("background-color: #F6F6F6; border: 1px solid #B8B8B8; border-radius: 6px;")
+        self.volume_popup.setStyleSheet("""
+            QFrame { background: #FFFFFF; border: 1px solid #DBE7F0; border-radius: 6px; }
+            QSlider { border: none; }
+        """)
         self.volume_popup.setFixedSize(32, 150)
         volume_layout = QVBoxLayout(self.volume_popup)
         volume_layout.setContentsMargins(4, 10, 4, 6)
@@ -610,12 +589,12 @@ class ChatWidget(QWidget):
         self.volume_slider.setTickPosition(QSlider.TickPosition.NoTicks)
         self.volume_slider.setStyleSheet("""
             QSlider::groove:vertical {
-                background: #D8D8D8;
+                background: #DBE7F0;
                 width: 8px;
                 border-radius: 4px;
             }
             QSlider::sub-page:vertical {
-                background: #D8D8D8;
+                background: #DBE7F0;
                 border-radius: 4px;
             }
             QSlider::add-page:vertical {
@@ -624,7 +603,7 @@ class ChatWidget(QWidget):
             }
             QSlider::handle:vertical {
                 background: #FFFFFF;
-                border: 1px solid #9A9A9A;
+                border: 1px solid #B3D6E9;
                 height: 14px;
                 margin: -2px -4px;
                 border-radius: 7px;
@@ -640,41 +619,17 @@ class ChatWidget(QWidget):
         self.settings_btn = HoverButton(tooltip_text="设置")
         icon_path = os.path.join("res", "gui", "setting.png")
         self.settings_btn.setIcon(QIcon(icon_path))
-        self.settings_btn.setFixedSize(24, 24)
-        self.settings_btn.setStyleSheet("""
-            QPushButton { 
-                border: none; 
-                background-color: transparent; 
-
-            } 
-            QPushButton:hover { 
-                background-color: #E0E0E0; 
-                border-radius: 4px; 
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-        """)
+        self.settings_btn.setFixedSize(28, 28)
+        self.settings_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_btn.clicked.connect(self.open_settings)
         self.toolbar_layout.addWidget(self.settings_btn)
 
         self.dynamic_btn = HoverButton(tooltip_text="动态")
         self.dynamic_btn.setIcon(QIcon(DYNAMIC_ICON_PATH))
-        self.dynamic_btn.setFixedSize(24, 24)
-        self.dynamic_btn.setStyleSheet("""
-            QPushButton { 
-                border: none; 
-                background-color: transparent; 
-            } 
-            QPushButton:hover { 
-                background-color: #E0E0E0; 
-                border-radius: 4px; 
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-        """)
+        self.dynamic_btn.setFixedHeight(28)
+        self.dynamic_btn.setMinimumWidth(28)
+        self.dynamic_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.dynamic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dynamic_btn.clicked.connect(self.open_dynamics)
         self.toolbar_layout.addWidget(self.dynamic_btn)
@@ -685,18 +640,33 @@ class ChatWidget(QWidget):
         self.h_line_2 = QFrame()
         self.h_line_2.setFrameShape(QFrame.Shape.HLine)
         self.h_line_2.setFrameShadow(QFrame.Shadow.Sunken)
-        self.h_line_2.setStyleSheet("background-color: #CCCCCC; border: none;") 
-        self.h_line_2.setFixedHeight(2)
+        self.h_line_2.setStyleSheet("background-color: #DBE7F0; border: none;")
+        self.h_line_2.setFixedHeight(1)
 
         # Input Area
         self.input_box = QTextEdit()
-        self.input_box.setStyleSheet("background-color: transparent; padding: 5px; border-radius: 0px; border: none; font-size: 16px;")
+        self.input_box.setStyleSheet("""
+            QTextEdit {
+                background: #FFFFFF;
+                color: #1F3340;
+                margin: 6px;
+                padding: 8px;
+                padding-bottom: 42px;
+                border: 1px solid #DBE7F0;
+                border-radius: 8px;
+                font-size: 16px;
+                selection-background-color: #CCEFFF;
+                selection-color: #1F3340;
+            }
+            QTextEdit:focus { border: 2px solid #66CCFF; padding: 7px; padding-bottom: 41px; }
+        """ + SCROLLBAR_STYLE)
         self.input_box.setFixedHeight(120) # Fixed height
         self.input_box.installEventFilter(self)
         self.input_box.textChanged.connect(self.on_text_changed)
 
         # Send Button
         self.send_button = QPushButton("发送", self.input_box)
+        self.send_button.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 0; }")
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_button.resize(80, 30)
         self.send_button.clicked.connect(self.on_send_clicked)
@@ -720,6 +690,7 @@ class ChatWidget(QWidget):
             QMessageBox.warning(self, "提示", "网络客户端未就绪，无法打开设置")
             return
         menu = QMenu(self)
+        menu.setStyleSheet(MENU_STYLE)
         prefs_action = menu.addAction("相处模式设置")
         llm_action = menu.addAction("LLM 模型设置")
         chosen = menu.exec(
@@ -875,35 +846,6 @@ class ChatWidget(QWidget):
 
     def update_send_button_state(self):
         self.send_button.setEnabled(self.can_send)
-        if self.can_send:
-            self.send_button.setStyleSheet("""
-                QPushButton {
-                    background-color: #66CCFF;
-                    color: white;
-                border: none;
-                border-radius: 5px;
-                font-size: 14px;
-            }
-            QPushButton:hover {
-                background-color: #55BBEE;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
-        else:
-            self.send_button.setStyleSheet("""
-                QPushButton {
-                    background-color: #D8D8D8;
-                    color: #B8B8B8;
-                border: none;
-                border-radius: 5px;
-                font-size: 14px;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
     
     def update_send_pic_button_state(self):
         if self.can_send_pic:
@@ -1055,7 +997,7 @@ class MainWindow(QWidget):
         self.v_line = QFrame()
         self.v_line.setFrameShape(QFrame.Shape.VLine)
         self.v_line.setFrameShadow(QFrame.Shadow.Sunken)
-        self.v_line.setStyleSheet("background-color: #B9B9B9; border: none;") # DarkGray
+        self.v_line.setStyleSheet("background-color: #DBE7F0; border: none;") # DarkGray
         self.v_line.setFixedWidth(2)
 
         # Right Side (Chat)

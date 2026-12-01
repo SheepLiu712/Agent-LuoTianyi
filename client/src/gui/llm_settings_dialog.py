@@ -20,21 +20,23 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from ..utils import llm_key_storage
 from ..utils.logger import get_logger
+from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE
 
 if TYPE_CHECKING:
     from ..network.network_client import NetworkClient
 
 
 _TYPES_TIMEOUT_MS = 15000
-_HIGHLIGHT_STYLE = "border: 2px solid #E53935;"
+_HIGHLIGHT_STYLE = "border: 2px solid #E53935; padding: 5px;"
 _REFRESH_BUTTON_STYLE = "font-size: 14px; padding: 8px 16px;"
-_INPUT_STYLE = "font-size: 14px; padding: 6px 8px;"
+_INPUT_STYLE = "font-size: 14px;"
 _FIELD_SPACING = 10
 _FIELD_NAMES = {
     "provider": "服务商名称",
@@ -56,6 +58,7 @@ class LLMSettingsDialog(QDialog):
         self.setMinimumSize(680, 420)
         self.resize(720, 820)
         self.setModal(True)
+        self.setStyleSheet(DIALOG_STYLE)
 
         self._http = QNetworkAccessManager(self)
         self._http.setRedirectPolicy(QNetworkRequest.RedirectPolicy.SameOriginRedirectPolicy)
@@ -73,44 +76,47 @@ class LLMSettingsDialog(QDialog):
         layout.setSpacing(10)
         layout.setContentsMargins(20, 16, 20, 16)
 
+        header = QHBoxLayout()
         title = QLabel("LLM 模型设置")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #66CCFF;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
+        title.setStyleSheet(TITLE_STYLE)
+        title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(title)
+        header.addStretch()
+        self.refresh_btn = QPushButton("刷新需求列表")
+        self.refresh_btn.setStyleSheet(_REFRESH_BUTTON_STYLE)
+        self.refresh_btn.clicked.connect(self._start_fetch_types)
+        header.addWidget(self.refresh_btn)
+        layout.addLayout(header)
 
         desc = QLabel(
             "服务端只规定每类调用需要 LLM/VLM、JSON 和 thinking 中的哪些能力。"
             "服务商、Base URL、模型和 Key 完全由你配置，Key 不会上传服务器。"
         )
         desc.setWordWrap(True)
-        desc.setStyleSheet("font-size: 14px; color: #666;")
+        desc.setStyleSheet("font-size: 14px; color: #526470;")
         layout.addWidget(desc)
-
-        header = QHBoxLayout()
-        self.refresh_btn = QPushButton("刷新需求列表")
-        self.refresh_btn.setStyleSheet(_REFRESH_BUTTON_STYLE)
-        self.refresh_btn.clicked.connect(self._start_fetch_types)
-        header.addStretch()
-        header.addWidget(self.refresh_btn)
-        layout.addLayout(header)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._cards_container = QWidget()
+        self._cards_container.setObjectName("modelCardsContainer")
+        self._cards_container.setStyleSheet("QWidget#modelCardsContainer { background: #F2F8FC; }")
         self._cards_layout = QVBoxLayout(self._cards_container)
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
         self._cards_layout.setSpacing(12)
+        self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._scroll.setWidget(self._cards_container)
         layout.addWidget(self._scroll)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("font-size: 14px; color: #888;")
+        self.status_label.setStyleSheet("font-size: 14px; color: #526470;")
         layout.addWidget(self.status_label)
 
         actions = QHBoxLayout()
         actions.addStretch()
         self.save_btn = QPushButton("保存")
+        self.save_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._on_save)
         actions.addWidget(self.save_btn)
@@ -179,16 +185,19 @@ class LLMSettingsDialog(QDialog):
         kind = str(requirement["model_kind"]).lower()
         card = QWidget()
         card.setObjectName("moduleCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         card.setStyleSheet(
-            "QWidget#moduleCard { background: #F7F9FB; border: 1px solid #E0E6EC; border-radius: 8px; }"
+            "QWidget#moduleCard { background: #FFFFFF; border: 1px solid #DBE7F0; "
+            "border-radius: 6px; }"
         )
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(7)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         head = QHBoxLayout()
         title = QLabel(name)
-        title.setStyleSheet("font-size: 15px; font-weight: 600; color: #333;")
+        title.setStyleSheet("font-size: 15px; font-weight: 600; color: #1F3340;")
         switch = QCheckBox("使用自己的 API Key")
         head.addWidget(title)
         head.addStretch()
@@ -201,18 +210,19 @@ class LLMSettingsDialog(QDialog):
         if requirement.get("requires_thinking"):
             requirements.append("需要 thinking")
         tag = QLabel("调用要求：" + " / ".join(requirements))
-        tag.setStyleSheet("font-size: 14px; color: #4A789C;")
+        tag.setStyleSheet("font-size: 14px; color: #526470;")
         layout.addWidget(tag)
         if requirement.get("description"):
             description = QLabel(str(requirement["description"]))
             description.setWordWrap(True)
-            description.setStyleSheet("font-size: 14px; color: #888;")
+            description.setStyleSheet("font-size: 14px; color: #526470;")
             layout.addWidget(description)
 
         fields = QWidget()
         fields_layout = QVBoxLayout(fields)
         fields_layout.setContentsMargins(0, 0, 0, 0)
         fields_layout.setSpacing(_FIELD_SPACING)
+        fields_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         provider_input = QLineEdit()
         provider_input.setPlaceholderText("服务商名称（自定义）")
         base_url_input = QLineEdit()

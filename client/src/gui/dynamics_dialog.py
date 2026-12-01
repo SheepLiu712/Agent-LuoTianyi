@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .window_operation import WindowOperation
+from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE
 
 TIANYI_ICON_PATH = "res/gui/tianyi_icon.png"
 USER_ICON_PATH = "res/gui/user_icon.png"
@@ -94,7 +95,7 @@ class AvatarLabel(QLabel):
         self.setStyleSheet("""
             QLabel {
                 background: #EEF3F7;
-                color: #667481;
+                color: #526470;
                 border-radius: 8px;
                 font-size: 11px;
                 font-weight: 700;
@@ -156,13 +157,13 @@ class DynamicListItemWidget(QWidget):
         text_box.setContentsMargins(0, 0, 0, 0)
         text_box.setSpacing(4)
         header = QLabel(f"{dynamic.get('author_name', '-')}")
-        header.setStyleSheet("font-weight: 900; font-size: 16px; color: #243447;")
+        header.setStyleSheet("font-weight: 600; font-size: 16px; color: #1F3340;")
         meta = QLabel(f"{_source_label(str(dynamic.get('source_type', '')))} · {dynamic.get('created_at', '-')}")
-        meta.setStyleSheet("font-size: 12px; color: #667481;")
+        meta.setStyleSheet("font-size: 12px; color: #526470;")
         preview = str(dynamic.get("content", "")).strip().replace("\n", " ") or "-"
         preview_label = ElidedLabel()
         preview_label.set_full_text(preview)
-        preview_label.setStyleSheet("color: #334155; font-size: 14px;")
+        preview_label.setStyleSheet("color: #304553; font-size: 14px;")
         text_box.addWidget(header)
         text_box.addWidget(meta)
         text_box.addWidget(preview_label)
@@ -186,11 +187,11 @@ class DynamicPostWidget(QWidget):
         )
 
         author_name = QLabel(str(dynamic.get("author_name") or _author_label(str(dynamic.get("author_type", "")))))
-        author_name.setStyleSheet("font-weight: 900; font-size: 16px; color: #243447;")
+        author_name.setStyleSheet("font-weight: 600; font-size: 16px; color: #1F3340;")
         author_name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         author_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         created_at = QLabel(_format_dynamic_time(dynamic.get("created_at")))
-        created_at.setStyleSheet("font-size: 12px; color: #667481;")
+        created_at.setStyleSheet("font-size: 12px; color: #526470;")
         created_at.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         created_at.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         header = QHBoxLayout()
@@ -204,7 +205,7 @@ class DynamicPostWidget(QWidget):
         content.setWordWrap(True)
         content.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        content.setStyleSheet("color: #243447; font-size: 14px;")
+        content.setStyleSheet("color: #1F3340; font-size: 14px;")
         layout.addWidget(content, 1, 1)
         layout.setColumnStretch(1, 1)
 
@@ -226,11 +227,11 @@ class DynamicCommentWidget(QWidget):
         )
 
         author_name = QLabel(str(comment.get("author_name") or _author_label(str(comment.get("author_type", "")))))
-        author_name.setStyleSheet("font-weight: 900; font-size: 16px; color: #243447;")
+        author_name.setStyleSheet("font-weight: 600; font-size: 16px; color: #1F3340;")
         author_name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         author_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         created_at = QLabel(_format_dynamic_time(comment.get("created_at")))
-        created_at.setStyleSheet("font-size: 12px; color: #667481;")
+        created_at.setStyleSheet("font-size: 12px; color: #526470;")
         created_at.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         created_at.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         header = QHBoxLayout()
@@ -244,7 +245,7 @@ class DynamicCommentWidget(QWidget):
         content.setWordWrap(True)
         content.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        content.setStyleSheet("color: #243447; font-size: 14px;")
+        content.setStyleSheet("color: #1F3340; font-size: 14px;")
         layout.addWidget(content, 1, 1)
         layout.setColumnStretch(1, 1)
 
@@ -260,41 +261,11 @@ class DynamicEditorDialog(QDialog):
         self._build_ui()
 
     def _build_ui(self):
-        self.setStyleSheet("""
-            QDialog {
-                background: #F6F7F9;
-            }
-            QLabel#editorTitle {
-                font-size: 18px;
-                font-weight: 800;
-                color: #243447;
-            }
-            QTextEdit {
-                background: #FFFFFF;
-                border: 1px solid #D5DEE7;
-                border-radius: 6px;
-                padding: 10px;
-                font-size: 14px;
-            }
-            QPushButton {
-                background: transparent;
-                color: #1296DB;
-                border: none;
-                padding: 8px 10px;
-                font-weight: 700;
-                font-size: 16px;
-            }
-            QPushButton:hover {
-                background: #E6F4FE;
-                border-radius: 6px;
-            }
-            QPushButton:disabled {
-                color: #8AA7B8;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
+        self.setStyleSheet(DIALOG_STYLE + """
+            QLabel#editorTitle { font-size: 18px; font-weight: 600; color: #1F3340; }
+            QTextEdit { padding: 10px; }
+            QTextEdit:focus { padding: 9px; }
+        """)
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 16)
         root.setSpacing(14)
@@ -308,6 +279,9 @@ class DynamicEditorDialog(QDialog):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(title, 1)
         self.publish_button = QPushButton("发布")
+        self.publish_button.setStyleSheet(
+            PRIMARY_BUTTON_STYLE + "QPushButton { font-size: 16px; padding: 8px 10px; }"
+        )
         self.publish_button.clicked.connect(self._publish)
         header.addWidget(self.publish_button)
         root.addLayout(header)
@@ -316,7 +290,7 @@ class DynamicEditorDialog(QDialog):
         self.input.setPlaceholderText("分享一点最近发生的事...")
         root.addWidget(self.input, 1)
         hint = QLabel("只有你、天依和管理员能够看到动态")
-        hint.setStyleSheet("color: #667481; font-size: 13px;")
+        hint.setStyleSheet("color: #526470; font-size: 13px;")
         root.addWidget(hint)
 
     def _publish(self):
@@ -398,68 +372,15 @@ class DynamicsDialog(QDialog):
         QTimer.singleShot(0, self.load_dynamics)
 
     def _build_ui(self):
-        self.setStyleSheet("""
-            QDialog {
-                background: #F6F7F9;
-            }
-            QLabel#titleLabel {
-                font-size: 20px;
-                font-weight: 700;
-                color: #243447;
-            }
-            QListWidget, QTextEdit {
-                background: #FFFFFF;
-                border: 1px solid #D5DEE7;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QListWidget::item {
-                border: none;
-                padding: 0;
-                margin: 3px;
-            }
-            QWidget#dynamicPostCard {
-                background: #F0F8FF;
-                border: 1px solid #B8DDF3;
-                border-radius: 6px;
-            }
-            QWidget#dynamicCommentCard {
-                background: #FFFFFF;
-                border: 1px solid #D5DEE7;
-                border-radius: 6px;
-            }
-            QPushButton#addDynamicButton,
-            QPushButton#refreshButton,
-            QPushButton#sendCommentButton {
-                background: #66CCFF;
-                color: white;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 12px;
-                font-size: 16px;
-            }
-            QPushButton#addDynamicButton:hover,
-            QPushButton#refreshButton:hover,
-            QPushButton#sendCommentButton:hover {
-                background: #55BBEE;
-            }
-            QPushButton {
-                background: #66CCFF;
-                color: white;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 12px;
-            }
-            QPushButton:hover {
-                background: #55BBEE;
-            }
-            QPushButton:disabled {
-                background: #B8CAD6;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
+        self.setStyleSheet(DIALOG_STYLE + """
+            QLabel#titleLabel { font-size: 20px; font-weight: 600; color: #1F3340; }
+            QListWidget { background: #FFFFFF; border: 1px solid #DBE7F0; border-radius: 6px; padding: 4px; }
+            QListWidget::item { border: none; padding: 0; margin: 3px; border-radius: 4px; }
+            QListWidget::item:hover { background: #F2F8FC; }
+            QListWidget::item:selected { background: #E6F4FC; }
+            QWidget#dynamicPostCard { background: #F2F8FC; border: none; border-radius: 6px; }
+            QWidget#dynamicCommentCard { background: transparent; border: none; }
+        """)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -475,6 +396,7 @@ class DynamicsDialog(QDialog):
         self.add_dynamic_button = QPushButton("发布动态")
         self.add_dynamic_button.setObjectName("addDynamicButton")
         self.add_dynamic_button.setFixedSize(92, 38)
+        self.add_dynamic_button.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 6px 10px; }")
         self.add_dynamic_button.clicked.connect(self.open_dynamic_editor)
         header_row.addWidget(self.add_dynamic_button, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -496,7 +418,7 @@ class DynamicsDialog(QDialog):
 
         left_panel = QVBoxLayout()
         left_label = QLabel("动态列表")
-        left_label.setStyleSheet("font-weight: 600; font-size: 14px; color: #243447;")
+        left_label.setStyleSheet("font-weight: 600; font-size: 14px; color: #1F3340; padding: 4px 0;")
         self.dynamic_list = QListWidget()
         self.dynamic_list.setObjectName("dynamicList")
         self.dynamic_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -508,7 +430,7 @@ class DynamicsDialog(QDialog):
 
         right_panel = QVBoxLayout()
         right_label = QLabel("详情与评论")
-        right_label.setStyleSheet("font-weight: 600; font-size: 14px; color: #243447;")
+        right_label.setStyleSheet("font-weight: 600; font-size: 14px; color: #1F3340; padding: 4px 0;")
         self.comments_text = QListWidget()
         self.comments_text.setObjectName("dynamicFeedList")
         self.comments_text.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -522,10 +444,11 @@ class DynamicsDialog(QDialog):
         self.comment_input.send_requested.connect(self.publish_comment)
         comment_action_row = QHBoxLayout()
         self.comment_status = QLabel("请选择一条动态")
-        self.comment_status.setStyleSheet("color: #667481;")
+        self.comment_status.setStyleSheet("color: #526470;")
         comment_action_row.addWidget(self.comment_status, 1)
         self.comment_button = QPushButton("发送评论")
         self.comment_button.setObjectName("sendCommentButton")
+        self.comment_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
         self.comment_button.setEnabled(False)
         self.comment_button.clicked.connect(self.publish_comment)
         comment_action_row.addWidget(self.comment_button)
@@ -614,7 +537,7 @@ class DynamicsDialog(QDialog):
         item = QListWidgetItem(message)
         item.setFlags(item.flags() & ~(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled))
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        item.setForeground(QColor("#9AA6B2"))
+        item.setForeground(QColor("#526470"))
         item.setSizeHint(QSize(0, 40))
         self.comments_text.addItem(item)
 
