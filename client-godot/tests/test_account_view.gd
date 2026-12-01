@@ -73,6 +73,7 @@ func run() -> void:
 	var view = load(VIEW_SCENE).instantiate()
 	view.setup(session)
 	root.add_child(view)
+	view.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	view.size = Vector2(500, 650)
 	await process_frame
 	var server := input(view, "服务器地址")
@@ -102,11 +103,19 @@ func run() -> void:
 		check(not session.get_session().is_empty() and password.text.is_empty(), "successful login publishes session and clears password")
 		session.logout()
 		check(session.get_session().is_empty() and username.is_visible_in_tree(), "logout restores account form")
+	await _check_signing_registration(view, session)
+	await _check_existing_signing_reject(view, session)
+	await _check_existing_signing_login(view, session)
+	await _check_changed_agreement_ui(view, session)
+	await _check_conflict_ui(view, session)
+	await _check_resume_dialog(view, session)
 	view.queue_free()
 	session.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(folder + "/account.cfg")
 	DirAccess.remove_absolute(folder)
+	print("Account view: ", "PASS" if failures.is_empty() else "FAIL")
+	quit(0 if failures.is_empty() else 1)
 
 
 func _check_registration(view: Control, username: LineEdit, password: LineEdit) -> void:
@@ -127,8 +136,147 @@ func _check_registration(view: Control, username: LineEdit, password: LineEdit) 
 	await create_timer(0.4).timeout
 	check(has_text(view, "注册成功"), "registration success returns to login")
 	check(password.text.is_empty() and input(view, "邀请码").text.is_empty(), "success clears sensitive fields")
-	print("Account view: ", "PASS" if failures.is_empty() else "FAIL")
-	quit(0 if failures.is_empty() else 1)
+
+func _fill_registration(view: Control, username: String, password: String = "synthetic-password") -> void:
+	view.select_mode("register")
+	view.get_node("%Username").text = username
+	view.get_node("%Password").text = password
+	view.get_node("%Password").text_changed.emit(password)
+	view.get_node("%Confirm").text = password
+	view.get_node("%Confirm").text_changed.emit(password)
+	view.get_node("%Invite").text = "invite-test"
+	view.get_node("%Submit").pressed.emit()
+
+func _agreement(view: Node) -> Window:
+	for node in view.find_children("AgreementDialog", "Window", true, false):
+		if node.visible and not node.is_queued_for_deletion(): return node
+	return null
+
+func _read_and_confirm(dialog: Window) -> void:
+	check(await until(func(): return not dialog.version.is_empty() and not dialog._layout_pending), "agreement is fully rendered before reading")
+	dialog.gate.pause()
+	dialog.gate.resume(0.0)
+	dialog.gate.tick(5.0)
+	var bar: VScrollBar = dialog.get_node("%Body").get_v_scroll_bar()
+	bar.value = bar.max_value
+	dialog.gate.observe_scroll(bar.value, bar.max_value - bar.page)
+	dialog._refresh()
+	check(not dialog.get_node("%Confirm").disabled, "reading conditions enable actual confirmation button")
+	dialog.get_node("%Confirm").pressed.emit()
+
+func _check_signing_registration(view: Control, session: Node) -> void:
+	await session.set_server(OS.get_environment("GODOT_TEST_SERVER") + "/terms-ui")
+	_fill_registration(view, "unicode-register", "密碼🌙éPass")
+	check(view.get_node("%Password").text == "密碼🌙éPass", "Unicode registration draft survives UI input")
+	check(await until(func(): return _agreement(view) != null), "policy-on registration opens agreement dialog")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	await _read_and_confirm(dialog)
+	check(view.get_node("%Submit").disabled, "registration submit disables underlying account form")
+	dialog.request_close()
+	check(dialog.visible, "submitting registration cannot be falsely cancelled by close")
+	check(await until(func(): return has_text(view, "注册成功")), "signed registration returns to login")
+	check(view.get_node("%Password").text.is_empty() and view.get_node("%Invite").text.is_empty(), "signed success clears Unicode password and invite")
+	check(session.get_session().is_empty(), "registration success does not invent a logged-in session")
+	await process_frame
+
+func _check_existing_signing_login(view: Control, session: Node) -> void:
+	view.get_node("%Username").text = "gate-ui"
+	view.get_node("%Password").text = "synthetic-password"
+	view.get_node("%Submit").pressed.emit()
+	check(await until(func(): return _agreement(view) != null), "old user AGREEMENT_REQUIRED opens signing flow")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	check(session.get_session().is_empty(), "chat remains gated before explicit signature")
+	await _read_and_confirm(dialog)
+	check(await until(func(): return session.get_session().get("username") == "gate-ui"), "signing automatically completes separate login")
+	await process_frame
+	session.logout()
+
+func _check_existing_signing_reject(view: Control, session: Node) -> void:
+	view.get_node("%Username").text = "gate-reject"
+	view.get_node("%Password").text = "synthetic-password"
+	view.get_node("%Submit").pressed.emit()
+	check(await until(func(): return _agreement(view) != null), "old user reject scenario opens signing flow")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	var exits: Array = []
+	view.exit_requested.connect(func(): exits.append(true))
+	check(dialog.get_node("%Close").text == "不同意并退出", "old user reject is labelled as leaving the client")
+	dialog.get_node("%Close").pressed.emit()
+	check(exits == [true], "old user reject requests client exit without signing")
+	check(session.get_session().is_empty(), "rejecting the agreement never publishes a login")
+	await process_frame
+
+func _check_resume_dialog(view: Control, session: Node) -> void:
+	_fill_registration(view, "drop-once")
+	check(await until(func(): return _agreement(view) != null), "unresolved registration starts signing")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	await _read_and_confirm(dialog)
+	check(await until(func(): return dialog.get_node("%Notice").text.contains("注册结果未知")), "lost response visibly requests original-input verification")
+	dialog.request_close()
+	await process_frame
+	view.get_node("%Submit").pressed.emit()
+	check(await until(func(): return _resume_decision(view) != null), "retry explicitly offers continuing the prior registration")
+	var decision := _resume_decision(view)
+	if decision == null: return
+	check(decision.get_cancel_button().text.contains("保留记录"), "resume defaults preserve unresolved record")
+	decision.get_ok_button().pressed.emit()
+	check(await until(func(): return _agreement(view) != null), "explicit resume opens a new reading gate")
+	dialog = _agreement(view)
+	if dialog == null: return
+	check(dialog.gate.elapsed == 0.0, "reopening recovery requires reading again")
+	await _read_and_confirm(dialog)
+	check(await until(func(): return has_text(view, "原账号")), "verified resume explains original-account login")
+	await process_frame
+
+func _check_changed_agreement_ui(view: Control, session: Node) -> void:
+	await session.set_server(OS.get_environment("GODOT_TEST_SERVER") + "/terms-ui-change")
+	_fill_registration(view, "change-once")
+	check(await until(func(): return _agreement(view) != null), "version-change registration opens signing window")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	await _read_and_confirm(dialog)
+	check(await until(func(): return dialog.version == "terms-v2" and not dialog._layout_pending), "server change refetches current V2 document")
+	check(dialog.gate.elapsed < 0.5 and not dialog.gate.reached_bottom, "server change resets both foreground timer and bottom condition")
+	check(dialog.get_node("%Confirm").disabled, "V2 cannot reuse V1 reading confirmation")
+	await _read_and_confirm(dialog)
+	check(await until(func(): return has_text(view, "注册成功")), "rereading latest version completes registration")
+	await process_frame
+
+func _check_conflict_ui(view: Control, session: Node) -> void:
+	_fill_registration(view, "conflict")
+	check(await until(func(): return _agreement(view) != null), "conflict scenario opens agreement")
+	var dialog := _agreement(view)
+	if dialog == null: return
+	await _read_and_confirm(dialog)
+	check(await until(func(): return _decision_with_title(view, "确认放弃本地恢复") != null), "actual server conflict offers explicit abandonment decision")
+	var decision := _decision_with_title(view, "确认放弃本地恢复")
+	if decision == null: return
+	check(decision.get_cancel_button().text.contains("保留记录"), "conflict decision defaults to preserving evidence")
+	decision.get_cancel_button().pressed.emit()
+	check(dialog.visible and session.registration_context().confirmation_required == "conflict", "keeping conflict record leaves same request available")
+	dialog.get_node("%Confirm").pressed.emit()
+	check(await until(func(): return _decision_with_title(view, "确认放弃本地恢复") != null), "same conflicting request can be verified again")
+	dialog.request_close()
+	check(_decision_with_title(view, "确认放弃本地恢复") == null, "closing agreement also dismisses stale conflict decision")
+	await process_frame
+
+func _decision_with_title(view: Node, caption: String) -> Window:
+	for node in view.find_children("*", "Window", true, false):
+		if node.title == caption and node.visible and not node.is_queued_for_deletion(): return node
+	return null
+
+func _resume_decision(view: Node) -> Window:
+	for node in view.find_children("*", "Window", true, false):
+		if node.title == "继续上次注册" and node.visible: return node
+	return null
+
+func until(predicate: Callable) -> bool:
+	var deadline := Time.get_ticks_msec() + 5000
+	while not predicate.call() and Time.get_ticks_msec() < deadline: await process_frame
+	return predicate.call()
 
 func _check_account_form_is_available(server: Variant, username: Variant, password: Variant) -> void:
 	check(server != null and username != null and password != null, "account form is available")
@@ -152,6 +300,8 @@ func _check_tls_messages() -> void:
 	check(not AccountView._is_tls_failure("RESULT_CANT_CONNECT"), "non-tls transport failure is not misclassified")
 	check(AccountView._error_text("NETWORK_ERROR", 0, "RESULT_CANT_CONNECT") == "无法连接服务器，请检查地址和网络。",
 		"non-tls network message is unchanged")
+	check(AccountView._error_text("HTTP_ERROR", 400, "注册失败，请检查邀请码或用户名") == "注册失败，请检查邀请码或用户名",
+		"server business detail survives generic HTTP error")
 	var original := str(ProjectSettings.get_setting("network/tls/certificate_bundle_override", ""))
 	ProjectSettings.set_setting("network/tls/certificate_bundle_override", "")
 	check(AccountView._error_text("NETWORK_ERROR", 0, "RESULT_TLS_HANDSHAKE_ERROR").contains("证书校验失败"),

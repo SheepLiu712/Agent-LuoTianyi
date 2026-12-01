@@ -51,7 +51,14 @@ custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
 tooltip_text = "选择关系预设"
-placeholder = "请选择关系"
+placeholder = "选择关系预设"
+
+[node name="RelationshipField" type="LineEdit" parent="Column/RelationshipCard/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "也可以直接输入，如：恋人"
 
 [node name="SpeakingStyleLabel" type="Label" parent="Column/RelationshipCard/Content"]
 layout_mode = 2
@@ -64,7 +71,14 @@ custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
 tooltip_text = "选择表达风格预设"
-placeholder = "请选择表达风格"
+placeholder = "选择表达风格预设"
+
+[node name="SpeakingStyleField" type="LineEdit" parent="Column/RelationshipCard/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "也可以直接输入，如：元气满满"
 
 [node name="ContextCard" type="PanelContainer" parent="Column"]
 layout_mode = 2

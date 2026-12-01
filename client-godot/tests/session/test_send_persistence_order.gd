@@ -52,6 +52,7 @@ class FakePersistence extends RefCounted:
 class FakeTransport extends Node:
 	signal state_changed(state: Dictionary)
 	signal delivery_changed(wire_id: String, status: String, code: String)
+	signal receipt_received(receipt: Dictionary)
 	signal event_received(event: Dictionary)
 	signal system_error(code: String)
 	var order: Array
@@ -60,7 +61,8 @@ class FakeTransport extends Node:
 	func _init(shared: Array) -> void:
 		order = shared
 
-	func send_event(event_type: String, payload: Dictionary, _reliable: bool = true, _idempotent: bool = false) -> String:
+	func send_event(event_type: String, payload: Dictionary, _reliable: bool = true, _idempotent: bool = false,
+			_client_msg_id: String = "") -> String:
 		order.append("send")
 		sent.append([event_type, payload])
 		return "wire-1"

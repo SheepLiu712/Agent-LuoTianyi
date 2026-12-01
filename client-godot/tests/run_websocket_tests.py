@@ -15,6 +15,39 @@ from websockets.exceptions import ConnectionClosed
 
 PROJECT = Path(__file__).resolve().parents[1]
 
+# Deliberately failing TLS/WebSocket fixtures make Godot's engine print these
+# diagnostics; they are expected evidence, not test failures.
+EXPECTED_TLS_DIAGNOSTICS = (
+    "ERROR: TLS handshake error: ",
+    "ERROR: Invalid status code. Got: '400', expected '101'.",
+    "ERROR: Invalid response headers.",
+)
+
+
+def configure_utf8_console():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (LookupError, ValueError):
+                pass
+
+
+def drop_expected_tls_diagnostics(script, output):
+    if not script.endswith("test_tls_diagnostics.gd"):
+        return output
+    kept = []
+    dropped = 0
+    for line in output.splitlines():
+        if line.startswith(EXPECTED_TLS_DIAGNOSTICS):
+            dropped += 1
+            continue
+        kept.append(line)
+    if dropped:
+        print("note: ignored %d expected failure diagnostics from the offline TLS fixtures" % dropped)
+    return "\n".join(kept)
+
 
 def check_reply_fixtures(replies):
     # Consume the same wire fixtures with the existing Python client's real parser.
@@ -51,6 +84,7 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
     dropped_ids = []
     rejected_connections = []
     typing_lengths = []
+    ready_attempts = {}
     lock = threading.Lock()
     replies = json.loads((PROJECT / "tests/fixtures/chat/reply_events.json").read_text(encoding="utf-8"))
     check_reply_fixtures(replies)
@@ -132,7 +166,7 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
             reply_audio(socket, send, packet)
             return False
         if username == "conversation":
-            assert packet["payload"]["llm_mode"] == {"types": []}
+            assert packet["payload"]["llm_mode"] == {"types": [], "stream": True}
             for event in replies:
                 socket.send(json.dumps(event))
             return False
@@ -153,7 +187,37 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
             receive_typing(packet)
         elif packet["type"] == "user_text":
             return receive_text(socket, send, username, packet)
+        elif packet["type"] == "user_voice":
+            send("server_ack", {"ok": True}, packet["client_msg_id"])
         return False
+
+    def begin_chat(socket, send, username):
+        if username in {"runtime-close", "runtime-busy"}:
+            assert socket.ping().wait(2), "client must observe the open socket before temporary close"
+        if username == "runtime-close":
+            socket.close(1013, "SYSTEM_RUNTIME_NOT_READY")
+            return False
+        if username == "runtime-busy":
+            send("error", {"code": "SYSTEM_RUNTIME_NOT_READY"})
+            socket.recv(timeout=3)
+            return False
+        if username == "ready-retry":
+            with lock:
+                ready_attempts[username] = ready_attempts.get(username, 0) + 1
+                held = ready_attempts[username] == 1
+            if held:
+                socket.recv(timeout=3)
+                return False
+        if username in {"ready-delay", "ready-retry"}:
+            try:
+                socket.recv(timeout=.2)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("business/control frame sent before chat.ready")
+        send("chat.ready", {"character_id": "luotianyi", "interaction_id": "fixture-" + username,
+                            "schema_version": 1})
+        return True
 
     def handler(socket):
         def send(kind, payload, reply_to=None):
@@ -167,6 +231,7 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
             username = fields["username"]
             if reject_auth(socket, send, username, fields, auth): return
             send("auth_ok", {"capabilities": ["negative_ack_v1"]}, auth["client_msg_id"])
+            if not begin_chat(socket, send, username): return
             if username == "bad":
                 socket.send("[]")
                 socket.recv(timeout=3)
@@ -197,7 +262,7 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
                                         env={**os.environ, "APPDATA": str(appdata), "LOCALAPPDATA": str(local_appdata),
                                              "GODOT_TEST_SERVER": f"http://127.0.0.1:{port}"},
                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
-            output = result.stdout + result.stderr
+            output = drop_expected_tls_diagnostics(script, result.stdout + result.stderr)
             print(output)
             check_result(result, output, errors, script, dropped_ids, rejected_connections, typing_lengths)
         finally:
@@ -207,6 +272,7 @@ def run(godot, script="res://tests/test_websocket_transport.gd", gpu=False):
 
 
 if __name__ == "__main__":
+    configure_utf8_console()
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", required=True)
     parser.add_argument("--script", default="res://tests/test_websocket_transport.gd")

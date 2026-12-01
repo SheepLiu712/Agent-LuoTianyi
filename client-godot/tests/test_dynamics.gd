@@ -6,6 +6,8 @@ const Database = preload("res://src/storage/sqlite_history_database.gd")
 const ScopeSession = preload("res://src/storage/scope_session.gd")
 const DynamicsPersistence = preload("res://src/session/dynamics_persistence.gd")
 const Controller = preload("res://src/session/dynamics_controller.gd")
+const PostRow = preload("res://src/ui/dynamics_post_row.gd")
+const Http = preload("res://src/network/json_request.gd")
 
 var failures: Array[String] = []
 var _root := ""
@@ -40,7 +42,9 @@ func _run() -> void:
 	await _case_paging_and_comments()
 	await _case_writes()
 	await _case_account_scope()
+	await _case_first_load_read_sync()
 	await _case_failures()
+	_case_source_labels()
 	_controller.stop()
 	_worker.begin_shutdown()
 	_worker.wait_to_finish()
@@ -55,6 +59,21 @@ func _session(username: String) -> Dictionary:
 		"message_token": "fixture-token",
 		"history_root": _root,
 	}
+
+
+func _marks() -> Dictionary:
+	var stats: Dictionary = await _stats()
+	var marks: Variant = stats.get("marks", {})
+	return marks if marks is Dictionary else {}
+
+
+func _stats() -> Dictionary:
+	var http := Http.new(5.0)
+	root.add_child(http)
+	var result: Dictionary = await http.send(
+		OS.get_environment("GODOT_TEST_SERVER") + "/stats", HTTPClient.METHOD_GET)
+	http.queue_free()
+	return result.data if result.ok and result.data is Dictionary else {}
 
 
 func _posts() -> Array:
@@ -138,12 +157,53 @@ func _case_account_scope() -> void:
 			"same public post has account-scoped count")
 		check(comments.items.all(func(item): return item.owner_user_id == user),
 			"relogin retains no prior private comments")
+	var marks: Dictionary = await _marks()
+	check(marks.has("private-a") and marks.has("private-b"),
+		"each account syncs its own read watermark")
+
+
+## 首屏成功加载即推服务端已读，但本地逐条水位与徽标保持不变。
+func _case_first_load_read_sync() -> void:
+	await _controller.start(_session("read-sync"))
+	var before: Dictionary = await _marks()
+	check(not before.has("read-sync"), "cold start does not push a read watermark")
+	await _controller.refresh()
+	var after: Dictionary = await _marks()
+	check(after.has("read-sync"), "first successful feed load syncs the read watermark to the server")
+	check(_posts().size() == 10 and _posts().all(func(post): return _controller.is_unread(post)),
+		"server sync keeps every local per-post unread watermark")
+	check(_controller.get_state().unread == 10, "server sync does not clear the local unread badge")
+	check(_controller.get_state().unread_hint, "server sync keeps the new-comment hint")
+	await _controller.refresh_unread()
+	check(_controller.get_state().unread == 10, "server-side read does not rewrite the local badge")
+	check(not _controller.get_state().unread_hint, "the next unread poll reflects the synced server watermark")
+
+
+func _case_source_labels() -> void:
+	var expected := {
+		"citywalk": "城市漫步",
+		"diary": "天依日记",
+		"song_learned": "学会新歌",
+		"system_notice": "系统通知",
+		"user_post": "生活动态",
+	}
+	for source_type in expected:
+		check(PostRow.source_label(str(source_type)) == expected[source_type],
+			"source label maps %s" % source_type)
+		check(PostRow.post_source_label({"source_type": source_type}) == expected[source_type],
+			"post source label maps %s" % source_type)
+	check(PostRow.source_label("mystery") == "动态", "unknown source falls back to 动态")
+	check(PostRow.source_label("") == "动态", "empty source falls back to 动态")
+	check(PostRow.post_source_label({}) == "动态", "missing source falls back to 动态")
 
 
 func _case_failures() -> void:
 	await _controller.start(_session("fail-first-page"))
 	await _controller.refresh()
 	check(_controller.get_state().code == "HTTP_ERROR" and _posts().is_empty(), "first page failure is explicit")
+	check(not (await _marks()).has("fail-first-page"), "first page failure never marks the list read")
+	await _controller.refresh()
+	check((await _marks()).has("fail-first-page"), "retrying after a failed first page syncs the read watermark")
 	await _controller.start(_session("fail-unread"))
 	await _controller.refresh_unread()
 	check(_controller.get_state().unread_code == "HTTP_ERROR", "failed unread poll is reported")

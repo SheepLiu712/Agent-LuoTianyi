@@ -25,6 +25,8 @@ var _dirs_checked := false
 var _scan_result: Dictionary = {}
 var _audio_dir := ""
 var _images_dir := ""
+var _audio_entries: Dictionary = {}
+var _image_entries: Dictionary = {}
 var _source_hash := ""
 var _mismatch := false
 
@@ -74,13 +76,15 @@ func set_logger(logger: RefCounted) -> void:
 func set_target(path: String) -> Dictionary:
 	_target_path = path.strip_edges()
 	_loaded = true
-	_scan_result = Locator.inspect(_target_path)
+	_scan_result = Locator.inspect(_target_path, _current_session())
 	if _scan_result.get("ok", false):
 		_apply_scan(_scan_result)
 		_save_path(_target_path)
 	else:
 		_audio_dir = ""
 		_images_dir = ""
+		_audio_entries.clear()
+		_image_entries.clear()
 		_source_hash = ""
 		_mark_no_import_state(_scan_result)
 		_log_scan("failure")
@@ -92,12 +96,14 @@ func scan() -> Dictionary:
 	if _target_path.is_empty():
 		_scan_result = _empty_import_scan()
 		return _scan_result
-	_scan_result = Locator.inspect(_target_path)
+	_scan_result = Locator.inspect(_target_path, _current_session())
 	if _scan_result.get("ok", false):
 		_apply_scan(_scan_result)
 	else:
 		_audio_dir = ""
 		_images_dir = ""
+		_audio_entries.clear()
+		_image_entries.clear()
 		_source_hash = ""
 		_mark_no_import_state(_scan_result)
 	_log_scan("success" if _scan_result.get("ok", false) else "failure")
@@ -125,6 +131,9 @@ func request_import() -> void:
 	_ensure_dirs()
 	if not _scan_result.get("ok", false):
 		_finish("unavailable", str(_scan_result.get("code", "TARGET_MISSING")))
+		return
+	if bool(_scan_result.get("cache", false)) and bool(_scan_result.get("cache_scope_mismatch", false)):
+		_finish("unavailable", "ACCOUNT_MISMATCH")
 		return
 	if _cache_audio().is_empty() and _cache_images().is_empty():
 		_finish("unavailable", "STORAGE_UNAVAILABLE")
@@ -226,7 +235,7 @@ func _ensure_dirs() -> void:
 	_dirs_checked = true
 	if _target_path.is_empty():
 		return
-	var result := Locator.inspect(_target_path)
+	var result := Locator.inspect(_target_path, _current_session())
 	if result.get("ok", false):
 		_scan_result = result
 		_apply_scan(result)
@@ -234,6 +243,8 @@ func _ensure_dirs() -> void:
 		_scan_result = result
 		_audio_dir = ""
 		_images_dir = ""
+		_audio_entries.clear()
+		_image_entries.clear()
 		_mark_no_import_state(_scan_result)
 
 
@@ -245,16 +256,27 @@ func _apply_scan(result: Dictionary) -> void:
 		_marker_checked = false
 	_audio_dir = str(result.get("audio_dir", ""))
 	_images_dir = str(result.get("images_dir", ""))
+	var audio_entries: Variant = result.get("audio_index", null)
+	var image_entries: Variant = result.get("image_index", null)
+	if audio_entries is Dictionary:
+		_audio_entries = audio_entries.duplicate()
+	else:
+		_audio_entries = Locator.audio_index(_audio_dir)
+	if image_entries is Dictionary:
+		_image_entries = image_entries.duplicate()
+	else:
+		_image_entries = Locator.image_index(_images_dir)
 	_source_hash = next_hash
-	_mismatch = _accounts_differ(result.get("account", {}))
+	_mismatch = bool(result.get("cache_scope_mismatch", false)) or _accounts_differ(result.get("account", {}))
 	result.merge(_import_state(result), true)
 
 
 func _import_state(result: Dictionary) -> Dictionary:
 	var cache := _cache_audio()
 	var has_previous := _has_previous_import(cache)
-	var pending_audio := _pending_audio_count()
-	var pending_images := _pending_image_count()
+	var scoped_out := bool(result.get("cache_scope_mismatch", false))
+	var pending_audio := 0 if scoped_out else _pending_audio_count()
+	var pending_images := 0 if scoped_out else _pending_image_count()
 	var total := int(result.get("audio_count", 0)) + int(result.get("image_count", 0))
 	return {
 		"has_previous_import":has_previous,
@@ -274,7 +296,9 @@ func _has_previous_import(cache: String) -> bool:
 func _pending_audio_count() -> int:
 	var cache := _cache_audio()
 	var pending := 0
-	for id in Locator.audio_index(_audio_dir):
+	for id in _audio_entries:
+		if str(_audio_entries[id]).get_extension().to_lower() != "wav":
+			continue
 		if not AudioImport.has_entry(cache, str(id)):
 			pending += 1
 	return pending
@@ -283,7 +307,7 @@ func _pending_audio_count() -> int:
 func _pending_image_count() -> int:
 	var cache := _cache_images()
 	var pending := 0
-	for id in Locator.image_index(_images_dir):
+	for id in _image_entries:
 		if not ImageImport.has_entry(cache, str(id)):
 			pending += 1
 	return pending
@@ -301,6 +325,13 @@ func _empty_import_scan() -> Dictionary:
 		"ok":false, "code":"TARGET_MISSING", "has_previous_import":false,
 		"pending_audio_count":0, "pending_image_count":0, "already_imported":false,
 	}
+
+
+func _current_session() -> Dictionary:
+	if not _scope.is_valid():
+		return {}
+	var value: Variant = _scope.call()
+	return value if value is Dictionary else {}
 
 
 func _accounts_differ(account: Variant) -> bool:
@@ -322,9 +353,12 @@ func _accounts_differ(account: Variant) -> bool:
 
 func _queue_audio() -> void:
 	var cache := _cache_audio()
-	if cache.is_empty() or _audio_dir.is_empty():
+	if cache.is_empty() or _audio_entries.is_empty():
 		return
-	var entries := Locator.audio_index(_audio_dir)
+	var entries := {}
+	for id in _audio_entries:
+		if str(_audio_entries[id]).get_extension().to_lower() == "wav":
+			entries[id] = _audio_entries[id]
 	_audio_total = entries.size()
 	for id in entries:
 		_seen["audio:" + str(id)] = true
@@ -333,9 +367,9 @@ func _queue_audio() -> void:
 
 func _queue_images() -> void:
 	var cache := _cache_images()
-	if cache.is_empty() or _images_dir.is_empty():
+	if cache.is_empty() or _image_entries.is_empty():
 		return
-	var entries := Locator.image_index(_images_dir)
+	var entries := _image_entries
 	_image_total = entries.size()
 	for id in entries:
 		_seen["image:" + str(id)] = true
@@ -349,8 +383,10 @@ func _queue_requested(ids: Array) -> int:
 		var id := str(value)
 		if id.is_empty() or _seen.has("audio:" + id) or not Locator.is_uuid(id):
 			continue
-		var source := Locator.find_audio(_audio_dir, id)
+		var source := str(_audio_entries.get(id, ""))
 		if source.is_empty():
+			source = Locator.find_audio(_audio_dir, id)
+		if source.is_empty() or source.get_extension().to_lower() != "wav":
 			continue
 		_seen["audio:" + id] = true
 		_enqueue("audio", id, source, cache)

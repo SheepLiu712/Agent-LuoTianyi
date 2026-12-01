@@ -2,11 +2,14 @@ extends MarginContainer
 
 const StorageService = preload("res://src/storage/storage_service.gd")
 const MigrationPort = preload("res://src/storage/python_media_migration_port.gd")
+const CachePolicy = preload("res://src/storage/cache_pruner.gd")
+const AccountScope = preload("res://src/domain/account_scope.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const SETTINGS_SECTION := "storage"
 const SETTINGS_LAST_SCAN := "last_scan_at"
 const SETTINGS_SNAPSHOT := "usage_snapshot"
+const SETTINGS_CACHE_LIMIT := "cache_limit_mib"
 const SNAPSHOT_VERSION := 1
 const BUTTON_START := "开始扫描"
 const BUTTON_RESCAN := "重新扫描"
@@ -43,6 +46,10 @@ var _already_imported := false
 var _pending_audio := 0
 var _pending_images := 0
 var _button_action := ACTION_START
+var _capacity_mib := CachePolicy.DEFAULT_CAPACITY_MIB
+var _pending_plan: Dictionary = {}
+var _cache_stats: Dictionary = {}
+var _policy_ui_ready := false
 
 
 func setup(
@@ -64,7 +71,9 @@ func setup(
 	_scan_generation += 1
 	_scanning = false
 	if is_node_ready():
-		%ClearCache.disabled = not _clear_cache.is_valid()
+		_ensure_policy_ui()
+		_load_capacity()
+		_update_cache_controls()
 		_apply_migration()
 		# 设置窗预暖时父 Window 仍隐藏；显示后再恢复未检测状态。
 		if is_visible_in_tree():
@@ -106,7 +115,8 @@ func _ready() -> void:
 	UiMotion.bind_interactive_cursors(self)
 	%OlderThanDays.custom_minimum_size.y = maxf(%OlderThanDays.custom_minimum_size.y, 40.0)
 	%OlderThanDays.get_line_edit().theme_type_variation = &"SettingsLineEdit"
-	%ClearCache.disabled = not _clear_cache.is_valid()
+	_ensure_policy_ui()
+	_update_cache_controls()
 	%ClearCache.pressed.connect(_request_clear)
 	%MigrateMedia.pressed.connect(_request_migrate)
 	%BrowsePython.pressed.connect(_request_pick)
@@ -118,6 +128,7 @@ func _ready() -> void:
 	visibility_changed.connect(func():
 		if is_visible_in_tree():
 			_reset_import_view())
+	_load_capacity()
 	_apply_migration()
 	_load_saved_usage()
 	if is_visible_in_tree():
@@ -247,7 +258,7 @@ func _update_import_button(busy: bool) -> void:
 	%MigrateMedia.disabled = not enabled
 	%MigrateMedia.text = _action_text()
 	%BrowsePython.disabled = _migration == null or busy
-	%ClearCache.disabled = busy or not _clear_cache.is_valid()
+	_update_cache_controls(busy)
 
 
 func _action_text() -> String:
@@ -275,38 +286,43 @@ func _on_python_selected(path: String) -> void:
 
 
 func _request_clear() -> void:
-	var days: float = %OlderThanDays.value
-	if not is_finite(days) or days < 0 or days > 1000000000000:
-		_set_cache_status("请输入有效的非负整数天数。", "error")
-		return
 	if _migration != null and _migration.is_busy():
 		_set_cache_status("正在导入媒体，请等导入完成后再清理。", "warning")
 		return
-	_pending_days = int(days)
-	%ClearDialog.dialog_text = ("清理当前服务器、本账号的全部语音缓存？" if _pending_days == 0 else "清理当前服务器、本账号 %s 天之前保存的语音缓存？" % _pending_days) + "\n聊天文字与历史图片保留；已清理语音无法重放。本地重放将停止，在线声音继续。"
+	_pending_days = 0
+	var plan := _build_plan()
+	_pending_plan = plan
+	%ClearDialog.dialog_text = _confirmation_text(plan)
 	%ClearDialog.popup_centered()
 
 
 func _clear() -> void:
-	if _clearing or not _clear_cache.is_valid():
+	if _clearing:
 		return
 	_clearing = true
 	%ClearCache.disabled = true
-	%OlderThanDays.editable = false
+	if is_instance_valid(%PreviewClear):
+		%PreviewClear.disabled = true
 	_set_cache_status("正在清理…", "info")
 	await get_tree().process_frame
-	var result: Error = _clear_cache.call(_pending_days)
+	var plan := _pending_plan if not _pending_plan.is_empty() else _build_plan()
+	var mode: Dictionary = plan.get("mode", _selected_mode())
+	var outcome := CachePolicy.execute(plan, func(entry): return CachePolicy.remove_entry(entry))
+	_pending_plan = {}
+	if str(mode.get("kind", "")) == CachePolicy.MODE_ALL_CACHE and _clear_cache.is_valid():
+		var history_result: Error = _clear_cache.call(0)
+		if history_result != OK:
+			outcome.ok = false
+			outcome.code = "HISTORY_CLEAR_FAILED"
 	_clearing = false
-	%ClearCache.disabled = false
-	%OlderThanDays.editable = true
-	if result == OK:
+	_update_cache_controls()
+	if bool(outcome.get("ok", false)):
 		_invalidate_usage()
-		_set_cache_status(
-			"已清理本账号全部语音缓存。" if _pending_days == 0 else "已清理本账号 %s 天之前的语音缓存。" % _pending_days,
-			"success"
-		)
+		_refresh_cache_stats()
+		_set_cache_status(_clear_result_text(outcome), "success" if int(outcome.get("removed_count", 0)) > 0 else "info")
 	else:
-		_set_cache_status("部分语音文件被占用，关闭后重试。", "error")
+		_refresh_cache_stats()
+		_set_cache_status("有 %d 个文件被占用，已跳过；其余缓存已清理。" % int(outcome.get("skipped", []).size()), "warning")
 
 
 func _request_migrate() -> void:
@@ -452,6 +468,7 @@ func _scan_usage() -> void:
 	_has_snapshot = _is_renderable(root_data, cache_data)
 	_last_scan_at = int(Time.get_unix_time_from_system())
 	_render_usage(root_data, cache_data)
+	_refresh_cache_stats()
 	_update_scan_controls()
 	_persist_usage(root_data, cache_data)
 
@@ -494,6 +511,7 @@ func _render_unscanned() -> void:
 	%StorageTotal.text = "整盘 --"
 	_set_usage_legend("--", "--", "--", "--", "--", "--")
 	%AccountNote.text = "其中本账号语音缓存：--"
+	_render_cache_stats_unscanned()
 	_update_scan_controls()
 
 
@@ -664,3 +682,284 @@ func _format_bytes(bytes: int) -> String:
 		if amount < 1024.0:
 			return "%.2f %s" % [amount, unit]
 	return "%s bytes" % bytes
+
+
+## 场景文件不在 T10 的改动范围内，新增控件在这里一次性搭好。
+func _ensure_policy_ui() -> void:
+	if _policy_ui_ready:
+		return
+	var content := %CleanupCard.get_node("Content") as VBoxContainer
+	var title := content.get_node("Title") as Label
+	title.text = "缓存容量与清理"
+	var stats := VBoxContainer.new()
+	stats.name = "CacheStats"
+	stats.add_theme_constant_override("separation", 4)
+	content.add_child(stats)
+	stats.owner = self
+	stats.unique_name_in_owner = true
+	_add_stats_label(stats, "CacheStatsTotal", "缓存总量：尚未统计")
+	_add_stats_label(stats, "CacheStatsMessages", "消息：尚未统计")
+	_add_stats_label(stats, "CacheStatsDatabase", "数据库：尚未统计")
+	_add_stats_label(stats, "CacheStatsImages", "图片：尚未统计")
+	_add_stats_label(stats, "CacheStatsUserAudio", "用户语音：尚未统计")
+	_add_stats_label(stats, "CacheStatsAssistantTts", "受保护 TTS：尚未统计")
+	content.move_child(stats, title.get_index() + 1)
+
+	var capacity_row := HBoxContainer.new()
+	capacity_row.name = "CapacityRow"
+	capacity_row.add_theme_constant_override("separation", 12)
+	content.add_child(capacity_row)
+	capacity_row.owner = self
+	var capacity_label := Label.new()
+	capacity_label.text = "容量上限"
+	capacity_row.add_child(capacity_label)
+	var capacity := OptionButton.new()
+	capacity.name = "CacheCapacity"
+	capacity.custom_minimum_size = Vector2(140, 40)
+	capacity.tooltip_text = "超出上限时按最近使用时间优先淘汰非 TTS 缓存。"
+	for mib in CachePolicy.capacity_options():
+		var index := capacity.item_count
+		capacity.add_item("%d MiB" % mib)
+		capacity.set_item_metadata(index, mib)
+	capacity.item_selected.connect(_on_capacity_selected)
+	capacity_row.add_child(capacity)
+	capacity.owner = self
+	capacity.unique_name_in_owner = true
+	content.move_child(capacity_row, stats.get_index() + 1)
+
+	var mode_row := HBoxContainer.new()
+	mode_row.name = "CleanupModeRow"
+	mode_row.add_theme_constant_override("separation", 12)
+	content.add_child(mode_row)
+	mode_row.owner = self
+	var mode_label := Label.new()
+	mode_label.text = "清理范围"
+	mode_row.add_child(mode_label)
+	var mode := OptionButton.new()
+	mode.name = "CleanupMode"
+	mode.custom_minimum_size = Vector2(200, 40)
+	mode.tooltip_text = "自然月按日历月计算；全部缓存不会删除受保护 TTS。"
+	for months in CachePolicy.MONTH_OPTIONS:
+		var index := mode.item_count
+		mode.add_item("最近 %d 个自然月" % months)
+		mode.set_item_metadata(index, CachePolicy.mode_months(months))
+	mode.add_item("全部媒体")
+	mode.set_item_metadata(mode.item_count - 1, CachePolicy.mode_all_media())
+	mode.add_item("全部缓存")
+	mode.set_item_metadata(mode.item_count - 1, CachePolicy.mode_all_cache())
+	mode.item_selected.connect(func(_index): _refresh_preview())
+	mode_row.add_child(mode)
+	mode.owner = self
+	mode.unique_name_in_owner = true
+	content.move_child(mode_row, capacity_row.get_index() + 1)
+
+	var preview_row := HBoxContainer.new()
+	preview_row.name = "PreviewRow"
+	preview_row.add_theme_constant_override("separation", 8)
+	content.add_child(preview_row)
+	preview_row.owner = self
+	var release := Label.new()
+	release.name = "ReleasePreview"
+	release.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	release.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	release.theme_type_variation = &"SettingsHelpText"
+	release.text = "预计释放：--（先预览再确认）"
+	preview_row.add_child(release)
+	release.owner = self
+	release.unique_name_in_owner = true
+	var preview_button := Button.new()
+	preview_button.name = "PreviewClear"
+	preview_button.custom_minimum_size = Vector2(112, 40)
+	preview_button.theme_type_variation = &"SettingsButton"
+	preview_button.text = "预览释放量"
+	preview_button.pressed.connect(_preview_cleanup)
+	preview_row.add_child(preview_button)
+	preview_button.owner = self
+	preview_button.unique_name_in_owner = true
+	%ClearCache.reparent(preview_row)
+	%ClearCache.text = "清理缓存…"
+	content.move_child(preview_row, mode_row.get_index() + 1)
+	(%CleanupCard.get_node("Content/AgeRow") as Control).visible = false
+	(%CleanupCard.get_node("Content/CleanupHint") as Label).text = \
+		"受保护 TTS、pinned/使用中项目、消息索引、未决发送、凭据与设置不会被清理。"
+	_policy_ui_ready = true
+
+
+func _add_stats_label(parent: VBoxContainer, name: String, text: String) -> void:
+	var label := Label.new()
+	label.name = name
+	label.text = text
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.theme_type_variation = &"SettingsHelpText"
+	parent.add_child(label)
+	label.owner = self
+	label.unique_name_in_owner = true
+
+
+func _load_capacity() -> void:
+	if not _policy_ui_ready:
+		return
+	var stored: Variant = CachePolicy.DEFAULT_CAPACITY_MIB
+	if _settings_store != null:
+		stored = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, CachePolicy.DEFAULT_CAPACITY_MIB)
+	_capacity_mib = CachePolicy.normalize_capacity_mib(stored)
+	_select_capacity(_capacity_mib)
+	_render_cache_stats()
+
+
+func _select_capacity(mib: int) -> void:
+	for index in %CacheCapacity.item_count:
+		if int(%CacheCapacity.get_item_metadata(index)) == mib:
+			%CacheCapacity.select(index)
+			return
+
+
+func _selected_capacity() -> int:
+	var index: int = %CacheCapacity.selected
+	if index < 0:
+		return CachePolicy.DEFAULT_CAPACITY_MIB
+	return CachePolicy.normalize_capacity_mib(%CacheCapacity.get_item_metadata(index))
+
+
+func _on_capacity_selected(_index: int) -> void:
+	_capacity_mib = _selected_capacity()
+	if _settings_store != null:
+		_settings_store.set_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, _capacity_mib)
+		var error: Error = _settings_store.save_settings()
+		if error != OK:
+			push_warning("Cache capacity could not be saved (%s)" % error)
+	_render_cache_stats()
+	%ReleasePreview.text = "容量上限已设为 %d MiB；超额淘汰只处理非 TTS。" % _capacity_mib
+
+
+func _selected_mode() -> Dictionary:
+	var index: int = %CleanupMode.selected
+	if index < 0:
+		return CachePolicy.mode_months(1)
+	var value: Variant = %CleanupMode.get_item_metadata(index)
+	return value if value is Dictionary else CachePolicy.mode_months(1)
+
+
+func _preview_cleanup() -> void:
+	var plan := _build_plan()
+	_pending_plan = plan
+	%ReleasePreview.text = _preview_text(plan)
+
+
+func _refresh_preview() -> void:
+	if _policy_ui_ready:
+		_preview_cleanup()
+
+
+func _build_plan() -> Dictionary:
+	if _cache_stats.is_empty() or not bool(_cache_stats.get("ok", false)):
+		_cache_stats = _scan_cache_stats()
+		_render_cache_stats()
+	var entries: Array = _cache_stats.get("entries", [])
+	return CachePolicy.plan(entries, _selected_mode(), int(Time.get_unix_time_from_system()))
+
+
+func _preview_text(plan: Dictionary) -> String:
+	var count := int(plan.get("count", 0))
+	var skipped := int(plan.get("skipped_count", 0))
+	if count <= 0:
+		return "预计释放：0 bytes（没有符合条件的缓存；受保护项已保留 %d 项）" % skipped
+	return "预计释放：%s（%d 个文件）；受保护 TTS %s、跳过 %d 项（pinned/使用中）。" % [
+		_format_bytes(int(plan.get("bytes", 0))), count,
+		_format_bytes(int(plan.get("protected_bytes", 0))),
+		skipped,
+	]
+
+
+func _confirmation_text(plan: Dictionary) -> String:
+	var count := int(plan.get("count", 0))
+	return "清理范围：%s\n预计释放：%s（%d 个文件）\n\n将保留：受保护 TTS %s、pinned/使用中项目、消息索引、未决发送、凭据与设置。\n\n继续清理？" % [
+		_mode_text(_selected_mode()), _format_bytes(int(plan.get("bytes", 0))), count,
+		_format_bytes(int(plan.get("protected_bytes", 0))),
+	]
+
+
+func _clear_result_text(outcome: Dictionary) -> String:
+	var removed := int(outcome.get("removed_count", 0))
+	if removed <= 0:
+		return "没有可清理的缓存；受保护 TTS 与 pinned 项已保留。"
+	return "已清理 %d 个文件，释放 %s；受保护 TTS 与 pinned/使用中项目已保留。" % [
+		removed, _format_bytes(int(outcome.get("freed_bytes", 0))),
+	]
+
+
+func _mode_text(mode: Dictionary) -> String:
+	if str(mode.get("kind", "")) == CachePolicy.MODE_MONTHS:
+		return "最近 %d 个自然月" % int(mode.get("months", 1))
+	if str(mode.get("kind", "")) == CachePolicy.MODE_ALL_MEDIA:
+		return "全部媒体"
+	return "全部缓存"
+
+
+func _refresh_cache_stats() -> void:
+	_cache_stats = _scan_cache_stats()
+	_render_cache_stats()
+
+
+func _scan_cache_stats() -> Dictionary:
+	return CachePolicy.scan(_directory, _scoped_cache_directory("images"), _scoped_cache_directory("history"))
+
+
+func _scoped_cache_directory(kind: String) -> String:
+	if _app_directory.is_empty():
+		return ""
+	var root := _app_directory.path_join(kind)
+	if _scope.is_empty():
+		return root
+	var parts := _scope.split("\n", true, 1)
+	if parts.size() < 2:
+		return root
+	var key := AccountScope.key(parts[0], parts[1])
+	return root if key.is_empty() else root.path_join(key)
+
+
+func _render_cache_stats() -> void:
+	if not _policy_ui_ready:
+		return
+	if _cache_stats.is_empty() or not bool(_cache_stats.get("ok", false)):
+		_render_cache_stats_unscanned()
+		return
+	var messages := int(_cache_stats.get("messages", -1))
+	%CacheStatsTotal.text = "缓存总量：%s / 上限 %d MiB" % [
+		_format_bytes(int(_cache_stats.get("total_bytes", 0))), _capacity_mib,
+	]
+	%CacheStatsMessages.text = "消息：%s" % ("尚未统计" if messages < 0 else "%d 条" % messages)
+	%CacheStatsDatabase.text = "数据库：%s（%d 个）" % [
+		_format_bytes(int(_cache_stats.get("database_bytes", 0))),
+		int(_cache_stats.get("database_count", 0)),
+	]
+	%CacheStatsImages.text = "图片：%s" % _format_bytes(int(_cache_stats.get("images_bytes", 0)))
+	%CacheStatsUserAudio.text = "用户语音：%s" % _format_bytes(int(_cache_stats.get("user_audio_bytes", 0)))
+	%CacheStatsAssistantTts.text = "受保护 TTS：%s" % _format_bytes(int(_cache_stats.get("assistant_tts_bytes", 0)))
+
+
+func _render_cache_stats_unscanned() -> void:
+	if not _policy_ui_ready:
+		return
+	%CacheStatsTotal.text = "缓存总量：尚未统计 / 上限 %d MiB" % _capacity_mib
+	var labels := {
+		"CacheStatsMessages": "消息",
+		"CacheStatsDatabase": "数据库",
+		"CacheStatsImages": "图片",
+		"CacheStatsUserAudio": "用户语音",
+		"CacheStatsAssistantTts": "受保护 TTS",
+	}
+	for name in labels:
+		var label := get_node_or_null("%" + name) as Label
+		if label != null:
+			label.text = "%s：尚未统计" % labels[name]
+
+
+func _update_cache_controls(busy: bool = false) -> void:
+	if not _policy_ui_ready:
+		return
+	var enabled := not busy and not _clearing and (_clear_cache.is_valid() or not _directory.is_empty())
+	%ClearCache.disabled = not enabled
+	%PreviewClear.disabled = not enabled
+	%CacheCapacity.disabled = busy or _clearing
+	%CleanupMode.disabled = busy or _clearing

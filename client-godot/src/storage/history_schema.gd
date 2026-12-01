@@ -8,7 +8,7 @@ extends RefCounted
 
 ## 0x4C544859 == "LTHY"
 const APPLICATION_ID := 1280591961
-const VERSION := 101
+const VERSION := 103
 
 ## 顺序有硬约束：auto_vacuum 必须最先执行，早于任何会初始化数据库头的 PRAGMA。
 const PRAGMAS := [
@@ -29,7 +29,13 @@ CREATE TABLE messages (
   kind TEXT NOT NULL CHECK(kind IN ('text','image','sing','cmd','audio','call','voice_call')),
   content TEXT NOT NULL DEFAULT '',
   sent_ts_ms INTEGER NOT NULL,
-  created_at_ms INTEGER NOT NULL
+  created_at_ms INTEGER NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  character_id TEXT NOT NULL DEFAULT '',
+  history_epoch TEXT NOT NULL DEFAULT '',
+  client_request_id TEXT NOT NULL DEFAULT '',
+  media_json TEXT NOT NULL DEFAULT '[]',
+  body_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE UNIQUE INDEX messages_server_index ON messages(server_index);
 
@@ -46,6 +52,9 @@ CREATE TABLE local_messages (
   stream_complete INTEGER NOT NULL DEFAULT 1,
   payload_json TEXT NOT NULL DEFAULT '',
   attempts INTEGER NOT NULL DEFAULT 0,
+  server_uuid TEXT NOT NULL DEFAULT '',
+  server_index INTEGER NOT NULL DEFAULT -1,
+  history_epoch TEXT NOT NULL DEFAULT '',
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -56,7 +65,29 @@ CREATE TABLE sync_state (
   scope_key TEXT NOT NULL,
   next_end INTEGER NOT NULL DEFAULT -1,
   baseline_index INTEGER NOT NULL DEFAULT -1,
-  revision INTEGER NOT NULL DEFAULT 1
+  revision INTEGER NOT NULL DEFAULT 1,
+  user_id TEXT NOT NULL DEFAULT '',
+  character_id TEXT NOT NULL DEFAULT '',
+  history_epoch TEXT NOT NULL DEFAULT '',
+  latest_index INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE history_coverage (
+  lo INTEGER NOT NULL,
+  hi INTEGER NOT NULL,
+  CHECK(0 <= lo AND lo <= hi),
+  PRIMARY KEY(lo,hi)
+);
+CREATE TABLE message_media (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  status TEXT NOT NULL,
+  available INTEGER NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT '',
+  byte_length INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  metadata_json TEXT NOT NULL,
+  PRIMARY KEY(message_id,purpose)
 );
 
 CREATE TABLE dynamic_posts (
@@ -167,6 +198,7 @@ ORDER BY local_seq ASC
 
 const READ_SERVER_BY_ID := "SELECT * FROM messages WHERE id=?"
 const READ_LOCAL_BY_ID := "SELECT * FROM local_messages WHERE id=?"
+const READ_LOCAL_BY_REQUEST := "SELECT * FROM local_messages WHERE id=? OR (server_uuid<>'' AND server_uuid=?) LIMIT 1"
 
 const READ_SERVER_BEFORE := """
 SELECT * FROM messages WHERE server_index < ?
@@ -188,22 +220,34 @@ INSERT OR REPLACE INTO messages
 (id,server_index,role,kind,content,sent_ts_ms,created_at_ms)
 VALUES (?,?,?,?,?,?,?)
 """
+const INSERT_SERVER_V2 := """
+INSERT INTO messages
+(id,server_index,role,kind,content,sent_ts_ms,created_at_ms,user_id,character_id,history_epoch,client_request_id,media_json,body_json)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+ role=excluded.role,kind=excluded.kind,content=excluded.content,sent_ts_ms=excluded.sent_ts_ms,
+ client_request_id=excluded.client_request_id,media_json=excluded.media_json,body_json=excluded.body_json
+"""
 const INSERT_LOCAL := """
 INSERT INTO local_messages
 (id,local_seq,role,kind,content,sent_ts_ms,state,error_code,stream_complete,
- payload_json,attempts,created_at_ms,updated_at_ms)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+ payload_json,attempts,server_uuid,server_index,history_epoch,created_at_ms,updated_at_ms)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 """
 const UPDATE_LOCAL_FULL := """
 UPDATE local_messages SET
  role=?, kind=?, content=?, sent_ts_ms=?, state=?, error_code=?,
- stream_complete=?, payload_json=?, attempts=?, updated_at_ms=?
+ stream_complete=?, payload_json=?, attempts=?, server_uuid=?, server_index=?,
+ history_epoch=?, updated_at_ms=?
 WHERE id=?
 """
 const DELETE_LOCAL := "DELETE FROM local_messages WHERE id=?"
 
 const UPDATE_PROGRESS := """
 UPDATE sync_state SET next_end=?, baseline_index=?, revision=revision+1 WHERE id=1
+"""
+const UPDATE_LATEST_INDEX := """
+UPDATE sync_state SET latest_index=MAX(latest_index,?), revision=revision+1 WHERE id=1
 """
 const DELETE_SERVER_AFTER := "DELETE FROM messages WHERE server_index > ?"
 const BUMP_REVISION := "UPDATE sync_state SET revision=revision+1 WHERE id=1"
@@ -382,19 +426,23 @@ WHERE id=1
 
 const REQUIRED_TABLES := [
 	"messages", "local_messages", "sync_state",
+	"history_coverage", "message_media",
 	"dynamic_posts", "dynamic_comments", "dynamic_state",
 ]
 
 const REQUIRED_COLUMNS := {
 	"messages": [
 		"id", "server_index", "role", "kind", "content", "sent_ts_ms", "created_at_ms",
+		"user_id", "character_id", "history_epoch", "client_request_id", "media_json", "body_json",
 	],
 	"local_messages": [
 		"id", "local_seq", "role", "kind", "content", "sent_ts_ms", "state",
 		"error_code", "stream_complete", "payload_json", "attempts",
-		"created_at_ms", "updated_at_ms",
+		"server_uuid", "server_index", "history_epoch", "created_at_ms", "updated_at_ms",
 	],
-	"sync_state": ["id", "scope_key", "next_end", "baseline_index", "revision"],
+	"sync_state": ["id", "scope_key", "next_end", "baseline_index", "revision", "user_id", "character_id", "history_epoch", "latest_index"],
+	"history_coverage": ["lo", "hi"],
+	"message_media": ["message_id", "purpose", "status", "available", "mime_type", "byte_length", "duration_ms", "metadata_json"],
 	"dynamic_posts": [
 		"id", "created_at", "author_type", "author_id", "author_name", "content",
 		"allow_comment", "comment_count", "comment_synced_count", "user_commented",

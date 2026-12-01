@@ -492,7 +492,8 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(188, 24)
 layout_mode = 2
 tooltip_text = "回复语音自动播放；拖到最左侧静音"
-max_value = 1.0
+max_value = 1.428571
+value = 1.0
 step = 0.01
 
 [node name="ImagePicker" type="FileDialog" parent="."]

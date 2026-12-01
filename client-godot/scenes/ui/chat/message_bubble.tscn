@@ -120,6 +120,31 @@ expand_mode = 1
 stretch_mode = 5
 script = ExtResource("5_image_entry")
 
+[node name="UserAudioRow" type="HBoxContainer" parent="Row/Body/MessageColumn"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="UserAudioPlay" type="Button" parent="Row/Body/MessageColumn/UserAudioRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(52, 32)
+layout_mode = 2
+theme_type_variation = &"InlineLinkButton"
+theme_override_font_sizes/font_size = 12
+text = "播放"
+
+[node name="UserAudioTime" type="Label" parent="Row/Body/MessageColumn/UserAudioRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"MonoLabel"
+theme_override_font_sizes/font_size = 12
+
+[node name="UserAudioError" type="Label" parent="Row/Body/MessageColumn/UserAudioRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+
 [node name="Caption" type="Label" parent="Row/Body/MessageColumn"]
 unique_name_in_owner = true
 visible = false

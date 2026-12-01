@@ -15,6 +15,8 @@ const Services = preload("res://src/composition/application_services.gd")
 const LogSchema = preload("res://src/storage/log_schema.gd")
 const LogEvents = preload("res://src/storage/log_events.gd")
 const TlsTrust = preload("res://src/network/tls_trust.gd")
+const TlsDiagnostics = preload("res://src/network/tls_diagnostics.gd")
+const StorageService = preload("res://src/storage/godot_storage_service.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const LoginPage = preload("res://scenes/ui/pages/account_view.tscn")
 const Workspace = preload("res://scenes/ui/pages/chat_workspace.tscn")
@@ -72,6 +74,11 @@ func get_workspace() -> Control:
 ## 应用壳初始化入口：装配服务与页面宿主。
 func _ready() -> void:
 	get_window().title = preload("res://src/storage/release_info.gd").title()
+	var diagnose := TlsDiagnostics.parse_arguments(runtime.arguments())
+	if bool(diagnose.get("requested", false)):
+		var exit_code: int = await _run_tls_diagnostics(diagnose)
+		get_tree().quit(exit_code)
+		return
 	_geometry = Services.create_geometry(_layout_path)
 	_chrome.configure(_geometry, "login")
 
@@ -94,6 +101,31 @@ func _ready() -> void:
 	_record_startup_phase("first_frame")
 	_start_performance_sampling()
 	await _capture_or_resume()
+
+
+## 无登录诊断只读探测：不装配账号、不弹登录框、不写档案。
+func _run_tls_diagnostics(request: Dictionary) -> int:
+	var resolved: Dictionary = TlsDiagnostics.resolve_base_url(
+		str(request.get("base_url", "")), _saved_login_server())
+	var report: Dictionary
+	if bool(resolved.get("ok", false)):
+		report = await TlsDiagnostics.new().run(str(resolved.base_url), self, ca_bundle_reader)
+		report["detail"] = "%s; base_url_source=%s" % [str(report.get("detail", "")), str(resolved.source)]
+	else:
+		report = TlsDiagnostics.failure_report(str(request.get("base_url", "")),
+			str(resolved.get("code", "INVALID_BASE_URL")), str(resolved.get("detail", "")))
+	print(JSON.stringify(report, "", false))
+	return TlsDiagnostics.exit_code_for(report)
+
+
+## 读取已保存服务器但绝不读取用户名、令牌或密码；读取失败时回落到默认服务器。
+func _saved_login_server() -> String:
+	var storage := StorageService.new("user://account.cfg", null)
+	var loaded: Dictionary = storage.read_login_profile()
+	if not bool(loaded.get("ok", false)) or not loaded.get("data") is Dictionary:
+		return ""
+	var data: Dictionary = loaded.data
+	return str(data.server) if data.get("server") is String else ""
 
 
 func _enter_preview_mode() -> void:
@@ -154,6 +186,8 @@ func _init_window_coordinator() -> void:
 func _mount_login_page() -> void:
 	_login_page = LoginPage.instantiate() as Control
 	_page_slot.add_child(_login_page)
+	if _login_page.has_signal("exit_requested"):
+		_login_page.exit_requested.connect(func(): _request_close("exit"))
 	_login_page.log_requested.connect(func(): _log_ui("logs", _log_window.open))
 	if _external_links == null:
 		_external_links = Services.external_links()
@@ -234,6 +268,8 @@ func _show_signed_in() -> void:
 			"level":"ERROR", "uptime_ms":Time.get_ticks_msec() - _started_msec, "pid":runtime.process_id()})
 		_session.logout()
 		return
+	if _services.data_transfer != null:
+		_services.data_transfer.start(_session.get_session())
 	_coordinator.prewarm("settings")
 
 
@@ -463,6 +499,8 @@ func _capture_or_resume() -> void:
 func _show_signed_out() -> void:
 	_coordinator.close_all()
 	_lifecycle.stop()
+	if _services != null and _services.data_transfer != null:
+		_services.data_transfer.set_session("", "")
 
 	if is_instance_valid(_workspace):
 		_workspace.hide()

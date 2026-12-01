@@ -10,6 +10,9 @@ const Reader = preload("res://src/storage/timeline_reader.gd")
 const Writer = preload("res://src/storage/history_page_writer.gd")
 const Installer = preload("res://src/storage/history_schema_installer.gd")
 const DynamicsStore = preload("res://src/storage/dynamics_store.gd")
+const Coverage = preload("res://src/storage/history_coverage.gd")
+const V2Migration = preload("res://src/storage/history_v2_migration.gd")
+const ReceiptMigration = preload("res://src/storage/history_receipt_migration.gd")
 
 ## 文件头偏移：SQLite 头固定 100 字节，user_version@60、application_id@68。
 const HEADER_SIZE := 100
@@ -67,18 +70,7 @@ func close() -> void:
 
 
 func metadata() -> Dictionary:
-	var result: Dictionary = _access.query(Schema.READ_SYNC_STATE)
-	if not result.ok:
-		return result
-	var row: Dictionary = _access.first_row(result)
-	if row.is_empty():
-		return _failure("CACHE_METADATA_INVALID")
-	return _success({
-		"scope": _scope,
-		"next_end": int(row.next_end),
-		"baseline_index": int(row.baseline_index),
-		"revision": int(row.revision),
-	})
+	return Coverage.new(_access).read()
 
 
 func execute(operation: String, payload: Dictionary) -> Dictionary:
@@ -94,6 +86,8 @@ func _configure_handlers() -> void:
 		"read_latest": _read_latest_command,
 		"read_before": _read_before_command,
 		"save_page": _save_page_command,
+		"apply_history_state": _apply_history_state_command,
+		"apply_committed": _apply_committed_command,
 		"save_local": _save_local_command,
 		"update_local": _update_local_command,
 		"delete_local": _delete_local_command,
@@ -134,6 +128,23 @@ func _save_page_command(payload: Dictionary) -> Dictionary:
 	var page: Dictionary = payload.get("page", {})
 	var context: Dictionary = payload.get("context", {})
 	return _access.transaction(func(): return _writer.save_page(page, context), "save_page")
+
+
+func _apply_history_state_command(payload: Dictionary) -> Dictionary:
+	var guard := _guard(payload)
+	if not guard.ok:
+		return guard
+	var state: Dictionary = payload.get("state", {})
+	return _access.transaction(func(): return Coverage.new(_access).apply_state(state), "apply_history_state")
+
+
+func _apply_committed_command(payload: Dictionary) -> Dictionary:
+	var guard := _guard(payload)
+	if not guard.ok:
+		return guard
+	var item: Dictionary = payload.get("item", {})
+	var epoch := str(payload.get("history_epoch", ""))
+	return _access.transaction(func(): return _writer.apply_committed(item, epoch), "apply_committed")
 
 
 func _save_local_command(payload: Dictionary) -> Dictionary:
@@ -277,7 +288,7 @@ func _discard_incompatible(path: String) -> Dictionary:
 		return _success()
 	var header := _read_header(path)
 	if not header.is_empty() \
-			and int(header.get("version", -1)) in [100, Schema.VERSION] \
+			and int(header.get("version", -1)) in [100, 101, Schema.VERSION] \
 			and int(header.get("application_id", -1)) == Schema.APPLICATION_ID:
 		_clear_backups(path)
 		return _success()
@@ -411,12 +422,28 @@ func _ensure_schema() -> Dictionary:
 		return _install()
 	if int(version.data.version) == 100:
 		var migrated: Dictionary = preload("res://src/storage/history_media_migration.gd").migrate(_access)
-		if migrated.ok:
-			var valid := _validate()
-			if valid.ok:
-				return valid
-		return _rebuild_cache()
+		if not migrated.ok:
+			return migrated
+		return _upgrade_v2()
+	if int(version.data.version) == 101:
+		return _upgrade_v2()
+	if int(version.data.version) == 102:
+		return _upgrade_receipts()
 	return _rebuild_cache()
+
+
+func _upgrade_v2() -> Dictionary:
+	var migrated: Dictionary = V2Migration.migrate(_access)
+	if not migrated.ok:
+		return migrated
+	return _validate()
+
+
+func _upgrade_receipts() -> Dictionary:
+	var migrated: Dictionary = ReceiptMigration.migrate(_access)
+	if not migrated.ok:
+		return migrated
+	return _validate()
 
 
 func _version() -> Dictionary:

@@ -7,6 +7,7 @@ var chat: Node
 var models: Node
 var dynamics: Node
 var executor: Node
+var data_transfer: Node
 var storage_worker: Node
 var persistence: RefCounted
 var scope_session: RefCounted
@@ -75,13 +76,21 @@ func mount(host: Node, injected_account: Node, layout_path: String, encryption: 
 	chat = preload("res://src/session/chat_session.gd").new(preload("res://src/network/websocket_transport.gd").new(Callable(),log),log,audio,history,reading,images,executor,persistence)
 	chat.set_history_root(data_root.path_join("history"))
 	chat.set_media_migration(media_migration)
+	data_transfer = preload("res://src/session/data_transfer_controller.gd").new()
+	host.add_child(data_transfer)
+	if account.has_method("get_session"):
+		data_transfer.start(account.get_session())
 	media_migration.imported.connect(func(kind: String, ids: Array):
 		if kind == "audio":
 			chat.refresh_message_audio(ids)
 		else:
 			chat.refresh_message_images(ids))
 	host.add_child(chat)
-	avatar = preload("res://src/session/avatar_profile.gd").new(preload("res://src/storage/avatar_store.gd").new(data_root.path_join("avatar"),log),log)
+	# 头像存储与同步 API 都从装配根注入：会话层不负责选实现。
+	var avatar_api = preload("res://src/network/avatar_api.gd").new(15.0,log)
+	host.add_child(avatar_api)
+	avatar = preload("res://src/session/avatar_profile.gd").new(
+		preload("res://src/storage/avatar_store.gd").new(data_root.path_join("avatar"),log),log,avatar_api)
 	host.add_child(avatar)
 	chat.set_avatar(avatar)
 
@@ -91,9 +100,14 @@ func create_settings() -> Dictionary:
 	var session: Dictionary = account.get_session()
 	var scope := "%s\n%s" % [str(session.get("server", "")), str(session.get("username", ""))]
 	window.set_ui_style(ui_style)
-	window.setup(controller,models,executor,chat.clear_cache,storage,cache.get_directory(),_data_root,settings,scope)
+	window.setup(controller,models,executor,chat.clear_cache,storage,cache.get_directory(),_data_root,settings,scope,data_transfer)
+	window.set_data_transfer(data_transfer, func(): return account.get_session())
+	window.reconnect_requested.connect(func(): reconnect_chat())
 	window.set_media_migration(media_migration)
 	window.set_avatar_source(avatar)
+	var agreements = preload("res://src/network/agreement_api.gd").new(15.0, log)
+	window.add_child(agreements)
+	window.set_agreement_loader(func(): return await agreements.fetch_document(str(account.get_session().get("server", ""))))
 	return {"window":window,"start":func(): controller.start(account.get_session())}
 
 func create_dynamics() -> Dictionary:
@@ -104,6 +118,17 @@ func create_dynamics() -> Dictionary:
 	window.setup(dynamics,dynamics_settings,drafts,scope)
 	window.set_avatar_source(avatar)
 	return {"window":window,"start":Callable()}
+
+
+## 导入完成或恢复失败后，重建聊天连接并让历史从库与服务端重新取 state/epoch。
+func reconnect_chat() -> bool:
+	if chat == null or account == null:
+		return false
+	var session: Dictionary = account.get_session()
+	if str(session.get("message_token", "")).is_empty():
+		return false
+	chat.stop()
+	return chat.start(session) == OK
 
 static func external_links() -> RefCounted:
 	return preload("res://src/platform/godot_external_link_opener.gd").new()

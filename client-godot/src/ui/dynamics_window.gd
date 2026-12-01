@@ -39,6 +39,7 @@ var _initialized := false
 var _ui_style: RefCounted
 var _avatar_source: Node
 var _custom_avatar: Texture2D
+var _agent_avatar: Texture2D
 var _username := ""
 
 
@@ -49,20 +50,24 @@ func set_avatar_source(source: Node) -> void:
 	if source == null:
 		return
 	source.avatar_changed.connect(_sync_avatar)
-	_sync_avatar(source.get_texture())
+	_sync_avatar("user", source.get_texture("user"))
+	_sync_avatar("agent", source.get_texture("agent"))
 
 
-func _sync_avatar(texture: Texture2D) -> void:
-	_custom_avatar = texture
+func _sync_avatar(side: String, texture: Texture2D) -> void:
+	if side == "agent":
+		_agent_avatar = texture
+	else:
+		_custom_avatar = texture
 	_username = _avatar_source.get_username() if _avatar_source != null else ""
 	for id in _rows:
 		_rows[id].set_avatar(_row_avatar(_find_post(str(id))))
 	for id in _details:
-		_details[id].set_avatar_context(texture, _username)
+		_details[id].set_avatar_context(_custom_avatar, _username, _agent_avatar)
 
 
 func _row_avatar(post: Dictionary) -> Texture2D:
-	return Detail.avatar_texture(post, _custom_avatar, _username)
+	return Detail.avatar_texture(post, _custom_avatar, _username, _agent_avatar)
 
 
 func _find_post(id: String) -> Dictionary:
@@ -175,7 +180,7 @@ func select_post(id: String) -> bool:
 		var detail = DetailScene.instantiate()
 		if _ui_style != null: detail.set_ui_style(_ui_style)
 		detail.setup(_controller, posts[0], _drafts, _scope)
-		detail.set_avatar_context(_custom_avatar, _username)
+		detail.set_avatar_context(_custom_avatar, _username, _agent_avatar)
 		_details[id] = detail
 		_right.add_child(detail)
 	_details[id].show()

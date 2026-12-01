@@ -32,12 +32,12 @@
     "sha256": "073f623fc3fb06c192e68bb5287fdb9dab1952164c2a956dec6d4b45fd342ffb"
   },
   "windows_security": {
-    "binary_sha256": "037b797d14fe04de6e4ef72b5c74174f04bcf2f6089ca06c653bd8123d8b8752",
+    "binary_sha256": "b9fe4358ece03d7709106dc35e2f866c424467739df030e5100fb44e512bf0ae",
     "source": "native/windows_security.cpp",
     "input_method_sources": ["native/windows_input_method.h", "native/windows_input_method.cpp"],
-    "audio_sources": ["native/pcm_stream_decoder.h", "native/pcm_stream_decoder.cpp"],
+    "audio_sources": ["native/pcm_stream_decoder.h", "native/pcm_stream_decoder.cpp", "native/m4a_decoder.h", "native/m4a_decoder.cpp"],
     "storage_sources": ["native/storage_volume.h", "native/storage_volume.cpp"],
-    "system_libraries": ["bcrypt", "crypt32"],
+    "system_libraries": ["bcrypt", "crypt32", "mfplat", "mfreadwrite", "mfuuid", "ole32"],
     "msvc_version": "14.44.35207"
   },
   "native_build": {

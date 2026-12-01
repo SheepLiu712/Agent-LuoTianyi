@@ -2,6 +2,7 @@ extends Window
 @export var window_system: Resource = preload("res://src/platform/window_system.gd").new()
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const ImageVisual = preload("res://src/media/image_visual.gd")
 var _source: WeakRef
 var _previous_focus: WeakRef
 var _provider: Callable
@@ -12,6 +13,11 @@ var _fitting := true
 var _zoom := 1.0
 var _error_announced := false
 var _panning := false
+var _visual: RefCounted
+var _frames: Array[Texture2D] = []
+var _frame_durations: PackedFloat32Array = []
+var _frame_index := 0
+var _frame_remaining := 0.0
 
 func _ready() -> void:
 	close_requested.connect(close_image)
@@ -62,7 +68,14 @@ func _reveal() -> void:
 	%Chrome.open_window()
 
 func _load_image() -> void:
-	var texture: Texture2D = _provider.call() if _provider.is_valid() else null
+	_stop_animation()
+	var value: Variant = _provider.call() if _provider.is_valid() else null
+	_visual = null
+	if value is ImageVisual:
+		_visual = value
+	elif value is Texture2D:
+		_visual = ImageVisual.from_texture(value)
+	var texture: Texture2D = _visual.texture if _visual != null else null
 	%Picture.texture = texture
 	%Picture.visible = texture != null
 	%Backdrop.visible = texture != null
@@ -72,7 +85,9 @@ func _load_image() -> void:
 		_error_announced = true
 		ErrorDialog.present(self, "图片暂时无法读取，请重试。")
 	for button in [%ZoomIn,%ZoomOut,%FitImage,%OriginalSize,%ConfirmImage]: button.disabled = texture == null
-	if texture != null: _resize_image()
+	if texture != null:
+		_resize_image()
+		_start_animation()
 	# 重试成功后按钮会消失，焦点不能跟着消失，否则键盘用户就断了出口。
 	if not %RetryImage.visible and %RetryImage.has_focus(): %FitImage.grab_focus()
 
@@ -90,6 +105,40 @@ func _resize_image() -> void:
 	%Picture.custom_minimum_size = original*_zoom
 	%ZoomLabel.text = "%s%%" % roundi(_zoom*100)
 
+
+func _start_animation() -> void:
+	_frames = _visual.frames if _visual != null else []
+	_frame_durations = _visual.frame_durations if _visual != null else PackedFloat32Array()
+	_frame_index = 0
+	_frame_remaining = _duration_at(0)
+	if _frames.size() > 1:
+		%Picture.texture = _frames[0]
+
+
+func _stop_animation() -> void:
+	_frames = []
+	_frame_durations = PackedFloat32Array()
+	_frame_index = 0
+	_frame_remaining = 0.0
+
+
+func _tick_animation(delta: float) -> void:
+	if _frames.size() < 2 or not visible:
+		return
+	_frame_remaining -= delta
+	if _frame_remaining > 0.0:
+		return
+	_frame_index = (_frame_index + 1) % _frames.size()
+	%Picture.texture = _frames[_frame_index]
+	_frame_remaining = _duration_at(_frame_index)
+	_resize_image()
+
+
+func _duration_at(index: int) -> float:
+	if index < 0 or index >= _frame_durations.size():
+		return 0.1
+	return maxf(0.01, _frame_durations[index])
+
 func _zoom_by(factor: float) -> void:
 	_fitting = false
 	_zoom = clampf(_zoom*factor,.05,8)
@@ -100,6 +149,8 @@ func close_image() -> void:
 	_hidden_by_source = false
 	hide()
 	%Picture.texture = null
+	_stop_animation()
+	_visual = null
 	_provider = Callable()
 	_confirm = Callable()
 	var source = _source.get_ref() if _source != null else null
@@ -110,6 +161,7 @@ func close_image() -> void:
 
 func _process(_delta: float) -> void:
 	if not _active: return
+	_tick_animation(_delta)
 	var source = _source.get_ref() if _source != null else null
 	if not is_instance_valid(source): close_image(); return
 	if window_system.minimized(source):

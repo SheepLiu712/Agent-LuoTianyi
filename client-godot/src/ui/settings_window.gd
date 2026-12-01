@@ -12,10 +12,11 @@ const INK_DISABLED := Color("9aaab5")
 ## 保存中要一直看得见，成功短留、失败留久一点；负数代表常驻。
 const NOTICE_SECONDS := {"saving": -1.0, "success": 2.0, "error": 8.0}
 const DEFAULT_NOTICE_SECONDS := 2.0
-const PAGE_ORDER := ["profile", "preferences", "models", "audio", "style"]
+const PAGE_ORDER := ["profile", "preferences", "models", "audio", "style", "transfer"]
 const SCROLL_TRANSITION_SECONDS := 0.18
 signal saving_finished(ok: bool)
 signal logout_requested
+signal reconnect_requested
 var _preferences: Node
 var _models: Node
 var _executor: Node
@@ -37,11 +38,32 @@ var _scroll_tween: Tween
 var _sidebar_compact := false
 var _full_version := "AgentLuo v0.2.0.2"
 var _mini_version := "v0.2"
+var _agreement_loader: Callable
+var _agreement_dialog: Window
+var _data_transfer: Node
+var _transfer_session_provider: Callable
 @onready var _preferences_page = %PreferencesPage
 @onready var _model_page = %ModelPage
 @onready var _profile_page = %ProfilePage
 @onready var _toast = %SaveToast
 @onready var _content_scroll: ScrollContainer = %Content
+
+func set_agreement_loader(loader: Callable) -> void:
+	_agreement_loader = loader
+	if is_node_ready(): %UserAgreement.disabled = not loader.is_valid()
+
+func _open_agreement() -> void:
+	if not _agreement_loader.is_valid(): return
+	if is_instance_valid(_agreement_dialog):
+		_agreement_dialog.grab_focus()
+		return
+	_agreement_dialog = preload("res://scenes/ui/windows/agreement_dialog.tscn").instantiate()
+	_agreement_dialog.setup(_agreement_loader)
+	add_child(_agreement_dialog)
+	_agreement_dialog.closed.connect(func(_accepted):
+		_agreement_dialog.queue_free()
+		_agreement_dialog = null)
+	_agreement_dialog.open()
 
 
 func set_avatar_source(source: Node) -> void:
@@ -59,6 +81,19 @@ func set_audio_migration(migration: Object) -> void:
 	set_media_migration(migration)
 
 
+## 迁移页只拿控制器；session 由装配层提供，登录变化时页面会自行刷新。
+func set_data_transfer(controller: Node, session_provider: Callable = Callable()) -> void:
+	_data_transfer = controller
+	_transfer_session_provider = session_provider
+	if is_node_ready():
+		%TransferPage.setup(controller, session_provider)
+
+
+func set_session(session: Dictionary) -> void:
+	if is_node_ready():
+		%TransferPage.set_session(session)
+
+
 func set_ui_style(ui_style: RefCounted) -> void:
 	_ui_style = ui_style
 	if is_node_ready() and _ui_style != null:
@@ -66,7 +101,7 @@ func set_ui_style(ui_style: RefCounted) -> void:
 
 
 func _forward_ui_style() -> void:
-	for node in [%StylePage, %SaveToast, %PreferencesPage, %ModelPage, %AudioPage, %ProfilePage]:
+	for node in [%StylePage, %SaveToast, %PreferencesPage, %ModelPage, %AudioPage, %ProfilePage, %TransferPage]:
 		if node != null and node.has_method("set_ui_style"):
 			node.set_ui_style(_ui_style)
 
@@ -80,7 +115,8 @@ func setup(
 	cache_directory: String = "",
 	app_data_directory: String = "",
 	settings_store: Resource = null,
-	scope: String = ""
+	scope: String = "",
+	data_transfer: Node = null
 ) -> void:
 	_preferences = preferences
 	_models = models
@@ -91,6 +127,7 @@ func setup(
 	_app_data_directory = app_data_directory
 	_settings_store = settings_store
 	_scope = scope
+	_data_transfer = data_transfer
 
 
 func _ready() -> void:
@@ -102,8 +139,11 @@ func _ready() -> void:
 	if _ui_style != null:
 		_forward_ui_style()
 	%AudioPage.setup(_clear_cache, _storage_service, _cache_directory, _media_migration, _app_data_directory, _settings_store, _scope)
+	%TransferPage.setup(_data_transfer, _transfer_session_provider)
+	%TransferPage.reconnect_requested.connect(func(): reconnect_requested.emit())
 	%AudioTab.disabled = not _clear_cache.is_valid()
 	%AudioTab.pressed.connect(func(): select_page("audio"))
+	%TransferTab.pressed.connect(func(): select_page("transfer"))
 	%StyleTab.disabled = _ui_style == null
 	%StyleTab.pressed.connect(func(): select_page("style"))
 	%ProfileTab.pressed.connect(func(): select_page("profile"))
@@ -115,6 +155,8 @@ func _ready() -> void:
 	%SaveAll.pressed.connect(save_changes)
 	%DiscardAll.pressed.connect(_discard_all)
 	%CloseSettings.pressed.connect(func(): close_requested.emit())
+	%UserAgreement.disabled = not _agreement_loader.is_valid()
+	%UserAgreement.pressed.connect(_open_agreement)
 	close_requested.connect(_request_close)
 	%UnsavedDialog.confirmed.connect(queue_free)
 	%UnsavedDialog.custom_action.connect(func(action):
@@ -184,11 +226,11 @@ func _apply_tab_compact_state(tab: Button, compact: bool) -> void:
 
 
 func _all_tabs() -> Dictionary:
-	return {"profile":%ProfileTab, "preferences":%PreferencesTab, "models":%ModelsTab, "audio":%AudioTab, "style":%StyleTab}
+	return {"profile":%ProfileTab, "preferences":%PreferencesTab, "models":%ModelsTab, "audio":%AudioTab, "style":%StyleTab, "transfer":%TransferTab}
 
 
 func select_page(page: String) -> void:
-	var pages: Dictionary = {"profile":_profile_page,"preferences":_preferences_page,"models":_model_page,"audio":%AudioPage,"style":%StylePage}
+	var pages: Dictionary = {"profile":_profile_page,"preferences":_preferences_page,"models":_model_page,"audio":%AudioPage,"style":%StylePage,"transfer":%TransferPage}
 	if not pages.has(page):
 		return
 	_current_page_key = page
@@ -237,7 +279,7 @@ func _scroll_to_section(target: Control) -> void:
 func _on_settings_scroll(value: float) -> void:
 	if _scroll_tween != null and _scroll_tween.is_valid():
 		return
-	var pages: Dictionary = {"profile":_profile_page,"preferences":_preferences_page,"models":_model_page,"audio":%AudioPage,"style":%StylePage}
+	var pages: Dictionary = {"profile":_profile_page,"preferences":_preferences_page,"models":_model_page,"audio":%AudioPage,"style":%StylePage,"transfer":%TransferPage}
 	var bar := _content_scroll.get_v_scroll_bar()
 	var threshold := value + 72.0
 	var active := PAGE_ORDER[0]
@@ -257,6 +299,8 @@ func _on_settings_scroll(value: float) -> void:
 func open() -> void:
 	_hidden_by_main = false
 	_sync_dirty_state()
+	if is_node_ready():
+		%TransferPage.refresh_session()
 	%Chrome.open_window()
 
 
@@ -334,6 +378,7 @@ func is_data_settled() -> bool:
 
 
 func _request_close() -> void:
+	if is_instance_valid(_agreement_dialog): _agreement_dialog.request_close()
 	if _saving:
 		_close_after_save = true
 	elif is_dirty():

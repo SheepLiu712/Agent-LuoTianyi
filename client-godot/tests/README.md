@@ -5,7 +5,7 @@
 ## 准备
 
 1. 安装 Godot 4.7.1 standard。脚本会校验 `--version` 输出和可执行文件 SHA-256，版本不符会直接失败。
-2. 为测试创建独立 Python 环境，按需要的组安装依赖：
+2. Python 3.11+ 即可；仓库文档以 3.12 为参考，但现有 3.13/3.14 也可直接运行，不强制创建 3.12 虚拟环境。按需要的组安装依赖：
    - `tests/requirements-auth.txt`：账号组、原生加密互操作
    - `tests/requirements-websocket.txt`：网络组
    - `tests/requirements-features.txt`：功能组
@@ -33,8 +33,8 @@ $python = '<已安装测试依赖的 python.exe>'
 | --- | --- |
 | `check` | 首次资源导入、圈复杂度检查、启动检查、主题与界面、角色、离线预览、TLS、音频、日志、历史、存储和设置等模块测试 |
 | `accounts` | 原生加密互操作、账号协议、登录状态、账户页、窗口切换、登录界面和依赖边界 |
-| `network` | WebSocket 传输、真实聊天、语音聊天和角色触摸上报 |
-| `features` | 历史同步与图片、设置、模型、动态和扩展接口 |
+| `network` | WebSocket 传输、`chat.ready`、TLS/WSS 诊断、发送回执、真实聊天、语音聊天和角色触摸上报 |
+| `features` | 历史同步与图片、设置、模型流式委托、用户语音、头像同步、数据迁移、动态和扩展接口 |
 
 `check.ps1` 的参数：
 
@@ -72,6 +72,21 @@ python .\tests\run_dynamics_tests.py --godot $engine --script res://tests/test_d
 | `run_history_tests.py` | 40 秒 |
 | `run_dynamics_tests.py` | 60 秒 |
 | `run_feature_tests.py` | 普通用例 60 秒，整应用慢用例 180 秒；GPU 模式至少 180 秒 |
+
+## 新增迁移与媒体用例
+
+| 脚本（相对 `tests/`） | 启动方式 | 验证内容 |
+| --- | --- | --- |
+| `feature/test_model_stream.gd` | `run_feature_tests.py` | SSE 跨块 UTF-8、sequence/delta/done、usage、llm_cancel、断线迟到结果 |
+| `feature/test_user_audio.gd` | 直接 Godot | user_audio 状态/下载/缓存/时长/pin、TTS 优先、真实 AAC-LC 解码 |
+| `feature/test_avatar_sync.gd` | 直接 Godot | 头像 GET/PUT、ETag/304、离线 pending、重试、换服迁移、双方展示 |
+| `feature/test_data_transfer_api.gd` | `run_feature_tests.py` | 四端点、流式下载、中文路径、chunked、取消、受控错误 |
+| `feature/test_data_transfer_controller.gd` | `run_feature_tests.py` | busy、取消代次、preview 复用、409 重试、failed_phase/backup_id |
+| `feature/test_data_import.gd` | 直接 Godot | 导入预览、merge/replace 确认、提取重试、重连信号 |
+| `ui/test_data_export.gd` | 直接 Godot | 三种范围、四种格式、目录/文件选择、取消、备份下载 |
+| `websocket/test_tls_diagnostics.gd` | `run_websocket_tests.py` | HTTP/WSS 区分、可信/不可信证书、证书字段、JSON 与退出码 |
+| `storage/test_cache_policy.gd` | 直接 Godot | 容量档位、自然月、LRU、TTS/pin 保护、预览与执行 |
+| `storage/test_python_media_migration.gd` | 直接 Godot | 新版 desktop-cache、WAL 只读复制、epoch、GIF/BMP、幂等 |
 
 也可以直接用 Godot 运行不依赖本地 HTTP/WebSocket 服务的测试：
 
@@ -156,6 +171,8 @@ python .\scripts\check_complexity.py --format json
 ```
 
 阈值固定为 10，等于 10 合法。覆盖 `src/` 和 `tests/` 的 GDScript，`scripts/` 和 `tests/` 的 Python，`scripts/` 的 PowerShell，自有 `native/` 源码和 `SConstruct`，以及 `assets/` 的 shader。第三方插件、`native/godot-cpp`、生成物和二进制不参与检查。
+
+历史遗留的超标单元记录在 `scripts/complexity_baseline.json`，采用棘轮策略：只允许保持或降低，不能新增或提高。新增/修改的函数仍必须 ≤10；需要临时放宽时必须先说明原因并更新基线，不能直接改阈值。
 
 GDScript 使用 gdtoolkit AST；Python 使用标准 AST；PowerShell 使用本机 AST，优先 PowerShell 7，否则使用 Windows PowerShell 5.1；C++ 使用 tree-sitter-cpp 和 Lizard；shader 先做结构解析，再用 Lizard 计数。解析失败、依赖缺失或超限都会使入口失败，不能用“跳过”绕过。
 

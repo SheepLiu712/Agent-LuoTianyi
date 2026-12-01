@@ -41,12 +41,19 @@ var _ui_style: RefCounted
 var _older_state := "idle"
 var _older_armed := false
 var _user_avatar: Texture2D
+var _agent_avatar: Texture2D
 
 
 func set_user_avatar(texture: Texture2D) -> void:
 	_user_avatar = texture
 	for bubble in _nodes.values():
 		bubble.set_user_avatar(texture)
+
+
+func set_agent_avatar(texture: Texture2D) -> void:
+	_agent_avatar = texture
+	for bubble in _nodes.values():
+		bubble.set_agent_avatar(texture)
 
 
 func set_ui_style(style: RefCounted) -> void:
@@ -282,6 +289,12 @@ func set_audio_state(id: String, state: Dictionary) -> void:
 		_nodes[id].set_audio_state(state)
 
 
+func set_user_audio_state(id: String, state: Dictionary) -> void:
+	if _nodes.has(id):
+		_capture_anchor_now()
+		_nodes[id].set_user_audio_state(state)
+
+
 func set_image_state(id: String, state: Dictionary) -> void:
 	if _nodes.has(id):
 		_capture_anchor_now()
@@ -488,6 +501,7 @@ func _create_bubble(id: String, message: Dictionary) -> void:
 	if _ui_style != null:
 		bubble.set_ui_style(_ui_style)
 	bubble.set_user_avatar(_user_avatar)
+	bubble.set_agent_avatar(_agent_avatar)
 	_canvas.add_child(bubble)
 	bubble.configure(message)
 	bubble.audio_action.connect(func(action): audio_action.emit(id, action))

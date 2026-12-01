@@ -62,6 +62,8 @@ var _auth_announced := false
 var _history_incomplete_announced := false
 var _refresh_queued := false
 var _volume_trigger: RefCounted
+var _connection_retry: Button
+var _connection_cancel: Button
 
 func set_ui_style(style: RefCounted) -> void:
 	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
@@ -129,6 +131,7 @@ func _initialize() -> void:
 	if _initialized:
 		return
 	_initialized = true
+	_bind_connection_actions()
 	_history_retry.pressed.connect(_session.retry_history)
 	_history_skip.pressed.connect(_session.skip_history)
 	_history_reset.pressed.connect(_confirm_reset_history)
@@ -142,6 +145,9 @@ func _initialize() -> void:
 		_scroll.older_requested.connect(_session.load_older_history)
 	if _session.has_method("set_avatar"):
 		_session.user_avatar_changed.connect(_scroll.set_user_avatar)
+		if _session.has_signal("agent_avatar_changed"):
+			_session.agent_avatar_changed.connect(_scroll.set_agent_avatar)
+			_scroll.set_agent_avatar(_session.get_agent_avatar())
 		_scroll.set_user_avatar(_session.get_user_avatar())
 	_latest.pressed.connect(_to_latest)
 	_unread.pressed.connect(_request_unread)
@@ -163,12 +169,33 @@ func _initialize() -> void:
 	_volume.value_changed.connect(func(value): _session.set_volume(value))
 	_send_button.pressed.connect(_send)
 	_session.message_audio_changed.connect(_audio_changed)
+	if _session.has_signal("user_audio_changed"):
+		_session.user_audio_changed.connect(_user_audio_changed)
 	_session.message_image_changed.connect(func(id,state): _scroll.set_image_state(id,state))
 	_session.changed.connect(_schedule_refresh)
 	_session.state_changed.connect(_state_changed)
 	_state_changed(_session.get_state())
 	_refresh()
 	get_window().focus_entered.connect(_report_reading)
+
+func _bind_connection_actions() -> void:
+	_connection_retry = Button.new()
+	_connection_retry.name = "ConnectionRetry"
+	_connection_retry.text = "重试连接"
+	_connection_retry.theme_type_variation = &"SettingsButton"
+	_connection_retry.pressed.connect(func(): _session.retry_connection())
+	_status.get_parent().add_child(_connection_retry)
+	_connection_cancel = Button.new()
+	_connection_cancel.name = "ConnectionCancel"
+	_connection_cancel.text = "取消连接"
+	_connection_cancel.theme_type_variation = &"SettingsButton"
+	_connection_cancel.pressed.connect(func(): _session.cancel_connection())
+	_status.get_parent().add_child(_connection_cancel)
+
+func _sync_connection_actions(state: Dictionary) -> void:
+	var pending: bool = state.phase in ["connecting", "authenticating", "initializing", "reconnecting"]
+	_connection_cancel.visible = pending and _session.has_method("cancel_connection")
+	_connection_retry.visible = (pending or state.code == "CANCELLED") and _session.has_method("retry_connection")
 
 func _show_volume() -> void:
 	if _volume_trigger != null and not _volume_trigger.should_open():
@@ -259,7 +286,8 @@ func _should_default_preview_image() -> bool:
 func _preview_attachment() -> void:
 	if _attachment.is_empty(): return
 	var texture: Texture2D = _attachment.texture
-	attachment_requested.emit(func(): return texture, _confirm_attachment)
+	var visual: Variant = _attachment.get("visual")
+	attachment_requested.emit(func(): return visual if visual != null else texture, _confirm_attachment)
 
 func _confirm_attachment(_texture: Texture2D) -> bool:
 	if _attachment.is_empty(): return false
@@ -325,6 +353,10 @@ func _sync_empty_welcome(messages: Array[Dictionary]) -> void:
 func _visible_audio(ids: Array[String]) -> void:
 	for id in ids:
 		_scroll.set_audio_state(id,_session.get_message_audio(id))
+		if _session.has_method("get_user_audio"):
+			var user_audio: Dictionary = _session.get_user_audio(id)
+			if not user_audio.is_empty():
+				_scroll.set_user_audio_state(id,user_audio)
 		_session.request_message_image(id)
 		_scroll.set_image_state(id,_session.get_message_image(id))
 	_update_latest_visibility()
@@ -349,13 +381,16 @@ func _sync_composer_focus_border() -> void:
 
 func _state_changed(state: Dictionary) -> void:
 	_update_history_status(state)
+	_sync_connection_actions(state)
 	var phase := str(state.get("phase", ""))
 	_status.text = {"idle":"离线", "connecting":"正在连接…", "authenticating":"正在验证账户…",
-		"ready":"在线", "reconnecting":"连接已断开，正在重试", "auth_rejected":"离线"}.get(phase, "")
+		"initializing":"账户已验证，正在初始化聊天…", "ready":"在线", "reconnecting":"连接已断开，正在重试", "auth_rejected":"离线"}.get(phase, "")
+	if phase == "idle" and state.code == "CANCELLED":
+		_status.text = "连接已取消，可重试"
 	var dot_color := DOT_OFFLINE
 	if phase == "ready":
 		dot_color = DOT_ONLINE
-	elif phase in ["connecting", "authenticating", "reconnecting"]:
+	elif phase in ["connecting", "authenticating", "initializing", "reconnecting"]:
 		dot_color = DOT_BUSY
 	if state.thinking:
 		_status.text = "天依正在想一想…"
@@ -374,8 +409,16 @@ func _state_changed(state: Dictionary) -> void:
 func _audio_changed(id: String, state: Dictionary) -> void:
 	_scroll.set_audio_state(id,state)
 
+
+func _user_audio_changed(id: String, state: Dictionary) -> void:
+	_scroll.set_user_audio_state(id,state)
+
+
 func _audio_action(id: String, action: String) -> void:
 	match action:
+		"user_play": _session.play_user_audio(id)
+		"user_retry": _session.play_user_audio(id,true)
+		"user_stop": _session.stop_user_audio()
 		"play": _session.replay(id)
 		"pause": _session.pause_replay()
 		"resume": _session.resume_replay()
@@ -442,9 +485,12 @@ func _image_action(id: String, action: String) -> void:
 		_session.request_message_image(id,true)
 	else:
 		image_requested.emit(func():
-			var texture: Texture2D = _session.preview_message_image(id)
-			if texture == null: _session.request_message_image(id,true)
-			return texture)
+			var visual: Variant = _session.preview_message_visual(id) if _session.has_method("preview_message_visual") else null
+			if visual == null:
+				var texture: Texture2D = _session.preview_message_image(id)
+				if texture == null: _session.request_message_image(id,true)
+				return texture
+			return visual)
 
 
 func _delivery_action(id: String, action: String) -> void:
@@ -517,6 +563,8 @@ func _show_image_restore_error() -> void:
 func _exit_tree() -> void:
 	flush_drafts()
 	files.cancel()
+	if _session != null and _session.has_method("stop_user_audio"):
+		_session.stop_user_audio()
 
 func _update_density() -> void:
 	var compact := size.x < 520
@@ -594,6 +642,7 @@ func _announce_chat_code(code: String) -> void:
 		return
 	_last_error_code = code
 	var text: String = {
+		"CANCELLED":"",
 		"REMOTE_AUDIO_ERROR":"语音生成失败，可继续文字聊天。",
 		"AUDIO_ERROR":"这条语音无法播放。",
 		"CACHE_CLEAR_FAILED":"部分语音文件被占用，关闭后重试。",

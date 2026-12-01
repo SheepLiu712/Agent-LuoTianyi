@@ -1,6 +1,14 @@
 extends Button
 ## 动态列表卡片：左侧未读色条、两行正文预览与底部评论数。
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const SOURCE_LABELS := {
+	"citywalk": "城市漫步",
+	"diary": "天依日记",
+	"song_learned": "学会新歌",
+	"system_notice": "系统通知",
+	"user_post": "生活动态",
+}
+const SOURCE_FALLBACK := "动态"
 
 @onready var _avatar: TextureRect = %Avatar
 @onready var _author: Label = %Author
@@ -12,6 +20,16 @@ var _post: Dictionary = {}
 var _avatar_texture: Texture2D
 var _unread := false
 var _comments := 0
+var _source_tag: Label
+
+
+## 来源类型到中文标签的唯一映射；未知或空值统一回退「动态」。
+static func source_label(source_type: String) -> String:
+	return str(SOURCE_LABELS.get(source_type, SOURCE_FALLBACK))
+
+
+static func post_source_label(post: Dictionary) -> String:
+	return source_label(str(post.get("source_type", "")))
 
 
 func setup(post: Dictionary, avatar_texture: Texture2D) -> void:
@@ -57,6 +75,9 @@ func _apply() -> void:
 	_time.tooltip_text = str(_post.get("created_at", ""))
 	_excerpt.text = str(_post.get("content", "")).replace("\n", " ")
 	_comment_count.text = str(_comments)
+	var tag := _ensure_source_tag()
+	if tag != null:
+		tag.text = post_source_label(_post)
 	_sync_unread()
 	_sync_height.call_deferred()
 
@@ -64,6 +85,21 @@ func _apply() -> void:
 func _sync_unread() -> void:
 	_unread_bar.visible = _unread
 	_author.add_theme_color_override("font_color", Color("0e2a3b") if _unread else Color("3f5563"))
+
+
+func _ensure_source_tag() -> Label:
+	if _source_tag != null:
+		return _source_tag
+	var meta: HBoxContainer = get_node_or_null("Margin/Column/MetaWrap/MetaRow")
+	if meta == null:
+		return null
+	_source_tag = Label.new()
+	_source_tag.name = "Source"
+	_source_tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_source_tag.add_theme_font_size_override("font_size", 11)
+	_source_tag.add_theme_color_override("font_color", Color("3f5563"))
+	meta.add_child(_source_tag)
+	return _source_tag
 
 
 func _sync_height() -> void:

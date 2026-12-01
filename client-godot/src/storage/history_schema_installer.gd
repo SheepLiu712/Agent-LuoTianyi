@@ -6,7 +6,7 @@ extends RefCounted
 const Schema = preload("res://src/storage/history_schema.gd")
 
 
-## 建 6 张表，并写入绑定 scope 的聊天/动态单行状态。
+## 建聊天、覆盖/媒体与动态表，并写入绑定 scope 的单行状态。
 static func install(access: RefCounted, scope: String) -> Dictionary:
 	var created: Dictionary = access.execute_block(Schema.CREATE_SCHEMA)
 	if not created.ok:

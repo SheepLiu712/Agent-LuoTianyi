@@ -28,7 +28,14 @@ func run() -> void:
 	check(page.get_node("%Account").text == "魂", "profile page shows the signed-in account")
 	check(page.get_node("%Preview").texture != null, "profile page falls back to the tianyi avatar")
 	check(page.get_node("%Result").visible == false, "no result line before any action")
-	_check_apply(page, picture)
+	await _check_apply(page, picture)
+	var agent_image := Image.create(256, 256, false, Image.FORMAT_RGBA8)
+	agent_image.fill(Color(0, 0, 1, 1))
+	profile.apply_image("agent", agent_image)
+	await process_frame
+	check(profile.agent_texture != null, "agent avatar is stored on its own side")
+	check(page.get_node("%Preview").texture.get_width() == 256,
+		"agent avatar does not replace the user editor preview")
 	await _check_errors(page, not_an_image)
 	_check_reset(page)
 	await _check_without_account()
@@ -39,9 +46,15 @@ func run() -> void:
 	print("Profile page: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
 
-## 选完就落盘：不发请求、不进草稿，页面自己给一句「已更新」。
+## 选图先进入裁剪；只有确认裁剪才落盘。
 func _check_apply(page: Node, picture: String) -> void:
 	page.get_node("%FileDialog").file_selected.emit(picture)
+	var crop: Window = page.find_child("AvatarCropDialog", true, false)
+	check(crop != null and crop.visible, "picked file opens the crop dialog")
+	check(not page.get_node("%Result").visible, "picking alone does not overwrite the avatar")
+	crop.get_node("%Zoom").value = 1.5
+	crop.get_node("%Save").pressed.emit()
+	await process_frame
 	check(page.get_node("%Result").visible and page.get_node("%Result").text.contains("头像已更新"), "picked file reports success inline")
 	check(page.get_node("%Preview").texture.get_width() == 256, "preview is replaced by the stored square avatar")
 	check(not page.get_node("%ResetButton").disabled, "reset becomes available once a custom avatar exists")

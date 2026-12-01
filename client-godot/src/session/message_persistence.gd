@@ -62,6 +62,12 @@ func read_sync_state() -> Dictionary:
 	return await _read("read_sync_state", {"scope": scope()})
 
 
+func apply_history_state(state: Dictionary) -> Dictionary:
+	if not is_open():
+		return _failure("STORAGE_UNAVAILABLE")
+	return await _worker().submit("apply_history_state", {"scope": scope(), "state": state.duplicate(true)}).wait()
+
+
 func _read(operation: String, payload: Dictionary) -> Dictionary:
 	if not is_open():
 		return _failure("STORAGE_UNAVAILABLE")
@@ -107,6 +113,14 @@ func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
 		return _failure("STORAGE_UNAVAILABLE")
 	return await _worker().submit("save_page", {
 		"scope": scope(), "page": page.duplicate(true), "context": context.duplicate(true),
+	}).wait()
+
+
+func apply_committed(item: Dictionary, expected_epoch: String = "") -> Dictionary:
+	if not is_open():
+		return _success({"removed": []})
+	return await _worker().submit("apply_committed", {
+		"scope": scope(), "item": item.duplicate(true), "history_epoch": expected_epoch,
 	}).wait()
 
 
@@ -191,6 +205,18 @@ func _row_to_message(row: Dictionary) -> Dictionary:
 		message.payload = _payload(row.get("payload_json"))
 		message.local_seq = int(row.local_seq)
 		message.attempts = int(row.get("attempts", 0))
+		message.server_uuid = str(row.get("server_uuid", ""))
+		message.server_index = int(row.get("server_index", -1))
+		message.history_epoch = str(row.get("history_epoch", ""))
+		message.client_request_id = str(row.get("id", ""))
+	else:
+		message.index = int(row.server_index)
+		message.user_id = str(row.get("user_id", ""))
+		message.character_id = str(row.get("character_id", ""))
+		message.history_epoch = str(row.get("history_epoch", ""))
+		message.client_request_id = str(row.get("client_request_id", ""))
+		var media: Variant = JSON.parse_string(str(row.get("media_json", "[]")))
+		message.media = media if media is Array else []
 	return message
 
 

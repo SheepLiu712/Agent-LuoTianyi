@@ -41,6 +41,9 @@ func run() -> void:
 	check(reset.ok, "account reset fields accepted")
 	var automatic: Dictionary = await api.request("auto_login", server, {"username":"test", "token":"login-test"})
 	check(automatic.ok, "auto login uses login token")
+	await _check_unicode(api, server)
+	await _check_structured_errors(api, server)
+	await _check_key_rotation(api, server)
 	for pair in [["reject", "AUTH_REJECTED"], ["empty_token", "INVALID_RESPONSE"], ["busy", "HTTP_ERROR"]]:
 		var response: Dictionary = await api.request("login", server, {"username":pair[0], "password":"synthetic-password"})
 		check(response.code == pair[1], "failure classification: " + pair[0])
@@ -68,6 +71,47 @@ func run() -> void:
 	await process_frame
 	print("Account API: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
+
+func _check_unicode(api: Node, server: String) -> void:
+	var fields := {"username":"unicode-account", "password":"密碼🌙éPass"}
+	var response: Dictionary = await api.request("login", server, fields)
+	check(response.ok, "Unicode password reaches real server RSA UTF-8 decryption for login")
+	fields.invite_code = "invite-test"
+	response = await api.request("register", server, fields)
+	check(response.ok, "Unicode password reaches real server RSA UTF-8 decryption for registration")
+
+func _check_structured_errors(api: Node, server: String) -> void:
+	var nested: Dictionary = await api.request("login", server, {"username":"structured-nested", "password":"synthetic-password"})
+	check(nested.code == "AGREEMENT_REQUIRED" and nested.agreement_version == "terms-v1", "nested business code and version survive non-200 response")
+	check(nested.data.detail.message == "请阅读协议", "controlled structured detail survives")
+	check(not JSON.stringify(nested).contains("MUST-NOT-ESCAPE"), "response does not expose credential or runtime fields")
+	var flat: Dictionary = await api.request("login", server, {"username":"structured-flat", "password":"synthetic-password"})
+	check(flat.code == "AGREEMENT_REQUIRED" and flat.error_code == "AGREEMENT_REQUIRED", "error_code alias remains available")
+	check(flat.agreement.version == "terms-v1" and flat.agreement.required, "controlled agreement metadata survives")
+	check(not flat.data.has("token"), "uncontrolled error fields are excluded")
+	var validation: Dictionary = await api.request("login", server, {"username":"structured-validation", "password":"synthetic-password"})
+	check(validation.data.detail[0].loc == ["body", "password"], "controlled validation error list survives non-200 response")
+	check(not JSON.stringify(validation).contains("MUST-NOT-ESCAPE"), "validation input echo is not exposed")
+
+func _check_key_rotation(api: Node, server: String) -> void:
+	var fields := {"username":"rotated", "password":"synthetic-password", "invite_code":"invite-test",
+		"registration_request_id":"rotation-request", "agreement_version":"terms-v1", "accepted":true}
+	var response: Dictionary = await api.request("register", server + "/rotate", fields)
+	check(response.ok, "PASSWORD_DECRYPT_FAILED refreshes public key and retries successfully")
+	fields.username = "decrypt-twice"
+	fields.registration_request_id = "rotation-limit"
+	response = await api.request("register", server + "/rotate-fail", fields)
+	check(response.code == "PASSWORD_DECRYPT_FAILED", "second decryption error is returned without unbounded retry")
+	var accepted: Dictionary = await api.accept_agreement(server + "/rotate-agree", "terms-v1",
+		{"kind":"password", "username":"rotated", "password":"synthetic-password"})
+	check(accepted.ok, "agreement accept refreshes public key and retries after decryption failure")
+	var http = preload("res://src/network/json_request.gd").new()
+	root.add_child(http)
+	var stats: Dictionary = await http.send(server + "/__fixture/stats", HTTPClient.METHOD_GET)
+	var rotated: Array = stats.data.submissions.filter(func(item): return item.id == "rotation-request")
+	var failed: Array = stats.data.submissions.filter(func(item): return item.id == "rotation-limit")
+	check(rotated.size() == 2 and failed.size() == 2, "each key refresh keeps the same request identity and sends at most twice")
+	http.queue_free()
 
 func _check_request_timeout(server: String) -> void:
 	var timeout_api = Api.new(ClassDB.instantiate("WindowsSecurity"), 0.15)

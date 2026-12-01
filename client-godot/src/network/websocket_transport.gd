@@ -4,11 +4,12 @@ const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
 signal state_changed(state: Dictionary)
 signal delivery_changed(id: String, state: String, code: String)
+signal receipt_received(id: String, receipt: Dictionary)
 signal event_received(event: Dictionary)
 signal system_error(code: String)
 const Outbox = preload("res://src/network/reliable_outbox.gd")
 const MAX_PACKET := 8 * 1024 * 1024
-const TEMPORARY_AUTH := ["AUTH_ATTEMPTS_EXCEEDED", "AUTH_TIMEOUT", "AUTH_UNAVAILABLE"]
+const TEMPORARY_AUTH := ["AUTH_ATTEMPTS_EXCEEDED", "AUTH_TIMEOUT", "AUTH_UNAVAILABLE", "SYSTEM_RUNTIME_NOT_READY"]
 const CONFIG_AUTH := ["MISSING_AUTH_FIELDS"]
 var _clock: Callable
 var _outbox = Outbox.new()
@@ -31,11 +32,14 @@ var _connect_trace := ""
 var _audio_frames := 0
 var _audio_bytes := 0
 var _audio_started := -1
+var _connection_generation: int = 0
+var _interaction_id: String = ""
 
 func _init(clock: Callable = Callable(), logger: RefCounted = null) -> void:
 	_clock = clock if clock.is_valid() else Time.get_ticks_msec
 	_logger = logger
 	_outbox.delivery_changed.connect(func(id, state, code): delivery_changed.emit(id, state, code))
+	_outbox.receipt_received.connect(func(id, receipt): receipt_received.emit(id, receipt))
 
 func start(session: Dictionary) -> Error:
 	for field in ["server", "username", "message_token"]:
@@ -63,7 +67,8 @@ func start(session: Dictionary) -> Error:
 		return ERR_UNAUTHORIZED
 	_rejected = ""
 	_rejected_code = ""
-	_session = {"server":base, "username":session.username, "message_token":session.message_token}
+	_session = {"server":base, "username":session.username, "message_token":session.message_token,
+		"character_id":session.get("character_id", "luotianyi")}
 	_fingerprint = fingerprint
 	_reconnect_attempt = 0
 	_connect_started = Time.get_ticks_usec()
@@ -71,10 +76,13 @@ func start(session: Dictionary) -> Error:
 	_connect_socket(_clock.call())
 	return OK
 
-func send_event(type: String, payload: Dictionary, durable: bool = false, parallel: bool = false) -> String:
-	if _state.phase in ["idle", "auth_rejected"]:
+func send_event(type: String, payload: Dictionary, durable: bool = false, parallel: bool = false,
+		client_msg_id: String = "") -> String:
+	if _state.phase in ["idle", "auth_rejected", "auth_config_error"]:
 		return ""
-	return _outbox.enqueue(type, payload, durable, _clock.call(), parallel)
+	if not durable and _state.phase != "ready":
+		return ""
+	return _outbox.enqueue(type, payload, durable, _clock.call(), parallel, client_msg_id)
 
 func get_state() -> Dictionary:
 	return _state.duplicate()
@@ -86,6 +94,23 @@ func stop() -> void:
 	_fingerprint = ""
 	_set_state("idle", "")
 	_outbox.stop()
+
+func cancel_connection() -> void:
+	_flush_audio_access()
+	_close_socket()
+	_set_state("idle", "CANCELLED")
+	_outbox.stop("CANCELLED")
+
+func retry_connection() -> void:
+	if _session.is_empty():
+		return
+	var now: int = _clock.call()
+	_close_socket()
+	_outbox.disconnected(now)
+	_reconnect_attempt = 0
+	_connect_started = Time.get_ticks_usec()
+	_connect_trace = Schema.new_trace_id("ws")
+	_connect_socket(now)
 
 func _process(_delta: float) -> void:
 	var now: int = _clock.call()
@@ -102,9 +127,16 @@ func _tick_reconnect(now: int) -> void:
 		_connect_socket(now)
 
 func _tick_deadline(now: int) -> void:
-	if _state.phase in ["connecting", "authenticating"] and now >= _deadline:
-		var detail := "WebSocket connect deadline exceeded" if _state.phase == "connecting" else "WebSocket auth deadline exceeded"
-		_disconnect(now, "CONNECT_TIMEOUT" if _state.phase == "connecting" else "AUTH_TIMEOUT", detail)
+	if _state.phase in ["connecting", "authenticating", "initializing"] and now >= _deadline:
+		var code := "CONNECT_TIMEOUT"
+		var detail := "WebSocket connect deadline exceeded"
+		if _state.phase == "authenticating":
+			code = "AUTH_TIMEOUT"
+			detail = "WebSocket auth deadline exceeded"
+		elif _state.phase == "initializing":
+			code = "CHAT_READY_TIMEOUT"
+			detail = "chat.ready was not received within 15 seconds"
+		_disconnect(now, code, detail)
 
 func _tick_heartbeat(now: int) -> void:
 	if _state.phase != "ready":
@@ -126,6 +158,7 @@ func _tick_audio_flush(now: int) -> void:
 	if _audio_started >= 0 and now - _audio_started >= 30000:
 		_flush_audio_access()
 func _connect_socket(now: int) -> void:
+	_close_socket()
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = MAX_PACKET
 	_peer.outbound_buffer_size = MAX_PACKET
@@ -140,27 +173,33 @@ func _connect_socket(now: int) -> void:
 	if _peer.connect_to_url(url) != OK:
 		_disconnect(now, "CONNECTION_FAILED", "WebSocketPeer.connect_to_url failed")
 
-func _handle_event(event: Dictionary, now: int) -> void:
+func _handle_event(event: Dictionary, now: int, generation: int = -1) -> void:
+	if generation >= 0 and generation != _connection_generation:
+		return
+	if _state.phase in ["idle", "reconnecting", "auth_rejected", "auth_config_error"]:
+		return
+	if event.type == "chat.ready":
+		_handle_chat_ready(event.payload, now)
+		return
+	if event.type == "auth_ok":
+		_handle_auth_ok(now)
+		return
+	_handle_control_event(event, now)
+
+func _handle_control_event(event: Dictionary, now: int) -> void:
 	if event.type == "auth_error":
-		_handle_auth_error(event, now)
+		if _state.phase == "authenticating":
+			_handle_auth_error(event, now)
 		return
 	# 限流、系统未就绪等错误不是凭据失败，不能写永久黑名单。
-	if event.type == "error" and _state.phase == "authenticating":
+	if event.type == "error" and _state.phase in ["authenticating", "initializing"]:
 		_disconnect(now, _error_code(event.payload, "AUTH_UNAVAILABLE"), _payload_detail(event.payload))
-		return
-	if event.type == "auth_ok" and _state.phase == "authenticating":
-		_reconnect_attempt = 0
-		_next_heartbeat = now
-		_ping_sent_at = -1
-		_last_rx = now
-		_set_state("ready", "")
-		_log_ws("connect", "auth_ok", "success", int((Time.get_ticks_usec() - _connect_started) / 1000), 0)
 		return
 	if event.type == "hb_pong":
 		_ping_sent_at = -1
 		_last_rx = now
 		return
-	if event.type in ["system_ready", "auth_ok"]:
+	if event.type == "system_ready":
 		return
 	if event.type == "system_not_ready":
 		_disconnect(now, "SYSTEM_RUNTIME_NOT_READY", _payload_detail(event.payload))
@@ -168,6 +207,34 @@ func _handle_event(event: Dictionary, now: int) -> void:
 	if _state.phase != "ready":
 		return
 	_dispatch_event(event, now)
+
+func _handle_auth_ok(now: int) -> void:
+	if _state.phase != "authenticating":
+		return
+	_last_rx = now
+	_deadline = now + 15000
+	_set_state("initializing", "")
+	_log_ws("connect", "auth_ok", "success", int((Time.get_ticks_usec() - _connect_started) / 1000), 0)
+
+func _handle_chat_ready(payload: Dictionary, now: int) -> void:
+	if _state.phase != "initializing" or not _valid_chat_ready(payload):
+		return
+	_interaction_id = payload.interaction_id
+	_reconnect_attempt = 0
+	_next_heartbeat = now
+	_ping_sent_at = -1
+	_last_rx = now
+	_set_state("ready", "")
+	_log_ws("connect", "chat.ready", "success", int((Time.get_ticks_usec() - _connect_started) / 1000), 0)
+
+func _valid_chat_ready(payload: Dictionary) -> bool:
+	var version: Variant = payload.get("schema_version")
+	if typeof(version) not in [TYPE_INT, TYPE_FLOAT] or version != 1:
+		return false
+	if payload.get("character_id") != _session.get("character_id", "luotianyi"):
+		return false
+	var interaction: Variant = payload.get("interaction_id")
+	return interaction is String and not interaction.strip_edges().is_empty()
 
 
 func _handle_auth_error(event: Dictionary, now: int) -> void:
@@ -209,6 +276,8 @@ func _disconnect(now: int, code: String, detail: String = "") -> void:
 	_set_state("reconnecting", code)
 
 func _close_socket() -> void:
+	_connection_generation += 1
+	_interaction_id = ""
 	if _peer != null:
 		_peer.close()
 		_peer = null
@@ -258,6 +327,8 @@ func _exit_tree() -> void:
 	stop()
 
 func _poll_socket(now: int) -> void:
+	var peer: WebSocketPeer = _peer
+	var generation: int = _connection_generation
 	_peer.poll()
 	var ready := _peer.get_ready_state()
 	if ready == WebSocketPeer.STATE_OPEN:
@@ -267,26 +338,26 @@ func _poll_socket(now: int) -> void:
 			_send_control("user_auth", {"username":_session.username, "token":_session.message_token,
 				"capabilities":["negative_ack_v1"]}, now)
 	# 关闭帧可能与 auth_error 或最终回复同批到达：先消费队列再决定是否重连。
-	_receive_packets(now)
-	if _peer != null and ready in [WebSocketPeer.STATE_CLOSED, WebSocketPeer.STATE_CLOSING]:
+	_receive_packets(now, generation)
+	if _peer == peer and ready == WebSocketPeer.STATE_CLOSED:
 		var close_code := _peer.get_close_code()
 		var close_reason := _peer.get_close_reason()
 		var detail := _close_detail(close_code, close_reason)
 		if _state.phase == "authenticating" and close_code == 1008:
 			_reject_auth("AUTH_REJECTED", detail)
 		else:
-			_disconnect(now, "CONNECTION_LOST", detail)
+			_disconnect(now, "SYSTEM_RUNTIME_NOT_READY" if close_code == 1013 else "CONNECTION_LOST", detail)
 
-func _receive_packets(now: int) -> void:
+func _receive_packets(now: int, generation: int) -> void:
 	var processed := 0
-	while _can_receive(processed):
+	while generation == _connection_generation and _can_receive(processed):
 		var bytes := _peer.get_packet()
 		var event := _parse_packet(bytes)
 		if event.is_empty():
 			_protocol_error(now)
 			break
 		_note_received(event, bytes.size(), now)
-		_handle_event(event, now)
+		_handle_event(event, now, generation)
 		processed += 1
 
 func _can_receive(processed: int) -> bool:
@@ -330,8 +401,11 @@ func _dispatch_event(event: Dictionary, now: int) -> void:
 		event_received.emit(event.duplicate(true))
 
 func _send_pending(now: int) -> void:
+	var generation: int = _connection_generation
 	var packets: Array[Dictionary] = _outbox.take_ready(now, _state.phase == "ready")
 	for packet in packets:
+		if generation != _connection_generation or _state.phase != "ready":
+			return
 		var encoded := JSON.stringify(packet)
 		var error := ERR_UNAVAILABLE if _peer == null else _peer.send_text(encoded)
 		if error != OK:

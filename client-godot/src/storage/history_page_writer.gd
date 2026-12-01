@@ -44,6 +44,7 @@ func _insert_local(message_id: String, row: Dictionary) -> Dictionary:
 		message_id, next_seq, str(row.role), str(row.kind), str(row.content),
 		int(row.sent_ts_ms), str(row.state), str(row.error_code),
 		1 if row.stream_complete else 0, str(row.payload_json), 0,
+		str(row.server_uuid), int(row.server_index), str(row.history_epoch),
 		MessageTime.now_ms(), MessageTime.now_ms(),
 	])
 	if not inserted.ok:
@@ -55,7 +56,8 @@ func _update_local_row(message_id: String, row: Dictionary, local_seq: int) -> D
 	var updated: Dictionary = _access.execute(Schema.UPDATE_LOCAL_FULL, [
 		str(row.role), str(row.kind), str(row.content), int(row.sent_ts_ms),
 		str(row.state), str(row.error_code), 1 if row.stream_complete else 0,
-		str(row.payload_json), int(row.attempts), MessageTime.now_ms(), message_id,
+		str(row.payload_json), int(row.attempts), str(row.server_uuid),
+		int(row.server_index), str(row.history_epoch), MessageTime.now_ms(), message_id,
 	])
 	if not updated.ok:
 		return updated
@@ -84,11 +86,15 @@ func update_local(message_id: String, patch: Dictionary) -> Dictionary:
 		"stream_complete": bool(patch.get("stream_complete", int(existing.stream_complete) == 1)),
 		"payload_json": str(patch.get("payload_json", existing.payload_json)),
 		"attempts": int(existing.attempts) + int(patch.get("attempts_delta", 0)),
+		"server_uuid": str(patch.get("server_uuid", existing.get("server_uuid", ""))),
+		"server_index": int(patch.get("server_index", existing.get("server_index", -1))),
+		"history_epoch": str(patch.get("history_epoch", existing.get("history_epoch", ""))),
 	}
 	var updated: Dictionary = _access.execute(Schema.UPDATE_LOCAL_FULL, [
 		merged.role, merged.kind, merged.content, merged.sent_ts_ms,
 		merged.state, merged.error_code, 1 if merged.stream_complete else 0,
-		merged.payload_json, merged.attempts, MessageTime.now_ms(), message_id,
+		merged.payload_json, merged.attempts, merged.server_uuid,
+		merged.server_index, merged.history_epoch, MessageTime.now_ms(), message_id,
 	])
 	if not updated.ok:
 		return updated
@@ -103,6 +109,8 @@ func delete_local(message_id: String) -> Dictionary:
 
 ## 服务器历史页：整页 INSERT OR REPLACE，随后确认并移除本地尾部副本。
 func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
+	if page.has("history_epoch"):
+		return preload("res://src/storage/history_v2_writer.gd").new(_access).save(page, context, self)
 	var rows: Array = page.get("history", [])
 	var start_result := _valid_start(page.get("start_index"))
 	if not start_result.ok:
@@ -138,19 +146,39 @@ func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
 	})
 
 
-## 先用 id 精确匹配实时回复，再按「同类型 + 同正文 + 十分钟」贪心配对用户消息。
-func _remove_confirmed(entries: Array) -> Dictionary:
+func apply_committed(item: Dictionary, expected_epoch: String = "") -> Dictionary:
+	return preload("res://src/storage/history_v2_writer.gd").new(_access).apply_committed(item, expected_epoch)
+
+
+## v2 只认正式身份；v1 兼容路径才允许按「同类型 + 同正文 + 十分钟」配对。
+func _remove_confirmed(entries: Array, exact_only: bool = false) -> Dictionary:
 	var removed: Array = []
 	for entry in entries:
-		var exact: Dictionary = _access.query(Schema.READ_LOCAL_BY_ID, [str(entry.id)])
+		var exact: Dictionary
+		if exact_only:
+			var request_id := str(entry.get("client_request_id", ""))
+			if request_id.is_empty():
+				request_id = str(entry.id)
+			exact = _access.query(Schema.READ_LOCAL_BY_REQUEST, [
+				request_id,
+				str(entry.get("server_uuid", "")),
+			])
+		else:
+			exact = _access.query(Schema.READ_LOCAL_BY_ID, [str(entry.id)])
 		if not exact.ok:
 			return exact
-		if _access.first_row(exact).is_empty():
+		var matched: Dictionary = _access.first_row(exact)
+		if matched.is_empty():
 			continue
-		var deleted: Dictionary = _access.execute(Schema.DELETE_LOCAL, [str(entry.id)])
+		var local_id := str(matched.get("id", entry.id))
+		if removed.has(local_id):
+			continue
+		var deleted: Dictionary = _access.execute(Schema.DELETE_LOCAL, [local_id])
 		if not deleted.ok:
 			return deleted
-		removed.append(str(entry.id))
+		removed.append(local_id)
+	if exact_only:
+		return _success({"ids": removed})
 	var candidates_result: Dictionary = _access.query(Schema.READ_LOCAL_USER_CANDIDATES)
 	if not candidates_result.ok:
 		return candidates_result
@@ -223,6 +251,9 @@ func _local_row(message: Dictionary, existing: Dictionary, payload_json: String)
 		"stream_complete": bool(message.get("stream_complete", int(existing.get("stream_complete", 1)) == 1)),
 		"payload_json": payload_json,
 		"attempts": int(existing.get("attempts", 0)),
+		"server_uuid": str(message.get("server_uuid", existing.get("server_uuid", ""))),
+		"server_index": int(message.get("server_index", existing.get("server_index", -1))),
+		"history_epoch": str(message.get("history_epoch", existing.get("history_epoch", ""))),
 	}
 
 
@@ -240,6 +271,8 @@ func _server_entry(row: Dictionary, server_index: int) -> Dictionary:
 		"kind": kind,
 		"content": "" if kind == "image" else str(row.get("content", "")),
 		"sent_ts_ms": MessageTime.to_display_ms(row.get("timestamp")),
+		"server_uuid": str(row.uuid),
+		"client_request_id": str(row.get("client_request_id", "")),
 	}
 
 

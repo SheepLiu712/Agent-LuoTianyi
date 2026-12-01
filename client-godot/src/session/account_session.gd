@@ -3,7 +3,10 @@ const ServerAddress = preload("res://src/domain/server_address.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const Events = preload("res://src/storage/log_events.gd")
 const ConnectivityProbe = preload("res://src/network/connectivity_probe.gd")
+const AgreementApi = preload("res://src/network/agreement_api.gd")
+const RegistrationFlow = preload("res://src/session/registration_flow.gd")
 signal changed(state: Dictionary)
+signal interaction_requested(kind: String, context: Dictionary)
 const StorageService = preload("res://src/storage/storage_service.gd")
 const DEFAULT_SERVER := "https://www-api.u3493359.nyat.app:11664"
 var _api: Node
@@ -16,12 +19,18 @@ var _storage_error := false
 var _storage_ready := true
 var _logger: RefCounted
 var _probe: Node
+var _agreements: Node
+var _registration: RefCounted
+var _agreement_context: Dictionary = {}
 
-func _init(api: Node, storage: StorageService, logger: RefCounted = null) -> void:
+func _init(api: Node, storage: StorageService, logger: RefCounted = null, agreements: Node = null) -> void:
 	_api = api
 	_storage = storage
 	_logger = logger
 	add_child(api)
+	_agreements = agreements if agreements != null else AgreementApi.new(15.0, logger)
+	add_child(_agreements)
+	_registration = RegistrationFlow.new(api, _agreements, storage)
 	_probe = ConnectivityProbe.new(logger)
 	add_child(_probe)
 	_load_profile()
@@ -113,7 +122,7 @@ func remove_account(username: String) -> Dictionary:
 	return _result(result == OK, "ACCOUNT_REMOVED" if result == OK else "STORAGE_ERROR", result != OK)
 
 func set_server(address: String) -> Dictionary:
-	if _busy: return _result(false, "BUSY")
+	if _busy or not _agreement_context.is_empty(): return _result(false, "BUSY")
 	_busy = true
 	var generation := _generation
 	_emit("CHECKING_SERVER")
@@ -144,27 +153,124 @@ func cancel_probe() -> void:
 		_probe.cancel()
 
 func perform(operation: String, server: String, fields: Dictionary, remember: bool = false, auto_login: bool = false) -> Dictionary:
-	if _busy: return _result(false, "BUSY")
+	if _busy or not _agreement_context.is_empty(): return _result(false, "BUSY")
 	# 切换账号/重试登录只结束当前会话，不删除旧账号的 remember/token。
 	# 只有用户显式 logout() 才允许清除持久化凭据。
 	if not _session.is_empty(): _end_active_session()
 	remember = remember or auto_login
-	var payload := fields.duplicate(true)
 	_busy = true
 	var generation := _generation
 	_emit("PENDING")
-	var response: Dictionary = await _api.request(operation, server, payload)
+	var response: Dictionary
+	if operation == "register":
+		response = await _registration.prepare(server, fields.duplicate(true))
+	else:
+		response = await _api.request(operation, server, fields.duplicate(true))
 	_busy = false
-	response.storage_error = false
+	response.storage_error = response.get("storage_error", false)
 	if generation != _generation: response = _result(false, "CANCELLED")
+	_capture_agreement(operation, server, fields, remember, auto_login, response)
+	_apply_response(operation, server, fields, remember, auto_login, response)
+	_emit(response.code, response.storage_error, str(response.get("detail", "")))
+	_log_security(operation, "success" if response.ok else "failure", response.code, server,
+		str(fields.get("username", "")), str(response.get("detail", "")))
+	_present_interaction(response)
+	return response
+
+func _apply_response(operation: String, server: String, fields: Dictionary, remember: bool,
+		auto_login: bool, response: Dictionary) -> void:
 	if response.ok:
 		_accept_account(operation, server, fields, remember, auto_login, response)
 	elif operation == "auto_login" and response.code == "AUTH_REJECTED":
 		response.storage_error = _forget_options(ServerAddress.normalize(server), str(fields.get("username", ""))) != OK
+
+func _capture_agreement(operation: String, server: String, fields: Dictionary, remember: bool,
+		auto_login: bool, response: Dictionary) -> void:
+	if response.code not in ["AGREEMENT_REQUIRED", "REGISTRATION_RESUME_REQUIRED"]: return
+	if operation != "register" and str(response.get("agreement_version", "")).is_empty():
+		response.code = "INVALID_RESPONSE"
+		return
+	_agreement_context = {"operation":operation, "server":server, "fields":fields.duplicate(true),
+		"remember":remember, "auto_login":auto_login}
+
+func _present_interaction(response: Dictionary) -> void:
+	var kind: String = {"AGREEMENT_REQUIRED":"agreement", "REGISTRATION_RESUME_REQUIRED":"resume",
+		"REGISTRATION_LOGIN_REQUIRED":"login_confirmation"}.get(response.code, "")
+	if kind.is_empty(): return
+	response.interaction = true
+	var context: Dictionary = _registration.public_context() if _agreement_context.get("operation", "register") == "register" else {
+		"server":_agreement_context.server, "username":_agreement_context.fields.username}
+	context.purpose = _agreement_context.get("operation", "register")
+	interaction_requested.emit(kind, context)
+
+func resume_registration() -> Dictionary:
+	if _busy or _agreement_context.is_empty(): return _result(false, "BUSY")
+	var context := _agreement_context.duplicate(true)
+	var generation := _generation
+	_busy = true
+	_emit("PENDING")
+	var response: Dictionary = await _registration.resume_pending()
+	_busy = false
+	if generation != _generation: response = _result(false, "CANCELLED")
+	response.storage_error = response.get("storage_error", false)
+	if response.ok:
+		_accept_account("register", context.server, context.fields, false, false, response)
+		_agreement_context.clear()
 	_emit(response.code, response.storage_error, str(response.get("detail", "")))
-	_log_security(operation, "success" if response.ok else "failure", response.code, server,
-		str(fields.get("username", "")), str(response.get("detail", "")))
+	_present_interaction(response)
 	return response
+
+func complete_agreement(version: String) -> Dictionary:
+	if _busy or _agreement_context.is_empty(): return _result(false, "BUSY")
+	var context := _agreement_context.duplicate(true)
+	var generation := _generation
+	_busy = true
+	_emit("PENDING")
+	var response: Dictionary
+	if context.operation == "register":
+		response = await _registration.submit(version)
+	else:
+		response = await _sign_and_login(context, version)
+	_busy = false
+	if generation != _generation: response = _result(false, "CANCELLED")
+	response.storage_error = response.get("storage_error", false)
+	if response.ok:
+		_accept_account(context.operation, context.server, context.fields, context.remember, context.auto_login, response)
+		_agreement_context.clear()
+	elif int(response.get("status", 0)) == 401:
+		if context.operation == "auto_login":
+			response.storage_error = _forget_options(context.server, context.fields.username) != OK
+		_agreement_context.clear()
+	_emit(response.code, response.storage_error, str(response.get("detail", "")))
+	return response
+
+func _sign_and_login(context: Dictionary, version: String) -> Dictionary:
+	var credential: Dictionary = context.fields.duplicate(true)
+	credential.kind = "auto_login" if context.operation == "auto_login" else "password"
+	var response: Dictionary = await _api.accept_agreement(context.server, version, credential)
+	if not response.ok: return response
+	return await _api.request(context.operation, context.server, context.fields)
+
+func cancel_agreement() -> bool:
+	if _busy: return false
+	_agreement_context.clear()
+	_registration.cancel()
+	return true
+
+func discard_registration(request_id: String) -> Dictionary:
+	if _busy: return _result(false, "BUSY")
+	var response: Dictionary = _registration.discard_conflict(request_id)
+	if response.ok: _agreement_context.clear()
+	return response
+
+func registration_context() -> Dictionary:
+	return _registration.public_context()
+
+func fetch_agreement(server: String) -> Dictionary:
+	return await _agreements.fetch_document(server)
+
+func cancel_agreement_document() -> void:
+	_agreements.cancel()
 
 
 func _end_active_session() -> void:
@@ -197,6 +303,9 @@ func login_saved(username: String) -> Dictionary:
 func cancel() -> void:
 	_generation += 1
 	_api.cancel()
+	_agreements.cancel()
+	_agreement_context.clear()
+	_registration.cancel()
 	cancel_probe()
 
 func logout() -> Error:
@@ -313,7 +422,8 @@ func _accept_login(profile: Dictionary, address: String, username: String, remem
 	var stored := ERR_UNAVAILABLE
 	if _storage_ready:
 		stored = _storage.save_login_token(address, username, _session.login_token) if remember else _storage.forget_login_token(address, username)
-	response.storage_error = stored != OK
+	response.storage_error = stored != OK or response.get("storage_error", false)
+	if _registration.settle_login(address, username) != OK: response.storage_error = true
 	var index := _index(profile.accounts, address, username)
 	if index >= 0: profile.accounts.remove_at(index)
 	profile.accounts.push_front({"server":address,"username":username,"remember":remember and stored == OK,"auto_login":auto_login and stored == OK,"last_used":Time.get_unix_time_from_system()})

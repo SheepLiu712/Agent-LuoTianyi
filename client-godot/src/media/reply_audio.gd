@@ -81,9 +81,11 @@ func append_reply_audio(id: String, encoded: String, final: bool, audio_error: b
 		item.cache_suppressed = true
 		if _cache != null:
 			_cache.abort(id)
-	if audio_error:
+	if audio_error and final:
 		_fail(id, "REMOTE_AUDIO_ERROR", audio_detail)
 		return
+	if audio_error:
+		_log("audio_error", id, {"code":"REMOTE_AUDIO_ERROR", "detail":audio_detail})
 	if not encoded.is_empty():
 		if not _append_encoded(id, item, encoded):
 			return
@@ -97,10 +99,19 @@ func play_reply(id: String) -> void:
 func get_state() -> Dictionary:
 	return {"active_id":_active, "playing":_player.playing, "queued":_streams.size(), "volume":_volume}
 
+## 用户语音播放器用它判断 TTS 是否占用输出；缓存重放也算 TTS 占用。
+func is_tts_playing() -> bool:
+	return _player.playing or _replay.status == "playing"
+
+## 用户语音下载缓存与 TTS 共用同一账号作用域，避免装配层再传一次路径。
+func get_audio_cache() -> RefCounted:
+	return _cache
+
 func set_volume(value: float) -> void:
 	if not is_finite(value):
 		return
-	_volume = clampf(value, 0, 1)
+	# 70% is the server audio baseline, so 100% is a valid 1.43x gain.
+	_volume = clampf(value, 0, 100.0 / 70.0)
 	_player.volume_linear = _volume
 	_replay.set_volume(_volume)
 	state_changed.emit(get_state())
@@ -291,14 +302,15 @@ func stop_replay() -> void:
 func clear_cache(older_than_days: int = 0) -> Error:
 	if older_than_days < 0: return ERR_INVALID_PARAMETER
 	stop_replay()
-	if older_than_days == 0:
-		for item in _streams.values(): item.cache_suppressed = true
-	var ids := _metadata.keys()
 	var result: Error = _cache.clear(older_than_days) if _cache != null else ERR_UNCONFIGURED
-	_metadata.clear()
-	_metadata_order.clear()
-	_cache_errors.clear()
-	for id in ids:
+	# TTS 永久保护：只移除缓存里确实已经不存在的条目，保留可重放的回复音频。
+	for id in _metadata.keys():
+		if _cache != null and not _cache.lookup(id).is_empty():
+			_notify_audio(id)
+			continue
+		_metadata.erase(id)
+		_metadata_order.erase(id)
+		_cache_errors.erase(id)
 		_notify_audio(id)
 	return result
 

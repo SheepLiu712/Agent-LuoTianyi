@@ -100,7 +100,8 @@ func _run() -> void:
 	await wait_for(func(): return audio.get_state().playing)
 	check(audio.clear_cache() == OK and audio.get_state().playing,"manual clear keeps online audio playing")
 	audio.append_reply_audio("clearing",Marshalls.raw_to_base64(bytes.slice(15000)),true)
-	check(not audio.get_message_audio("clearing").available and not audio.get_message_audio("one").available,"clear removes complete entries and suppresses current stream")
+	check(audio.get_message_audio("clearing").available and audio.get_message_audio("one").available,
+		"manual clear keeps protected TTS entries and does not suppress the stream")
 	audio.reset()
 	audio.append_reply_audio("saved",Marshalls.raw_to_base64(bytes),true)
 	audio.append_reply_audio("partial",Marshalls.raw_to_base64(bytes.slice(0,100)),false)
@@ -132,7 +133,13 @@ func _run() -> void:
 	await process_frame
 	DirAccess.remove_absolute(blocker)
 	for scope in DirAccess.get_directories_at(directory):
-		check(DirAccess.get_files_at(directory.path_join(scope)).is_empty(),"no interrupted temporary files remain")
+		var leftovers: Array = []
+		for name in DirAccess.get_files_at(directory.path_join(scope)):
+			if name.ends_with(".part") or name.ends_with(".tmp"):
+				leftovers.append(name)
+		check(leftovers.is_empty(),"no interrupted temporary files remain")
+		for file in DirAccess.get_files_at(directory.path_join(scope)):
+			DirAccess.remove_absolute(directory.path_join(scope).path_join(file))
 		DirAccess.remove_absolute(directory.path_join(scope))
 	DirAccess.remove_absolute(directory)
 	AudioServer.remove_bus_effect(0,AudioServer.get_bus_effect_count(0)-1)

@@ -1,4 +1,7 @@
 extends Resource
+static func is_headless() -> bool:
+	return DisplayServer.get_name() == "headless"
+
 func minimized(_window: Window) -> bool:
 	return false
 func windowed(_window: Window) -> bool:

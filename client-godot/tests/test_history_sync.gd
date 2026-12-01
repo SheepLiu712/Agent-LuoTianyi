@@ -15,7 +15,7 @@ func until(predicate: Callable) -> bool:
 func _initialize() -> void:
 	_run.call_deferred()
 func credentials(user: String) -> Dictionary:
-	return {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":user,"message_token":"message-test"}
+	return {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":user,"message_token":"message-test:"+user}
 func _run() -> void:
 	var probe = Chat.new(Transport.new())
 	check(probe.has_method("get_history_state"),"chat exposes history synchronization and send barrier")
@@ -41,6 +41,7 @@ func _run() -> void:
 	check(messages[29].text == "live reply","live assistant text takes precedence")
 	check(messages[29].timestamp == 119.0, "history supplies the authoritative time without replacing live text")
 	check(expressions == 0 and not chat.get_audio_state().playing,"history does not trigger avatar or playback")
+	await _check_state_failure(chat)
 	chat.start(credentials("first_fail"))
 	id = chat.send_text("retain this")
 	check(await until(func(): return chat.get_history_state().phase == "first_failed"),"initial failure reported")
@@ -90,3 +91,13 @@ func _check_local_bubble_appears_immediately_while_send_held(id: Variant, chat: 
 
 func _check_history_is_oldest_first(messages: Variant) -> void:
 	check(messages[0].id == "history-90" and messages[29].id == "history-119","history is oldest first")
+
+
+func _check_state_failure(chat: Node) -> void:
+	chat.start(credentials("state_fail"))
+	check(await until(func(): return chat.get_history_state().phase == "first_failed"), "state failure becomes visible")
+	check(chat.get_history_state().code == "HTTP_ERROR", "state failure retains its error code")
+	await create_timer(1.1).timeout
+	check(chat.get_history_state().phase == "first_failed" and chat.get_messages().is_empty(), "state failure waits for explicit retry")
+	chat.retry_history()
+	check(await until(func(): return chat.get_history_state().phase == "complete"), "manual retry refreshes state and history")

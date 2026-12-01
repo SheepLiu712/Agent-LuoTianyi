@@ -20,6 +20,9 @@ const SCENES := {
 	"res://scenes/ui/settings/model_purpose_card.tscn": {
 		"root":"ModelPurposeCard","type":"PanelContainer","setup":"setup","unique":["PurposeTitle","Enabled","ChipsRow","Description","Fields","provider","base_url","api_key","ModelName","Json","Thinking","Params","CopySlot","CopyButton","TestButton","CardStatus"]
 	},
+	"res://scenes/ui/settings/transfer_page.tscn": {
+		"root":"TransferPage","type":"MarginContainer","setup":"setup","unique":["ExportScope","ExportFormat","ChooseExportLocation","Export","RetryExport","CancelExport","ExportProgress","ExportStatus","DownloadExportBackup","ExportFileDialog","ExportDirectoryDialog","ImportPath","ChooseImportFile","SourceFormat","ImportScope","CharacterId","ImportMode","ExtractMemories","PreviewImport","CommitImport","RetryCommit","RetryExtraction","CancelImport","ImportProgress","PreviewStatus","ImportStatus","ImportResult","ImportWarnings","DownloadImportBackup","ImportFileDialog","BackupFileDialog","ReplaceDialog"]
+	},
 	"res://scenes/ui/pages/account_view.tscn": {
 		"root":"AccountForm","type":"PanelContainer","setup":"setup","unique":["Form","Server","Username","Password","Confirm","Invite","Remember","AutoLogin","Submit","Status","Logs","MenuButton","RegisterLink","ResetLink","HistoryButton","ServerDialog","SavedLogin","UsePassword"]
 	},
@@ -128,7 +131,7 @@ func check_settings_nav() -> void:
 	check(column.get_child(0).name == "SidebarHead", "sidebar header leads the column")
 	check((window.get_node("%SidebarTitle") as Label).text == "设置", "sidebar keeps a compact title")
 	check(window.get_node("%SidebarToggle") is Button, "sidebar exposes a collapse toggle")
-	for name in ["ProfileTab", "PreferencesTab", "ModelsTab", "AudioTab", "StyleTab"]:
+	for name in ["ProfileTab", "PreferencesTab", "ModelsTab", "AudioTab", "StyleTab", "TransferTab"]:
 		var tab: Button = window.get_node("%" + name)
 		check(tab.custom_minimum_size == Vector2(0, 38), "nav item keeps its compact height: " + name)
 		check(tab.get_node_or_null("Row") is HBoxContainer, "nav item keeps icon and label row: " + name)

@@ -6,7 +6,9 @@
 
 `assets/ui/login_portrait.png`由同一Live2D模型在normal表情、双眼睁开、视线居中状态下离线渲染生成（800×800透明画面，截取头部(125,40)至(675,530)，等比缩至384×342并透明留白到384×384）；仅作为登录静态头像，不改变模型许可。SHA-256：`27fe9011b3de3c4e302f8629330727ca76c9c8a610237eea278ac4420441a8df`。
 
-`assets/ui/tianyi_icon.png`由`login_portrait.png`派生：取非透明包围盒，等比缩至 225×225 并居中于 256×256 透明画布，四周留白以避免圆形遮罩切到头发与下巴。它替换了旧端的同名占位图标，用于聊天气泡、聊天页标题与动态中的天依头像。生成脚本为 `scripts/build_tianyi_icon.gd`。SHA-256：`dc20dc77cd5cfb36a0bfd1df1063c0e828de54a104484a6801c6655e45f35403`。
+`assets/ui/tianyi_icon.png` 与 `assets/ui/chat_agent_icon.png` 从 Python 客户端同名资源同步（#469 版本）：把 `client/res/gui/tianyi_icon.png`（512×512）和 `client/res/gui/chat_agent_icon.png`（800×800）分别等比缩放到 256×256 透明画布，保留 PNG 透明通道和圆形遮罩安全区，未重新绘制。`tianyi_icon.png` 用于主头像与资料页默认头像；`chat_agent_icon.png` 用于聊天与动态的默认角色头像，其内容与 `app/assets/images/icon.png` 逐字节一致，即应用图标/Logo。旧派生脚本 `scripts/build_tianyi_icon.gd` 不再生成该资源。SHA-256：`assets/ui/tianyi_icon.png` `d48bf3eb4e1a4c1c2bfeb31e894f8b78d7639f3c6153f434d9d6da7034598146`；`assets/ui/chat_agent_icon.png` `b9b2c0b1c8f6e2527799ecdd57a54b71831fd3f5d34664a4417f659d1d118e1a`。
+
+`tianyi_icon.png` 的角色形象沿用洛天依 Live2D 模型许可（火爆鸡王发布，非商业用途免费使用）；`chat_agent_icon.png` 属于项目 Logo 资源，按仓库 `README.md`「关于 AI 生成内容的声明」第 3 项，使用网络公开免费资源且非 AI 生成。MIT 许可证仅覆盖代码，不改变素材的使用条件。
 
 模型来源及用途说明见仓库 `client/README.md`「关于 AI 生成内容的声明」第 3 项：火爆鸡王发布的洛天依 Live2D 模型，非商业用途免费使用。背景及 Logo 沿用原项目声明，不因程序使用 MIT 许可证而改变素材的使用条件。
 

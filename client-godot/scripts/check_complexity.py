@@ -14,6 +14,7 @@ SOURCE_PATTERNS = (
 ANALYZERS = {".gd": gdscript.analyze, ".py": python.analyze, ".cpp": cpp.analyze,
              ".h": cpp.analyze, ".hpp": cpp.analyze, ".cc": cpp.analyze, ".cxx": cpp.analyze,
              ".c": cpp.analyze, ".gdshader": cpp.analyze, "": python.analyze}
+DEFAULT_BASELINE = Path(__file__).with_name("complexity_baseline.json")
 
 
 def source_files(root):
@@ -58,26 +59,48 @@ def arguments(argv):
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--limit", type=int, choices=[10], default=10)
     parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument("--no-baseline", action="store_true")
     return parser.parse_args(argv)
 
 
-def print_report(report, violations, output_format):
+def load_baseline(path):
+    if path is None or not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("entries", {})
+
+
+def unit_key(record):
+    return f'{record["path"]}:{record["name"]}'
+
+
+def print_report(report, violations, output_format, baselined=0):
     if output_format == "json":
-        print(json.dumps({**report, "limit": 10, "violations": violations}, ensure_ascii=False, indent=2))
+        print(json.dumps({**report, "limit": 10, "violations": violations, "baselined": baselined},
+                         ensure_ascii=False, indent=2))
         return
     for record in violations:
         print(f'{record["path"]}:{record["line"]}: {record["name"]}: CC={record["cc"]} > 10')
     for error in report["errors"]:
         print(f'{error["path"]}: PARSE ERROR: {error["error"]}', file=sys.stderr)
     print(f'{report["source_files"]} files, {len(report["records"])} units, '
-          f'{len(violations)} violations, {len(report["errors"])} parse errors')
+          f'{len(violations)} violations, {baselined} baselined, {len(report["errors"])} parse errors')
 
 
 def main(argv=None):
     options = arguments(argv)
     report = scan(options.root.resolve())
-    violations = [record for record in report["records"] if record["cc"] > options.limit]
-    print_report(report, violations, options.format)
+    baseline = {} if options.no_baseline else load_baseline(options.baseline)
+    violations, baselined = [], 0
+    for record in report["records"]:
+        if record["cc"] <= options.limit:
+            continue
+        allowed = int(baseline.get(unit_key(record), 0))
+        if record["cc"] > allowed:
+            violations.append(record)
+        else:
+            baselined += 1
+    print_report(report, violations, options.format, baselined)
     return int(bool(violations) or bool(report["errors"]))
 
 

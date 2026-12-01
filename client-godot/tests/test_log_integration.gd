@@ -128,6 +128,7 @@ func _check_avatar_logging(logger: FakeLogger) -> void:
 	var store = AvatarStore.new(root, logger)
 	store.set_scope("https://example.com", "alice")
 	var profile = AvatarProfile.new(store, logger)
+	profile.start({"server":"https://example.com", "username":"alice"})
 	var before := logger.entries.size()
 	profile.apply_bytes(PackedByteArray())
 	var failures: Array = logger.entries.slice(before).filter(func(entry): return entry.event == "storage_avatar_save_failed")

@@ -56,19 +56,19 @@ func run() -> void:
 	password.text_changed.emit(password.text)
 	password.text = "Ab_123!中文"
 	password.text_changed.emit(password.text)
-	_check_chinese_password_insertion_is_rejected_with_a_visible_reason(password, view)
+	_check_unicode_password_is_preserved(password, view)
 	password.text = "mixed中文paste"
 	password.text_changed.emit(password.text)
-	check(password.text == "Ab_123!", "invalid paste restores the entire previous password")
+	check(password.text == "mixed中文paste", "Unicode paste preserves the entire password")
 	view.select_mode("register")
 	var confirm: LineEdit = view.get_node("%Confirm")
 	confirm.text = "中文"
 	confirm.text_changed.emit(confirm.text)
-	check(confirm.text.is_empty(), "confirmation uses the same password alphabet")
+	check(confirm.text == "中文", "confirmation accepts the same Unicode password alphabet")
 	view.select_mode("login")
 	password.text = "中文"
 	password.text_changed.emit(password.text)
-	check(password.text.is_empty(), "cleared secrets are not resurrected by invalid input")
+	check(password.text == "中文", "new Unicode input remains available after clearing prior secrets")
 	view.select_mode("login")
 	await capture("login-default")
 	await _check_login_native_presentation(view)
@@ -263,8 +263,8 @@ func _check_account_view_exposes_navigation_and_feedback(candidate: Variant) -> 
 func _check_bottom_register_and_forgotten_password_links_are_visible(view: Variant) -> void:
 	check(view.get_node("%RegisterLink").visible and view.get_node("%ResetLink").visible, "bottom register and forgotten-password links are visible")
 
-func _check_chinese_password_insertion_is_rejected_with_a_visible_reason(password: Variant, view: Variant) -> void:
-	check(password.text == "Ab_123!" and view.get_node("%Status").text.contains("英文"), "Chinese password insertion is rejected with a visible reason")
+func _check_unicode_password_is_preserved(password: Variant, view: Variant) -> void:
+	check(password.text == "Ab_123!中文" and not view.get_node("%Status").text.contains("英文"), "Unicode passwords are accepted without an ASCII warning")
 
 func _check_external_link_failure_is_reported_without_platform_calls_in_the_view(browser: Variant, view: Variant) -> void:
 	check(browser.calls == 1 and view.get_node("%FeedbackAddress").visible, "external-link failure is reported without platform calls in the view")

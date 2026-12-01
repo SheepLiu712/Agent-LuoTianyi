@@ -11,7 +11,6 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_eye.svg" id="eye_icon"]
 [ext_resource type="Script" uid="uid://djctuicoo0ekh" path="res://src/ui/account_view.gd" id="script"]
 [ext_resource type="Theme" uid="uid://dxbfy2n125n1p" path="res://theme/app_theme.tres" id="theme"]
-[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
 
 [sub_resource type="InputEventKey" id="EscapeKey"]
 keycode = 4194305
@@ -28,7 +27,6 @@ grow_vertical = 2
 theme = ExtResource("theme")
 theme_type_variation = &"LoginSurface"
 script = ExtResource("script")
-input_service = ExtResource("isolation_input_service")
 
 [node name="Column" type="VBoxContainer" parent="." unique_id=429136037]
 layout_mode = 2

@@ -1,5 +1,5 @@
 ﻿"""Offline authenticated settings API fixture; never contacts public/paid services."""
-import argparse, json, os, subprocess, tempfile, threading, base64, hashlib, struct, time, sys
+import argparse, json, os, socket, subprocess, tempfile, threading, base64, hashlib, struct, time, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 PROJECT=Path(__file__).resolve().parents[1]
@@ -17,6 +17,8 @@ def run(godot,script,gpu=False,timeout=None):
     dynamics_read = [False]
     provider_calls=[]
     delegated=[]
+    sse_stats={}
+    sse_lock=threading.Lock()
     from support.interop_crypto import server_crypto
     crypto=server_crypto(); crypto.generate_keys()
     class Handler(BaseHTTPRequestHandler):
@@ -69,6 +71,9 @@ def run(godot,script,gpu=False,timeout=None):
                     if packet['type'] not in ('user_auth','hb_ping'): continue
                     response={'type':'auth_ok' if packet['type']=='user_auth' else 'hb_pong','payload':{}}
                     encoded=json.dumps(response).encode(); self.wfile.write(bytes([129,len(encoded)])+encoded); self.wfile.flush()
+                    if packet['type']=='user_auth':
+                        self.send_packet({'type':'chat.ready','payload':{'character_id':'luotianyi',
+                            'interaction_id':'fixture-' + username,'schema_version':1}})
             except (OSError,ConnectionError): pass
             self.close_connection=True
             return
@@ -80,6 +85,70 @@ def run(godot,script,gpu=False,timeout=None):
             if data.get('model')=='slow': time.sleep(.8)
             if data.get('model')=='error': self.reply(503,{'error':'PRIVATE_PROVIDER_BODY'}); return
             self.reply(200,{'choices':[{'message':{'content':'bad-json' if data.get('model')=='bad-json' else '{"answer":"ok"}'}}],'usage':{'total_tokens':3,'private':'DO_NOT_RETURN'}}); return
+
+        def sse_event(self, payload):
+            return ('data: '+json.dumps(payload,ensure_ascii=False)+'\n\n').encode('utf-8')
+
+        def sse_delta(self, text):
+            return self.sse_event({'choices':[{'index':0,'delta':{'content':text}}]})
+
+        def reply_sse(self, data):
+            model=str(data.get('model',''))
+            with sse_lock:
+                entry=sse_stats.setdefault(model,{'requests':0,'written':0,'aborted':False,
+                    'aborted_at':-1,'closed_by_client':False,'auth':[],'stream_options':None})
+                entry['requests']+=1
+            entry['auth'].append(self.headers.get('Authorization'))
+            entry['stream_options']=data.get('stream_options')
+            done=self.sse_event
+            chunks=[]
+            if model=='stream-basic':
+                chunks=[(self.sse_delta(part),0.01) for part in 'Alpha']+[(done({'choices':[],'usage':{'total_tokens':5}}),0)]
+            elif model=='stream-split':
+                blob=self.sse_delta('你好')
+                split=blob.find('你'.encode('utf-8'))+1
+                chunks=[(self.sse_delta('前半'),0.02),(blob[:split],0.05),(blob[split:],0.02),
+                        (self.sse_delta('后半'),0.02),(done({'choices':[],'usage':{'total_tokens':4}}),0)]
+            elif model=='stream-usage':
+                chunks=[(self.sse_delta('hi'),0.02),
+                        (done({'choices':[],'usage':{'prompt_tokens':3,'completion_tokens':2,'total_tokens':5}}),0)]
+            elif model in ('stream-cancel','stream-late'):
+                chunks=[(self.sse_delta('tick-%d'%index),0.025) for index in range(40)]+[(done({'choices':[]}),0)]
+            else:
+                chunks=[(self.sse_delta('first'),0.01),(self.sse_delta('second'),0)]
+            length=1000000 if model=='stream-drop' else sum(len(chunk) for chunk,_ in chunks)
+            self.close_connection=True
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control','no-cache')
+            self.send_header('Content-Length',str(length))
+            self.send_header('Connection','close')
+            self.end_headers()
+            try:
+                for index,(chunk,delay) in enumerate(chunks):
+                    self.wfile.write(chunk); self.wfile.flush()
+                    if model=='stream-drop' and index==0:
+                        break
+                    with sse_lock:
+                        entry['written']=index+1
+                    if delay: time.sleep(delay)
+            except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError,OSError):
+                with sse_lock:
+                    entry['aborted']=True
+                    entry['aborted_at']=index
+                return
+            if model=='stream-drop':
+                try: self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+                return
+            try:
+                self.connection.settimeout(0.3)
+                if self.connection.recv(1)==b'':
+                    with sse_lock: entry['closed_by_client']=True
+            except (ConnectionResetError,ConnectionAbortedError,OSError):
+                with sse_lock: entry['closed_by_client']=True
+            except socket.timeout:
+                pass
 
         def reply_preferences(self, user):
             reads[user]=reads.get(user,0)+1
@@ -113,6 +182,10 @@ def run(godot,script,gpu=False,timeout=None):
             self.reply(200,{'unread_count':0 if dynamics_read[0] else 123,'has_unread':not dynamics_read[0],'unread_dynamic_count':0 if dynamics_read[0] else 1,'unread_comment_count':0 if dynamics_read[0] else 122,'last_read_dynamic_at':None,'last_read_comment_at':None})
 
         def do_GET(self):
+            if self.path=='/sse-stats':
+                with sse_lock:
+                    self.reply(200,sse_stats)
+                return
             if self.path == '/slow/auth/public_key':
                 time.sleep(.5)
                 self.reply(200,{'public_key':crypto.get_public_key_pem()}); return
@@ -126,8 +199,11 @@ def run(godot,script,gpu=False,timeout=None):
                 self.reply(200,{'types':[{'id':'text-purpose','name':'文本用途','description':'local fixture','model_kind':'llm','requires_json':True,'requires_thinking':False},{'id':'vision-purpose','name':'图像用途','description':'local fixture','model_kind':'vlm','requires_json':False,'requires_thinking':False}]}); return
             if self.path=='/chat_ws':
                 self.serve_websocket(); return
+            if self.path.startswith('/history/state?'):
+                self.reply(200,{'user_id':'ui-uuid','character_id':'luotianyi','history_epoch':'feature-epoch','latest_index':0}); return
             if self.path.startswith('/history?'):
-                self.reply(200,{'history':[],'start_index':0}); return
+                self.reply(200,{'history_epoch':'feature-epoch','snapshot_latest_index':0,'items':[],
+                    'covered_range':{'after_index':0,'through_index':0},'has_more':False,'next_boundary':None}); return
             self.reply(200,{'public_key':crypto.get_public_key_pem()}) if self.path=='/auth/public_key' else self.reply(404,{})
         def reply_login(self, data):
             if data.get('username')=='visual_busy': time.sleep(.4)
@@ -137,6 +213,8 @@ def run(godot,script,gpu=False,timeout=None):
         def do_POST(self):
             data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             if self.path.endswith('/chat/completions'):
+                if data.get('stream') is True:
+                    self.reply_sse(data); return
                 self.reply_provider(data); return
             if self.path=='/auth/login':
                 self.reply_login(data); return

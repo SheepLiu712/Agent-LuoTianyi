@@ -23,6 +23,10 @@ func run() -> void:
 	root.add_child(window)
 	await prefs.start(scope)
 	window.open()
+	check(window.get_node_or_null("%TransferTab") != null and window.get_node_or_null("%TransferPage") != null,
+		"unified settings exposes the chat and memory transfer page")
+	window.select_page("transfer")
+	check(window.get_node("%TransferTab").button_pressed, "transfer tab selects the sixth page")
 	var toast: Control = window.get_node("%SaveToast")
 	check(not toast.visible and toast.last_text().is_empty(),"no fixed overlay explanation before saving")
 	var context: TextEdit = window.find_child("CustomContextField",true,false)

@@ -10,6 +10,7 @@ func check(value: bool, description: String) -> void:
 func _initialize() -> void:
 	test_persistence()
 	test_retention()
+	test_pinned_and_capacity()
 	print("Audio cache: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
 
@@ -29,6 +30,8 @@ func test_persistence() -> void:
 	check(cache.append("one",bytes.slice(0,17)) == OK and cache.append("one",bytes.slice(17)) == OK, "cache stores split stream")
 	check(cache.lookup("one").is_empty(), "partial stream invisible")
 	check(cache.commit("one",status,waveform) == OK, "validated stream committed")
+	check(cache.begin("user") == OK and cache.append("user",bytes) == OK
+		and cache.commit("user",status,waveform,"user_audio") == OK, "user audio stream committed")
 	var restored := Cache.new(root)
 	restored.set_scope("https://test.invalid", "A")
 	var entry := restored.lookup("one")
@@ -117,7 +120,10 @@ func test_retention() -> void:
 	for id in ["old", "recent", "legacy", "boundary", "locked"]:
 		cache.begin(id)
 		cache.append(id, bytes)
-		cache.commit(id,status,wave)
+		cache.commit(id,status,wave,"user_audio")
+	cache.begin("tts")
+	cache.append("tts",bytes)
+	cache.commit("tts",status,wave)
 	var old: Dictionary = cache.lookup("old")
 	var meta_path: String = old.path.get_basename() + ".json"
 	var meta: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(meta_path))
@@ -152,7 +158,38 @@ func test_retention() -> void:
 	check(not cache.lookup("recent").is_empty() and not cache.lookup("boundary").is_empty() and not other.lookup("other").is_empty(), "recent, exact-boundary and other account entries are kept")
 	check(cache.commit("receiving",status,wave) == OK, "selective clear preserves an active receiving stream")
 	check(cache.clear(0) == OK and cache.lookup("recent").is_empty(), "zero days explicitly clears all current account cache")
+	check(not cache.lookup("tts").is_empty(), "manual and age clears keep assistant TTS")
 	other.clear()
+	remove_folder(path)
+
+
+func test_pinned_and_capacity() -> void:
+	var path := "user://cache-pin-%s" % Time.get_ticks_usec()
+	var cache = Cache.new(path)
+	cache.set_scope("https://cache-pin.test", "alice")
+	var bytes: PackedByteArray = Samples.tone(0.08)
+	var decoder = ClassDB.instantiate("PcmStreamDecoder")
+	decoder.append(bytes)
+	var status: Dictionary = decoder.finish()
+	var wave: PackedFloat32Array = decoder.get_waveform(24)
+	for id in ["tts", "pinned", "plain"]:
+		cache.begin(id)
+		cache.append(id, bytes)
+		cache.commit(id, status, wave, "user_audio" if id != "tts" else "assistant_tts")
+	check(cache.set_pinned("pinned", true) == OK, "user audio can be pinned through its manifest")
+	var entries := cache.get_entries()
+	var pinned_entry := entries.filter(func(e): return str(e.path) == cache.lookup("pinned").path)
+	check(pinned_entry.size() == 1 and bool(pinned_entry[0].pinned), "pinned flag comes from the manifest")
+	var outcome := cache.enforce_capacity(0)
+	check(int(outcome.removed_count) >= 1 and cache.lookup("plain").is_empty(),
+		"capacity enforcement evicts unpinned user audio")
+	check(not cache.lookup("tts").is_empty() and not cache.lookup("pinned").is_empty(),
+		"capacity enforcement keeps TTS and pinned audio")
+	check(cache.clear() == OK and not cache.lookup("pinned").is_empty(),
+		"manual clear keeps pinned user audio")
+	check(cache.set_pinned("pinned", false) == OK and cache.clear() == OK and cache.lookup("pinned").is_empty(),
+		"unpinned user audio is cleared")
+	check(not cache.lookup("tts").is_empty(), "manual clear still keeps TTS")
 	remove_folder(path)
 
 func write_json(path: String, value: Dictionary) -> void:
@@ -165,7 +202,8 @@ func remove_folder(path: String) -> void:
 	DirAccess.remove_absolute(path)
 
 func _check_manual_clear_only_current_account(cache: Variant, restored: Variant) -> void:
-	check(cache.clear() == OK and cache.lookup("one").is_empty() and not restored.lookup("one").is_empty(), "manual clear only current account")
+	check(cache.clear() == OK and cache.lookup("user").is_empty() and not cache.lookup("one").is_empty()
+		and not restored.lookup("one").is_empty(), "manual clear removes only current-account user audio")
 
 func _check_duration_and_waveform_restored(entry: Variant) -> void:
 	check(is_equal_approx(entry.duration,.08) and entry.waveform.size() == 24, "duration and waveform restored")

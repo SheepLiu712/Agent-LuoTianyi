@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from support.interop_crypto import server_crypto
+from support.account_agreement_fixture import AgreementFixture
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,7 @@ def run(godot, script="res://tests/test_account_api.gd", gpu=False):
     crypto = server_crypto()
     crypto.generate_keys()
     protocol_errors = []
+    agreement = AgreementFixture(crypto, protocol_errors)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -34,6 +36,8 @@ def run(godot, script="res://tests/test_account_api.gd", gpu=False):
                 pass
 
         def do_GET(self):
+            if agreement.get(self):
+                return
             if self.path.startswith("/slow/"):
                 time.sleep(0.5)
             if self.path.startswith("/redirect/"):
@@ -67,6 +71,8 @@ def run(godot, script="res://tests/test_account_api.gd", gpu=False):
 
         def do_POST(self):
             fields = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if agreement.post(self, fields):
+                return
             if self.path.startswith("/slowpost/"):
                 time.sleep(0.5)
             operation = self.path.rsplit("/", 1)[-1]

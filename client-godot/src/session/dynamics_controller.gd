@@ -164,6 +164,8 @@ func refresh() -> void:
 	_state.busy = false
 	_state.code = result.code
 	_notify()
+	if result.ok:
+		await sync_server_read()
 
 
 func load_more() -> void:
@@ -313,6 +315,22 @@ func refresh_unread() -> void:
 	unread_changed.emit(_state.unread)
 	latest_unread_changed.emit(get_latest_unread())
 	_log("ready", result.code)
+
+
+## 首屏成功加载后把列表已读水位推给服务端。
+## 只推进服务端基线，不写回本地 server_read_at，也不改任何动态的 read_activity；
+## 失败只记录日志，绝不影响 feed 状态或把本地动态误标为已读。
+func sync_server_read() -> Dictionary:
+	if _session.is_empty():
+		return _failure("NOT_READY")
+	var generation := _generation
+	var result: Dictionary = await _request("/dynamics/read", HTTPClient.METHOD_POST)
+	if generation != _generation:
+		return _failure("CANCELLED")
+	if result.ok and result.data.get("ok") != true:
+		result = _failure("INVALID_RESPONSE")
+	_log("complete", result.code)
+	return result
 
 
 ## 单条已读：只推进该动态的本地 read_activity，并立即落库。

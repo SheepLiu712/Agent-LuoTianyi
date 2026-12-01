@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 #include "pcm_stream_decoder.h"
+#include "m4a_decoder.h"
 #include "storage_volume.h"
 #include "windows_input_method.h"
 using namespace godot;
@@ -131,6 +132,7 @@ void initialize_security(ModuleInitializationLevel level) {
         ClassDB::register_class<WindowsSecurity>();
         ClassDB::register_class<WindowsInputMethod>();
         ClassDB::register_class<PcmStreamDecoder>();
+        ClassDB::register_class<M4aDecoder>();
         ClassDB::register_class<StorageVolume>();
     }
 }

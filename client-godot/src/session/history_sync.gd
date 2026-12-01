@@ -12,6 +12,7 @@ signal state_changed(state: Dictionary)
 
 const Policy = preload("res://src/session/history_sync_policy.gd")
 const Fetcher = preload("res://src/session/history_fetcher.gd")
+const Contract = preload("res://src/storage/history_page_contract.gd")
 
 const LEGACY_PHASES := {
 	"failed": "first_failed",
@@ -34,6 +35,7 @@ var _baseline_index := -1
 var _join_target := -1
 var _open := false
 var _older_wanted := false
+var _through_index := -1
 
 
 func _init(source: Node, persistence: RefCounted = null, logger: RefCounted = null, _legacy_reconcile_source: Node = null) -> void:
@@ -72,6 +74,7 @@ func stop() -> void:
 	_open = false
 	_boundary_released = false
 	_older_wanted = false
+	_through_index = -1
 	_state = _empty()
 	_notify()
 
@@ -85,6 +88,9 @@ func get_state() -> Dictionary:
 
 
 func retry() -> void:
+	if str(_state.code) == "HISTORY_EPOCH_MISMATCH":
+		_restart_initial.call_deferred(_generation)
+		return
 	if _state.initial == "failed":
 		_restart_initial.call_deferred(_generation)
 		return
@@ -93,6 +99,40 @@ func retry() -> void:
 		return
 	if _state.catchup == "failed":
 		_catchup.call_deferred(_generation)
+
+
+## Server pushed a committed row. Persist it before the visible timeline advances,
+## then let the session merge the event into its in-memory window.
+func apply_committed(payload: Dictionary) -> Dictionary:
+	var item: Dictionary = payload.get("item", {})
+	var epoch := str(payload.get("history_epoch", ""))
+	if item.is_empty() or epoch.is_empty():
+		return _failure("HISTORY_INVALID")
+	if str(_session.get("history_epoch", "")) != epoch:
+		resync()
+		return _failure("HISTORY_EPOCH_MISMATCH")
+	item.history_epoch = epoch
+	var saved := {"ok": true, "code": "OK", "data": {"removed": []}}
+	if _open and _persistence != null:
+		saved = await _persistence.apply_committed(item, epoch)
+		if not saved.ok:
+			_state.code = str(saved.code)
+			_notify()
+			return saved
+	_through_index = maxi(_through_index, int(item.get("index", -1)))
+	_session.latest_index = maxi(int(_session.get("latest_index", 0)), int(item.get("index", 0)))
+	_session.history_epoch = epoch
+	_state.history_epoch = epoch
+	_state.through_index = _through_index
+	var removed: Array = saved.get("data", {}).get("removed", [])
+	if not removed.is_empty():
+		delivery_reconciled.emit(removed)
+	_notify()
+	return saved
+
+
+func resync() -> void:
+	_restart_initial.call_deferred(_generation)
 
 
 func skip() -> void:
@@ -147,19 +187,26 @@ func _bootstrap(generation: int) -> void:
 	var opened := await _open_storage(generation)
 	if generation != _generation:
 		return
+	# 先展示本地窗口：服务端 state 失败时仍可离线阅读，并保留已有基线。
 	if opened:
 		await _restore_local(generation)
+	var summary := await _refresh_state(generation)
 	if generation != _generation:
 		return
-	await _fetch_initial(generation)
+	if not summary.ok:
+		_fail_initial(str(summary.code))
+		return
 	if generation != _generation:
+		return
+	await _fetch_initial(generation, false)
+	if generation != _generation or _state.initial != "ready":
 		return
 	await _catchup(generation)
 
 
 func _restart_initial(generation: int) -> void:
 	await _fetch_initial(generation)
-	if generation != _generation:
+	if generation != _generation or _state.initial != "ready":
 		return
 	await _catchup(generation)
 
@@ -223,17 +270,24 @@ func _restore_local(generation: int) -> void:
 		_release_boundary_once()
 
 
-func _fetch_initial(generation: int) -> void:
+func _fetch_initial(generation: int, refresh_state: bool = true) -> void:
 	_state.initial = "loading"
 	_notify()
-	var response: Dictionary = await _fetcher.fetch(_session, -1, Policy.PAGE_SIZE)
+	if refresh_state:
+		var summary := await _refresh_state(generation)
+		if generation != _generation:
+			return
+		if not summary.ok:
+			_fail_initial(str(summary.code))
+			return
+	var response: Dictionary = await _fetcher.fetch(_session, 0, _through_index, Policy.PAGE_SIZE, "desc")
 	if generation != _generation:
 		return
-	var page := _validated(response, -1)
+	var page := _validated(response, _through_index)
 	if not page.ok:
 		_fail_initial(str(page.code))
 		return
-	var saved := await _persist(page.data.rows, int(page.data.start), "initial")
+	var saved := await _persist(page.data.page, "initial")
 	if generation != _generation:
 		return
 	if not saved.ok:
@@ -247,12 +301,62 @@ func _fetch_initial(generation: int) -> void:
 	_state.joined = previous_baseline < 0 or _next_end <= previous_baseline
 	_state.has_older = _next_end > 0
 	_state.initial = "ready"
+	_state.code = ""
 	_notify()
 	var messages := _messages_of(page.data.rows)
 	_remember(messages, true)
 	_emit_removed(saved)
 	page_received.emit(_typed(messages))
 	_release_boundary_once()
+
+
+func _refresh_state(generation: int) -> Dictionary:
+	var response: Dictionary = await _fetcher.fetch_state(_session)
+	if generation != _generation or not response.ok:
+		return response
+	var summary: Dictionary = response.data
+	if not _valid_summary(summary):
+		return _failure("HISTORY_INVALID")
+	var changed := str(_session.get("history_epoch", "")) != str(summary.history_epoch)
+	if _open:
+		var saved: Dictionary = await _persistence.apply_history_state(summary)
+		if generation != _generation or not saved.ok:
+			return saved
+		changed = bool(saved.data.epoch_changed)
+	if changed:
+		_reset_epoch_progress()
+	_session.merge(summary, true)
+	_through_index = int(summary.latest_index)
+	_state.history_epoch = str(summary.history_epoch)
+	_state.through_index = _through_index
+	return {"ok": true, "code": "OK", "data": summary}
+
+
+func _valid_summary(summary: Dictionary) -> bool:
+	for key in ["user_id", "character_id", "history_epoch"]:
+		if not summary.get(key) is String or str(summary[key]).strip_edges().is_empty():
+			return false
+	if str(summary.character_id) != str(_session.get("character_id", "luotianyi")):
+		return false
+	return Contract.valid_index(summary.get("latest_index"))
+
+
+func _reset_epoch_progress() -> void:
+	_fetcher.cancel()
+	var restored := not _oldest_id.is_empty()
+	_seen.clear()
+	_next_end = -1
+	_baseline_index = -1
+	_join_target = -1
+	_oldest_id = ""
+	_state.has_gap = false
+	_state.has_baseline = false
+	_state.joined = false
+	_state.older = "idle"
+	_state.catchup = "idle"
+	_state.count = 0
+	if restored:
+		restore_page.emit(_typed([]))
 
 
 func _fail_initial(code: String) -> void:
@@ -267,7 +371,7 @@ func _catchup(generation: int) -> void:
 	while generation == _generation and Policy.continue_catchup(_catchup_facts()):
 		_state.catchup = "running"
 		_notify()
-		var response: Dictionary = await _fetcher.fetch(_session, _next_end, Policy.PAGE_SIZE)
+		var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, Policy.PAGE_SIZE, "desc")
 		if generation != _generation:
 			return
 		var page := _validated(response, _next_end)
@@ -276,7 +380,7 @@ func _catchup(generation: int) -> void:
 			_state.code = str(page.code)
 			_notify()
 			return
-		var saved := await _persist(page.data.rows, int(page.data.start), "catchup")
+		var saved := await _persist(page.data.page, "catchup")
 		if generation != _generation:
 			return
 		if not saved.ok:
@@ -335,7 +439,7 @@ func _load_older(generation: int) -> void:
 
 ## 本地还有连续记录时直接读库；存在缺口时不读本地，避免跨缺口伪装连续。
 func _read_local_older(generation: int) -> Dictionary:
-	var unusable := not _open or _oldest_id.is_empty() or bool(_state.has_gap)
+	var unusable := not _open or _oldest_id.is_empty()
 	if unusable:
 		return {"ok": false, "code": "STORAGE_UNAVAILABLE", "data": {}}
 	var result: Dictionary = await _persistence.read_before(_oldest_id, Policy.PAGE_SIZE)
@@ -343,7 +447,7 @@ func _read_local_older(generation: int) -> Dictionary:
 
 
 func _fetch_older(generation: int) -> void:
-	var response: Dictionary = await _fetcher.fetch(_session, _next_end, Policy.PAGE_SIZE)
+	var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, Policy.PAGE_SIZE, "desc")
 	if generation != _generation:
 		return
 	var page := _validated(response, _next_end)
@@ -352,7 +456,7 @@ func _fetch_older(generation: int) -> void:
 		_state.code = str(page.code)
 		_notify()
 		return
-	var saved := await _persist(page.data.rows, int(page.data.start), "older")
+	var saved := await _persist(page.data.page, "older")
 	if generation != _generation:
 		return
 	if not saved.ok:
@@ -369,7 +473,9 @@ func _fetch_older(generation: int) -> void:
 
 func _finish_older(messages: Array) -> void:
 	_remember(messages, true)
-	_state.has_older = _next_end > 0 or messages.size() >= Policy.PAGE_SIZE
+	if not messages.is_empty() and messages[0].has("index"):
+		_next_end = mini(_next_end, int(messages[0].index) - 1)
+	_state.has_older = _next_end > 0
 	_state.older = "idle" if _state.has_older else "exhausted"
 	_notify()
 	older_page.emit(_typed(messages))
@@ -381,12 +487,12 @@ func _exhaust_older() -> void:
 	_notify()
 
 
-func _persist(rows: Array, start: int, direction: String) -> Dictionary:
+func _persist(page: Dictionary, direction: String) -> Dictionary:
 	if not _open or _persistence == null:
-		return {"ok": true, "code": "OK", "data": {}}
+		return {"ok": true, "code": "OK", "data": {"baseline_index": _through_index}}
 	return await _persistence.save_page(
-		{"start_index": start, "history": rows},
-		{"direction": direction}
+		page,
+		{"direction": direction, "through_index": int(page.covered_range.through_index)}
 	)
 
 
@@ -405,12 +511,14 @@ func _validated(response: Dictionary, end_index: int) -> Dictionary:
 	if not response.ok:
 		return _failure(str(response.code))
 	var data: Dictionary = response.data
-	var rows: Array = data.get("history", [])
-	if not Policy.valid_bounds(end_index, data.get("start_index"), rows.size(), Policy.PAGE_SIZE):
+	if str(data.get("history_epoch", "")) != str(_session.get("history_epoch", "")):
+		return _failure("HISTORY_EPOCH_MISMATCH")
+	if not Contract.valid_page(data, str(_session.history_epoch), end_index, Policy.PAGE_SIZE):
 		return _failure("HISTORY_INVALID")
+	var rows: Array = data.items
 	if not _valid_rows(rows):
 		return _failure("HISTORY_INVALID")
-	return {"ok": true, "code": "OK", "data": {"rows": rows, "start": int(data.start_index)}}
+	return {"ok": true, "code": "OK", "data": {"rows": rows, "start": int(data.covered_range.after_index), "page": data}}
 
 
 func _valid_rows(rows: Array) -> bool:
@@ -447,6 +555,11 @@ func _messages_of(rows: Array) -> Array:
 			"history": true,
 			"status": "received",
 			"code": "",
+			"index": int(row.index),
+			"history_epoch": str(_session.history_epoch),
+			"user_id": str(_session.user_id),
+			"character_id": str(_session.character_id),
+			"media": row.get("media", []).duplicate(true),
 		})
 	return messages
 
@@ -475,6 +588,7 @@ func _empty() -> Dictionary:
 		"has_older": false, "has_gap": false, "unsaved": 0, "code": "",
 		"paused": false, "joined": false, "has_baseline": false,
 		"next_end": -1, "count": 0,
+		"history_epoch": "", "through_index": -1,
 	}
 
 

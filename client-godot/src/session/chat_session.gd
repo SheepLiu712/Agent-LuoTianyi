@@ -1,12 +1,15 @@
 extends Node
 signal message_audio_changed(id: String, state: Dictionary)
 signal message_image_changed(id: String, state: Dictionary)
+signal user_audio_changed(id: String, state: Dictionary)
 signal changed
 signal state_changed(state: Dictionary)
 signal expression_requested(command: String)
 signal mouth_changed(value: float)
 signal user_avatar_changed(texture: Texture2D)
+signal agent_avatar_changed(texture: Texture2D)
 const Audio = preload("res://src/media/reply_audio.gd")
+const UserAudio = preload("res://src/media/user_audio_player.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 const MessageUUID = preload("res://src/domain/message_uuid.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
@@ -16,6 +19,7 @@ const STREAM_SAVE_MS := 500
 const TOUCH_AREAS: Array[String] = ["头", "手", "身体"]
 var _transport: Node
 var _media: Node
+var _user_audio: Node
 var _logger: RefCounted
 var _messages: Array[Dictionary] = []
 var _by_id: Dictionary = {}
@@ -53,6 +57,8 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 		add_child(models)
 		# 模型结果必须能跨短暂断线重试；request_id 保证服务端可幂等处理。
 		models.completed.connect(func(response): _transport.send_event("llm_response",response,true,true))
+		if models.has_signal("stream_delta"):
+			models.stream_delta.connect(func(response): _transport.send_event("llm_response",response,true,true))
 	_media = media if media != null else Audio.new(logger)
 	add_child(_media)
 	_media.playback_finished.connect(_audio_finished)
@@ -64,11 +70,18 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 		if state.playing:
 			_touch_areas.clear()
 			_touch_count = 0
+			if _user_audio != null:
+				_user_audio.interrupt()
 		_state.speaking = state.playing
 		state_changed.emit(get_state()))
+	if _media.has_method("get_audio_cache"):
+		_user_audio = UserAudio.new(_media.get_audio_cache(), _media)
+		add_child(_user_audio)
+		_user_audio.changed.connect(func(id,state): user_audio_changed.emit(id,state))
 	add_child(transport)
 	transport.state_changed.connect(_connection_changed)
 	transport.delivery_changed.connect(_delivery_changed)
+	transport.receipt_received.connect(_receipt_received)
 	transport.event_received.connect(_receive)
 	transport.system_error.connect(_system_error)
 	_history = history
@@ -106,6 +119,8 @@ func start(session: Dictionary) -> Error:
 	if scope_result != OK:
 		stop()
 		return scope_result
+	if _user_audio != null:
+		_user_audio.start(session)
 	if _history != null:
 		_waiting_history = true
 		_history.start(_history_session(session))
@@ -238,10 +253,12 @@ func _persist_and_deliver(message: Dictionary, entry: Dictionary) -> void:
 			_committed_local.erase(id)
 			_mark_failed(message, "CACHE_WRITE_FAILED")
 			return
-		if _waiting_history:
-			_committed_local[id] = true
-	if _waiting_history:
-		if message.status != "waiting_history":
+	if not _by_id.has(id) or message.status == "failed":
+		return
+	_committed_local[id] = true
+	if _waiting_history or _state.phase != "ready":
+		_pending_history[id] = entry
+		if _waiting_history and message.status != "waiting_history":
 			message.status = "waiting_history"
 			changed.emit()
 		return
@@ -255,10 +272,14 @@ func _deliver(message: Dictionary, entry: Dictionary) -> void:
 		return
 	if not _by_id.has(id):
 		return
+	if _waiting_history or _state.phase != "ready":
+		_pending_history[id] = entry
+		_committed_local[id] = true
+		return
 	_delivering[id] = true
 	var payload: Dictionary = entry.get("payload", {}).duplicate(true)
-	payload["llm_mode"] = {"types": _model_types()}
-	var wire: String = _transport.send_event(str(entry.get("event", "")), payload, true)
+	payload["llm_mode"] = {"types": _model_types(), "stream": true}
+	var wire: String = _transport.send_event(str(entry.get("event", "")), payload, true, false, id)
 	if wire.is_empty():
 		_delivering.erase(id)
 		_system_error("SEND_REJECTED", "", "transport rejected %s (state %s)" % [
@@ -347,13 +368,20 @@ func set_avatar(source: Node) -> void:
 	_avatar_source = source
 	if source != null:
 		source.avatar_changed.connect(_avatar_changed)
-		_avatar_changed(source.get_texture())
+		_avatar_changed("user", source.get_texture("user"))
+		_avatar_changed("agent", source.get_texture("agent"))
 
 func get_user_avatar() -> Texture2D:
-	return _avatar_source.get_texture() if _avatar_source != null else null
+	return _avatar_source.get_texture("user") if _avatar_source != null else null
 
-func _avatar_changed(texture: Texture2D) -> void:
-	user_avatar_changed.emit(texture)
+func get_agent_avatar() -> Texture2D:
+	return _avatar_source.get_texture("agent") if _avatar_source != null else null
+
+func _avatar_changed(side: String, texture: Texture2D) -> void:
+	if side == "agent":
+		agent_avatar_changed.emit(texture)
+	else:
+		user_avatar_changed.emit(texture)
 
 func set_volume(value: float) -> void:
 	_media.set_volume(value)
@@ -363,6 +391,17 @@ func get_audio_state() -> Dictionary:
 
 func stop_voice() -> void:
 	_media.stop_current()
+
+func cancel_connection() -> void:
+	for id in _outgoing:
+		if _by_id.has(id) and _by_id[id].status in ["pending", "waiting_history"]:
+			_mark_failed(_by_id[id], "CANCELLED")
+	_pending_history.clear()
+	_committed_local.clear()
+	_transport.cancel_connection()
+
+func retry_connection() -> void:
+	_transport.retry_connection()
 
 func stop() -> void:
 	if _typing and _state.phase == "ready":
@@ -391,6 +430,8 @@ func stop() -> void:
 		_history.stop()
 	if _reading != null:
 		_reading.start("","")
+	if _user_audio != null:
+		_user_audio.stop()
 	_media.set_scope("", "")
 	_messages.clear()
 	_by_id.clear()
@@ -429,6 +470,8 @@ func _connection_changed(connection: Dictionary) -> void:
 			_finished[id] = true
 		_replies.clear()
 		_media.reset()
+	else:
+		_release_pending_sends()
 	state_changed.emit(get_state())
 
 func _delivery_changed(wire_id: String, status: String, code: String) -> void:
@@ -449,6 +492,77 @@ func _delivery_changed(wire_id: String, status: String, code: String) -> void:
 	_committed_local.erase(id)
 	_persist_state(_by_id[id])
 	changed.emit()
+
+
+func _receipt_received(wire_id: String, receipt: Dictionary) -> void:
+	var id := str(_wire_ids.get(wire_id, receipt.get("client_request_id", "")))
+	if id.is_empty() or not _by_id.has(id):
+		return
+	var message: Dictionary = _by_id[id]
+	message.server_uuid = str(receipt.get("message_uuid", ""))
+	message.server_index = int(receipt.get("index", -1))
+	message.history_epoch = str(receipt.get("history_epoch", ""))
+	message.client_request_id = str(receipt.get("client_request_id", id))
+	message.duplicate = bool(receipt.get("duplicate", false))
+	_persist_state(message)
+	changed.emit()
+
+
+func _receive_committed(payload: Dictionary) -> void:
+	if _history != null and _history.has_method("apply_committed"):
+		var saved: Dictionary = await _history.apply_committed(payload)
+		if not saved.ok:
+			return
+	var item: Variant = payload.get("item")
+	if item is Dictionary:
+		_merge_committed_item(item)
+
+
+func _merge_committed_item(item: Dictionary) -> void:
+	var uuid := str(item.get("uuid", ""))
+	if uuid.is_empty() or not item.get("index") is int:
+		return
+	var message: Dictionary = _by_id.get(uuid, {})
+	if message.is_empty():
+		message = {
+			"id": uuid,
+			"id_source": "server",
+			"origin": "history",
+			"role": "user" if str(item.get("source", "")) == "user" else "assistant",
+			"type": str(item.get("type", "text")),
+			"text": str(item.get("content", "")),
+			"timestamp": str(item.get("timestamp", "")),
+			"history": true,
+			"status": "received",
+			"code": "",
+			"index": int(item.index),
+			"history_epoch": str(item.get("history_epoch", "")),
+			"media": item.get("media", []).duplicate(true),
+		}
+		_by_id[uuid] = message
+		_messages.append(message)
+	else:
+		message.id_source = "server"
+		message.origin = "history"
+		message.text = str(item.get("content", message.get("text", "")))
+		message.type = str(item.get("type", message.get("type", "text")))
+		message.timestamp = str(item.get("timestamp", message.get("timestamp", "")))
+		message.index = int(item.index)
+		message.history_epoch = str(item.get("history_epoch", message.get("history_epoch", "")))
+		message.media = item.get("media", []).duplicate(true)
+	changed.emit()
+
+
+func _processing_failed(payload: Dictionary) -> void:
+	var uuid := str(payload.get("message_uuid", ""))
+	var request_id := str(payload.get("client_request_id", ""))
+	for id in _by_id:
+		var message: Dictionary = _by_id[id]
+		if (not uuid.is_empty() and str(message.get("server_uuid", "")) == uuid) \
+				or (not request_id.is_empty() and str(message.get("client_request_id", "")) == request_id):
+			_mark_failed(message, str(payload.get("code", "PROCESSING_FAILED")))
+			return
+	_system_error(str(payload.get("code", "PROCESSING_FAILED")))
 
 
 ## 传输层状态映射到新的本地尾部状态机：不再产生 uncertain。
@@ -480,6 +594,15 @@ func _receive(event: Dictionary) -> void:
 		_receive_reply(payload, event.get("ts"))
 	elif event.type == "llm_request" and _models != null:
 		_models.submit(payload)
+	elif event.type == "llm_cancel" and _models != null:
+		_models.cancel(str(payload.get("request_id", "")))
+	elif event.type == "message.committed":
+		_receive_committed(payload)
+	elif event.type == "history.changed":
+		if _history != null and _history.has_method("resync"):
+			_history.resync()
+	elif event.type == "message.processing_failed":
+		_processing_failed(payload)
 
 func _receive_reply(payload: Dictionary, event_timestamp: Variant = null) -> void:
 	var id: Variant = payload.get("uuid")
@@ -580,6 +703,8 @@ func get_message_audio(id: String) -> Dictionary:
 func replay(id: String) -> Error:
 	if not _by_id.has(id) or _by_id[id].role != "assistant":
 		return ERR_DOES_NOT_EXIST
+	if _user_audio != null:
+		_user_audio.interrupt()
 	return _media.replay(id)
 
 func pause_replay() -> void:
@@ -590,6 +715,22 @@ func resume_replay() -> void:
 
 func stop_replay() -> void:
 	_media.stop_replay()
+
+
+## 历史用户语音：只返回已发生的状态；首次点击播放时才查缓存/下载。
+func get_user_audio(id: String) -> Dictionary:
+	return _user_audio.get_state(id) if _user_audio != null else {}
+
+
+func play_user_audio(id: String, force: bool = false) -> Dictionary:
+	if _user_audio == null:
+		return {}
+	return await _user_audio.play(id, force)
+
+
+func stop_user_audio() -> void:
+	if _user_audio != null:
+		_user_audio.stop()
 
 func clear_cache(older_than_days: int = 0) -> Error:
 	var result: Error = _media.clear_cache(older_than_days)
@@ -616,6 +757,11 @@ func reset_history_storage() -> void:
 
 func _release_history_sends() -> void:
 	_waiting_history = false
+	_release_pending_sends()
+
+func _release_pending_sends() -> void:
+	if _waiting_history or _state.phase != "ready":
+		return
 	var queued := _pending_history.duplicate()
 	_pending_history.clear()
 	for id in queued:
@@ -725,6 +871,9 @@ func _persist_state(message: Dictionary, patch: Dictionary = {}) -> Dictionary:
 	next["error_code"] = str(message.get("code", ""))
 	next["content"] = str(message.get("text", ""))
 	next["stream_complete"] = bool(message.get("stream_complete", true))
+	next["server_uuid"] = str(message.get("server_uuid", ""))
+	next["server_index"] = int(message.get("server_index", -1))
+	next["history_epoch"] = str(message.get("history_epoch", ""))
 	return await _persistence.update_local(str(message.id), next)
 
 
@@ -959,6 +1108,14 @@ func get_message_image(id: String) -> Dictionary:
 
 func preview_message_image(id: String) -> Texture2D:
 	return _images.preview(id) if _images != null and _by_id.get(id,{}).get("type") == "image" else null
+
+
+func preview_message_visual(id: String) -> Variant:
+	if _images == null or _by_id.get(id,{}).get("type") != "image":
+		return null
+	if _images.has_method("preview_visual"):
+		return _images.preview_visual(id)
+	return _images.preview(id)
 
 func _model_types() -> Array:
 	return _models.enabled_types() if _models != null else []

@@ -4,7 +4,7 @@ signal image_opened(texture: Texture2D)
 signal image_action(action: String)
 signal delivery_action(action: String)
 const USER_ICON := preload("res://assets/ui/user_icon.png")
-const TIANYI_ICON := preload("res://assets/ui/tianyi_icon.png")
+const CHAT_AGENT_ICON := preload("res://assets/ui/chat_agent_icon.png")
 const AudioRow = preload("res://scenes/ui/chat/message_audio.tscn")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
@@ -29,11 +29,17 @@ const HIDDEN_STATUSES: Array[String] = []
 @onready var _failure_actions: HBoxContainer = %FailureActions
 @onready var _retry_button: Button = %RetryButton
 @onready var _delete_button: Button = %DeleteButton
+@onready var _user_audio_row: HBoxContainer = %UserAudioRow
+@onready var _user_audio_play: Button = %UserAudioPlay
+@onready var _user_audio_time: Label = %UserAudioTime
+@onready var _user_audio_error: Label = %UserAudioError
 var _audio
 var _own := false
 var _system_message := false
 var _is_image := false
 var _image_status := "idle"
+var _user_audio_media: Dictionary = {}
+var _user_audio_state: Dictionary = {}
 var _layout_pending := false
 var _original_size := Vector2i.ZERO
 var _ui_style: RefCounted
@@ -41,6 +47,7 @@ var _other_style: StyleBoxFlat
 var _styled_panel: StyleBoxFlat
 var _time_style: StyleBoxFlat
 var _user_avatar: Texture2D
+var _agent_avatar: Texture2D
 
 ## 自定义头像只影响自己的气泡；没有上传时仍回落到占位图。
 func set_user_avatar(texture: Texture2D) -> void:
@@ -48,9 +55,15 @@ func set_user_avatar(texture: Texture2D) -> void:
 	if is_node_ready() and _own:
 		_avatar.texture = _avatar_texture()
 
+## 天依头像来自远端快照；缺失时继续使用仓库自带的聊天头像。
+func set_agent_avatar(texture: Texture2D) -> void:
+	_agent_avatar = texture
+	if is_node_ready() and not _own:
+		_avatar.texture = _avatar_texture()
+
 func _avatar_texture() -> Texture2D:
 	if not _own:
-		return TIANYI_ICON
+		return _agent_avatar if _agent_avatar != null else CHAT_AGENT_ICON
 	return _user_avatar if _user_avatar != null else USER_ICON
 
 func set_ui_style(style: RefCounted) -> void:
@@ -88,6 +101,7 @@ func _ready() -> void:
 		if _picture.texture != null: image_opened.emit(_picture.texture))
 	_retry_button.pressed.connect(func(): delivery_action.emit("retry"))
 	_delete_button.pressed.connect(func(): delivery_action.emit("delete"))
+	_user_audio_play.pressed.connect(_user_audio_pressed)
 	UiMotion.bind_interactive_cursors(self)
 	resized.connect(_queue_layout)
 	_text.theme_changed.connect(_queue_layout)
@@ -127,6 +141,7 @@ func configure(message: Dictionary, image_texture: Texture2D = null) -> void:
 		_picture.texture = image_texture
 		_original_size = Vector2i(image_texture.get_size())
 		_picture.show()
+	_sync_user_audio_media(message)
 	update_message(message)
 
 func _resize_bubble() -> void:
@@ -185,6 +200,8 @@ func update_message(message: Dictionary) -> void:
 	if not _system_message and _text.text != message.text:
 		_text.text = message.text
 		_queue_layout()
+	if not _system_message:
+		_sync_user_audio_media(message)
 	var failed: bool = _own and str(message.get("status", "")) == "failed"
 	_caption.text = _failure_text(message) if failed else ""
 	_caption.visible = failed
@@ -219,6 +236,120 @@ func set_audio_state(state: Dictionary) -> void:
 		_audio.action.connect(func(value): audio_action.emit(value))
 	if _audio != null:
 		_audio.update_state(state)
+
+
+## 历史 media 只提供时长与可用性；播放状态由会话层推送，二者合并渲染。
+func set_user_audio_state(state: Dictionary) -> void:
+	if _system_message or state.is_empty():
+		return
+	_user_audio_state = state.duplicate(true)
+	_render_user_audio()
+
+
+func user_audio_state() -> Dictionary:
+	return _user_audio_state.duplicate(true)
+
+
+static func format_duration_ms(duration_ms: int) -> String:
+	if duration_ms <= 0:
+		return ""
+	var total := int(round(float(duration_ms) / 1000.0))
+	var minutes := int(total / 60.0)
+	return "%d:%02d" % [minutes, total - minutes * 60]
+
+
+func _sync_user_audio_media(message: Dictionary) -> void:
+	var media := _find_media(message.get("media", []), "user_audio")
+	if _same_media(media, _user_audio_media):
+		if not media.is_empty() and _user_audio_state.is_empty():
+			_render_user_audio()
+		return
+	_user_audio_media = media
+	# 已有播放/加载状态时不回退到历史默认值。
+	if _user_audio_state.is_empty() or str(_user_audio_state.get("status", "idle")) == "idle":
+		_user_audio_state = {}
+	_render_user_audio()
+
+
+static func _same_media(left: Dictionary, right: Dictionary) -> bool:
+	if left.is_empty() or right.is_empty():
+		return left.is_empty() and right.is_empty()
+	return str(left.get("purpose", "")) == str(right.get("purpose", "")) \
+		and bool(left.get("available", false)) == bool(right.get("available", false)) \
+		and int(left.get("duration_ms", 0)) == int(right.get("duration_ms", 0)) \
+		and str(left.get("mime_type", "")) == str(right.get("mime_type", ""))
+
+
+func _find_media(media: Variant, purpose: String) -> Dictionary:
+	if not media is Array:
+		return {}
+	for medium in media:
+		if medium is Dictionary and str(medium.get("purpose", "")) == purpose:
+			return medium.duplicate(true)
+	return {}
+
+
+func _render_user_audio() -> void:
+	var available_media := not _user_audio_media.is_empty()
+	var state := _user_audio_state
+	var show := available_media or not state.is_empty()
+	_user_audio_row.visible = show
+	_user_audio_row.alignment = BoxContainer.ALIGNMENT_END if _own else BoxContainer.ALIGNMENT_BEGIN
+	if not show:
+		return
+	var status := str(state.get("status", "idle"))
+	var code := str(state.get("code", ""))
+	var available := bool(state.get("available", _user_audio_media.get("available", true)))
+	var duration_ms := int(state.get("duration_ms", _user_audio_media.get("duration_ms", 0)))
+	var duration := format_duration_ms(duration_ms)
+	var position := float(state.get("position", 0.0))
+	_user_audio_play.disabled = status == "loading"
+	_user_audio_play.text = {
+		"loading": "加载中…",
+		"playing": "停止",
+	}.get(status, "重试" if code != "" or not available else "播放")
+	if status == "playing" and duration_ms > 0:
+		_user_audio_time.text = "%s / %s" % [format_duration_ms(int(position * 1000.0)), duration]
+	else:
+		_user_audio_time.text = duration
+	_user_audio_error.text = _user_audio_message(code, available)
+	_user_audio_error.visible = not _user_audio_error.text.is_empty()
+	_user_audio_play.tooltip_text = "点击播放这条用户语音" if status != "playing" else "停止播放"
+	_queue_layout()
+
+
+static func _user_audio_message(code: String, available: bool) -> String:
+	match code:
+		"TTS_PLAYING":
+			return "回复语音播放中，稍后再试。"
+		"NOT_FOUND", "MEDIA_UNAVAILABLE":
+			return "语音暂不可用，可重试。"
+		"HISTORY_EPOCH_MISMATCH":
+			return "聊天记录已更新，请重试。"
+		"AUTH_REJECTED", "NOT_LOGGED_IN":
+			return "登录状态失效，请重新登录。"
+		"TIMEOUT":
+			return "下载超时，可重试。"
+		"AAC_DECODER_UNAVAILABLE":
+			return "当前版本不支持该语音格式。"
+		"NETWORK_ERROR":
+			return "网络异常，可重试。"
+		"":
+			return "" if available else "语音暂不可用，可重试。"
+		_:
+			return "语音加载失败，可重试。"
+
+
+func _user_audio_pressed() -> void:
+	var status := str(_user_audio_state.get("status", "idle"))
+	if status == "loading":
+		return
+	if status == "playing":
+		audio_action.emit("user_stop")
+		return
+	var code := str(_user_audio_state.get("code", ""))
+	var available := bool(_user_audio_state.get("available", _user_audio_media.get("available", true)))
+	audio_action.emit("user_retry" if code != "" or not available else "user_play")
 
 func set_image_state(state: Dictionary) -> void:
 	if not _is_image:

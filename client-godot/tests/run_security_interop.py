@@ -1,6 +1,7 @@
 """Offline CNG/DPAPI verification; imports the existing server decrypt function."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,9 +16,14 @@ def run(godot: str) -> None:
     with tempfile.TemporaryDirectory(prefix="godot-security-") as directory:
         fixture = Path(directory) / "fixture.json"
         fixture.write_text(json.dumps({"public_key": account.get_public_key_pem(), "passwords": passwords}), encoding="utf-8")
+        appdata = Path(directory) / "appdata"
+        local_appdata = Path(directory) / "localappdata"
+        appdata.mkdir()
+        local_appdata.mkdir()
+        env = {**os.environ, "APPDATA": str(appdata), "LOCALAPPDATA": str(local_appdata)}
         result = subprocess.run([godot, "--headless", "--path", str(PROJECT), "--script",
                                  "res://tests/test_windows_security.gd", "--", f"--fixture={fixture}"],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
+                                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
         print(result.stdout)
         if result.returncode or "ERROR:" in result.stdout + result.stderr:
             raise RuntimeError("Godot native contract failed; no server decryption attempted")

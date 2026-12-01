@@ -1,14 +1,18 @@
 extends RefCounted
 signal delivery_changed(id: String, state: String, code: String)
+signal receipt_received(id: String, receipt: Dictionary)
 
 const MAX_AGE_MS := 240000
 const RETRY_DELAYS := [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]
 var _pending: Dictionary = {}
 
-func enqueue(type: String, payload: Dictionary, durable: bool, now_ms: int, parallel: bool = false) -> String:
+func enqueue(type: String, payload: Dictionary, durable: bool, now_ms: int, parallel: bool = false,
+		client_msg_id: String = "") -> String:
 	if _pending.size() >= 128:
 		return ""
-	var id := "c-" + Crypto.new().generate_random_bytes(16).hex_encode()
+	var id := client_msg_id if not client_msg_id.is_empty() else "c-" + Crypto.new().generate_random_bytes(16).hex_encode()
+	if _pending.has(id):
+		return id
 	var packet := {"type":type, "payload":payload.duplicate(true), "client_msg_id":id,
 		"ts":int(Time.get_unix_time_from_system() * 1000), "reply_to":null}
 	if JSON.stringify(packet).to_utf8_buffer().size() > 8 * 1024 * 1024:
@@ -48,6 +52,12 @@ func acknowledge(reply_to: String, payload: Dictionary, now_ms: int) -> void:
 		return
 	# 旧服务端 ACK 不带 ok：只有 JSON 布尔 false 才算否定 ACK。
 	if typeof(payload.get("ok")) != TYPE_BOOL or payload.ok:
+		var receipt := {}
+		for key in ["message_uuid", "index", "history_epoch", "client_request_id", "duplicate"]:
+			if payload.has(key):
+				receipt[key] = payload[key]
+		if not receipt.is_empty():
+			receipt_received.emit(reply_to, receipt)
 		_finish(reply_to, "sent", "OK")
 		return
 	_reject_delivery(reply_to, payload, now_ms)

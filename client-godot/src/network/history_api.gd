@@ -9,7 +9,7 @@ const Events = preload("res://src/storage/log_events.gd")
 
 ## 每批 30 条：与分页口径一致，避免「首屏拉 50 条」的隐性放大。
 const DEFAULT_COUNT := 30
-const MAX_COUNT := 100
+const MAX_COUNT := 200
 const MAX_BODY_BYTES := 8 * 1024 * 1024
 
 signal _completed(response: Dictionary)
@@ -19,6 +19,7 @@ var _timeout: float
 var _logger: RefCounted
 var _started := 0
 var _trace_id := ""
+var _endpoint := "/history"
 
 
 func _init(timeout: float = 15.0, logger: RefCounted = null) -> void:
@@ -26,18 +27,32 @@ func _init(timeout: float = 15.0, logger: RefCounted = null) -> void:
 	_logger = logger
 
 
-func fetch_page(session: Dictionary, end_index: int = -1, count: int = DEFAULT_COUNT) -> Dictionary:
+func fetch_state(session: Dictionary) -> Dictionary:
+	if not _valid_credentials(session):
+		return _failure("INVALID_INPUT")
+	var character := _text(session, "character_id")
+	if character.is_empty():
+		character = "luotianyi"
+	return await _fetch(session, _server(session) + "/history/state?character_id=" + character.uri_encode(), "/history/state")
+
+
+func fetch_page(session: Dictionary, after_index: int, through_index: int, count: int = DEFAULT_COUNT, direction: String = "desc") -> Dictionary:
+	if not _valid_request(session, after_index, through_index, count, direction):
+		return _failure("INVALID_INPUT")
+	return await _fetch(session, _url(session, after_index, through_index, count, direction), "/history")
+
+
+func _fetch(session: Dictionary, url: String, endpoint: String) -> Dictionary:
 	var started := Time.get_ticks_usec()
 	var trace_id := Schema.new_trace_id("req")
-	_started = started
-	_trace_id = trace_id
-	if not _valid_request(session, end_index, count):
-		return _log_and_return(_failure("INVALID_INPUT"), 0, 0, started, trace_id)
 	if _http != null:
 		return _log_and_return(_failure("BUSY"), 0, 0, started, trace_id)
+	_started = started
+	_trace_id = trace_id
+	_endpoint = endpoint
 	var http := _open()
 	http.request_completed.connect(_on_completed.bind(http))
-	var error := http.request(_url(session, end_index, count), _headers(session), HTTPClient.METHOD_GET)
+	var error := http.request(url, _headers(session), HTTPClient.METHOD_GET)
 	if error != OK:
 		_release(http)
 		return _log_and_return(_failure("NETWORK_ERROR", 0, Events.request_error_detail(error)), 0, 0, started, trace_id)
@@ -53,7 +68,7 @@ func cancel() -> void:
 		return
 	_http.cancel_request()
 	var response := _failure("CANCELLED")
-	Events.http(_logger, response, 0, 0, _started, _trace_id, "/history", "GET")
+	Events.http(_logger, response, 0, 0, _started, _trace_id, _endpoint, "GET")
 	_completed.emit(response)
 
 
@@ -84,7 +99,7 @@ func _on_completed(result: int, status: int, _headers: PackedStringArray, body: 
 		return
 	var response := _response(result, status, body)
 	response.bytes = body.size()
-	Events.http(_logger, response, status, body.size(), _started, _trace_id, "/history", "GET")
+	Events.http(_logger, response, status, body.size(), _started, _trace_id, _endpoint, "GET")
 	_completed.emit(response)
 
 
@@ -104,6 +119,8 @@ func _transport_failure(result: int, status: int) -> Dictionary:
 func _http_failure(status: int, body: PackedByteArray) -> Dictionary:
 	if status == 401 or status == 403:
 		return _failure("AUTH_REJECTED", status, Events.http_failure_detail(body, status))
+	if status == 409:
+		return _failure("HISTORY_EPOCH_MISMATCH", status, Events.http_failure_detail(body, status))
 	return _failure("HTTP_ERROR", status, Events.http_failure_detail(body, status))
 
 
@@ -111,17 +128,13 @@ func _parse(status: int, body: PackedByteArray) -> Dictionary:
 	var parser := JSON.new()
 	if parser.parse(body.get_string_from_utf8()) != OK:
 		return _failure("INVALID_RESPONSE", status)
-	if not _valid_page(parser.data):
+	if not parser.data is Dictionary:
 		return _failure("INVALID_RESPONSE", status)
 	return {"ok": true, "code": "OK", "status": status, "data": parser.data}
 
 
-func _valid_page(data: Variant) -> bool:
-	return data is Dictionary and data.get("history") is Array and _valid_index(data.get("start_index"))
-
-
-func _valid_request(session: Dictionary, end_index: int, count: int) -> bool:
-	if not _valid_count(count) or end_index < -1:
+func _valid_request(session: Dictionary, after_index: int, through_index: int, count: int, direction: String) -> bool:
+	if not _valid_count(count) or after_index < 0 or after_index > through_index or direction not in ["asc", "desc"] or _text(session, "history_epoch").is_empty():
 		return false
 	return _valid_credentials(session)
 
@@ -137,9 +150,9 @@ func _valid_credentials(session: Dictionary) -> bool:
 		and ServerAddress.allows_insecure(_server(session))
 
 
-func _url(session: Dictionary, end_index: int, count: int) -> String:
-	return "%s/history?username=%s&count=%s&end_index=%s" % [
-		_server(session), _text(session, "username").uri_encode(), count, end_index,
+func _url(session: Dictionary, after_index: int, through_index: int, count: int, direction: String) -> String:
+	return "%s/history?protocol_version=2&character_id=%s&history_epoch=%s&after_index=%d&through_index=%d&limit=%d&direction=%s" % [
+		_server(session), _text(session, "character_id").uri_encode(), _text(session, "history_epoch").uri_encode(), after_index, through_index, count, direction,
 	]
 
 
@@ -160,7 +173,7 @@ static func _failure(code: String, status: int = 0, detail: String = "") -> Dict
 	return {"ok": false, "code": code, "status": status, "detail": detail, "data": {}}
 
 func _log_and_return(response: Dictionary, status: int, bytes: int, started: int, trace_id: String) -> Dictionary:
-	Events.http(_logger, response, status, bytes, started, trace_id, "/history", "GET")
+	Events.http(_logger, response, status, bytes, started, trace_id, _endpoint, "GET")
 	response.trace_id = trace_id
 	response.duration_ms = int((Time.get_ticks_usec() - started) / 1000)
 	return response

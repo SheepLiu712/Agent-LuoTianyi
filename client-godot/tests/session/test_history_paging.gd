@@ -27,14 +27,25 @@ class FakeSource:
 	func cancel() -> void:
 		pass
 
-	func fetch(_session: Dictionary, end_index: int, count: int) -> Dictionary:
-		requests.append(end_index)
+	func fetch_state(_session: Dictionary) -> Dictionary:
 		if fail:
 			return {"ok": false, "code": "NETWORK_OFFLINE", "status": 0, "data": {}}
-		var stop := total if end_index < 0 else end_index
+		return {"ok": true, "code": "OK", "status": 200, "data": {
+			"user_id": "paging-user", "character_id": "luotianyi", "history_epoch": "paging-epoch", "latest_index": total}}
+
+	func fetch(_session: Dictionary, _after_index: int, through_index: int, count: int, _direction: String) -> Dictionary:
+		var request := -1 if through_index == total else through_index
+		requests.append(request)
+		if fail:
+			return {"ok": false, "code": "NETWORK_OFFLINE", "status": 0, "data": {}}
+		var stop := through_index
 		var start := maxi(0, stop - count)
-		var rows: Array = overrides.get(end_index, _rows(start, stop))
-		return {"ok": true, "code": "OK", "status": 200, "data": {"history": rows, "start_index": start}}
+		var rows: Array = overrides.get(request, _rows(start, stop))
+		for index in rows.size():
+			rows[index].index = start + index + 1
+		return {"ok": true, "code": "OK", "status": 200, "data": {"history_epoch": "paging-epoch", "snapshot_latest_index": total,
+			"items": rows, "covered_range": {"after_index": start, "through_index": stop}, "has_more": start > 0,
+			"next_boundary": start if start > 0 else null}}
 
 	func _rows(start: int, stop: int) -> Array:
 		var rows: Array = []
@@ -68,6 +79,9 @@ class FaultyPersistence extends RefCounted:
 
 	func read_sync_state() -> Dictionary:
 		return await inner.read_sync_state()
+
+	func apply_history_state(state: Dictionary) -> Dictionary:
+		return await inner.apply_history_state(state)
 
 	func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
 		saves += 1
@@ -172,7 +186,7 @@ func _case_first_login_takes_one_page() -> void:
 	var latest: Dictionary = await opened.persistence.read_latest(30)
 	check(latest.ok and latest.data.messages.size() == 30, "first page persisted")
 	var meta: Dictionary = await opened.persistence.read_sync_state()
-	check(int(meta.data.meta.baseline_index) == 99, "baseline is the newest server slot")
+	check(int(meta.data.meta.baseline_index) == 100, "baseline is the newest formal server index")
 	_teardown(sync, opened)
 
 
@@ -192,7 +206,7 @@ func _case_second_login_restores_then_joins() -> void:
 	check(sync.get_state().joined and not sync.get_state().has_gap, "catch-up joins the old range")
 	check(_count_of("page") == 1 and _count_of("older") == 0, "catch-up pages stay out of the view")
 	var meta: Dictionary = await opened.persistence.read_sync_state()
-	check(int(meta.data.meta.baseline_index) == 194, "newest message becomes the next baseline")
+	check(int(meta.data.meta.baseline_index) == 195, "newest message becomes the next baseline")
 	_teardown(sync, opened)
 
 

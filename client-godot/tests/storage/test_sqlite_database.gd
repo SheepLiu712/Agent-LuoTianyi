@@ -89,7 +89,7 @@ func _case_install() -> void:
 	var scope := _scope("a")
 	var database := _open(scope)
 	check(int(_row(database, "PRAGMA auto_vacuum")["auto_vacuum"]) == 2, "auto_vacuum is incremental")
-	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 101, "schema version is 101")
+	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 103, "schema version is 103")
 	check(int(_row(database, "PRAGMA application_id")["application_id"]) == 1280591961, "application id is LTHY")
 	check(str(_row(database, "PRAGMA journal_mode")["journal_mode"]).to_lower() == "wal", "journal is WAL")
 	check(int(_row(database, "PRAGMA foreign_keys")["foreign_keys"]) == 1, "foreign keys are on")
@@ -421,7 +421,7 @@ func _case_media_schema_migration() -> void:
 	var directory := _root.path_join(scope)
 	DirAccess.make_dir_recursive_absolute(directory)
 	var path := directory.path_join("history.db")
-	var v100_tables: String = Schema.CREATE_SCHEMA.replace(
+	var v100_tables: String = preload("res://tests/support/history_schema_fixture.gd").v101().replace(
 		"'text','image','sing','cmd','audio','call','voice_call'", "'text','image','sing','cmd'")
 	var raw: Object = ClassDB.instantiate("SQLite")
 	raw.path = path
@@ -443,9 +443,9 @@ func _case_media_schema_migration() -> void:
 	var database = Database.new()
 	var opened: Dictionary = database.open(_root, scope)
 	check(opened.ok, "v100 cache migrates in place (%s)" % opened.code)
-	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 101, "migration bumps schema to 101")
-	check(int(_row(database, "SELECT COUNT(*) AS count FROM messages WHERE id='old-text'")["count"]) == 1,
-		"server history survives the migration")
+	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 103, "v100 migration chain reaches schema 103")
+	check(int(_row(database, "SELECT COUNT(*) AS count FROM messages WHERE id='old-text'")["count"]) == 0,
+		"legacy offsets are invalidated before formal-index history sync")
 	check(int(_row(database, "SELECT COUNT(*) AS count FROM local_messages WHERE id='pending-1'")["count"]) == 1,
 		"pending sends survive the migration")
 	var media: Dictionary = _execute(database, "save_page", scope, {
@@ -490,13 +490,13 @@ func _case_reset_legacy() -> void:
 		check(not FileAccess.file_exists(path + suffix), "legacy %s is removed" % suffix)
 	var opened: Dictionary = database.open(_root, scope)
 	check(opened.ok, "legacy cache is rebuilt (%s)" % opened.code)
-	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 101, "rebuilt cache has version 101")
+	check(int(_row(database, "PRAGMA user_version")["user_version"]) == 103, "rebuilt cache has version 103")
 	check(int(_row(database, "SELECT COUNT(*) AS count FROM messages")["count"]) == 0, "legacy rows are not migrated")
 	var columns: Array = database._access.column_names("messages")
 	check(columns.has("server_index") and columns.has("sent_ts_ms"), "rebuilt table uses the new columns")
 	database.close()
 	var header := _header(path)
-	check(int(header.application_id) == 1280591961 and int(header.version) == 101, "file header advertises the new cache")
+	check(int(header.application_id) == 1280591961 and int(header.version) == 103, "file header advertises the new cache")
 
 
 ## 主库不存在时，残留 sidecar/备份也不能与新库配对。

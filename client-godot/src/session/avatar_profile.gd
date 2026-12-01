@@ -1,60 +1,302 @@
 extends Node
-## 头像的账号态：登录时读回本机图片，变更后向聊天气泡与动态同时扇出。
-## 存储由装配层注入，所以这里既不碰文件系统，也不依赖具体存储实现。
-signal avatar_changed(texture: Texture2D)
+## 头像的账号态：本地立即生效，远端同步在后台跑。
+## 存储与 HTTP 都由装配层注入，所以这里不碰文件系统，也不依赖具体请求实现。
+const Attachment = preload("res://src/media/image_attachment.gd")
+const AvatarApi = preload("res://src/network/avatar_api.gd")
+const ServerAddress = preload("res://src/domain/server_address.gd")
+const SIDES := ["user", "agent"]
+const FOREGROUND_INTERVAL_MS := 5 * 60 * 1000
+signal avatar_changed(side: String, texture: Texture2D)
+var user_texture: Texture2D
+var agent_texture: Texture2D
+## 测试可替换时钟与重试间隔；生产默认 10/30/120 秒。
+var clock: Callable = Callable()
+var retry_delays_ms: Array = [10000, 30000, 120000]
+var retry_timer: Timer
 var _store: RefCounted
 var _logger: RefCounted
-var _texture: Texture2D
+var _api: Node
+var _session: Dictionary = {}
+var _server := ""
 var _username := ""
+var _message_token := ""
+var _sync_token := ""
+var _revision := ""
+var _active := false
+var _foreground := true
+var _generation := 0
+var _requesting := false
+var _retry_index := 0
+var _last_success_ms := -1
 
-func _init(store: RefCounted, logger: RefCounted = null) -> void:
+func _init(store: RefCounted, logger: RefCounted = null, api: Node = null) -> void:
 	_store = store
 	_logger = logger
+	_api = api if api != null else AvatarApi.new(15.0, logger)
+	if _api.get_parent() == null:
+		add_child(_api)
+	retry_timer = Timer.new()
+	retry_timer.one_shot = true
+	retry_timer.timeout.connect(_on_retry_timeout)
+	add_child(retry_timer)
+
+func _ready() -> void:
+	var window := get_window()
+	if window == null:
+		return
+	if not window.focus_entered.is_connected(_on_window_focus_entered):
+		window.focus_entered.connect(_on_window_focus_entered)
+	if not window.focus_exited.is_connected(_on_window_focus_exited):
+		window.focus_exited.connect(_on_window_focus_exited)
 
 func start(session: Dictionary) -> void:
+	_generation += 1
+	if _api != null:
+		_api.cancel()
+	_requesting = false
+	_retry_index = 0
+	retry_timer.stop()
+	_session = session.duplicate(true)
+	_server = ServerAddress.normalize(str(session.get("server", "")))
 	_username = str(session.get("username", ""))
-	_store.set_scope(str(session.get("server", "")), _username)
-	_texture = _store.load_texture()
-	avatar_changed.emit(_texture)
+	_message_token = str(session.get("message_token", ""))
+	_active = not _server.is_empty() and not _username.is_empty()
+	_store.set_scope(_server, _username)
+	_sync_token = _store.get_sync_token()
+	_revision = _store.get_revision()
+	_last_success_ms = -1
+	_set_side_texture("user", _store.load_texture("user"), true)
+	_set_side_texture("agent", _store.load_texture("agent"), true)
+	_sync_next.call_deferred()
 
 func stop() -> void:
-	_store.set_scope("", "")
-	_texture = null
+	_generation += 1
+	_active = false
+	_requesting = false
+	_retry_index = 0
+	retry_timer.stop()
+	if _api != null:
+		_api.cancel()
+	_session.clear()
+	_server = ""
 	_username = ""
-	avatar_changed.emit(null)
+	_message_token = ""
+	_sync_token = ""
+	_revision = ""
+	_last_success_ms = -1
+	_store.set_scope("", "")
+	_set_side_texture("user", null, true)
+	_set_side_texture("agent", null, true)
 
-func get_texture() -> Texture2D:
-	return _texture
+func get_texture(side: String = "user") -> Texture2D:
+	return agent_texture if side == "agent" else user_texture
 
 func get_username() -> String:
 	return _username
 
-func has_custom() -> bool:
-	return _texture != null
+func has_custom(side: String = "user") -> bool:
+	return get_texture(side) != null
 
-func apply_bytes(bytes: PackedByteArray) -> Dictionary:
-	var result: Dictionary = _store.save(bytes)
-	if result.ok:
-		_texture = result.texture
-		avatar_changed.emit(_texture)
-		_log_success()
-	return {"ok": result.ok, "code": result.code, "detail": str(result.get("detail", ""))}
+## 打开头像编辑页或用户手动重试时调用：显式检查会重置有限重试预算。
+func refresh() -> void:
+	if not _active:
+		return
+	_retry_index = 0
+	retry_timer.stop()
+	_sync_next()
+
+func set_foreground(value: bool) -> void:
+	if _foreground == value:
+		return
+	_foreground = value
+	if not value:
+		retry_timer.stop()
+		return
+	if not _active:
+		return
+	# 待上传修改不受五分钟门槛限制；纯拉取按上次成功时间节流。
+	if not _store.first_pending_side().is_empty():
+		_sync_next()
+		return
+	var now := _now_ms()
+	if _last_success_ms < 0 or now - _last_success_ms >= FOREGROUND_INTERVAL_MS:
+		_sync_next()
+
+func apply_bytes(bytes: PackedByteArray, side: String = "user") -> Dictionary:
+	if not _active:
+		return _failure("NO_ACCOUNT", "no active account scope")
+	if side not in SIDES:
+		return _failure("INVALID_INPUT", "unknown avatar side")
+	return _commit_local(side, _store.save_side(side, bytes))
 
 ## 头像页拿到的是路径而不是字节：读盘交给存储，这里只做结果归一。
-func apply_file(path: String) -> Dictionary:
+func apply_file(path: String, side: String = "user") -> Dictionary:
 	var bytes: PackedByteArray = _store.read_bytes(path)
 	if bytes.is_empty():
 		_log_read_failure()
-		return {"ok": false, "code": "IMAGE_READ_FAILED", "detail": "selected image file could not be read"}
-	return apply_bytes(bytes)
+		return _failure("IMAGE_READ_FAILED", "selected image file could not be read")
+	return apply_bytes(bytes, side)
 
-func reset() -> Dictionary:
-	var error: Error = _store.clear()
+func read_image(path: String) -> Image:
+	return _store.read_image(path)
+
+func open_image(path: String) -> Dictionary:
+	var bytes: PackedByteArray = _store.read_bytes(path)
+	if bytes.is_empty():
+		return {"ok":false, "code":"IMAGE_READ_FAILED"}
+	var mime := Attachment.detect_mime(bytes)
+	if mime not in ["image/png", "image/jpeg", "image/webp"]:
+		return {"ok":false, "code":"IMAGE_FORMAT"}
+	var image: Image = _store.read_image(path)
+	return {"ok":true, "code":"OK", "image":image} if image != null else {"ok":false, "code":"IMAGE_READ_FAILED"}
+
+## 兼容旧调用 apply_image(image)：没有 side 时一律视为本人头像。
+func apply_image(first: Variant, image: Image = null) -> Dictionary:
+	if not _active:
+		return _failure("NO_ACCOUNT", "no active account scope")
+	var side := "user"
+	var source: Image = null
+	if first is Image:
+		source = first as Image
+	elif first is String:
+		side = first as String
+		source = image
+	if side not in SIDES:
+		return _failure("INVALID_INPUT", "unknown avatar side")
+	if source == null:
+		return _failure("IMAGE_FORMAT", "image is unavailable")
+	return _commit_local(side, _store.save_image_side(side, source))
+
+func reset(side: String = "user") -> Dictionary:
+	if not _active:
+		return _failure("NO_ACCOUNT", "no active account scope")
+	if side not in SIDES:
+		return _failure("INVALID_INPUT", "unknown avatar side")
+	var error: Error = _store.clear_side(side)
 	if error != OK:
-		return {"ok": false, "code": "AVATAR_WRITE_FAILED", "detail": error_string(error)}
-	_texture = null
-	avatar_changed.emit(null)
+		return _failure("AVATAR_WRITE_FAILED", error_string(error))
+	_set_side_texture(side, null, true)
+	_generation += 1
+	_store.write_pending(side, null, _now_ms())
+	_retry_index = 0
+	retry_timer.stop()
+	_sync_next.call_deferred()
 	return {"ok": true, "code": "OK", "detail": ""}
+
+func _commit_local(side: String, result: Dictionary) -> Dictionary:
+	if not result.get("ok", false):
+		return {"ok": false, "code": str(result.get("code", "AVATAR_WRITE_FAILED")),
+			"detail": str(result.get("detail", ""))}
+	var bytes: PackedByteArray = result.get("bytes", PackedByteArray())
+	_set_side_texture(side, result.get("texture") as Texture2D, true)
+	_generation += 1
+	_store.write_pending(side, AvatarApi.encode_image(bytes), _now_ms())
+	_retry_index = 0
+	retry_timer.stop()
+	_log_success()
+	_sync_next.call_deferred()
+	return {"ok": true, "code": "OK", "detail": ""}
+
+## 一次只发一个请求：PUT 优先处理待办，没有待办才 GET。
+## 每次本地修改都会递增 generation，旧请求回来时连快照都不许落盘。
+func _sync_next() -> void:
+	if not _active or not _foreground or _requesting:
+		return
+	if _username.is_empty() or _message_token.is_empty() or not is_inside_tree():
+		return
+	var pending_side: String = _store.first_pending_side()
+	_requesting = true
+	var generation := _generation
+	var response: Dictionary
+	if not pending_side.is_empty():
+		response = await _api.put(_session, pending_side, _store.pending_image(pending_side), _sync_token)
+	else:
+		response = await _api.fetch(_session, _revision, _sync_token)
+	_requesting = false
+	if generation != _generation or not _active:
+		if _active:
+			_sync_next.call_deferred()
+		return
+	if bool(response.get("clear_sync_token", false)):
+		_sync_token = ""
+		_store.clear_sync_token()
+	if not bool(response.get("ok", false)):
+		_schedule_retry()
+		return
+	_last_success_ms = _now_ms()
+	_retry_index = 0
+	retry_timer.stop()
+	if bool(response.get("not_modified", false)):
+		_adopt_sync_token(response)
+		return
+	if not pending_side.is_empty():
+		_store.clear_pending(pending_side)
+	_apply_snapshot(response)
+	_adopt_sync_token(response)
+	var revision := str(response.get("revision", ""))
+	if not revision.is_empty():
+		_revision = revision
+		_store.set_revision(revision)
+	if not _store.first_pending_side().is_empty():
+		_sync_next.call_deferred()
+
+## 快照不能覆盖仍在待上传的侧；PUT 刚清掉的那一侧才接受服务端结果。
+func _apply_snapshot(response: Dictionary) -> void:
+	for side in SIDES:
+		if _store.has_pending(side):
+			continue
+		var value: Variant = response.get(side)
+		if value == null:
+			var changed: bool = _store.has_avatar(side) or get_texture(side) != null
+			# clear_side 也把共享的 username 级记录写成已知 null，换服才会继续迁移。
+			_store.clear_side(side)
+			if changed:
+				_set_side_texture(side, null, true)
+			continue
+		var bytes := AvatarApi.decode_image(str(value))
+		if bytes.is_empty():
+			continue
+		var saved: Dictionary = _store.save_side(side, bytes)
+		if saved.get("ok", false):
+			_set_side_texture(side, saved.get("texture") as Texture2D, true)
+
+func _adopt_sync_token(response: Dictionary) -> void:
+	var token: Variant = response.get("sync_token", "")
+	if token is String and not token.is_empty() and token != _sync_token:
+		_sync_token = token
+		_store.set_sync_token(token)
+
+func _set_side_texture(side: String, texture: Texture2D, notify: bool) -> void:
+	if side == "agent":
+		agent_texture = texture
+	else:
+		user_texture = texture
+	if notify:
+		avatar_changed.emit(side, texture)
+
+func _schedule_retry() -> void:
+	if not _active or not _foreground:
+		return
+	# 纯拉取失败不启动定时重试：只有离线待办才值得反复尝试。
+	if _store.first_pending_side().is_empty():
+		return
+	if _retry_index >= retry_delays_ms.size():
+		return
+	var delay := maxi(1, int(retry_delays_ms[_retry_index]))
+	_retry_index += 1
+	retry_timer.start(float(delay) / 1000.0)
+
+func _on_retry_timeout() -> void:
+	_sync_next()
+
+func _on_window_focus_entered() -> void:
+	set_foreground(true)
+
+func _on_window_focus_exited() -> void:
+	set_foreground(false)
+
+func _now_ms() -> int:
+	return int(clock.call()) if clock.is_valid() else Time.get_ticks_msec()
 
 func _log_success() -> void:
 	if _logger != null:
@@ -65,3 +307,6 @@ func _log_read_failure() -> void:
 	if _logger != null:
 		_logger.record_as("business", "avatar_applied", {"code":"IMAGE_READ_FAILED", "phase":"failed",
 			"outcome":"failure", "detail":"selected image file could not be read", "level":"ERROR"})
+
+static func _failure(code: String, detail: String = "") -> Dictionary:
+	return {"ok": false, "code": code, "detail": detail}

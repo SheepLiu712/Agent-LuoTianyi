@@ -1,4 +1,6 @@
 extends SceneTree
+const PostRowScene = preload("res://scenes/ui/dynamics/dynamics_post_row.tscn")
+const DetailScene = preload("res://scenes/ui/dynamics/dynamic_detail.tscn")
 var failures: Array[String] = []
 func check(value: bool,label: String) -> void:
 	if not value:
@@ -12,8 +14,68 @@ func _run() -> void:
 	await test_pruning_and_states()
 	await test_open_post_from_card()
 	await test_draft_persistence()
+	await test_source_labels()
 	print("Dynamics detail: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
+
+
+## 列表行与详情共用同一来源映射：五类固定标签，未知/空值回退「动态」。
+func test_source_labels() -> void:
+	var expected := {
+		"citywalk": "城市漫步",
+		"diary": "天依日记",
+		"song_learned": "学会新歌",
+		"system_notice": "系统通知",
+		"user_post": "生活动态",
+	}
+	for source_type in expected:
+		var row := _source_row(str(source_type))
+		var row_tag: Label = row.find_child("Source", true, false)
+		check(row_tag != null and row_tag.text == expected[source_type],
+			"list row shows the %s source label" % source_type)
+		row.queue_free()
+		await process_frame
+	for source_type in ["mystery", ""]:
+		var fallback_row := _source_row(source_type)
+		var fallback_tag: Label = fallback_row.find_child("Source", true, false)
+		check(fallback_tag != null and fallback_tag.text == "动态",
+			"list row falls back for source '%s'" % source_type)
+		fallback_row.queue_free()
+		await process_frame
+	var controller = load("res://src/session/dynamics_controller.gd").new()
+	root.add_child(controller)
+	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"source-labels","message_token":"fixture-token"})
+	await controller.refresh()
+	var detail = DetailScene.instantiate()
+	detail.setup(controller, _source_post("diary"))
+	root.add_child(detail)
+	await process_frame
+	var detail_tag: Label = detail.find_child("Source", true, false)
+	check(detail_tag != null and detail_tag.text == "天依日记", "detail shows the diary source label")
+	detail.update_post(_source_post("mystery"))
+	check(detail_tag.text == "动态", "detail falls back for an unknown source")
+	detail.queue_free()
+	controller.queue_free()
+	await process_frame
+
+
+func _source_row(source_type: String) -> Node:
+	var row = PostRowScene.instantiate()
+	row.setup({
+		"id":"source-" + source_type, "author_type":"agent", "author_name":"洛天依",
+		"created_at":"2026-09-19 10:00:00", "content":"来源标签测试",
+		"allow_comment":true, "comment_count":0, "source_type":source_type,
+	}, null)
+	root.add_child(row)
+	return row
+
+
+func _source_post(source_type: String) -> Dictionary:
+	return {
+		"id":"d0", "author_type":"agent", "author_name":"洛天依",
+		"created_at":"2026-09-19 10:00:00", "content":"来源标签测试",
+		"allow_comment":true, "comment_count":0, "source_type":source_type,
+	}
 
 func test_details() -> void:
 	var controller = load("res://src/session/dynamics_controller.gd").new()

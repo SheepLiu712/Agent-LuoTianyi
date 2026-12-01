@@ -1,11 +1,12 @@
 extends VBoxContainer
 const CommentRow = preload("res://scenes/ui/dynamics/dynamic_comment_row.tscn")
-const TIANYI_ICON := preload("res://assets/ui/tianyi_icon.png")
+const CHAT_AGENT_ICON := preload("res://assets/ui/chat_agent_icon.png")
 const USER_ICON := preload("res://assets/ui/user_icon.png")
 const DraftAutosave = preload("res://src/ui/draft_autosave.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const PostRow = preload("res://src/ui/dynamics_post_row.gd")
 @export var input_service: Resource = preload("res://src/platform/input_service.gd").new()
 
 @onready var _scroll: ScrollContainer = %DetailScroll
@@ -43,19 +44,25 @@ var _ui_style: RefCounted
 var _pending_scroll := -1
 var _restore_frames := 0
 var _custom_avatar: Texture2D
+var _agent_avatar: Texture2D
 var _username := ""
 var _applying_scroll := false
+var _source_tag: Label
 
 
-static func avatar_texture(item: Dictionary, custom: Texture2D, username: String) -> Texture2D:
+static func avatar_texture(item: Dictionary, custom: Texture2D, username: String,
+		agent_custom: Texture2D = null) -> Texture2D:
 	var author_type := str(item.get("author_type", ""))
 	if custom != null and author_type == "user" and str(item.get("author_name", "")) == username:
 		return custom
-	return TIANYI_ICON if author_type == "agent" else USER_ICON
+	if agent_custom != null and author_type == "agent":
+		return agent_custom
+	return CHAT_AGENT_ICON if author_type == "agent" else USER_ICON
 
 
-func set_avatar_context(texture: Texture2D, username: String) -> void:
+func set_avatar_context(texture: Texture2D, username: String, agent_texture: Texture2D = null) -> void:
 	_custom_avatar = texture
+	_agent_avatar = agent_texture
 	_username = username
 	if not is_node_ready():
 		return
@@ -65,7 +72,7 @@ func set_avatar_context(texture: Texture2D, username: String) -> void:
 
 
 func _avatar_for(item: Dictionary) -> Texture2D:
-	return avatar_texture(item, _custom_avatar, _username)
+	return avatar_texture(item, _custom_avatar, _username, _agent_avatar)
 
 
 func set_ui_style(style: RefCounted) -> void:
@@ -93,6 +100,7 @@ func _initialize() -> void:
 	_avatar.texture = _avatar_for(_post)
 	_author.text = str(_post.get("author_name", ""))
 	_created_at.text = str(_post.get("created_at", ""))
+	_sync_source_tag()
 	_send.pressed.connect(_submit)
 	_cancel.pressed.connect(_clear_reply_target)
 	_action_comments.pressed.connect(func(): _draft.grab_focus())
@@ -139,10 +147,26 @@ func _sync_draft_height() -> void:
 func update_post(post: Dictionary) -> void:
 	_post = post.duplicate(true)
 	if _body.text != _post.content: _body.text = _post.content
+	_sync_source_tag()
 	_notice.visible = not _post.allow_comment
 	_composer_bar.visible = _post.allow_comment
 	_draft.editable = _post.allow_comment and not _writing
 	_send.disabled = not _draft.editable
+
+
+## 来源标签追加在作者/时间之后，保持原有三列头部与评论布局不变。
+func _sync_source_tag() -> void:
+	if _source_tag == null:
+		var identity: VBoxContainer = get_node_or_null("DetailScroll/Margin/Column/Header/Identity")
+		if identity == null:
+			return
+		_source_tag = Label.new()
+		_source_tag.name = "Source"
+		_source_tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_source_tag.add_theme_font_size_override("font_size", 12)
+		_source_tag.add_theme_color_override("font_color", Color("3f5563"))
+		identity.add_child(_source_tag)
+	_source_tag.text = PostRow.post_source_label(_post)
 
 
 func is_dirty() -> bool:

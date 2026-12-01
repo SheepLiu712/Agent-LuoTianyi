@@ -18,3 +18,12 @@ func save_login_token(_server: String, _username: String, _token: String) -> Err
 
 func forget_login_token(_server: String, _username: String) -> Error:
 	return ERR_UNAVAILABLE
+
+func read_registration(_server: String, _username: String) -> Dictionary:
+	return {"ok":false, "code":"STORAGE_UNAVAILABLE", "data":{}}
+
+func save_registration(_server: String, _username: String, _record: Dictionary) -> Error:
+	return ERR_UNAVAILABLE
+
+func clear_registration(_server: String, _username: String) -> Error:
+	return ERR_UNAVAILABLE

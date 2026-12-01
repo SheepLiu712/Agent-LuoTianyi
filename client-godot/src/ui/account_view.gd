@@ -1,6 +1,7 @@
 extends PanelContainer
 signal log_requested
 signal feedback_requested
+signal exit_requested
 const Session = preload("res://src/session/account_session.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const HistoryRow = preload("res://scenes/ui/components/login_account_row.tscn")
@@ -9,7 +10,6 @@ const LoginStyle = preload("res://src/ui/login_style.gd")
 const ModalStack = preload("res://src/ui/modal_stack.gd")
 const ModalWindowLayout = preload("res://src/ui/modal_window_layout.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
-const PASSWORD_HINT := "密码只允许英文字母、数字和英文符号，不接受中文或其他字符。"
 const STALE_CA_MESSAGE := "当前版本过低，请更新最新版本"
 const EYE_ICON := preload("res://assets/ui/icons/ui_eye.svg")
 const EYE_OFF_ICON := preload("res://assets/ui/icons/ui_eye_off.svg")
@@ -17,9 +17,6 @@ const FIELD_ICON_NORMAL := Color("526470")
 const FIELD_ICON_FOCUS := Color("1278ad")
 const FIELD_BORDER_NORMAL := Color("dbe7f0")
 const FIELD_BORDER_FOCUS := Color("66ccff")
-@export var input_service: Resource = preload("res://src/platform/input_service.gd").new()
-var _password_drafts := {"password":"", "confirm":""}
-var _password_carets := {"password":0, "confirm":0}
 var _session: Node
 var _fields: Dictionary = {}
 var _initialized := false
@@ -32,10 +29,8 @@ var _manual_password := false
 var _removing := ""
 var _menu_trigger: RefCounted
 var _history_trigger: RefCounted
-var _ime_suppressed := false
-var _ime_sync_queued := false
-var _ime_control: RefCounted
 var _ui_style: RefCounted
+var _flow_dialogs: Node
 @onready var _form: VBoxContainer = %Form
 @onready var _remember: CheckBox = %Remember
 @onready var _automatic: CheckBox = %AutoLogin
@@ -83,14 +78,9 @@ func _present_login_error(message: String) -> void:
 func _initialize() -> void:
 	if _initialized: return
 	_initialized = true
-	_ime_control = input_service.create_ime_controller()
 	_fields = {"server":%Server,"username":%Username,"password":%Password,"confirm":%Confirm,"invite":%Invite}
 	for name in ["username","password","confirm","invite"]:
 		_fields[name].text_submitted.connect(func(_text): _send())
-	for name in ["password","confirm"]:
-		_fields[name].text_changed.connect(func(value): _password_changed(name,value))
-		_fields[name].focus_entered.connect(_queue_ime_sync)
-		_fields[name].focus_exited.connect(_queue_ime_sync)
 	_fields.username.text_changed.connect(_username_changed)
 	_submit.pressed.connect(_send)
 	%SetServer.pressed.connect(_open_server)
@@ -112,14 +102,17 @@ func _initialize() -> void:
 	resized.connect(_layout_form)
 	_layout_form()
 	_session.changed.connect(_update_state)
+	if _session.has_signal("interaction_requested"):
+		_flow_dialogs = preload("res://src/ui/account_flow_dialogs.gd").new()
+		add_child(_flow_dialogs)
+		_flow_dialogs.setup(self, _session)
+		_flow_dialogs.completed.connect(_present_response)
+		_flow_dialogs.login_confirmation.connect(_confirm_registration_login)
+		_flow_dialogs.exit_requested.connect(func(): exit_requested.emit())
 	for button in [%Submit,%Remember,%AutoLogin,%RegisterLink,%ResetLink,%SetServer,%HistoryButton,%ServerProbe,%TogglePassword]: button.disabled = false
 	_sync_selected()
 	if _session.get_login_defaults().storage_error:
 		push_warning("Login storage was not ready")
-	_queue_ime_sync()
-
-func _exit_tree() -> void:
-	_set_ime_active(true)
 
 func select_mode(mode: String) -> void:
 	if _busy or mode not in ["login","register","reset"]: return
@@ -139,7 +132,6 @@ func _apply_mode() -> void:
 	_apply_submit_text()
 	_sync_status_area()
 	_update_focus_chain()
-	_queue_ime_sync()
 
 func _apply_mode_visibility(login: bool, saved: bool, signed_in: bool) -> void:
 	%TopSpacer.custom_minimum_size.y = 52.0 if login else 12.0
@@ -182,7 +174,6 @@ func _input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo:
 		return
 	if event.keycode != KEY_TAB and event.physical_keycode != KEY_TAB:
-		_reinforce_password_ime()
 		return
 	var order := _focus_order()
 	if order.size() < 2:
@@ -194,7 +185,6 @@ func _input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 	var step := -1 if event.shift_pressed else 1
 	order[(index + step + order.size()) % order.size()].grab_focus()
-	_queue_ime_sync()
 
 func _focus_order() -> Array[Control]:
 	var order: Array[Control] = []
@@ -218,38 +208,6 @@ func _update_focus_chain() -> void:
 		order[index].focus_next = order[index].get_path_to(next)
 		order[index].focus_previous = order[index].get_path_to(previous)
 
-func _queue_ime_sync() -> void:
-	if _ime_sync_queued: return
-	_ime_sync_queued = true
-	_sync_ime.call_deferred()
-
-## 密码字段只接受 ASCII。桌面端在焦点进入密码框时断开输入法上下文，
-## 避免中文候选窗出现；离开密码框后恢复，不影响聊天等中文输入。
-func _sync_ime() -> void:
-	_ime_sync_queued = false
-	if _fields.is_empty(): return
-	var focused: Control = get_viewport().gui_get_focus_owner()
-	var password_focused: bool = focused != null and (focused == _fields.password or focused == _fields.confirm) and focused.is_visible_in_tree()
-	_set_ime_active(not password_focused)
-
-func _set_ime_active(active: bool) -> void:
-	var suppressed := not active
-	if suppressed == _ime_suppressed: return
-	input_service.set_ime_active(active)
-	if _ime_control != null:
-		var result: Dictionary = _ime_control.set_english(suppressed)
-		if not result.get("ok", false):
-			push_warning("Input method switch failed: %s" % result.get("error", "UNKNOWN"))
-	_ime_suppressed = suppressed
-
-## 某些 TSF 输入法会在按键时自行切回中文；密码框每次按键前重新确认英文布局。
-func _reinforce_password_ime() -> void:
-	if _ime_control == null or _fields.is_empty():
-		return
-	var focused := get_viewport().gui_get_focus_owner()
-	if focused == _fields.password or focused == _fields.confirm:
-		_ime_control.set_english(true)
-
 func _remembered() -> Dictionary:
 	for entry in _session.get_history():
 		if entry.username == _fields.username.text: return entry
@@ -272,8 +230,6 @@ func _username_changed(_text: String) -> void:
 	var entry := _remembered()
 	_remember.set_pressed_no_signal(entry.get("remember",false))
 	_automatic.set_pressed_no_signal(entry.get("auto_login",false))
-	_password_drafts.password = ""
-	_password_carets.password = 0
 	_fields.password.clear()
 	_manual_password = false
 	_apply_mode()
@@ -303,8 +259,8 @@ func _send() -> void:
 		response = await _session.login_saved(_fields.username.text)
 	else:
 		var fields := {"username":_fields.username.text,"password":_fields.password.text}
-		if operation == "register": fields.invite_code = _fields.invite.text
-		elif operation == "reset": fields = {"new_username":_fields.username.text,"new_password":_fields.password.text,"invite_code":_fields.invite.text}
+		if operation == "register": fields.invite_code = _fields.invite.text.strip_edges()
+		elif operation == "reset": fields = {"new_username":_fields.username.text,"new_password":_fields.password.text,"invite_code":_fields.invite.text.strip_edges()}
 		response = await _session.perform(operation, _session.get_login_defaults().server, fields, _remember.button_pressed if operation == "login" else false, _automatic.button_pressed if operation == "login" else false)
 	_present_response(operation, response)
 	_apply_mode()
@@ -322,6 +278,9 @@ func _apply_busy_state(state: Dictionary) -> void:
 	for button in [_submit,_remember,_automatic,%BackToLogin,%RegisterLink,%ResetLink,%HistoryButton,%UsePassword,%SetServer,%ServerSave,%ServerDefault,%ServerProbe,%TogglePassword]: button.disabled = _busy or _probing
 
 func _report_state(state: Dictionary) -> void:
+	if state.code in ["AGREEMENT_REQUIRED", "REGISTRATION_RESUME_REQUIRED", "REGISTRATION_LOGIN_REQUIRED"]:
+		_set_status("")
+		return
 	if _is_error_code(state.code):
 		_show_error(state.code, 0, str(state.get("detail", "")))
 	elif state.code == "PENDING":
@@ -457,8 +416,6 @@ func _layout_form() -> void:
 	%FormMargin.theme_type_variation = &"LoginCompactMargin" if size.x < 440 else &"LoginFormMargin"
 
 func _clear_secrets() -> void:
-	_password_drafts = {"password":"", "confirm":""}
-	_password_carets = {"password":0, "confirm":0}
 	if %TogglePassword != null:
 		%TogglePassword.set_pressed_no_signal(false)
 		_toggle_password_visibility(false)
@@ -487,36 +444,25 @@ func _style_field_frame(frame: PanelContainer, icon: TextureRect, focused: bool)
 	frame.add_theme_stylebox_override("panel", box)
 	icon.modulate = FIELD_ICON_FOCUS if focused else FIELD_ICON_NORMAL
 
-func _password_changed(field: String, value: String) -> void:
-	if _ascii_password(value):
-		_password_drafts[field] = value
-		_password_carets[field] = _fields[field].caret_column
-		if _status.text == PASSWORD_HINT:
-			_set_status("")
-	else:
-		_fields[field].text = _password_drafts[field]
-		_fields[field].caret_column = _password_carets[field]
-		# 直接回退输入会让用户以为按键失效；在页面上说明只接受英文符号。
-		_set_status(PASSWORD_HINT)
-
-static func _ascii_password(value: String) -> bool:
-	for index in value.length():
-		var code := value.unicode_at(index)
-		if code < 32 or code > 126: return false
-	return true
-
 static func _error_text(code: String, status: int = 0, detail: String = "") -> String:
 	if _is_ca_expiry_failure(detail):
 		return STALE_CA_MESSAGE
 	if _is_tls_failure(detail):
 		return "服务器证书校验失败，连接已到达服务器但证书未被信任。请检查系统时间、代理或安全软件；可在“设置服务器”中测试连通性，或稍后重试。"
+	if code == "HTTP_ERROR" and not detail.is_empty():
+		return detail
 	return {"OK":"登录成功。", "LOGGED_OUT":"已退出登录。", "PENDING":"正在处理…", "CANCELLED":"请求已取消。",
+		"REGISTRATION_RESULT_UNKNOWN":"注册结果未知，请使用原信息继续核验；也可以先登录确认。",
+		"REGISTRATION_INPUT_CHANGED":"上次注册结果尚未确认，请先使用原用户名、密码和邀请码核验，不能修改后新建请求。",
+		"PASSWORD_DECRYPT_FAILED":"服务端无法解密密码，请稍后重试；待确认注册记录仍保留。",
+		"AGREEMENT_CHANGED":"用户协议已更新，请重新阅读。",
+		"INVALID_AGREEMENT_INPUT":"协议提交字段不合法，请重新打开协议后重试。",
 		"AUTH_REJECTED":"用户名或密码错误，或自动登录凭据已失效。", "INVALID_INPUT":"请填写完整信息并检查服务器地址。",
 		"TIMEOUT":"连接超时，请稍后重试。", "NETWORK_ERROR":"无法连接服务器，请检查地址和网络。",
 		"PUBLIC_KEY_ERROR":"无法连接服务器，请检查网络或服务器地址。", "ENCRYPTION_ERROR":"登录暂时无法完成，请稍后重试。",
 		"INVALID_RESPONSE":"服务器响应异常，请稍后重试。", "CREDENTIAL_UNAVAILABLE":"无法读取自动登录凭据，请重新登录。",
 		"HTTP_ERROR":"服务器暂时无法处理，请稍后重试。",
-		"NO_SAVED_LOGIN":"请使用密码登录。", "SERVER_CHANGED":"服务器已更新。", "CHECKING_SERVER":"正在验证服务器…", "INSECURE_SERVER":"该地址未启用 HTTPS，已拒绝发送账号信息。", "ACCOUNT_SELECTED":"", "ACCOUNT_REMOVED":"本机账号记录已移除。", "OPTIONS_CHANGED":"", "STORAGE_ERROR":"", "BUSY":"正在处理中，请稍候。"}.get(code, "操作未完成，请重试。")
+		"NO_SAVED_LOGIN":"请使用密码登录。", "SERVER_CHANGED":"服务器已更新。", "CHECKING_SERVER":"正在验证服务器…", "INSECURE_SERVER":"该地址未启用 HTTPS，已拒绝发送账号信息。", "ACCOUNT_SELECTED":"", "ACCOUNT_REMOVED":"本机账号记录已移除。", "OPTIONS_CHANGED":"", "STORAGE_ERROR":"无法保存账号或注册恢复记录，请检查本地存储后重试。", "BUSY":"正在处理中，请稍候。"}.get(code, detail if not detail.is_empty() else "操作未完成，请重试。")
 
 static func _is_tls_failure(detail: String) -> bool:
 	return detail == "RESULT_TLS_HANDSHAKE_ERROR" \
@@ -572,11 +518,6 @@ func _show_error(code: String, status: int = 0, detail: String = "") -> void:
 	_present_login_error(message)
 
 func _validate_passwords(operation: String) -> bool:
-	for name in (["password"] if operation == "login" else ["password","confirm"]):
-		if not _ascii_password(_fields[name].text):
-			_set_status("")
-			_present_login_error(PASSWORD_HINT)
-			return false
 	if operation != "login" and _fields.password.text != _fields.confirm.text:
 		_set_status("")
 		_present_login_error("两次输入的密码不一致。")
@@ -584,13 +525,29 @@ func _validate_passwords(operation: String) -> bool:
 	return true
 
 func _present_response(operation: String, response: Dictionary) -> void:
+	if response.get("interaction", false): return
 	if response.ok:
 		_clear_secrets()
 		if operation != "login":
 			select_mode("login")
-			_set_status("注册成功，请登录。" if operation == "register" else "账号重置成功，请使用新账号登录。")
+			_present_success(operation, response)
 	elif not response.storage_error:
 		if _is_error_code(response.code):
 			_show_error(response.code, response.get("status",0), str(response.get("detail", "")))
 		else:
 			_set_status(_error_text(response.code, 0, str(response.get("detail", ""))))
+
+func _present_success(operation: String, response: Dictionary) -> void:
+	if operation == "register":
+		var message := "已确认上次注册成功，请使用原账号登录。" if response.get("recovered", false) else "注册成功，请登录。"
+		if response.get("storage_error", false): message += " 本地恢复记录未能清理，请用原账号登录确认。"
+		_set_status(message)
+	else:
+		_set_status("账号重置成功，请使用新账号登录。")
+
+func _confirm_registration_login(username: String) -> void:
+	select_mode("login")
+	_fields.username.text = username
+	_manual_password = true
+	_apply_mode()
+	_set_status("请使用原账号密码登录，成功后确认该账号的待决注册结果。")

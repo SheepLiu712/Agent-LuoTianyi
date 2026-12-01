@@ -1,5 +1,6 @@
 extends "res://src/storage/history_image_source.gd"
 const Codec = preload("res://src/storage/history_image_codec.gd")
+const Visual = preload("res://src/media/image_visual.gd")
 const Locator = preload("res://src/storage/python_client_locator.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
@@ -27,6 +28,27 @@ func set_local_source(provider: Callable) -> void:
 	_local_source = provider
 func get_directory() -> String:
 	return _directory
+func get_generation() -> int:
+	return _generation
+## 图片的 pin 用同名 .pin 标记文件持久化；不新增数据库 schema。
+func pin(id: String) -> Error:
+	if id.is_empty() or _directory.is_empty():
+		return ERR_UNCONFIGURED
+	if not FileAccess.file_exists(_path(id)):
+		return ERR_FILE_NOT_FOUND
+	return AtomicFile.write_bytes(_pin_path(id), "1".to_utf8_buffer())
+func unpin(id: String) -> Error:
+	if id.is_empty() or _directory.is_empty():
+		return ERR_UNCONFIGURED
+	var path := _pin_path(id)
+	if not FileAccess.file_exists(path):
+		return OK
+	return DirAccess.remove_absolute(path)
+func is_pinned(id: String) -> bool:
+	return not _directory.is_empty() and FileAccess.file_exists(_pin_path(id))
+## 容量淘汰可供测试显式触发；pin 与使用中的图片不会被清理。
+func prune_scope_bytes(max_bytes: int = MAX_SCOPE_BYTES) -> void:
+	_prune_scope_bytes(max_bytes)
 ## 批量导入后让已加载的气泡重新问一次磁盘；无状态的条目会直接命中新缓存。
 func refresh(ids: Array) -> void:
 	for value in ids:
@@ -126,6 +148,48 @@ func preview(id: String) -> Texture2D:
 		_error(id,"INVALID_IMAGE")
 		return null
 	return ImageTexture.create_from_image(image)
+
+
+## The image window needs the original bytes to animate GIF frames; bubbles keep
+## using the cheap static preview above.
+func preview_visual(id: String) -> Variant:
+	var bytes := _cached_bytes(id)
+	if not bytes.is_empty() and _detect_mime(bytes) == "image/gif":
+		var visual = Visual.from_bytes(bytes, "image/gif")
+		if visual != null:
+			return visual
+	return preview(id)
+
+
+func _cached_bytes(id: String) -> PackedByteArray:
+	if _directory.is_empty():
+		return PackedByteArray()
+	var path := _path(id)
+	if not FileAccess.file_exists(path):
+		return PackedByteArray()
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > Codec.MAX_BYTES:
+		return PackedByteArray()
+	var bytes := file.get_buffer(file.get_length())
+	file.close()
+	return bytes
+
+
+static func _detect_mime(bytes: PackedByteArray) -> String:
+	if bytes.size() < 6:
+		return ""
+	var signature := bytes.slice(0,6).get_string_from_ascii()
+	if signature in ["GIF87a", "GIF89a"]:
+		return "image/gif"
+	if bytes.size() >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8:
+		return "image/jpeg"
+	if bytes.size() >= 8 and bytes.slice(0,8).hex_encode() == "89504e470d0a1a0a":
+		return "image/png"
+	if bytes.size() >= 2 and bytes.slice(0,2).get_string_from_ascii() == "BM":
+		return "image/bmp"
+	if bytes.size() >= 12 and bytes.slice(0,4).get_string_from_ascii() == "RIFF":
+		return "image/webp"
+	return ""
 func _pump() -> void:
 	while _active.size()<3 and not _queue.is_empty():
 		var id: String = _queue.pop_front()
@@ -233,15 +297,22 @@ func _log_transaction(transaction_id: String, operation: String, success: bool, 
 		"OK" if success else "CACHE_WRITE_FAILED", {"detail":"" if success else error_string(error)})
 func _path(id: String) -> String:
 	return _directory.path_join(id.sha256_text()+".image")
+func _pin_path(id: String) -> String:
+	return _directory.path_join(id.sha256_text()+".pin")
 
 
 ## 按文件修改时间淘汰旧图片；不读取图片内容，也不影响当前内存纹理。
-func _prune_scope_bytes() -> void:
+func _prune_scope_bytes(max_bytes: int = MAX_SCOPE_BYTES) -> void:
+	if _directory.is_empty():
+		return
 	Pruner.prune(
 		_directory,
-		func(name): return name.ends_with(".image"),
-		func(item): return DirAccess.remove_absolute(str(item.path)),
-		MAX_SCOPE_BYTES,
+		func(name): return name.ends_with(".image") and not FileAccess.file_exists(
+			_directory.path_join(name.trim_suffix(".image") + ".pin")),
+		func(item):
+			DirAccess.remove_absolute(str(item.path).get_basename() + ".pin")
+			return DirAccess.remove_absolute(str(item.path)),
+		max_bytes,
 	)
 func _decode(bytes: PackedByteArray) -> Image:
 	return Codec.decode(bytes)

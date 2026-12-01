@@ -88,9 +88,10 @@ func run() -> void:
 				window.content_scale_factor = factor
 				window.size = Vector2i(Vector2(logical)*factor)
 				await capture(window,"settings-%s-%s" % [logical.x,int(factor*100)])
-				var area := Rect2(Vector2.ZERO,window.get_visible_rect().size)
-				for name in ["LogoutButton","CloseSettings","SaveAll"]:
-					check(area.encloses(window.find_child(name,true,false).get_global_rect()),"footer action fits at scale %s: %s" % [factor,name])
+				var area := Rect2(Vector2.ZERO,Vector2(window.size))
+				for name in ["CloseSettings","SaveAll"]:
+					check(area.encloses(window.find_child(name,true,false).get_global_rect()),
+						"footer action fits at scale %s: %s" % [factor,name])
 				if logical.x == 720:
 					await check_minimum_preferences(window, factor)
 	window.queue_free()

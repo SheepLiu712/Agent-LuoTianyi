@@ -2,7 +2,9 @@ extends Node
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 signal completed(response: Dictionary)
+signal stream_delta(response: Dictionary)
 const Http = preload("res://src/network/json_request.gd")
+const Sse = preload("res://src/network/sse_request.gd")
 ## 只缓存近期已完成的请求，避免长时间会话把全部模型正文留在内存里。
 ## 在途请求用空字典占位，独立于该上限，不会被淘汰。
 const MAX_COMPLETED_RESULTS := 256
@@ -14,6 +16,7 @@ var _active := false
 var _requests: Array[Node] = []
 var _results := {}
 var _result_order: Array[String] = []
+var _active_requests: Dictionary = {}
 
 func _init(settings: Node,logger: RefCounted = null,timeout: float = 120.0) -> void:
 	_settings = settings
@@ -29,6 +32,7 @@ func stop() -> void:
 	_generation += 1
 	for request in _requests.duplicate():
 		request.cancel()
+	_active_requests.clear()
 	_results.clear()
 	_result_order.clear()
 
@@ -51,6 +55,9 @@ func submit(payload: Dictionary) -> void:
 	var response := {"request_id":id}
 	if result.ok:
 		response.merge({"content":result.content,"usage":result.usage})
+		if result.has("sequence"):
+			response.sequence = int(result.sequence)
+			response.done = true
 	else:
 		response.error = result.code
 		response.detail = str(result.get("detail", ""))
@@ -80,6 +87,11 @@ func test_config(type_id: String,config: Dictionary) -> Dictionary:
 	var result := await _execute({"type":type_id,"model_kind":snapshot.get("model_kind"),"prompt":"Reply with a JSON object containing ok=true.","params":{},"use_json":snapshot.get("model_capabilities",{}).get("can_use_json",false),"enable_thinking":false},snapshot)
 	return {"ok":false,"code":"CANCELLED","detail":"model test was cancelled"} if generation != _generation else {"ok":result.ok,"code":result.code,"detail":str(result.get("detail", ""))}
 
+
+func cancel(request_id: String) -> void:
+	if _active_requests.has(request_id):
+		_active_requests[request_id].cancel()
+
 func _execute(request: Dictionary,config: Dictionary) -> Dictionary:
 	var valid := _validate_request(request, config)
 	if not valid.ok:
@@ -92,23 +104,55 @@ func _execute(request: Dictionary,config: Dictionary) -> Dictionary:
 	var image: String = request.get("image_base64", "")
 	var params: Dictionary = request.get("params",{}).duplicate(true)
 	params.merge(config.params,true)
-	if (params.has("stream") and (not params.stream is bool or params.stream)) or params.has("stream_options"):
-		return _failure("STREAMING_NOT_SUPPORTED")
+	var stream: bool = bool(request.get("stream", false) or params.get("stream", false))
 	if _requests.size() >= 8:
 		return _failure("MODEL_BUSY")
-	var body := _request_body(request, config, params, image, thinking, use_json)
+	var body := _request_body(request, config, params, image, thinking, use_json, stream)
+	var request_id := str(request.get("request_id", ""))
+	if stream:
+		return await _execute_stream(request_id, config, body)
 	var http := Http.new(_timeout)
 	add_child(http)
 	_requests.append(http)
+	_active_requests[request_id] = http
 	var started := Time.get_ticks_msec()
 	_log("sending","OK",str(request.type),0)
 	var result: Dictionary = await http.send(ServerAddress.normalize(config.base_url)+"/chat/completions",HTTPClient.METHOD_POST,body,["Authorization: Bearer "+config.api_key])
+	_active_requests.erase(request_id)
 	_requests.erase(http)
 	http.queue_free()
 	var answer := _parse(result,use_json)
 	_log("complete" if answer.ok else "error",answer.code,str(request.type),Time.get_ticks_msec()-started,
 		str(answer.get("detail", "")))
 	return answer
+
+
+func _execute_stream(request_id: String, config: Dictionary, body: Dictionary) -> Dictionary:
+	var sse := Sse.new()
+	add_child(sse)
+	_requests.append(sse)
+	_active_requests[request_id] = sse
+	var counter := {"sequence": 0}
+	sse.delta.connect(func(piece: String):
+		stream_delta.emit({"request_id":request_id, "sequence":int(counter.sequence), "delta":piece, "done":false})
+		counter.sequence = int(counter.sequence) + 1)
+	body.stream = true
+	body.stream_options = {"include_usage": true}
+	var started := Time.get_ticks_msec()
+	var result: Dictionary = await sse.run(
+		ServerAddress.normalize(config.base_url)+"/chat/completions",
+		JSON.stringify(body),
+		PackedStringArray(["Authorization: Bearer "+config.api_key, "Content-Type: application/json", "Accept: text/event-stream"]),
+		_timeout)
+	_requests.erase(sse)
+	_active_requests.erase(request_id)
+	sse.queue_free()
+	_log("complete" if result.ok else "error", str(result.code), str(body.get("model", "")),
+		Time.get_ticks_msec() - started, str(result.get("detail", "")))
+	if result.ok:
+		result.sequence = int(counter.sequence)
+		result.done = true
+	return result
 func _parse(result: Dictionary,use_json: bool) -> Dictionary:
 	if not result.ok:
 		return _failure(result.code, str(result.get("detail", "")))
@@ -159,11 +203,12 @@ func _validate_media(request: Dictionary, config: Dictionary, use_json: bool, th
 			return _failure(image_check.code, str(image_check.get("detail", "image attachment is invalid")))
 	return {"ok":true}
 
-func _request_body(request: Dictionary, config: Dictionary, params: Dictionary, image: String, thinking: bool, use_json: bool) -> Dictionary:
+func _request_body(request: Dictionary, config: Dictionary, params: Dictionary, image: String, thinking: bool, use_json: bool,
+		stream: bool = false) -> Dictionary:
 	var body := {"max_tokens":4096,"temperature":0.7,"top_p":0.9}
 	body.merge(params,true)
 	body.model = config.model
-	body.stream = false
+	body.stream = stream
 	body.messages = [{"role":"system","content":request.prompt}] if image.is_empty() else [{"role":"user","content":[{"type":"text","text":request.prompt},{"type":"image_url","image_url":{"url":image,"detail":"auto"}}]}]
 	if thinking:
 		body.enable_thinking = true

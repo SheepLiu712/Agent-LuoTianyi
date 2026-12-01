@@ -136,8 +136,9 @@ func _check_progress_preserves_bubble_and_selected_text(label: Variant, original
 func _check_local_replay_creates_no_messages_or_expression_events(session: Variant, snapshot: Variant, expression_count: Variant) -> void:
 	check(session.get_messages() == snapshot and expressions.size() == expression_count,"local replay creates no messages or expression events")
 
-func _check_confirmed_clear_removes_replay_buttons_but_keeps_text(button: Variant, view: Variant, cache: Variant) -> void:
-	check(button(view,"重放") == null and cache.lookup("voice-first").is_empty(),"confirmed clear removes replay buttons but keeps text")
+func _check_confirmed_clear_keeps_protected_tts_replay(button: Variant, view: Variant, cache: Variant) -> void:
+	check(button(view,"重放") != null and cache.lookup("voice-first").has("path"),
+		"confirmed clear keeps protected TTS replay and text")
 
 func _check_later_text_and_expression_wait_for_preceding_sound(session: Variant) -> void:
 	check(session.get_messages().size() == 2 and expressions == ["微笑脸"], "later text and expression wait for preceding sound")
@@ -183,7 +184,7 @@ func _check_clear_cache_settings(session: Variant, view: Variant, cache: Variant
 		menu.pressed.emit()
 		dialogs[0].confirmed.emit()
 		await create_timer(0.1).timeout
-		_check_confirmed_clear_removes_replay_buttons_but_keeps_text(button, view, cache)
+		_check_confirmed_clear_keeps_protected_tts_replay(button, view, cache)
 	check(session.get_messages().any(func(message): return message.text == "voice-first"),"clearing cache preserves chat text")
 	session.stop()
 	check(cache.lookup("voice-first").is_empty(),"logout closes cache scope")

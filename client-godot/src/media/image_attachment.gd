@@ -1,11 +1,12 @@
 extends RefCounted
+const Visual = preload("res://src/media/image_visual.gd")
 const MAX_BYTES := 6 * 1024 * 1024 - 4096
 const MAX_SIDE := 8192
 const MAX_PIXELS := 16000000
 
 static func from_data_uri(uri: String) -> Dictionary:
 	var expression := RegEx.new()
-	expression.compile("^data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$")
+	expression.compile("^data:(image/(?:png|jpeg|gif|bmp|webp));base64,([A-Za-z0-9+/]+={0,2})$")
 	var matched := expression.search(uri)
 	if matched == null:
 		return {"ok":false,"code":"IMAGE_FORMAT"}
@@ -26,14 +27,27 @@ static func from_image(image: Image) -> Dictionary:
 	return from_bytes(image.save_png_to_buffer(), "image/png")
 
 static func from_bytes(bytes: PackedByteArray, mime: String) -> Dictionary:
-	if bytes.size() > MAX_BYTES: return {"ok":false,"code":"IMAGE_TOO_LARGE"}
 	var detected_mime := detect_mime(bytes)
-	if detected_mime.is_empty(): return {"ok":false,"code":"IMAGE_FORMAT"}
+	if detected_mime.is_empty():
+		return {"ok":false,"code":"IMAGE_TOO_LARGE" if bytes.size() > MAX_BYTES else "IMAGE_FORMAT"}
+	if bytes.size() > MAX_BYTES:
+		if detected_mime == "image/gif":
+			return {"ok":false,"code":"IMAGE_TOO_LARGE"}
+		var compressed := _compress_for_upload(bytes, detected_mime)
+		if compressed.is_empty():
+			return {"ok":false,"code":"IMAGE_TOO_LARGE"}
+		bytes = compressed.bytes
+		detected_mime = compressed.mime
 	if bytes.size() < 24: return {"ok":false,"code":"INVALID_IMAGE"}
 	var header := header_dimensions(bytes, detected_mime)
 	if not header.ok:
 		return {"ok":false,"code":header.code}
 	if not _header_dimensions_ok(header): return {"ok":false,"code":"IMAGE_DIMENSIONS"}
+	if detected_mime == "image/gif":
+		var visual = Visual.from_bytes(bytes, detected_mime)
+		if visual == null:
+			return {"ok":false,"code":"INVALID_IMAGE"}
+		return {"ok":true,"code":"OK","bytes":bytes,"mime":detected_mime,"texture":visual.texture,"visual":visual}
 	var image := Image.new()
 	var error := _decode_format(image, bytes, detected_mime)
 	if error != OK or image.is_empty(): return {"ok":false,"code":"INVALID_IMAGE"}
@@ -41,10 +55,37 @@ static func from_bytes(bytes: PackedByteArray, mime: String) -> Dictionary:
 	if not _dimensions_ok(image): return {"ok":false,"code":"IMAGE_DIMENSIONS"}
 	return {"ok":true,"code":"OK","bytes":bytes,"mime":detected_mime,"texture":ImageTexture.create_from_image(image)}
 
+
+static func _compress_for_upload(bytes: PackedByteArray, mime: String) -> Dictionary:
+	var image := Image.new()
+	var error := ERR_INVALID_DATA
+	match mime:
+		"image/png": error = image.load_png_from_buffer(bytes)
+		"image/jpeg", "image/jpg": error = image.load_jpg_from_buffer(bytes)
+		"image/webp": error = image.load_webp_from_buffer(bytes)
+		"image/bmp": error = image.load_bmp_from_buffer(bytes)
+	if error != OK or image.is_empty():
+		return {}
+	var keep_png := mime == "image/png"
+	for stage in [[2560, 0.8], [2048, 0.6]]:
+		var candidate := image.duplicate()
+		var limit := float(stage[0])
+		var longest := maxf(candidate.get_width(), candidate.get_height())
+		if longest > limit:
+			var scale := limit / longest
+			candidate.resize(maxi(1, int(candidate.get_width() * scale)),
+				maxi(1, int(candidate.get_height() * scale)), Image.INTERPOLATE_LANCZOS)
+		var encoded: PackedByteArray = candidate.save_png_to_buffer() if keep_png else candidate.save_jpg_to_buffer(float(stage[1]))
+		if encoded.size() <= int(5.5 * 1024 * 1024) and encoded.size() <= MAX_BYTES:
+			return {"bytes": encoded, "mime": "image/png" if keep_png else "image/jpeg"}
+	return {}
+
 static func detect_mime(bytes: PackedByteArray) -> String:
 	if _is_png(bytes): return "image/png"
 	if _is_jpeg(bytes): return "image/jpeg"
 	if _is_webp(bytes): return "image/webp"
+	if _is_gif(bytes): return "image/gif"
+	if _is_bmp(bytes): return "image/bmp"
 	if bytes.size() >= 2 and bytes.slice(0,2).get_string_from_ascii() == "BM": return "image/bmp"
 	return ""
 static func _dimensions_ok(image: Image) -> bool:
@@ -57,6 +98,8 @@ static func header_dimensions(bytes: PackedByteArray, mime: String) -> Dictionar
 			return {"ok":true,"code":"OK","width":_big_endian(bytes,16),"height":_big_endian(bytes,20)}
 		"image/jpeg": return _jpeg_dimensions(bytes)
 		"image/webp": return _webp_dimensions(bytes)
+		"image/gif":
+			return {"ok":true,"code":"OK","width":_little_endian(bytes,6,2),"height":_little_endian(bytes,8,2)} if _is_gif(bytes) else {"ok":false,"code":"INVALID_IMAGE"}
 		"image/bmp":
 			return {"ok":true,"code":"OK"} if bytes.size() >= 26 and bytes.slice(0,2).get_string_from_ascii() == "BM" else {"ok":false,"code":"INVALID_IMAGE"}
 		_: return {"ok":false,"code":"IMAGE_FORMAT"}
@@ -110,6 +153,15 @@ static func _is_jpeg(bytes: PackedByteArray) -> bool:
 
 static func _is_webp(bytes: PackedByteArray) -> bool:
 	return bytes.size() >= 12 and bytes.slice(0,4).get_string_from_ascii() == "RIFF" and bytes.slice(8,12).get_string_from_ascii() == "WEBP"
+
+static func _is_gif(bytes: PackedByteArray) -> bool:
+	if bytes.size() < 10:
+		return false
+	var signature := bytes.slice(0,6).get_string_from_ascii()
+	return signature == "GIF87a" or signature == "GIF89a"
+
+static func _is_bmp(bytes: PackedByteArray) -> bool:
+	return bytes.size() >= 2 and bytes.slice(0,2).get_string_from_ascii() == "BM"
 
 static func _decode_format(image: Image, bytes: PackedByteArray, mime: String) -> Error:
 	match mime:

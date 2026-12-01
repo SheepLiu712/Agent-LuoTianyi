@@ -22,22 +22,29 @@ func cancel() -> void:
 	_api.cancel()
 
 
-func fetch(session: Dictionary, end_index: int, count: int = Policy.PAGE_SIZE) -> Dictionary:
+func fetch(session: Dictionary, after_index: int, through_index: int, count: int = Policy.PAGE_SIZE, direction: String = "desc") -> Dictionary:
 	_generation += 1
 	var generation := _generation
-	var response: Dictionary = await _api.fetch_page(session, end_index, count)
+	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)
 	if generation != _generation:
 		return _cancelled()
 	if response.ok or not Policy.retryable(str(response.code), int(response.status)):
 		return response
-	return await _retry(session, end_index, count, generation)
+	return await _retry(session, after_index, through_index, count, direction, generation)
 
 
-func _retry(session: Dictionary, end_index: int, count: int, generation: int) -> Dictionary:
+func fetch_state(session: Dictionary) -> Dictionary:
+	_generation += 1
+	var generation := _generation
+	var response: Dictionary = await _api.fetch_state(session)
+	return _cancelled() if generation != _generation else response
+
+
+func _retry(session: Dictionary, after_index: int, through_index: int, count: int, direction: String, generation: int) -> Dictionary:
 	await get_tree().create_timer(RETRY_DELAY).timeout
 	if generation != _generation:
 		return _cancelled()
-	var response: Dictionary = await _api.fetch_page(session, end_index, count)
+	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)
 	return _cancelled() if generation != _generation else response
 
 

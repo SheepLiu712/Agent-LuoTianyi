@@ -11,6 +11,7 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/model_page.tscn" id="model_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/audio_settings_page.tscn" id="audio_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/style_page.tscn" id="style_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/transfer_page.tscn" id="transfer_page"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_sidebar_toggle.svg" id="sidebar_toggle_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_user.svg" id="user_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_heart.svg" id="heart_icon"]
@@ -120,7 +121,7 @@ title = "设置"
 size = Vector2i(880, 760)
 visible = false
 transient = true
-min_size = Vector2i(720, 640)
+min_size = Vector2i(880, 760)
 force_native = true
 theme = ExtResource("theme")
 script = ExtResource("script")
@@ -492,6 +493,65 @@ grow_vertical = 2
 mouse_filter = 2
 theme_override_styles/panel = SubResource("DirtyDotStyle")
 
+[node name="TransferTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "聊天与记忆迁移"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/TransferTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/TransferTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("database_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/TransferTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "聊天与记忆"
+
+[node name="DirtyDot" type="Panel" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/TransferTab"]
+visible = false
+layout_mode = 1
+anchors_preset = 6
+anchor_left = 1.0
+anchor_top = 0.5
+anchor_right = 1.0
+anchor_bottom = 0.5
+offset_left = -17.0
+offset_top = -3.5
+offset_right = -10.0
+offset_bottom = 3.5
+grow_horizontal = 0
+grow_vertical = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("DirtyDotStyle")
+
 [node name="SidebarSpacer" type="Control" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
 layout_mode = 2
 size_flags_vertical = 3
@@ -561,6 +621,10 @@ unique_name_in_owner = true
 layout_mode = 2
 
 [node name="StylePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("style_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="TransferPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("transfer_page")]
 unique_name_in_owner = true
 layout_mode = 2
 
@@ -639,6 +703,13 @@ layout_mode = 2
 layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
+
+[node name="UserAgreement" type="Button" parent="Body/Pages/PagesArea/RightColumn/CloseBar/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 36)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "用户协议"
 
 [node name="CloseSettings" type="Button" parent="Body/Pages/PagesArea/RightColumn/CloseBar/Row"]
 unique_name_in_owner = true

@@ -3,10 +3,12 @@ extends "res://src/storage/storage_service.gd"
 var _volume: RefCounted
 var _profile_path: String
 var _credentials: RefCounted
+var _registrations: RefCounted
 
 func _init(profile_path: String = "user://account.cfg", credentials: RefCounted = null) -> void:
 	_profile_path = profile_path
 	_credentials = credentials
+	_registrations = preload("res://src/storage/registration_store.gd").new(profile_path.get_base_dir().path_join("registrations"))
 	if ClassDB.class_exists("StorageVolume"):
 		_volume = ClassDB.instantiate("StorageVolume")
 
@@ -50,6 +52,15 @@ func save_login_token(server: String, username: String, token: String) -> Error:
 
 func forget_login_token(server: String, username: String) -> Error:
 	return _credentials.forget(server, username) if _credentials != null else ERR_UNAVAILABLE
+
+func read_registration(server: String, username: String) -> Dictionary:
+	return _registrations.read_pending(server, username)
+
+func save_registration(server: String, username: String, record: Dictionary) -> Error:
+	return _registrations.save_pending(server, username, record)
+
+func clear_registration(server: String, username: String) -> Error:
+	return _registrations.clear_pending(server, username)
 
 func query_directory(path: String) -> Dictionary:
 	var result := {"directory_bytes":-1,"total_bytes":-1,"free_bytes":-1,"file_count":-1,"code":"STORAGE_UNAVAILABLE"}

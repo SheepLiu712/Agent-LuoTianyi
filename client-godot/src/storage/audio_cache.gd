@@ -4,6 +4,7 @@ const ServerAddress = preload("res://src/domain/server_address.gd")
 const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
 const Pruner = preload("res://src/storage/cache_pruner.gd")
+const Policy = preload("res://src/storage/cache_pruner.gd")
 ## 单条与单账号配额：长会话/多账号使用不能无限占用磁盘。
 const MAX_ITEM_BYTES := 16 * 1024 * 1024
 const MAX_SCOPE_BYTES := 256 * 1024 * 1024
@@ -62,6 +63,12 @@ func _path(id: String, extension: String) -> String:
 func get_directory() -> String:
 	return _directory
 
+
+func read_cached_bytes(path: String) -> PackedByteArray:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return PackedByteArray()
+	return FileAccess.get_file_as_bytes(path)
+
 func begin(id: String) -> Error:
 	if _directory.is_empty() or id.is_empty():
 		return ERR_UNCONFIGURED
@@ -89,7 +96,8 @@ func append(id: String, bytes: PackedByteArray) -> Error:
 		return _error(id,result)
 	return OK
 
-func commit(id: String, status: Dictionary, waveform: PackedFloat32Array) -> Error:
+func commit(id: String, status: Dictionary, waveform: PackedFloat32Array,
+		purpose: String = Policy.CATEGORY_ASSISTANT_TTS, extra: Dictionary = {}) -> Error:
 	var started := Time.get_ticks_usec()
 	var transaction_id := Schema.new_transaction_id()
 	if not _pending.has(id):
@@ -98,6 +106,12 @@ func commit(id: String, status: Dictionary, waveform: PackedFloat32Array) -> Err
 	var metadata := {"version":1, "sample_rate":status.get("sample_rate",0), "channels":status.get("channels",0),
 		"bits":status.get("bits",0), "frames":status.get("decoded_frames",0), "bytes":file.get_position(), "waveform":Array(waveform)}
 	metadata.saved_at_unix = _now()
+	metadata.purpose = purpose if purpose in [Policy.CATEGORY_USER_AUDIO, Policy.CATEGORY_ASSISTANT_TTS] \
+		else Policy.CATEGORY_ASSISTANT_TTS
+	# 媒体类型与历史代次由调用方写入，不参与缓存有效性判断。
+	for key in ["mime_type", "history_epoch"]:
+		if extra.get(key) is String and not str(extra.get(key)).is_empty():
+			metadata[key] = str(extra.get(key))
 	if not _valid_completion(status, metadata):
 		abort(id)
 		return _error(id,ERR_INVALID_DATA)
@@ -182,21 +196,84 @@ func abort_all() -> void:
 		abort(id)
 
 func clear(older_than_days: int = 0) -> Error:
+	## 当前 Godot 音频缓存全部是 assistant_tts；clear 只能清理 user_audio。
+	return clear_user_audio(older_than_days)
+
+
+## 语音清理只处理 user_audio；现有 TTS 缓存一律保留。
+func clear_user_audio(older_than_days: int = 0) -> Error:
 	if older_than_days < 0: return ERR_INVALID_PARAMETER
-	if older_than_days > 0: return _clear_older(older_than_days)
-	abort_all()
 	if _directory.is_empty():
-		return ERR_UNCONFIGURED
+		return OK
+	if older_than_days > 0:
+		return _clear_older(older_than_days)
 	var result := OK
-	for file in DirAccess.get_files_at(_directory):
-		if _owned.search(file) != null:
-			var removed := DirAccess.remove_absolute(_directory.path_join(file))
-			if removed != OK:
-				result = removed
-	if _logger != null:
-		_logger.record_as("storage", "storage_cache_cleared", {"scope":"file", "operation":"cache_clear",
-			"outcome":"success" if result == OK else "failure", "duration_ms":0,
-			"code":"OK" if result == OK else "CACHE_CLEAR_FAILED", "phase":"complete", "count":1})
+	var removed_count := 0
+	var pairs := _cache_pairs()
+	for stem in pairs:
+		var files: Dictionary = pairs[stem]
+		if not files.has(".audio") or not _user_audio_files(files):
+			continue
+		if _is_active_stem(stem):
+			continue
+		if _is_pinned_stem(stem):
+			continue
+		var removed := _remove_cache_pair(_directory.path_join(files[".audio"]),
+			_directory.path_join(files.get(".json", "")))
+		if removed != OK:
+			result = removed
+		else:
+			removed_count += 1
+	_log_clear(result, removed_count)
+	return result
+
+
+## 供设置页分类统计与预览；不解析大文件，只读 manifest。
+func get_entries() -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	var pairs := _cache_pairs()
+	for stem in pairs:
+		var files: Dictionary = pairs[stem]
+		if not files.has(".audio"):
+			continue
+		var audio_path := _directory.path_join(files[".audio"])
+		var manifest_path := _directory.path_join(files.get(".json", ""))
+		var metadata := _read_manifest(manifest_path)
+		var purpose := _purpose(metadata)
+		entries.append({
+			"path": audio_path,
+			"manifest_path": manifest_path,
+			"bytes": _file_size(audio_path),
+			"category": purpose,
+			"protected": purpose == Policy.CATEGORY_ASSISTANT_TTS,
+			"pinned": bool(metadata.get("pinned", false)),
+			"last_used": _last_used(metadata, audio_path),
+			"id": str(metadata.get("id", stem)),
+		})
+	return entries
+
+
+func get_statistics() -> Dictionary:
+	var entries := get_entries()
+	var stats := {"total_bytes": 0, "user_audio_bytes": 0, "assistant_tts_bytes": 0, "entries": entries}
+	for entry in entries:
+		var size := int(entry.bytes)
+		stats.total_bytes += size
+		if str(entry.category) == Policy.CATEGORY_USER_AUDIO:
+			stats.user_audio_bytes += size
+		else:
+			stats.assistant_tts_bytes += size
+	return stats
+
+
+## 容量超额时只淘汰 user_audio；没有 user_audio 时该操作自然是 no-op。
+func enforce_capacity(max_bytes: int) -> Dictionary:
+	if _directory.is_empty():
+		return {"ok": true, "removed_count": 0, "freed_bytes": 0, "skipped": []}
+	var plan := Policy.capacity_plan(get_entries(), max_bytes)
+	var result := Policy.execute(plan, func(entry): return Policy.remove_entry(entry))
+	if int(result.removed_count) > 0:
+		_log_clear(OK, int(result.removed_count))
 	return result
 
 func _now() -> int:
@@ -212,15 +289,20 @@ func _clear_older(days: int) -> Error:
 	if _directory.is_empty(): return ERR_UNCONFIGURED
 	var cutoff := float(_now()) - float(days) * 86400.0
 	var result := OK
-	for name in DirAccess.get_files_at(_directory):
-		if _owned.search(name) == null or not name.ends_with(".json"): continue
-		var removed := _clear_old_manifest(_directory.path_join(name), cutoff)
+	var removed_count := 0
+	var pairs := _cache_pairs()
+	for stem in pairs:
+		var files: Dictionary = pairs[stem]
+		if not files.has(".json") or not files.has(".audio"):
+			continue
+		if _is_active_stem(stem):
+			continue
+		var removed := _clear_old_manifest(_directory.path_join(files[".json"]), cutoff)
 		if removed != OK:
 			result = removed
-	if _logger != null:
-		_logger.record_as("storage", "storage_cache_cleared", {"scope":"file", "operation":"cache_clear",
-			"outcome":"success" if result == OK else "failure", "duration_ms":0,
-			"code":"OK" if result == OK else "CACHE_CLEAR_FAILED", "phase":"complete", "count":1})
+		else:
+			removed_count += 1
+	_log_clear(result, removed_count)
 	return result
 func _error(id: String, result: Error) -> Error:
 	if _logger != null:
@@ -301,6 +383,8 @@ func _clear_old_manifest(manifest_path: String, cutoff: float) -> Error:
 	var parsed := parser.parse(file.get_as_text())
 	file.close()
 	if parsed != OK or not parser.data is Dictionary or not _valid(parser.data): return OK
+	if _purpose(parser.data) != Policy.CATEGORY_USER_AUDIO or bool(parser.data.get("pinned", false)):
+		return OK
 	var audio_path := manifest_path.get_basename() + ".audio"
 	var saved := _saved_at(parser.data, audio_path)
 	if saved < 0 or float(saved) >= cutoff: return OK
@@ -319,9 +403,106 @@ func _remove_cache_pair(audio_path: String, manifest_path: String) -> Error:
 
 ## 只按文件大小与修改时间淘汰，不解析每条 manifest；在 start/commit 后调用。
 func _prune_scope_bytes() -> void:
+	if _directory.is_empty():
+		return
 	Pruner.prune(
 		_directory,
-		func(name): return name.ends_with(".audio") and _owned.search(name) != null,
+		func(name): return name.ends_with(".audio") and _owned.search(name) != null \
+			and not _is_active_stem(name.trim_suffix(".audio")) \
+			and _user_audio_stem(name.trim_suffix(".audio")) \
+			and not _is_pinned_stem(name.trim_suffix(".audio")),
 		func(item): return _remove_cache_pair(str(item.path), str(item.path).get_basename() + ".json"),
 		MAX_SCOPE_BYTES,
 	)
+
+
+func _user_audio_files(files: Dictionary) -> bool:
+	var manifest := str(files.get(".json", ""))
+	return not manifest.is_empty() and _user_audio_stem(manifest.trim_suffix(".json"))
+
+
+func _user_audio_stem(stem: String) -> bool:
+	var metadata := _read_manifest(_directory.path_join(stem + ".json"))
+	return _purpose(metadata) == Policy.CATEGORY_USER_AUDIO
+
+
+func _is_active_stem(stem: String) -> bool:
+	for id in _pending.keys():
+		if id.sha256_text() == stem:
+			return true
+	return false
+
+
+## pin 复用 manifest 的既有 pinned 字段，不引入新 schema。
+func set_pinned(id: String, pinned: bool) -> Error:
+	if _directory.is_empty() or id.is_empty():
+		return ERR_UNCONFIGURED
+	var manifest_path := _path(id, ".json")
+	if not FileAccess.file_exists(manifest_path):
+		return ERR_DOES_NOT_EXIST
+	var metadata := _read_manifest(manifest_path)
+	if metadata.is_empty():
+		return ERR_INVALID_DATA
+	metadata.pinned = pinned
+	var result := _write_manifest(id, metadata)
+	if result != OK:
+		return result
+	if FileAccess.file_exists(manifest_path):
+		DirAccess.remove_absolute(manifest_path)
+	return DirAccess.rename_absolute(_path(id, ".json.tmp"), manifest_path)
+
+
+## 单条删除只针对 user_audio；assistant_tts 与 pinned 条目一律拒绝。
+## 用于历史代次变化后丢弃同 uuid 的旧用户语音。
+func remove(id: String) -> Error:
+	if _directory.is_empty() or id.is_empty():
+		return ERR_UNCONFIGURED
+	var metadata := _read_manifest(_path(id, ".json"))
+	if metadata.is_empty():
+		return ERR_DOES_NOT_EXIST
+	if _purpose(metadata) != Policy.CATEGORY_USER_AUDIO or bool(metadata.get("pinned", false)):
+		return ERR_UNAUTHORIZED
+	return _remove_cache_pair(_path(id, ".audio"), _path(id, ".json"))
+
+
+func _is_pinned_stem(stem: String) -> bool:
+	var metadata := _read_manifest(_directory.path_join(stem + ".json"))
+	return bool(metadata.get("pinned", false))
+
+
+func _purpose(metadata: Dictionary) -> String:
+	return Policy.CATEGORY_USER_AUDIO if str(metadata.get("purpose", "")) == Policy.CATEGORY_USER_AUDIO \
+		else Policy.CATEGORY_ASSISTANT_TTS
+
+
+func _last_used(metadata: Dictionary, audio_path: String) -> int:
+	return Policy._entry_last_used(metadata, audio_path)
+
+
+func _read_manifest(path: String) -> Dictionary:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return {}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > 8192:
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	var value: Variant = JSON.parse_string(text)
+	return value if value is Dictionary else {}
+
+
+func _file_size(path: String) -> int:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return 0
+	var size := file.get_length()
+	file.close()
+	return size
+
+
+func _log_clear(result: Error, count: int) -> void:
+	if _logger == null:
+		return
+	_logger.record_as("storage", "storage_cache_cleared", {"scope":"file", "operation":"cache_clear",
+		"outcome":"success" if result == OK else "failure", "duration_ms":0,
+		"code":"OK" if result == OK else "CACHE_CLEAR_FAILED", "phase":"complete", "count":count})
