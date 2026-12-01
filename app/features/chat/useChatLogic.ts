@@ -517,6 +517,9 @@ export const useChatLogic = (
           const following = next.findIndex((item) => item.uuid === normalized[i + 1]?.uuid);
           next.splice(following < 0 ? firstHistory : following, 0, message);
         }
+        // 前台恢复和重连只是校准最近消息，不是用户向上翻页。
+        // 保留当前阅读位置，不能滚到旧列表末尾并触发更早历史的加载。
+        return next;
       }
 
       if (nowScrollIndex >= 0) {

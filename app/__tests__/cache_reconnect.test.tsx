@@ -86,6 +86,45 @@ it('连接未断开时返回前台也补页，连续前台事件合并检查', a
   expect(calls.filter((path) => path === '/history/state')).toHaveLength(states + 1);
 });
 
+it.each([
+  ['foreground', false], ['foreground', true],
+  ['reconnect', false], ['reconnect', true],
+] as const)('%s 恢复时保持阅读位置，不因同步主动滚动（有新消息=%s）', async (trigger, hasNewMessages) => {
+  latest = 3;
+  await act(async () => {
+    callbacks.onChatReady?.({ characterId: 'luotianyi', interactionId: 'before-background' });
+    await flush();
+  });
+  await settle();
+  // 首次加载的定位完成后，用户已在列表中选定自己的阅读位置。
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const scrollToIndex = jest.fn();
+  const scrollToOffset = jest.fn();
+  Object.assign(chat.flatListRef, { current: { scrollToIndex, scrollToOffset } });
+  const pagesBefore = calls.filter((path) => path === '/history').length;
+  if (hasNewMessages) latest = 4;
+
+  await act(async () => {
+    if (trigger === 'foreground') {
+      const onAppState = jest.mocked(AppState.addEventListener).mock.calls[0][1];
+      onAppState('background');
+      onAppState('active');
+    } else {
+      callbacks.onChatReady?.({ characterId: 'luotianyi', interactionId: 'restored' });
+    }
+    await flush();
+  });
+  await settle();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+  expect(chat.messages.map((message) => message.uuid)).toEqual(
+    Array.from({ length: latest }, (_, index) => `${user}-${latest - index}`),
+  );
+  expect(calls.filter((path) => path === '/history')).toHaveLength(pagesBefore + Number(hasNewMessages));
+  expect(scrollToIndex).not.toHaveBeenCalled();
+  expect(scrollToOffset).not.toHaveBeenCalled();
+});
+
 it('全部清理后重连只查摘要，显式恢复后才再次自动补页', async () => {
   await act(async () => { await activeCache().clear('all', true); });
   const pages = calls.filter((path) => path === '/history').length;

@@ -69,6 +69,7 @@ export function ChatScreen({ chat, session, theme, topOffset }: Props) {
             ref={flatListRef}
             data={messages}
             inverted={true}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             renderItem={({ item }) => <MessageItem session={session} message={item} onToggleAgentAudio={handleToggleAgentAudio} onToggleVoicePlayback={toggleVoicePlayback} onRetryVoice={retryVoice} theme={theme} />}
             keyExtractor={(item) => item.uuid}
             onEndReached={() => {
