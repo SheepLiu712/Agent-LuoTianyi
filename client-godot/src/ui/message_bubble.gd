@@ -11,6 +11,20 @@ const UiMotion = preload("res://src/ui/ui_motion.gd")
 const IMAGE_PREVIEW_MAX := 250.0
 ## 新状态机不再产生 uncertain；failed 必须保留可见并提供重试/删除。
 const HIDDEN_STATUSES: Array[String] = []
+const USER_AUDIO_UNAVAILABLE_TEXT := "语音暂不可用，可重试。"
+## 用户语音加载失败的提示；没有列出的错误码统一提示"语音加载失败，可重试。"。
+const USER_AUDIO_ERROR_TEXT := {
+	"TTS_PLAYING": "回复语音播放中，稍后再试。",
+	"NOT_FOUND": USER_AUDIO_UNAVAILABLE_TEXT,
+	"MEDIA_UNAVAILABLE": USER_AUDIO_UNAVAILABLE_TEXT,
+	"HISTORY_EPOCH_MISMATCH": "聊天记录已更新，请重试。",
+	"HISTORY_NOT_READY": "聊天记录还在同步，请稍后再试。",
+	"AUTH_REJECTED": "登录状态失效，请重新登录。",
+	"NOT_LOGGED_IN": "登录状态失效，请重新登录。",
+	"TIMEOUT": "下载超时，可重试。",
+	"AAC_DECODER_UNAVAILABLE": "当前版本不支持该语音格式。",
+	"NETWORK_ERROR": "网络异常，可重试。",
+}
 @export var own_style: StyleBoxFlat
 @onready var _row: HBoxContainer = %Row
 @onready var _time_marker: CenterContainer = %TimeMarker
@@ -319,25 +333,9 @@ func _render_user_audio() -> void:
 
 
 static func _user_audio_message(code: String, available: bool) -> String:
-	match code:
-		"TTS_PLAYING":
-			return "回复语音播放中，稍后再试。"
-		"NOT_FOUND", "MEDIA_UNAVAILABLE":
-			return "语音暂不可用，可重试。"
-		"HISTORY_EPOCH_MISMATCH":
-			return "聊天记录已更新，请重试。"
-		"AUTH_REJECTED", "NOT_LOGGED_IN":
-			return "登录状态失效，请重新登录。"
-		"TIMEOUT":
-			return "下载超时，可重试。"
-		"AAC_DECODER_UNAVAILABLE":
-			return "当前版本不支持该语音格式。"
-		"NETWORK_ERROR":
-			return "网络异常，可重试。"
-		"":
-			return "" if available else "语音暂不可用，可重试。"
-		_:
-			return "语音加载失败，可重试。"
+	if code.is_empty():
+		return "" if available else USER_AUDIO_UNAVAILABLE_TEXT
+	return str(USER_AUDIO_ERROR_TEXT.get(code, "语音加载失败，可重试。"))
 
 
 func _user_audio_pressed() -> void:

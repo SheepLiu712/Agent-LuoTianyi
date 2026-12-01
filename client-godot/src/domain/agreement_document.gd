@@ -1,5 +1,6 @@
 extends RefCounted
 ## 与 Python network/agreement.py 相同的封闭 schema。JSON 数值由 Godot 解码为 float。
+const JsonNumber = preload("res://src/domain/json_number.gd")
 const FORMAT := "agreement.richtext.v1"
 
 static func validate(value: Variant) -> Dictionary:
@@ -45,9 +46,8 @@ static func _run(value: Variant) -> Dictionary:
 	return {"text":value.text, "bold":value.get("bold", false)}
 
 static func _font_size(value: Variant) -> bool:
-	if not (value is int or value is float):
-		return false
-	return is_finite(value) and value == floor(value) and value >= 12 and value <= 32
+	var size := JsonNumber.as_index(value)
+	return size >= 12 and size <= 32
 
 static func _object(value: Variant, allowed: Array) -> bool:
 	if not value is Dictionary:

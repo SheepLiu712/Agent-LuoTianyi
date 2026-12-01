@@ -84,6 +84,25 @@ func send_event(type: String, payload: Dictionary, durable: bool = false, parall
 		return ""
 	return _outbox.enqueue(type, payload, durable, _clock.call(), parallel, client_msg_id)
 
+## 不进可靠发送队列、不等 server_ack 的直接发送，用于服务端不回确认的事件（如 llm_response）。
+## 连接未就绪时直接丢弃并返回 false：不排队，也不会在重连后补发。
+func send_direct(type: String, payload: Dictionary) -> bool:
+	if _state.phase != "ready" or _peer == null:
+		# 断线时丢弃是预期行为；流式分片可能很多，按 DEBUG 记录，避免刷屏。
+		Events.ws(_logger, _connect_trace, "send", type, "cancelled", 0, 0, "DISCONNECTED",
+			"connection not ready (%s); %s dropped without queueing" % [str(_state.phase), type], "DEBUG")
+		return false
+	var encoded := JSON.stringify({"type":type, "payload":payload, "ts":int(Time.get_unix_time_from_system() * 1000)})
+	if encoded.to_utf8_buffer().size() > MAX_PACKET:
+		_log_ws("send", type, "failure", 0, encoded.length(), "SEND_REJECTED", "packet exceeds the 8 MiB limit")
+		return false
+	var error := _peer.send_text(encoded)
+	if error != OK:
+		_disconnect(_clock.call(), "SEND_FAILED", Events.request_error_detail(error))
+		return false
+	_log_ws("send", type, "success", 0, encoded.length())
+	return true
+
 func get_state() -> Dictionary:
 	return _state.duplicate()
 

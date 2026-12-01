@@ -1,5 +1,6 @@
 extends RefCounted
 const AccountScope = preload("res://src/domain/account_scope.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
@@ -170,8 +171,7 @@ func _valid_metadata_shape(data: Dictionary) -> bool:
 
 func _valid_integer_fields(data: Dictionary) -> bool:
 	for key in ["sample_rate","channels","bits","frames","bytes"]:
-		var value: Variant = data.get(key)
-		if not (value is int or value is float) or not is_finite(float(value)) or value != floor(value):
+		if JsonNumber.as_index(data.get(key)) < 0:
 			return false
 	return true
 

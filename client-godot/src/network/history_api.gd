@@ -4,6 +4,7 @@ extends Node
 ## 分页、重试与边界判定都在会话层，避免这里再长出一套状态机。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
+const HttpErrorBody = preload("res://src/network/http_error_body.gd")
 const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
 
@@ -121,7 +122,8 @@ func _http_failure(status: int, body: PackedByteArray) -> Dictionary:
 		return _failure("AUTH_REJECTED", status, Events.http_failure_detail(body, status))
 	if status == 409:
 		return _failure("HISTORY_EPOCH_MISMATCH", status, Events.http_failure_detail(body, status))
-	return _failure("HTTP_ERROR", status, Events.http_failure_detail(body, status))
+	var failure := HttpErrorBody.classify(status, body, "HTTP_ERROR", Events.http_failure_detail(body, status))
+	return _failure(failure.code, status, failure.detail)
 
 
 func _parse(status: int, body: PackedByteArray) -> Dictionary:
@@ -177,7 +179,3 @@ func _log_and_return(response: Dictionary, status: int, bytes: int, started: int
 	response.trace_id = trace_id
 	response.duration_ms = int((Time.get_ticks_usec() - started) / 1000)
 	return response
-
-
-static func _valid_index(value: Variant) -> bool:
-	return (value is float or value is int) and is_finite(float(value)) and value >= 0 and value == floor(value)

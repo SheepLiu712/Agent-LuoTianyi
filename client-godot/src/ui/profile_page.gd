@@ -8,6 +8,7 @@ const CropScene = preload("res://scenes/ui/windows/avatar_crop_dialog.tscn")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const OK_TEXT := "头像已更新。"
 const RESET_TEXT := "已恢复天依头像。"
+const REJECTED_TEXT := "服务器没有接受这张头像，请换一张图片再试。"
 const ERROR_TEXT := {
 	"NO_ACCOUNT": "登录后才能设置头像。",
 	"IMAGE_READ_FAILED": "这张图片读不出来，换一张试试。",
@@ -28,11 +29,16 @@ var _crop: Window
 func set_avatar_source(source: Node) -> void:
 	if _source != null and _source.avatar_changed.is_connected(_sync):
 		_source.avatar_changed.disconnect(_sync)
+	if _source != null and _source.has_signal("upload_rejected") \
+			and _source.upload_rejected.is_connected(_on_source_upload_rejected):
+		_source.upload_rejected.disconnect(_on_source_upload_rejected)
 	_source = source
 	if source == null:
 		if is_node_ready(): _sync("user", null)
 		return
 	source.avatar_changed.connect(_sync)
+	if source.has_signal("upload_rejected"):
+		source.upload_rejected.connect(_on_source_upload_rejected)
 	if is_node_ready(): _sync("user", source.get_texture("user"))
 
 func _ready() -> void:
@@ -53,6 +59,12 @@ func _sync(side: String, texture: Texture2D) -> void:
 	var enabled := _source != null and not username.is_empty()
 	_pick.disabled = not enabled
 	_reset.disabled = not enabled or texture == null
+
+## 头像上传在后台进行，服务端拒收时页面可能已经显示过"头像已更新"，在同一行改成提示。
+func _on_source_upload_rejected(side: String) -> void:
+	if side != "user" or not is_node_ready():
+		return
+	_show(REJECTED_TEXT, false)
 
 func _apply_path(path: String) -> void:
 	if _source == null or not _source.has_method("open_image"):

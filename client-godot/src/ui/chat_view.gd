@@ -604,13 +604,20 @@ func _history_status_text(history: Dictionary, storage_broken: bool, resetting: 
 func _announce_history_phase(history: Dictionary) -> void:
 	if history.phase != _last_history_phase:
 		_last_history_phase = str(history.phase)
-		if history.phase == "first_failed":
-			ErrorDialog.present(self, "首批历史加载失败，可重试或跳过。")
-		elif history.phase == "failed":
-			ToastOverlay.present_in(self, "较早历史加载失败，已加载内容保留。", "warning", 3.5, _ui_style)
+		_present_history_failure(history)
 	if history.get("incomplete",false) and not _history_incomplete_announced:
 		_history_incomplete_announced = true
 		ToastOverlay.present_in(self, "部分历史可能缺失。", "warning", 3.5, _ui_style)
+
+
+## 历史版本冲突已由同步层自动重新同步过一次，仍失败时只写日志、不弹窗；横幅里的重试按钮保留。
+func _present_history_failure(history: Dictionary) -> void:
+	if str(history.get("code", "")) == "HISTORY_EPOCH_MISMATCH":
+		return
+	if history.phase == "first_failed":
+		ErrorDialog.present(self, "首批历史加载失败，可重试或跳过。")
+	elif history.phase == "failed":
+		ToastOverlay.present_in(self, "较早历史加载失败，已加载内容保留。", "warning", 3.5, _ui_style)
 
 
 func _sync_history_banner(phase: String) -> void:

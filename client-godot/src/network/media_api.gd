@@ -3,10 +3,12 @@ extends Node
 ## 与图片接口完全分离：不读取 /get_image，也不复用它的响应格式。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
+const HttpErrorBody = preload("res://src/network/http_error_body.gd")
 
 const MAX_JSON_BYTES := 1024 * 1024
 const MAX_MEDIA_BYTES := 16 * 1024 * 1024
-const PURPOSES: Array[String] = ["user_audio", "reply_audio", "assistant_tts", "image"]
+## 与服务端 history_routes.MediaIdentity.purpose 一致。
+const PURPOSES: Array[String] = ["user_audio", "assistant_tts", "image"]
 
 signal _completed(response: Dictionary)
 
@@ -167,7 +169,8 @@ func _http_failure(status: int, body: PackedByteArray) -> Dictionary:
 	elif status == 409:
 		code = "HISTORY_EPOCH_MISMATCH"
 	var detail := body.slice(0, 512).get_string_from_utf8().strip_edges()
-	return _failure(code, status, detail)
+	var failure := HttpErrorBody.classify(status, body, code, detail)
+	return _failure(failure.code, status, failure.detail)
 
 
 func _release(http: HTTPRequest) -> void:

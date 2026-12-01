@@ -13,6 +13,7 @@ const UserAudio = preload("res://src/media/user_audio_player.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 const MessageUUID = preload("res://src/domain/message_uuid.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
 ## 流式正文合并提交窗口：结束包与错误不受此限制。
 const STREAM_SAVE_MS := 500
 ## 服务端认可的触摸部位；其余输入直接丢弃，不计入触摸次数。
@@ -55,10 +56,11 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 	_persistence = persistence
 	if models != null:
 		add_child(models)
-		# 模型结果必须能跨短暂断线重试；request_id 保证服务端可幂等处理。
-		models.completed.connect(func(response): _transport.send_event("llm_response",response,true,true))
+		# 模型结果不进可靠发送队列：服务端收到 llm_response 不回 server_ack，
+		# 断线时服务端会让该连接挂起的模型请求失败，补发没有接收方，所以断线时直接丢弃。
+		models.completed.connect(func(response): _transport.send_direct("llm_response", response))
 		if models.has_signal("stream_delta"):
-			models.stream_delta.connect(func(response): _transport.send_event("llm_response",response,true,true))
+			models.stream_delta.connect(func(response): _transport.send_direct("llm_response", response))
 	_media = media if media != null else Audio.new(logger)
 	add_child(_media)
 	_media.playback_finished.connect(_audio_finished)
@@ -93,6 +95,9 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 		if history.has_signal("delivery_reconciled"):
 			history.delivery_reconciled.connect(_delivery_reconciled)
 		history.boundary_ready.connect(_release_history_sends)
+		# 媒体接口要的历史版本只在历史同步里有，账号 session 里没有。
+		if _user_audio != null and history.has_signal("history_epoch_changed"):
+			history.history_epoch_changed.connect(_user_audio.set_history_epoch)
 		history.state_changed.connect(func(_value):
 			_update_reading()
 			state_changed.emit(get_state()))
@@ -198,6 +203,17 @@ func send_image(bytes: PackedByteArray, mime: String) -> String:
 	return id
 
 
+## 发出时带上当前历史版本：历史已被替换或清空时，服务端拒绝这条消息，而不是把它写进新版本。
+## 在发出时读取而不存进发送意图，手动重试和重启后补发都会用同步后的新版本。
+## 版本未知时不带这个字段（服务端只在字段存在时校验，空字符串也会被判为不一致）。
+func _add_history_epoch(payload: Dictionary) -> void:
+	if _history == null or not _history.has_method("get_history_epoch"):
+		return
+	var epoch: String = _history.get_history_epoch()
+	if not epoch.is_empty():
+		payload["history_epoch"] = epoch
+
+
 ## 本地接纳即落盘：重启后能辨认「未发送 / 结果不确定」，但不重建发送队列。
 func _make_local_message(kind: String, text: String) -> Dictionary:
 	return {
@@ -279,6 +295,7 @@ func _deliver(message: Dictionary, entry: Dictionary) -> void:
 	_delivering[id] = true
 	var payload: Dictionary = entry.get("payload", {}).duplicate(true)
 	payload["llm_mode"] = {"types": _model_types(), "stream": true}
+	_add_history_epoch(payload)
 	var wire: String = _transport.send_event(str(entry.get("event", "")), payload, true, false, id)
 	if wire.is_empty():
 		_delivering.erase(id)
@@ -483,6 +500,7 @@ func _delivery_changed(wire_id: String, status: String, code: String) -> void:
 	if _logger != null:
 		_logger.record_as("business", "message_delivery", {"reply_id":id,"phase":next_state,"code":next_code,
 			"level":"WARN" if next_state == "failed" else "INFO"})
+	_resync_stale_history(next_code)
 	if not _by_id.has(id):
 		return
 	_by_id[id].status = next_state
@@ -492,6 +510,14 @@ func _delivery_changed(wire_id: String, status: String, code: String) -> void:
 	_committed_local.erase(id)
 	_persist_state(_by_id[id])
 	changed.emit()
+
+
+## 服务端以 HISTORY_EPOCH_MISMATCH 拒收文字或图片（adapter.py _receive_validated_event，
+## 经 negative_ack_v1 回 server_ack ok=false、retryable=false）：本地的历史版本已过期。
+## 触发一次历史重新同步；同步拿到新版本后，手动重试会带上新版本（_add_history_epoch 在发出时读取）。
+func _resync_stale_history(code: String) -> void:
+	if code == "HISTORY_EPOCH_MISMATCH" and _history != null and _history.has_method("resync"):
+		_history.resync()
 
 
 func _receipt_received(wire_id: String, receipt: Dictionary) -> void:
@@ -520,7 +546,8 @@ func _receive_committed(payload: Dictionary) -> void:
 
 func _merge_committed_item(item: Dictionary) -> void:
 	var uuid := str(item.get("uuid", ""))
-	if uuid.is_empty() or not item.get("index") is int:
+	var index := JsonNumber.as_index(item.get("index"))
+	if uuid.is_empty() or index < 0:
 		return
 	var message: Dictionary = _by_id.get(uuid, {})
 	if message.is_empty():
@@ -535,7 +562,7 @@ func _merge_committed_item(item: Dictionary) -> void:
 			"history": true,
 			"status": "received",
 			"code": "",
-			"index": int(item.index),
+			"index": index,
 			"history_epoch": str(item.get("history_epoch", "")),
 			"media": item.get("media", []).duplicate(true),
 		}
@@ -547,7 +574,7 @@ func _merge_committed_item(item: Dictionary) -> void:
 		message.text = str(item.get("content", message.get("text", "")))
 		message.type = str(item.get("type", message.get("type", "text")))
 		message.timestamp = str(item.get("timestamp", message.get("timestamp", "")))
-		message.index = int(item.index)
+		message.index = index
 		message.history_epoch = str(item.get("history_epoch", message.get("history_epoch", "")))
 		message.media = item.get("media", []).duplicate(true)
 	changed.emit()

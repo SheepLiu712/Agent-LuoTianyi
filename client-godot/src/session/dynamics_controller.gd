@@ -8,6 +8,7 @@ signal latest_unread_changed(post: Dictionary)
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
 const Http = preload("res://src/network/json_request.gd")
 
 const PAGE_SIZE := 10
@@ -907,8 +908,7 @@ func _log_comment_rejected(code: String, detail: String) -> void:
 
 
 static func _valid_count(value: Variant) -> bool:
-	return (value is int or value is float) and is_finite(float(value)) \
-		and float(value) >= 0 and float(value) == floor(float(value))
+	return JsonNumber.as_index(value) >= 0
 
 
 static func _now_ms() -> int:

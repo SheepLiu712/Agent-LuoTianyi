@@ -72,6 +72,63 @@ class FakeTransport extends Node:
 	func stop() -> void: pass
 
 
+class EpochHistory extends Node:
+	signal page_received(messages: Array[Dictionary])
+	signal older_page(messages: Array[Dictionary])
+	signal restore_page(messages: Array[Dictionary])
+	signal boundary_ready
+	signal state_changed(state: Dictionary)
+	func get_state() -> Dictionary: return {"phase": "complete", "code": "", "count": 0, "incomplete": false}
+	var epoch := "epoch-a"
+	func get_history_epoch() -> String: return epoch
+	func stop() -> void: pass
+
+
+## 发送走真实的可靠发送队列（ReliableOutbox），服务端回包以 JSON 文本送进来、经 JSON.parse_string 解析后
+## 按 WebSocketTransport._dispatch_event 的方式交给 acknowledge。
+class OutboxTransport extends Node:
+	const Outbox = preload("res://src/network/reliable_outbox.gd")
+	signal state_changed(state: Dictionary)
+	signal delivery_changed(wire_id: String, status: String, code: String)
+	signal receipt_received(wire_id: String, receipt: Dictionary)
+	signal event_received(event: Dictionary)
+	signal system_error(code: String)
+	var outbox := Outbox.new()
+	var sent: Array[Dictionary] = []
+
+	func _init() -> void:
+		outbox.delivery_changed.connect(func(id, status, code): delivery_changed.emit(id, status, code))
+		outbox.receipt_received.connect(func(id, receipt): receipt_received.emit(id, receipt))
+
+	func send_event(event_type: String, payload: Dictionary, durable: bool = true, parallel: bool = false,
+			client_msg_id: String = "") -> String:
+		var id: String = outbox.enqueue(event_type, payload, durable, 0, parallel, client_msg_id)
+		sent.append_array(outbox.take_ready(0, true))
+		return id
+
+	func server_frame(text: String) -> void:
+		var event: Variant = JSON.parse_string(text)
+		if event is Dictionary and event.get("type") == "server_ack" and event.get("reply_to") is String:
+			outbox.acknowledge(event.reply_to, event.payload, 0)
+
+	func get_state() -> Dictionary: return {"phase": "ready", "code": ""}
+	func start(_session: Dictionary) -> Error: return OK
+	func stop() -> void: pass
+
+
+## 历史同步的替身：resync() 时按服务端 /history/state 的新应答换到新版本（JSON 文本先经 JSON.parse_string）。
+class ResyncHistory extends EpochHistory:
+	signal history_epoch_changed(epoch: String, character_id: String)
+	var resyncs := 0
+	var next_state := ""
+
+	func resync() -> void:
+		resyncs += 1
+		var state: Variant = JSON.parse_string(next_state)
+		epoch = str(state.history_epoch)
+		history_epoch_changed.emit(epoch, str(state.character_id))
+
+
 func _initialize() -> void:
 	run.call_deferred()
 
@@ -82,6 +139,9 @@ func run() -> void:
 	await _case_waiting_history_saves_then_sends()
 	await _case_boundary_waits_for_commit()
 	await _case_boundary_failure_blocks_send()
+	await _case_send_carries_history_epoch()
+	await _case_retry_uses_current_history_epoch()
+	await _case_epoch_rejection_resyncs_history()
 	print("Send persistence order: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
 
@@ -181,4 +241,73 @@ func _case_boundary_failure_blocks_send() -> void:
 	check(context.transport.sent.is_empty(), "failed boundary commit never sends")
 	check(not context.session._pending_history.has(id), "failed boundary commit leaves the queue")
 	context.session.queue_free()
+	await process_frame
+
+
+## 服务端 user_text/user_image 读取可选的 payload.history_epoch 作为 expected_epoch
+## （server/src/adapter/websocket/chat/_history_admission.py:35）。
+func _case_send_carries_history_epoch() -> void:
+	order.clear()
+	var transport := FakeTransport.new(order)
+	var session = Session.new(transport, null, QuietMedia.new(), EpochHistory.new(), null, null, null, FakePersistence.new(order))
+	root.add_child(session)
+	session._connection_changed({"phase": "ready", "code": ""})
+	session.send_text("with epoch")
+	var png := Image.create(2, 2, false, Image.FORMAT_RGB8).save_png_to_buffer()
+	session.send_image(png, "image/png")
+	check(await _until(func(): return transport.sent.size() == 2), "text and image are sent")
+	check(transport.sent.all(func(sent): return sent[1].get("history_epoch") == "epoch-a"),
+		"text and image carry the current history_epoch")
+	session.queue_free()
+	await process_frame
+
+
+## 服务端以 HISTORY_EPOCH_MISMATCH 拒绝后（adapter.py:388-389），历史重新同步得到新版本；
+## 手动重试必须带新版本，否则会被同一个旧版本一直拒绝。
+func _case_retry_uses_current_history_epoch() -> void:
+	order.clear()
+	var transport := FakeTransport.new(order)
+	var history := EpochHistory.new()
+	var session = Session.new(transport, null, QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
+	root.add_child(session)
+	session._connection_changed({"phase": "ready", "code": ""})
+	var id: String = session.send_text("retry with new epoch")
+	check(await _until(func(): return transport.sent.size() == 1), "text is sent before the epoch changes")
+	transport.delivery_changed.emit("wire-1", "failed", "HISTORY_EPOCH_MISMATCH")
+	history.epoch = "epoch-b"
+	check(await session.retry_message(id), "rejected text can be retried")
+	check(transport.sent.size() == 2 and transport.sent[1][1].get("history_epoch") == "epoch-b",
+		"retry carries the history_epoch current at send time")
+	session.queue_free()
+	await process_frame
+
+
+## 服务端按 negative_ack_v1 拒收（adapter.py _receive_validated_event → _protocol_translate.reject）：
+## server_ack 带 ok=false、code=HISTORY_EPOCH_MISMATCH、retryable=false。客户端要触发一次历史重新同步，
+## 同步换到新版本后，手动重试带新版本发出；服务端按新版本接纳。
+func _case_epoch_rejection_resyncs_history() -> void:
+	order.clear()
+	var transport := OutboxTransport.new()
+	var history := ResyncHistory.new()
+	history.next_state = '{"history_epoch": "epoch-b", "latest_index": 3, "user_id": "u-1", "character_id": "luotianyi"}'
+	var session = Session.new(transport, null, QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
+	root.add_child(session)
+	session._connection_changed({"phase": "ready", "code": ""})
+	var id: String = session.send_text("sent with a stale epoch")
+	check(await _until(func(): return transport.sent.size() == 1), "stale text is sent")
+	check(transport.sent[0].payload.get("history_epoch") == "epoch-a", "first attempt carries the stale epoch")
+	transport.server_frame(JSON.stringify({"type": "server_ack", "reply_to": transport.sent[0].client_msg_id,
+		"payload": {"received_event_type": "user_text", "code": "HISTORY_EPOCH_MISMATCH",
+			"message": "历史已改变，请重新同步", "retryable": false, "ok": false}}))
+	check(str(session._by_id[id].status) == "failed" and str(session._by_id[id].code) == "HISTORY_EPOCH_MISMATCH",
+		"epoch rejection marks the text failed")
+	check(history.resyncs == 1, "epoch rejection triggers one history resync")
+	check(await session.retry_message(id), "rejected text can be retried after the resync")
+	check(transport.sent.size() == 2 and transport.sent[1].payload.get("history_epoch") == "epoch-b",
+		"retry after the resync carries the server's new epoch")
+	transport.server_frame(JSON.stringify({"type": "server_ack", "reply_to": transport.sent[1].client_msg_id,
+		"payload": {"ok": true, "received_event_type": "user_text"}}))
+	check(str(session._by_id[id].status) == "sent", "retry with the new epoch is accepted")
+	check(history.resyncs == 1, "accepted retry does not resync again")
+	session.queue_free()
 	await process_frame

@@ -91,15 +91,19 @@ static func ui(logger: RefCounted, route: String, action: String = "open", durat
 	logger.record_as("system", "ui_access", {"channel":"ui", "action":action, "method":method, "route":route,
 		"outcome":outcome, "duration_ms":duration_ms, "code":"OK" if outcome == "success" else "UI_ERROR"})
 
+## level 为空时按 outcome 推导默认级别（Schema.default_level）。
 static func ws(logger: RefCounted, trace_id: String, action: String, method: String, outcome: String,
-		duration_ms: int, bytes: int, code: String = "", detail: String = "") -> void:
+		duration_ms: int, bytes: int, code: String = "", detail: String = "", level: String = "") -> void:
 	if logger == null:
 		return
 	var resolved := code if not code.is_empty() else ("OK" if outcome == "success" else "UNKNOWN")
-	logger.record_as("network", "network_ws", {"channel":"ws", "action":action, "method":method, "route":"/chat_ws",
+	var fields := {"channel":"ws", "action":action, "method":method, "route":"/chat_ws",
 		"outcome":outcome, "duration_ms":maxi(0, duration_ms), "bytes":maxi(0, bytes),
 		"trace_id":trace_id if Schema.is_trace_id(trace_id) else Schema.new_trace_id("ws"),
-		"code":resolved, "detail":detail})
+		"code":resolved, "detail":detail}
+	if not level.is_empty():
+		fields.level = level
+	logger.record_as("network", "network_ws", fields)
 
 static func ws_audio(logger: RefCounted, trace_id: String, frames: int, bytes: int, duration_ms: int) -> void:
 	if logger == null:

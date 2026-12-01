@@ -4,6 +4,8 @@ const Player = preload("res://src/media/user_audio_player.gd")
 const Cache = preload("res://src/storage/audio_cache.gd")
 const Bubble = preload("res://src/ui/message_bubble.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
+const Chat = preload("res://src/session/chat_session.gd")
+const HistorySync = preload("res://src/session/history_sync.gd")
 
 var failures: Array[String] = []
 var temp_root := ""
@@ -24,6 +26,50 @@ class FakeTts:
 	func finish() -> void:
 		playing = false
 		state_changed.emit({"playing": false})
+
+
+class FakeTransport extends Node:
+	signal state_changed(state: Dictionary)
+	signal delivery_changed(wire_id: String, status: String, code: String)
+	signal receipt_received(receipt: Dictionary)
+	signal event_received(event: Dictionary)
+	signal system_error(code: String)
+	func send_event(_type: String, _payload: Dictionary, _durable: bool = true, _parallel: bool = false,
+			_client_msg_id: String = "") -> String: return ""
+	func get_state() -> Dictionary: return {"phase": "idle", "code": ""}
+	func start(_session: Dictionary) -> Error: return OK
+	func stop() -> void: pass
+
+
+## 回复语音的替身：只提供语音缓存，回复语音始终不在播放。
+class CacheMedia extends Node:
+	signal playback_finished(id: String, code: String)
+	signal message_audio_changed(id: String, state: Dictionary)
+	signal mouth_changed(value: float)
+	signal state_changed(state: Dictionary)
+	var cache: RefCounted
+	func get_audio_cache() -> RefCounted: return cache
+	func set_scope(_server: String, _username: String) -> Error: return OK
+	func get_state() -> Dictionary: return {"playing": false}
+	func reset() -> void: pass
+
+
+class QuietImages extends Node:
+	signal changed(id: String, state: Dictionary)
+	func start(_session: Dictionary) -> void: pass
+	func stop() -> void: pass
+
+
+## 历史接口的替身，应答按服务端格式：/history/state 是 chat_history.state 加上 user_id、character_id
+## （history_routes.py state），分页是 chat_history.page 的结果。都先经过 JSON.parse_string。
+class SyncedHistorySource extends Node:
+	const STATE := '{"history_epoch": "epoch-sync", "latest_index": 0, "user_id": "alice", "character_id": "luotianyi"}'
+	const PAGE := '{"history_epoch": "epoch-sync", "snapshot_latest_index": 0, "items": [], "covered_range": {"after_index": 0, "through_index": 0}, "has_more": false, "next_boundary": null}'
+	func cancel() -> void: pass
+	func fetch_state(_session: Dictionary) -> Dictionary:
+		return {"ok": true, "code": "OK", "status": 200, "data": JSON.parse_string(STATE)}
+	func fetch(_session: Dictionary, _after_index: int, _through_index: int, _count: int, _direction: String) -> Dictionary:
+		return {"ok": true, "code": "OK", "status": 200, "data": JSON.parse_string(PAGE)}
 
 
 class Fixture:
@@ -205,6 +251,7 @@ func run() -> void:
 	await test_download(api, session)
 	test_decoder()
 	await test_player(session)
+	await test_chat_after_sync(server)
 	api.queue_free()
 	fixture.queue_free()
 	_remove_tree(temp_root)
@@ -239,9 +286,20 @@ func test_status(api, session: Dictionary) -> void:
 	])
 	fixture.status_epoch = ""
 	check(not mismatch.ok and mismatch.code == "HISTORY_EPOCH_MISMATCH", "status epoch mismatch is classified")
+	await _check_purposes(api, session)
 	var unauthorized: Dictionary = await api.status(session.merged({"message_token": ""}, true), [])
 	check(not unauthorized.ok and unauthorized.code == "NOT_LOGGED_IN",
 		"missing token is refused before request: " + str(unauthorized.get("code", "")))
+
+
+## 服务端媒体用途只有 image、user_audio、assistant_tts（history_routes.MediaIdentity）。
+func _check_purposes(api, session: Dictionary) -> void:
+	var before := fixture.requests.size()
+	var reply_audio: Dictionary = await api.status(session, [{"message_uuid": "wav-1", "purpose": "reply_audio"}])
+	check(not reply_audio.ok and reply_audio.code == "INVALID_INPUT" and fixture.requests.size() == before,
+		"reply_audio is not a server media purpose and is refused before request")
+	check(Api.PURPOSES.size() == 3 and "reply_audio" not in Api.PURPOSES,
+		"media purposes match history_routes.MediaIdentity")
 
 
 func test_download(api, session: Dictionary) -> void:
@@ -297,7 +355,21 @@ func test_player(session: Dictionary) -> void:
 	root.add_child(tts)
 	var player = Player.new(cache, tts)
 	root.add_child(player)
-	player.start(session)
+	# 账号 session 不含历史版本；版本由历史同步经 set_history_epoch 提供。
+	player.start({"server": session.server, "message_token": session.message_token})
+	var requests_before := fixture.requests.size()
+	var not_ready: Dictionary = await player.play("wav-1")
+	check(str(not_ready.get("code", "")) == "HISTORY_NOT_READY" and fixture.requests.size() == requests_before,
+		"uncached audio waits for the history epoch instead of sending a request")
+	check(Bubble._user_audio_message("HISTORY_NOT_READY", false) == "聊天记录还在同步，请稍后再试。",
+		"history-not-ready has its own bubble hint")
+	var published: Array = []
+	var record := func(id: String, state: Dictionary): published.append([id, state])
+	player.changed.connect(record)
+	player.set_history_epoch(session.history_epoch, session.character_id)
+	player.changed.disconnect(record)
+	check(published.any(func(item): return item[0] == "wav-1" and item[1].get("status") == "idle" and item[1].get("code") == ""),
+		"epoch arrival publishes a cleared state so the bubble drops the old hint")
 	var playing: Dictionary = await player.play("wav-1")
 	check(str(playing.get("status", "")) == "playing", "player starts user audio")
 	check(int(playing.get("duration_ms", 0)) >= 200, "player keeps decoded duration")
@@ -342,14 +414,22 @@ func test_player(session: Dictionary) -> void:
 	await process_frame
 	check(str(player.get_state("wav-1").get("status", "")) == "idle", "TTS start interrupts user audio")
 	tts.finish()
-	# 代次失效：epoch 变化后旧缓存不再命中并记录新 epoch。
-	var second := session.merged({"history_epoch": "epoch-2"}, true)
-	player.start(second)
+	# 历史版本变化：只作废内存里的 /media/status 结果，磁盘上的语音文件保留并继续命中（负责人决定）。
+	player.set_history_epoch("epoch-2", session.character_id)
+	check(not player.has_state("wav-1"), "epoch change forgets in-memory media status")
 	var before := fixture.count_path("/media/messages/wav-1/")
 	var refreshed: Dictionary = await player.play("wav-1")
 	check(str(refreshed.status) == "playing", "epoch change still plays")
-	check(fixture.count_path("/media/messages/wav-1/") == before + 1, "epoch change forces a re-download")
-	check(str(cache.lookup("wav-1").get("history_epoch", "")) == "epoch-2", "cache is rewritten for the new epoch")
+	check(fixture.count_path("/media/messages/wav-1/") == before, "epoch change keeps the disk cache")
+	player.stop()
+	var statuses := fixture.count_path("/media/status")
+	var fresh: Dictionary = await player.play("wav-2")
+	check(str(fresh.status) == "playing", "uncached audio plays after the epoch change")
+	var status_body: Variant = JSON.parse_string(_last_request("/media/status").body.get_string_from_utf8())
+	check(fixture.count_path("/media/status") == statuses + 1 and status_body is Dictionary
+		and status_body.get("history_epoch") == "epoch-2", "status after the epoch change uses the new epoch")
+	check(str(_last_request("/media/messages/wav-2/").target).contains("history_epoch=epoch-2"),
+		"download after the epoch change uses the new epoch")
 	player.stop()
 	if not m4a_bytes.is_empty():
 		if ClassDB.class_exists("M4aDecoder"):
@@ -364,6 +444,39 @@ func test_player(session: Dictionary) -> void:
 				"M4A without the native decoder fails explicitly")
 	player.queue_free()
 	tts.queue_free()
+
+
+## 账号 session 里没有历史版本：同步完成后，聊天会话里的语音播放器要从历史同步拿到版本和角色，
+## 播放一条本地没有缓存的语音时，两个媒体请求都必须带上它们。
+func test_chat_after_sync(server: String) -> void:
+	var cache = Cache.new(temp_root.path_join("audio-chat"))
+	check(cache.set_scope(server, "alice") == OK, "chat cache scope opens")
+	var media := CacheMedia.new()
+	media.cache = cache
+	var chat = Chat.new(FakeTransport.new(), null, media, HistorySync.new(SyncedHistorySource.new()), null, QuietImages.new())
+	root.add_child(chat)
+	chat.start({"server": server, "username": "alice", "message_token": "media-token"})
+	check(await until(func(): return chat.get_history_state().phase == "complete"), "history sync completes")
+	var statuses := fixture.count_path("/media/status")
+	var played: Dictionary = await chat.play_user_audio("synced-1")
+	check(str(played.get("status", "")) == "playing", "uncached audio plays after sync: " + str(played.get("code", "")))
+	var status_body: Variant = JSON.parse_string(_last_request("/media/status").body.get_string_from_utf8())
+	check(fixture.count_path("/media/status") == statuses + 1 and status_body is Dictionary
+		and status_body.get("history_epoch") == "epoch-sync" and status_body.get("character_id") == "luotianyi",
+		"status request carries the synced history_epoch and character_id")
+	check(str(_last_request("/media/messages/synced-1/").target)
+		== "/media/messages/synced-1/user_audio?character_id=luotianyi&history_epoch=epoch-sync",
+		"download carries the synced history_epoch and character_id")
+	chat.stop()
+	chat.queue_free()
+	await process_frame
+
+
+func _last_request(prefix: String) -> Dictionary:
+	for index in range(fixture.requests.size() - 1, -1, -1):
+		if str(fixture.requests[index].path).begins_with(prefix):
+			return fixture.requests[index]
+	return {"path": "", "target": "", "body": PackedByteArray()}
 
 
 func _remove_tree(path: String) -> void:

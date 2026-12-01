@@ -3,6 +3,8 @@ extends RefCounted
 ## 这些判断被同步控制器与抓取器共用，放在纯函数里，
 ## 既避免状态机里散落魔法数字，也让每个判断都能单独测。
 
+const JsonNumber = preload("res://src/domain/json_number.gd")
+
 ## 每批 30 条：首屏与上翻统一口径。
 const PAGE_SIZE := 30
 
@@ -48,6 +50,4 @@ static func continue_catchup(state: Dictionary) -> bool:
 
 
 static func _valid_start(value: Variant) -> bool:
-	if not (value is int or value is float):
-		return false
-	return is_finite(float(value)) and value >= 0 and value == floor(float(value))
+	return JsonNumber.as_index(value) >= 0

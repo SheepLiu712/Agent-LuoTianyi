@@ -1,6 +1,7 @@
 extends RefCounted
 ## 区间采用服务端的 (lo, hi]，空结果也能证明区间已查询。
 const Schema = preload("res://src/storage/history_schema.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
 var _access: RefCounted
 
 
@@ -78,8 +79,7 @@ static func _valid_state(state: Dictionary) -> bool:
 	for key in ["user_id", "character_id", "history_epoch"]:
 		if not state.get(key) is String or str(state[key]).strip_edges().is_empty():
 			return false
-	var latest: Variant = state.get("latest_index")
-	return (latest is int or latest is float) and is_finite(float(latest)) and latest >= 0 and latest == floor(float(latest))
+	return JsonNumber.as_index(state.get("latest_index")) >= 0
 
 
 static func _failure(code: String) -> Dictionary:

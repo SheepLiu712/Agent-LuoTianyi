@@ -1,6 +1,8 @@
 extends Node
-const ServerAddress = preload("res://src/domain/server_address.gd")
 signal changed(state: Dictionary)
+const ServerAddress = preload("res://src/domain/server_address.gd")
+## 与服务端下发的 model_kind 取值一致（server/src/infrastructure/models/service.py get_client_model_types）。
+const MODEL_KINDS := ["llm", "vlm", "audio"]
 var _http: Node
 var _store: RefCounted
 var _logger: RefCounted
@@ -135,7 +137,7 @@ func _valid_model_type(item: Variant) -> bool:
 		return false
 	if not item.get("name") is String or item.name.is_empty():
 		return false
-	return item.get("model_kind") in ["llm","vlm"] and item.get("requires_json") is bool and item.get("requires_thinking") is bool
+	return item.get("model_kind") in MODEL_KINDS and item.get("requires_json") is bool and item.get("requires_thinking") is bool
 
 func _restore_configs() -> String:
 	var code := "OK"

@@ -65,6 +65,7 @@ func run() -> void:
 	await _case_release_restored_pending()
 	await _case_retry_requires_commit()
 	await _case_delete_failure_keeps_row()
+	_case_committed_push_from_json()
 	print("Message merge: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
 
@@ -193,6 +194,24 @@ func _case_delete_failure_keeps_row() -> void:
 	check(not _ids(session).has("keep-1"), "recovered delete removes the bubble")
 	session.queue_free()
 	await process_frame
+
+
+## 实时推送的新消息：报文按服务端格式（chat_history._notice 经 adapter._history_changed 转发、
+## encode_event 封装）构造，并先经过 JSON.parse_string，所以 index 是 float。
+func _case_committed_push_from_json() -> void:
+	var context := _session()
+	var session: Node = context.session
+	var raw := JSON.stringify({"type": "message.committed", "ts": 1764554400000, "payload": {
+		"character_id": "luotianyi", "history_epoch": "epoch-a", "latest_index": 12,
+		"item": {"uuid": "server-12", "index": 12, "type": "text", "source": "user", "content": "另一台设备发的",
+			"timestamp": "2026-12-01 10:00:00.123456", "client_request_id": "other-device-1", "media": []}}})
+	var event: Variant = JSON.parse_string(raw)
+	check(event is Dictionary and event.payload.item.index is float, "parsed committed index is a float")
+	context.transport.event_received.emit(event)
+	var pushed := _find(session, "server-12")
+	check(not pushed.is_empty(), "committed push appears in the chat window")
+	check(int(pushed.get("index", -1)) == 12 and str(pushed.get("role", "")) == "user", "committed push keeps its index and role")
+	session.queue_free()
 
 
 func _until(predicate: Callable, timeout_ms: int = 2000) -> bool:

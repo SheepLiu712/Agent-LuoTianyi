@@ -2,6 +2,8 @@ extends Node
 ## 历史用户语音：按 uuid 懒加载、本地缓存优先、同一时刻只播放一条。
 ## 服务端回复语音（reply_audio / TTS）优先：TTS 播放中拒绝启动用户语音，
 ## TTS 一开始播放就立刻中断用户语音。
+## 媒体接口要求的 history_epoch 与 character_id 由历史同步通过 set_history_epoch 提供，
+## 账号 session 里没有这两项。
 
 signal changed(id: String, state: Dictionary)
 
@@ -17,6 +19,8 @@ var _api: Node
 var _cache: RefCounted
 var _tts: Node
 var _session: Dictionary = {}
+var _history_epoch := ""
+var _character_id := ""
 var _states: Dictionary = {}
 var _generation := 0
 var _active := ""
@@ -46,7 +50,20 @@ func _init(cache: RefCounted = null, tts: Node = null, api: Node = null) -> void
 func start(session: Dictionary) -> void:
 	stop()
 	_session = session.duplicate(true)
+	_history_epoch = ""
+	_character_id = ""
 	_states.clear()
+
+
+## 历史同步得到（或换成）新的历史版本时调用；空版本表示还没同步或已停止。
+## 版本变化后，内存里按旧版本查到的 /media/status 结果作废，按旧版本发出的请求一并作废。
+## 磁盘上的语音文件按消息 uuid 缓存、内容不随历史版本变化，不删除，之后照常命中。
+func set_history_epoch(epoch: String, character_id: String = "") -> void:
+	if epoch == _history_epoch and character_id == _character_id:
+		return
+	_history_epoch = epoch
+	_character_id = character_id
+	_forget_statuses()
 
 
 func stop() -> void:
@@ -106,24 +123,20 @@ func toggle(id: String) -> Dictionary:
 
 
 func _load(id: String, generation: int, force: bool) -> Dictionary:
-	var cached := _cached(id)
-	if not force and not cached.is_empty():
-		var bytes: PackedByteArray = _cache.read_cached_bytes(str(cached.path))
-		var decoded := _decode(bytes, _entry_mime(cached))
-		if decoded.ok:
-			return {
-				"ok": true, "bytes": bytes, "mime_type": _entry_mime(cached),
-				"duration_ms": int(float(cached.get("frames", 0)) * 1000.0 / maxf(1.0, float(cached.get("sample_rate", 0)))),
-				"decoded": decoded,
-			}
-		# 缓存文件损坏：删掉后按未命中的流程重新下载。
-		_cache.remove(id)
+	if not force:
+		var cached := _load_cached(id)
+		if not cached.is_empty():
+			return cached
 	if _api == null:
 		return {"ok": false, "code": "NETWORK_UNAVAILABLE"}
+	# 历史同步还没给出历史版本：服务端会拒绝不带版本的请求，所以先不发。
+	if _history_epoch.is_empty():
+		return {"ok": false, "code": "HISTORY_NOT_READY"}
+	var request_session := _request_session()
 	await _wait_idle()
 	if generation != _generation:
 		return {"ok": false, "code": "CANCELLED"}
-	var status: Dictionary = await _api.status(_session, [{"message_uuid": id, "purpose": CACHE_PURPOSE}])
+	var status: Dictionary = await _api.status(request_session, [{"message_uuid": id, "purpose": CACHE_PURPOSE}])
 	if generation != _generation:
 		return {"ok": false, "code": "CANCELLED"}
 	if not status.ok:
@@ -135,11 +148,32 @@ func _load(id: String, generation: int, force: bool) -> Dictionary:
 	await _wait_idle()
 	if generation != _generation:
 		return {"ok": false, "code": "CANCELLED"}
-	var downloaded: Dictionary = await _api.download(_session, id, CACHE_PURPOSE)
+	var downloaded: Dictionary = await _api.download(request_session, id, CACHE_PURPOSE)
 	if generation != _generation:
 		return {"ok": false, "code": "CANCELLED"}
 	if not downloaded.ok:
 		return downloaded
+	return _accept_download(id, downloaded, item)
+
+
+## 命中且能解码时返回加载结果；未命中返回空字典，缓存文件损坏时删掉后按未命中处理。
+func _load_cached(id: String) -> Dictionary:
+	var cached := _cached(id)
+	if cached.is_empty():
+		return {}
+	var bytes: PackedByteArray = _cache.read_cached_bytes(str(cached.path))
+	var decoded := _decode(bytes, _entry_mime(cached))
+	if not decoded.ok:
+		_cache.remove(id)
+		return {}
+	return {
+		"ok": true, "bytes": bytes, "mime_type": _entry_mime(cached),
+		"duration_ms": int(float(cached.get("frames", 0)) * 1000.0 / maxf(1.0, float(cached.get("sample_rate", 0)))),
+		"decoded": decoded,
+	}
+
+
+func _accept_download(id: String, downloaded: Dictionary, item: Dictionary) -> Dictionary:
 	var bytes: PackedByteArray = downloaded.data.bytes
 	var mime := str(downloaded.data.mime_type)
 	if mime.is_empty():
@@ -168,12 +202,6 @@ func _cached(id: String) -> Dictionary:
 	var entry: Dictionary = _cache.lookup(id)
 	if entry.is_empty() or str(entry.get("purpose", "")) != CACHE_PURPOSE:
 		return {}
-	var epoch := str(entry.get("history_epoch", ""))
-	var current := str(_session.get("history_epoch", ""))
-	if not epoch.is_empty() and epoch != current:
-		if _cache.remove(id) != OK:
-			return {}
-		return {}
 	return entry
 
 
@@ -193,7 +221,7 @@ func _store(id: String, bytes: PackedByteArray, decoded: Dictionary, mime: Strin
 		_cache.abort(id)
 		return
 	var result: Error = _cache.commit(id, status, decoded.waveform, CACHE_PURPOSE,
-		{"mime_type": mime, "history_epoch": str(_session.get("history_epoch", ""))})
+		{"mime_type": mime, "history_epoch": _history_epoch})
 	if result != OK:
 		_cache.abort(id)
 
@@ -392,6 +420,44 @@ func _tts_busy() -> bool:
 	if _tts.has_method("get_state"):
 		return bool(_tts.get_state().get("playing", false))
 	return false
+
+
+## 账号 session 加上历史同步给出的版本与角色：服务端 /media/status 与
+## /media/messages/{uuid}/{purpose} 都要求 character_id 和 history_epoch（history_routes.py）。
+func _request_session() -> Dictionary:
+	var session := _session.duplicate(true)
+	session.history_epoch = _history_epoch
+	if not _character_id.is_empty():
+		session.character_id = _character_id
+	return session
+
+
+## 正在加载的条目按旧版本发出了请求：作废这些请求，并把它们标成"聊天记录已更新"，
+## 让界面恢复可点击。正在播放的语音来自已下载的数据，不受影响，保留它的状态。
+## 其余条目（例如"聊天记录还在同步"之类的旧错误）发一次空闲状态，气泡据此清掉旧提示。
+func _forget_statuses() -> void:
+	var stale: Dictionary = {}
+	var cleared: Array = []
+	for id in _states:
+		if str(_states[id].get("status", "")) == "loading":
+			stale[id] = _states[id]
+		elif id != _active:
+			cleared.append(id)
+	if not stale.is_empty():
+		_generation += 1
+		if _api != null and _api.has_method("cancel"):
+			_api.cancel()
+	var active: Dictionary = _states.get(_active, {})
+	_states.clear()
+	if not active.is_empty():
+		_states[_active] = active
+	for id in stale:
+		_publish(id, _error_state(id, "HISTORY_EPOCH_MISMATCH",
+			int(stale[id].get("duration_ms", 0)), str(stale[id].get("mime_type", ""))))
+	# 不写回 _states：get_state 仍返回空，下次点击按新版本重新查询。
+	# 不带 available 和时长，气泡沿用历史记录里的媒体信息。
+	for id in cleared:
+		changed.emit(id, {"id": id, "status": "idle", "code": "", "detail": "", "position": 0.0})
 
 
 func _first_item(response: Dictionary, id: String) -> Dictionary:

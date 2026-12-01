@@ -3,6 +3,7 @@ extends Node
 ## 重试、节流与本地待办都在 AvatarProfile，避免这里再长一套状态机。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
+const HttpErrorBody = preload("res://src/network/http_error_body.gd")
 const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
 
@@ -119,7 +120,9 @@ func _decode(result: int, status: int, headers: PackedStringArray, body: PackedB
 	if status in [401, 403]:
 		return _failure("AUTH_REJECTED", status, Events.http_failure_detail(body, status))
 	if status != 200:
-		return _failure("INVALID_RESPONSE", status, Events.http_failure_detail(body, status))
+		var failure := HttpErrorBody.classify(status, body, _status_code(status),
+			Events.http_failure_detail(body, status))
+		return _failure(failure.code, status, failure.detail)
 	var parsed := _snapshot(body)
 	if not parsed.ok:
 		return parsed
@@ -211,6 +214,11 @@ static func _header(headers: PackedStringArray, wanted: String) -> String:
 		if split.size() == 2 and split[0].strip_edges().to_lower() == wanted:
 			return split[1].strip_edges()
 	return ""
+
+## 422 是服务端认定头像无效（server/src/web/http/user_interface.py put_avatar 的 ValueError），
+## 重试同一张图不会成功，单独归类让会话层停止重试。
+static func _status_code(status: int) -> String:
+	return "INVALID_IMAGE" if status == 422 else "INVALID_RESPONSE"
 
 static func _revision(etag: String) -> String:
 	return etag.trim_prefix("W/").trim_prefix("\"").trim_suffix("\"")

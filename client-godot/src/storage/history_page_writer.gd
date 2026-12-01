@@ -4,6 +4,7 @@ extends RefCounted
 
 const Schema = preload("res://src/storage/history_schema.gd")
 const MessageTime = preload("res://src/domain/message_time.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
 
 const ROLES := ["agent", "user", "system"]
 const KINDS := ["text", "image", "sing", "cmd", "audio", "call", "voice_call"]
@@ -298,12 +299,10 @@ func _valid_rows(rows: Array) -> Dictionary:
 
 
 static func _valid_start(raw: Variant) -> Dictionary:
-	if not (raw is int or raw is float):
+	var start := JsonNumber.as_index(raw)
+	if start < 0:
 		return _failure("HISTORY_INVALID")
-	var value := float(raw)
-	if not is_finite(value) or value < 0 or value != floor(value):
-		return _failure("HISTORY_INVALID")
-	return _success({"start": int(value)})
+	return _success({"start": start})
 
 
 ## 服务器侧角色名是 agent；会话层用的是 assistant。

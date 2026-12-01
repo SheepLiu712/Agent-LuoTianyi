@@ -1,5 +1,6 @@
 extends RefCounted
 ## v2 正式序号与覆盖证明；不要求序号稠密，不从条数推算边界。
+const JsonNumber = preload("res://src/domain/json_number.gd")
 
 
 static func valid_page(page: Dictionary, epoch: String, through: int, limit: int) -> bool:
@@ -59,4 +60,4 @@ static func valid_media(media: Variant) -> bool:
 
 
 static func valid_index(value: Variant) -> bool:
-	return (value is float or value is int) and is_finite(float(value)) and value >= 0 and value == floor(float(value))
+	return JsonNumber.as_index(value) >= 0

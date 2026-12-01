@@ -9,6 +9,9 @@ signal restore_page(messages: Array[Dictionary])
 signal delivery_reconciled(ids: Array)
 signal boundary_ready
 signal state_changed(state: Dictionary)
+## 服务端历史状态校验通过、得到（或换成）新的历史版本时发出；stop() 后发出空版本。
+## character_id 是这份历史所属的角色，媒体接口要和 history_epoch 一起带上。
+signal history_epoch_changed(epoch: String, character_id: String)
 
 const Policy = preload("res://src/session/history_sync_policy.gd")
 const Fetcher = preload("res://src/session/history_fetcher.gd")
@@ -36,6 +39,11 @@ var _join_target := -1
 var _open := false
 var _older_wanted := false
 var _through_index := -1
+var _announced_epoch := ""
+## 本轮同步是否已因版本冲突自动重新同步过；每轮同步结束（不论成败）、手动重试或停止时复位。
+var _conflict_resynced := false
+## resync() 已安排、还没开始执行。
+var _resync_queued := false
 
 
 func _init(source: Node, persistence: RefCounted = null, logger: RefCounted = null, _legacy_reconcile_source: Node = null) -> void:
@@ -75,7 +83,10 @@ func stop() -> void:
 	_boundary_released = false
 	_older_wanted = false
 	_through_index = -1
+	_conflict_resynced = false
+	_resync_queued = false
 	_state = _empty()
+	_announce_epoch()
 	_notify()
 
 
@@ -87,7 +98,14 @@ func get_state() -> Dictionary:
 	return state
 
 
+## 当前历史版本；拿到服务端历史状态之前、以及 stop() 之后为空字符串。
+func get_history_epoch() -> String:
+	return str(_session.get("history_epoch", ""))
+
+
+## 手动重试：版本冲突的自动重新同步机会也一并恢复。
 func retry() -> void:
+	_conflict_resynced = false
 	if str(_state.code) == "HISTORY_EPOCH_MISMATCH":
 		_restart_initial.call_deferred(_generation)
 		return
@@ -131,8 +149,20 @@ func apply_committed(payload: Dictionary) -> Dictionary:
 	return saved
 
 
+## 历史已在服务端改变（history.changed、推送或发送被拒时版本不一致）：重新拉历史状态和首屏。
+## 同一帧里的多次请求（例如几条排队消息先后被拒）合并成一次，避免两轮同步抢同一个请求通道。
 func resync() -> void:
-	_restart_initial.call_deferred(_generation)
+	if _resync_queued:
+		return
+	_resync_queued = true
+	_run_resync.call_deferred(_generation)
+
+
+func _run_resync(generation: int) -> void:
+	_resync_queued = false
+	if generation != _generation:
+		return
+	await _restart_initial(generation)
 
 
 func skip() -> void:
@@ -329,7 +359,16 @@ func _refresh_state(generation: int) -> Dictionary:
 	_through_index = int(summary.latest_index)
 	_state.history_epoch = str(summary.history_epoch)
 	_state.through_index = _through_index
+	_announce_epoch()
 	return {"ok": true, "code": "OK", "data": summary}
+
+
+func _announce_epoch() -> void:
+	var epoch := get_history_epoch()
+	if epoch == _announced_epoch:
+		return
+	_announced_epoch = epoch
+	history_epoch_changed.emit(epoch, str(_session.get("character_id", "")))
 
 
 func _valid_summary(summary: Dictionary) -> bool:
@@ -360,11 +399,50 @@ func _reset_epoch_progress() -> void:
 
 
 func _fail_initial(code: String) -> void:
+	if _resync_on_conflict("initial", code):
+		return
 	_state.initial = "failed"
 	_state.code = code
 	_notify()
 	# 首屏失败时保持发送等待：只有重试成功或用户显式跳过才释放 boundary，
 	# 避免在历史基线未知时先把消息发出去、随后分页无法正确对账。
+
+
+## 补齐或上翻失败：stage 是 "catchup" 或 "older"。
+func _fail_stage(stage: String, code: String) -> void:
+	if _resync_on_conflict(stage, code):
+		return
+	_state[stage] = "failed"
+	_state.code = code
+	_notify()
+
+
+## 历史版本冲突（服务端 409，或页内版本与当前版本不一致）：自动重新同步一次。
+## 重新同步后仍冲突时只写 ERROR 日志，状态照常标为失败，界面保留手动重试、不弹窗。
+## 返回 true 表示已安排重新同步，调用方不再标记失败。
+## 返回 false 时这一轮同步就此失败结束（不论原因），自动重新同步的机会随之恢复，
+## 否则重新同步因断网等原因失败后，同一会话里之后的冲突都不会再自动重新同步。
+func _resync_on_conflict(stage: String, code: String) -> bool:
+	if code == "HISTORY_EPOCH_MISMATCH" and not _conflict_resynced:
+		_conflict_resynced = true
+		# 补齐和上翻不能停在进行中，否则重新同步后 load_older 会一直被挡住。
+		if stage != "initial":
+			_state[stage] = "idle"
+		_restart_initial.call_deferred(_generation)
+		return true
+	if code == "HISTORY_EPOCH_MISMATCH":
+		_log_unresolved_conflict(stage)
+	_conflict_resynced = false
+	return false
+
+
+func _log_unresolved_conflict(stage: String) -> void:
+	if _logger == null:
+		return
+	_logger.record_as("business", "history_state", {
+		"code":"HISTORY_EPOCH_MISMATCH", "phase":"failed", "level":"ERROR", "outcome":"failure",
+		"operation":stage, "reason":"history",
+		"detail":"history epoch still conflicts after one automatic resync"})
 
 
 func _catchup(generation: int) -> void:
@@ -376,17 +454,13 @@ func _catchup(generation: int) -> void:
 			return
 		var page := _validated(response, _next_end)
 		if not page.ok:
-			_state.catchup = "failed"
-			_state.code = str(page.code)
-			_notify()
+			_fail_stage("catchup", str(page.code))
 			return
 		var saved := await _persist(page.data.page, "catchup")
 		if generation != _generation:
 			return
 		if not saved.ok:
-			_state.catchup = "failed"
-			_state.code = str(saved.code)
-			_notify()
+			_fail_stage("catchup", str(saved.code))
 			return
 		_apply_saved(saved)
 		_emit_removed(saved)
@@ -415,6 +489,7 @@ func _settle_catchup() -> void:
 	if _state.catchup != "failed" and _state.has_baseline and not _state.joined:
 		_state.has_gap = true
 	_state.catchup = "failed" if _state.catchup == "failed" else "done"
+	_conflict_resynced = false
 	_notify()
 	if _older_wanted and _state.older == "idle":
 		_older_wanted = false
@@ -452,17 +527,13 @@ func _fetch_older(generation: int) -> void:
 		return
 	var page := _validated(response, _next_end)
 	if not page.ok:
-		_state.older = "failed"
-		_state.code = str(page.code)
-		_notify()
+		_fail_stage("older", str(page.code))
 		return
 	var saved := await _persist(page.data.page, "older")
 	if generation != _generation:
 		return
 	if not saved.ok:
-		_state.older = "failed"
-		_state.code = str(saved.code)
-		_notify()
+		_fail_stage("older", str(saved.code))
 		return
 	_apply_saved(saved)
 	_emit_removed(saved)

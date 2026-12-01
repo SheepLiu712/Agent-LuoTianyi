@@ -6,6 +6,9 @@ const EngineSink = preload("res://src/storage/engine_log_sink.gd")
 const HistoryApi = preload("res://src/network/history_api.gd")
 const AvatarStore = preload("res://src/storage/avatar_store.gd")
 const AvatarProfile = preload("res://src/session/avatar_profile.gd")
+const JsonRequest = preload("res://src/network/json_request.gd")
+const MediaApi = preload("res://src/network/media_api.gd")
+const AvatarApi = preload("res://src/network/avatar_api.gd")
 var failures: Array[String] = []
 
 class FakeLogger:
@@ -34,6 +37,7 @@ func _initialize() -> void:
 	_check_tls_probe(logger)
 	_check_detail_mapping(logger)
 	_check_history_api()
+	_check_runtime_not_ready()
 	_check_avatar_logging(logger)
 	_check_engine_throttle(logger)
 	_check_engine_tls_cause(logger)
@@ -122,6 +126,28 @@ func _check_history_api() -> void:
 	var rejected: Dictionary = api._response(HTTPRequest.RESULT_SUCCESS, 403, '{"message":"token expired"}'.to_utf8_buffer())
 	check(rejected.code == "AUTH_REJECTED" and rejected.detail == "token expired", "history auth detail carried")
 	api.free()
+
+## 服务端运行时未就绪时返回 503，detail 是对象（server/src/web/http/runtime_access.py:runtime_not_ready_detail，
+## 经 FastAPI HTTPException 包成 {"detail": {...}}）。四个 HTTP 客户端都要读出内层错误码。
+func _check_runtime_not_ready() -> void:
+	var body := JSON.stringify({"detail": {"ok": false, "code": "SYSTEM_RUNTIME_NOT_READY",
+		"message": "服务端尚未完成配置或系统运行时未启动", "runtime": {"state": "stopped"}}}).to_utf8_buffer()
+	var plain: Dictionary = JsonRequest._http_failure(503, body)
+	check(plain.code == "SYSTEM_RUNTIME_NOT_READY" and plain.detail.contains("尚未完成配置"),
+		"json request reads the 503 object detail code")
+	var history = HistoryApi.new()
+	check(history._http_failure(503, body).code == "SYSTEM_RUNTIME_NOT_READY", "history api reads the 503 object detail code")
+	history.free()
+	var media = MediaApi.new()
+	check(media._http_failure(503, body).code == "SYSTEM_RUNTIME_NOT_READY", "media api reads the 503 object detail code")
+	media.free()
+	var avatar = AvatarApi.new()
+	check(avatar._decode(HTTPRequest.RESULT_SUCCESS, 503, PackedStringArray(), body).code == "SYSTEM_RUNTIME_NOT_READY",
+		"avatar api reads the 503 object detail code")
+	avatar.free()
+	var plain_detail := JsonRequest._http_failure(503, '{"detail":"Service Unavailable"}'.to_utf8_buffer())
+	check(plain_detail.code == "HTTP_ERROR" and plain_detail.detail == "Service Unavailable",
+		"503 with a string detail keeps the generic code")
 
 func _check_avatar_logging(logger: FakeLogger) -> void:
 	var root := "user://log-avatar-%s" % Time.get_ticks_usec()

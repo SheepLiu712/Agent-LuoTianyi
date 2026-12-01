@@ -1,12 +1,14 @@
 extends Node
 ## 头像的账号态：本地立即生效，远端同步在后台跑。
 ## 存储与 HTTP 都由装配层注入，所以这里不碰文件系统，也不依赖具体请求实现。
+signal avatar_changed(side: String, texture: Texture2D)
+## 服务端拒收某一侧的头像（422）：待上传记录已清除，不再重试。
+signal upload_rejected(side: String)
 const Attachment = preload("res://src/media/image_attachment.gd")
 const AvatarApi = preload("res://src/network/avatar_api.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const SIDES := ["user", "agent"]
 const FOREGROUND_INTERVAL_MS := 5 * 60 * 1000
-signal avatar_changed(side: String, texture: Texture2D)
 var user_texture: Texture2D
 var agent_texture: Texture2D
 ## 测试可替换时钟与重试间隔；生产默认 10/30/120 秒。
@@ -221,7 +223,7 @@ func _sync_next() -> void:
 		_sync_token = ""
 		_store.clear_sync_token()
 	if not bool(response.get("ok", false)):
-		_schedule_retry()
+		_handle_sync_failure(pending_side, response)
 		return
 	_last_success_ms = _now_ms()
 	_retry_index = 0
@@ -274,6 +276,22 @@ func _set_side_texture(side: String, texture: Texture2D, notify: bool) -> void:
 	if notify:
 		avatar_changed.emit(side, texture)
 
+## 服务端以 422 拒收头像（server/src/web/http/user_interface.py put_avatar 把 ValueError 转成 422）：
+## 同一张图重试也不会成功，所以清掉待上传记录、写 WARN 并通知头像面板。
+## 服务端版本没变，带原 revision 的条件请求只会得到 304，被拒的图片会一直留在本地；
+## 所以先丢掉 revision（内存和磁盘都丢，重启后也不会再发条件请求），再不带条件头拉一次完整快照，
+## 本地头像回到服务端保存的版本。其他失败按原有限次重试。
+func _handle_sync_failure(pending_side: String, response: Dictionary) -> void:
+	if pending_side.is_empty() or str(response.get("code", "")) != "INVALID_IMAGE":
+		_schedule_retry()
+		return
+	_store.clear_pending(pending_side)
+	_revision = ""
+	_store.set_revision("")
+	_log_upload_rejected(pending_side, str(response.get("detail", "")))
+	upload_rejected.emit(pending_side)
+	_sync_next.call_deferred()
+
 func _schedule_retry() -> void:
 	if not _active or not _foreground:
 		return
@@ -301,6 +319,12 @@ func _now_ms() -> int:
 func _log_success() -> void:
 	if _logger != null:
 		_logger.record_as("business", "avatar_applied", {"code":"OK", "phase":"complete"})
+
+func _log_upload_rejected(side: String, detail: String) -> void:
+	if _logger != null:
+		_logger.record_as("business", "avatar_applied", {"code":"INVALID_IMAGE", "phase":"failed",
+			"outcome":"failure", "level":"WARN",
+			"detail":"server rejected the %s avatar upload; pending upload cleared: %s" % [side, detail]})
 
 ## 保存失败已由 AvatarStore 记录一次；这里只补读盘失败，避免重复告警。
 func _log_read_failure() -> void:

@@ -3,6 +3,7 @@ signal _done(response: Dictionary)
 const Schema = preload("res://src/storage/log_schema.gd")
 const Events = preload("res://src/storage/log_events.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
+const HttpErrorBody = preload("res://src/network/http_error_body.gd")
 var _http: HTTPRequest
 var _timeout: float
 var _limit: int
@@ -41,7 +42,7 @@ func send(url: String, method: int, data: Dictionary = {}, headers: PackedString
 			response = _failure("TIMEOUT" if result == HTTPRequest.RESULT_TIMEOUT else "NETWORK_ERROR",status,
 				Events.http_result_name(result))
 		elif status < 200 or status >= 300:
-			response = _failure("AUTH_REJECTED" if status == 401 else "HTTP_ERROR",status,Events.http_failure_detail(body,status))
+			response = _http_failure(status, body)
 		elif not expect_json:
 			response = {"ok":true,"code":"OK","status":status,"data":{}}
 		else:
@@ -82,5 +83,9 @@ func cancel() -> void:
 		_done.emit(_failure("CANCELLED"))
 func _exit_tree() -> void:
 	cancel()
+static func _http_failure(status: int, body: PackedByteArray) -> Dictionary:
+	var failure := HttpErrorBody.classify(status, body, "AUTH_REJECTED" if status == 401 else "HTTP_ERROR",
+		Events.http_failure_detail(body, status))
+	return _failure(failure.code, status, failure.detail)
 static func _failure(code: String,status: int = 0,detail: String = "") -> Dictionary:
 	return {"ok":false,"code":code,"status":status,"detail":detail,"data":{}}

@@ -37,6 +37,7 @@ func run() -> void:
 	check(page.get_node("%Preview").texture.get_width() == 256,
 		"agent avatar does not replace the user editor preview")
 	await _check_errors(page, not_an_image)
+	_check_upload_rejected(page, profile)
 	_check_reset(page)
 	await _check_without_account()
 	page.queue_free()
@@ -72,6 +73,12 @@ func _check_errors(page: Node, not_an_image: String) -> void:
 	check(dialog != null and dialog.get_current_text().contains("只支持"), "wrong formats name the accepted types")
 	check(page.get_node("%Preview").texture == before, "failed picks leave the preview alone")
 	await process_frame
+
+## 后台上传被服务端拒收（422）时，头像面板在结果行里提示，不弹窗。
+func _check_upload_rejected(page: Node, profile: Node) -> void:
+	profile.upload_rejected.emit("user")
+	var result: Label = page.get_node("%Result")
+	check(result.visible and result.text.contains("服务器没有接受这张头像"), "rejected upload is explained on the avatar panel")
 
 func _check_reset(page: Node) -> void:
 	page.get_node("%ResetButton").pressed.emit()

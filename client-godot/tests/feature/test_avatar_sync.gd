@@ -12,6 +12,12 @@ const BLUE := Color(0, 0, 1, 1)
 var failures: Array[String] = []
 var _root := ""
 
+class RecordingLogger extends RefCounted:
+	var entries: Array[Dictionary] = []
+	func record_as(category: String, event: String, fields: Dictionary = {}) -> Error:
+		entries.append({"category": category, "event": event, "fields": fields.duplicate(true)})
+		return OK
+
 class HttpFixture:
 	extends Node
 	var server := TCPServer.new()
@@ -21,6 +27,8 @@ class HttpFixture:
 	var rejected_tokens: Array[String] = []
 	var offline := false
 	var redirect := false
+	## 按服务端 put_avatar 对无效图片的处理（ValueError → 422，detail 为字符串）应答 PUT。
+	var reject_put := false
 	var hold_count := 0
 	var _clients: Array[Dictionary] = []
 	var _held: Array[Dictionary] = []
@@ -159,23 +167,28 @@ class HttpFixture:
 				_write(client, 200, _snapshot())
 			return
 		if route.begins_with("/avatars/") and str(request.method) == "PUT":
-			var side := route.trim_prefix("/avatars/")
-			if side not in ["user", "agent"]:
-				_write(client, 404, {})
-				return
-			var data: Dictionary = request.json if request.json is Dictionary else {}
-			if not data.has("image"):
-				_write(client, 400, {})
-				return
-			state[side] = data.get("image")
-			state.revision = str(int(str(state.revision)) + 1)
-			_write(client, 200, _snapshot())
+			_answer_put(client, route.trim_prefix("/avatars/"), request)
 			return
 		_write(client, 404, {})
 
+	func _answer_put(client: Dictionary, side: String, request: Dictionary) -> void:
+		if side not in ["user", "agent"]:
+			_write(client, 404, {})
+			return
+		var data: Dictionary = request.json if request.json is Dictionary else {}
+		if not data.has("image"):
+			_write(client, 400, {})
+			return
+		if reject_put:
+			_write(client, 422, {"detail": "头像图片无效"})
+			return
+		state[side] = data.get("image")
+		state.revision = str(int(str(state.revision)) + 1)
+		_write(client, 200, _snapshot())
+
 	func _write(client: Dictionary, status: int, data: Variant, extra: Dictionary = {}) -> void:
 		var reason: String = {200: "OK", 302: "Found", 304: "Not Modified", 400: "Bad Request",
-			401: "Unauthorized", 404: "Not Found"}.get(status, "Error")
+			401: "Unauthorized", 404: "Not Found", 422: "Unprocessable Entity"}.get(status, "Error")
 		var body := PackedByteArray()
 		if data != null:
 			body = JSON.stringify(data).to_utf8_buffer()
@@ -230,6 +243,7 @@ func run() -> void:
 	await _check_put_and_reset(fixture)
 	await _check_auth_and_redirect(fixture)
 	await _check_retry_budget(fixture)
+	await _check_rejected_upload(fixture)
 	await _check_generation(fixture)
 	var other = HttpFixture.new()
 	var third = HttpFixture.new()
@@ -417,6 +431,40 @@ func _check_retry_budget(fixture: HttpFixture) -> void:
 	profile.refresh()
 	check(await _wait(func(): return not store.has_pending("user")), "explicit refresh flushes pending")
 	check(str(fixture.state.user) != "null" and fixture.state.user != null, "pending upload reaches the server")
+	await _stop_profile(profile)
+
+## 服务端 422 拒收头像：待上传记录清除、不再重试，并通知头像面板；
+## 服务端没有保存被拒的图片，本地头像（内存和磁盘）都要回到服务端仍在用的版本。
+func _check_rejected_upload(fixture: HttpFixture) -> void:
+	fixture.requests.clear()
+	fixture.state = {"revision": "25", "user": _data_uri(BLUE), "agent": null, "sync_token": "sync-token"}
+	fixture.rejected_tokens.clear()
+	fixture.offline = false
+	fixture.hold_count = 0
+	fixture.reject_put = true
+	var logger := RecordingLogger.new()
+	var profile = AvatarProfile.new(AvatarStore.new(_root.path_join("rejected")), logger, AvatarApi.new(2.0))
+	root.add_child(profile)
+	profile.retry_delays_ms = [30, 30, 30]
+	var rejected: Array[String] = []
+	profile.upload_rejected.connect(func(side: String): rejected.append(side))
+	profile.start({"server": fixture.url(), "username": "alice", "message_token": "message-token"})
+	await _wait(func(): return fixture.count("GET") >= 1)
+	var store: AvatarStore = profile.get("_store")
+	check(await _wait(func(): return store.get_revision() == "25"), "rejection case starts from the server avatar")
+	profile.apply_image("user", _image(256, RED))
+	check(_center(profile.user_texture) == _center(_texture(RED)), "rejected image is shown locally before upload")
+	check(await _wait(func(): return rejected == ["user"]), "422 upload notifies the avatar panel once")
+	check(not store.has_pending("user"), "422 upload clears the pending side")
+	check(await _wait(func(): return _center(profile.user_texture) == _center(_texture(BLUE))),
+		"422 upload restores the server avatar in memory")
+	check(_center(store.load_texture("user")) == _center(_texture(BLUE)), "422 upload restores the server avatar on disk")
+	await create_timer(0.2).timeout
+	check(fixture.count("PUT") == 1, "422 upload is not retried")
+	check(profile.retry_timer.time_left <= 0.0, "422 upload starts no retry timer")
+	var warned := logger.entries.filter(func(entry): return entry.fields.get("code") == "INVALID_IMAGE")
+	check(warned.size() == 1 and warned[0].fields.get("level") == "WARN", "422 upload writes a WARN log")
+	fixture.reject_put = false
 	await _stop_profile(profile)
 
 func _check_generation(fixture: HttpFixture) -> void:

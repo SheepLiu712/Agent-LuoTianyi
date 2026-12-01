@@ -60,6 +60,74 @@ class FakeSource:
 		return rows
 
 
+## 按服务端历史接口应答的假源，供历史版本相关用例使用。应答都是 JSON 文本：
+## 200 的响应体先经过 JSON.parse_string（数字因此是 float，与真实网络一致）；
+## 409 和断网交给 HistoryApi 归类，和生产代码走同一条路径。
+## - /history/state：chat_history.state 的结果加上 user_id、character_id（history_routes.py state）。
+## - /history：chat_history.page 的 desc 分页；请求带的 history_epoch 与当前版本不同时，
+##   check_epoch 抛 HistoryEpochMismatch，history_routes.invoke 转成 409 {"detail": {"code": "HISTORY_EPOCH_MISMATCH"}}。
+## state_script 按顺序决定每次读取历史状态时服务端发生什么：
+## "keep" 正常应答；"replace" 应答后历史立刻被替换（reset_history 换新版本，随后导入同样条数的新记录）；
+## "offline" 这次读取连不上。脚本用完后一律 "keep"。
+class JsonServer:
+	extends Node
+
+	const HistoryApi = preload("res://src/network/history_api.gd")
+	const CONFLICT_BODY := '{"detail": {"code": "HISTORY_EPOCH_MISMATCH"}}'
+
+	var total := 10
+	var version := 1
+	var state_script: Array = []
+	var state_reads := 0
+	var page_requests := 0
+	var _api: Node = HistoryApi.new()
+
+	func _init() -> void:
+		add_child(_api)
+
+	func epoch() -> String:
+		return "epoch-%d" % version
+
+	func cancel() -> void:
+		pass
+
+	func fetch_state(session: Dictionary) -> Dictionary:
+		state_reads += 1
+		var action := str(state_script.pop_front()) if not state_script.is_empty() else "keep"
+		if action == "offline":
+			return _api._response(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedByteArray())
+		var body := JSON.stringify({"history_epoch": epoch(), "latest_index": total, "user_id": "paging-user",
+			"character_id": str(session.get("character_id", "luotianyi"))})
+		if action == "replace":
+			version += 1
+		return _ok(body)
+
+	func fetch(session: Dictionary, after_index: int, through_index: int, count: int, _direction: String) -> Dictionary:
+		page_requests += 1
+		if str(session.get("history_epoch", "")) != epoch():
+			return _api._response(HTTPRequest.RESULT_SUCCESS, 409, CONFLICT_BODY.to_utf8_buffer())
+		var low := maxi(after_index, through_index - count)
+		var items: Array = []
+		for index in range(low + 1, through_index + 1):
+			items.append({"uuid": "%s-m-%d" % [epoch(), index], "index": index, "timestamp": "2026-09-19 00:00:%02d" % index,
+				"source": "user" if index % 2 == 0 else "agent", "type": "text", "content": "record %d" % index,
+				"client_request_id": null, "media": []})
+		return _ok(JSON.stringify({"history_epoch": epoch(), "snapshot_latest_index": total, "items": items,
+			"covered_range": {"after_index": low, "through_index": through_index}, "has_more": low > after_index,
+			"next_boundary": low if low > after_index else null}))
+
+	static func _ok(body: String) -> Dictionary:
+		return {"ok": true, "code": "OK", "status": 200, "data": JSON.parse_string(body)}
+
+
+class RecordingLogger extends RefCounted:
+	var entries: Array[Dictionary] = []
+
+	func record_as(category: String, event: String, fields: Dictionary = {}) -> Error:
+		entries.append({"category": category, "event": event, "fields": fields.duplicate(true)})
+		return OK
+
+
 class FaultyPersistence extends RefCounted:
 	var inner: RefCounted
 	var fail_on := -1
@@ -108,6 +176,10 @@ func run() -> void:
 	await _case_initial_failure_releases_boundary()
 	await _case_warm_cache_failure_releases_boundary()
 	await _case_media_rows_are_accepted()
+	await _case_epoch_is_announced()
+	await _case_conflict_resyncs_once()
+	await _case_repeated_conflict_only_logs()
+	await _case_failed_resync_restores_retry()
 	print("History paging: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
 
@@ -339,6 +411,85 @@ func _case_media_rows_are_accepted() -> void:
 	check(latest.ok and latest.data.messages.any(
 		func(message): return message.id == "call-71" and message.type == "call"), "call history row persisted")
 	_teardown(sync, opened)
+
+
+## 同步拿到服务端历史状态后公布历史版本和角色；停止后公布空版本。
+func _case_epoch_is_announced() -> void:
+	var source := JsonServer.new()
+	var sync := Sync.new(source)
+	root.add_child(sync)
+	var announced: Array = []
+	sync.history_epoch_changed.connect(func(epoch, character_id): announced.append([epoch, character_id]))
+	sync.start(_session(_scope("g")))
+	check(await _until(func(): return sync.get_state().catchup == "done"), "epoch announcement sync settles")
+	check(announced == [["epoch-1", "luotianyi"]], "synced epoch and character are announced once")
+	check(sync.get_history_epoch() == "epoch-1", "synced epoch is readable")
+	sync.stop()
+	check(announced.size() == 2 and announced[1] == ["", ""], "stop announces an empty epoch")
+	sync.queue_free()
+
+
+## 读完历史状态后服务端历史被替换：首屏请求得到 409。自动重新同步一次，
+## 换到服务端的新版本后不留失败状态。
+func _case_conflict_resyncs_once() -> void:
+	var source := JsonServer.new()
+	source.state_script = ["replace"]
+	var logger := RecordingLogger.new()
+	var sync := Sync.new(source, null, logger)
+	root.add_child(sync)
+	sync.start(_session(_scope("h")))
+	check(await _until(func(): return sync.get_state().catchup == "done"), "conflict resync settles")
+	check(source.page_requests == 2 and source.state_reads == 2, "conflict triggers exactly one automatic resync")
+	check(sync.get_state().initial == "ready" and sync.get_state().code == "", "resync clears the conflict")
+	check(sync.get_history_epoch() == "epoch-2", "resync adopts the server's new history epoch")
+	check(not _has_error(logger), "resolved conflict writes no ERROR log")
+	sync.stop()
+	sync.queue_free()
+
+
+## 重新同步后仍冲突：不再继续重试，只写 ERROR 日志，状态标为失败（界面不弹窗，保留手动重试）。
+func _case_repeated_conflict_only_logs() -> void:
+	var source := JsonServer.new()
+	source.state_script = ["replace", "replace", "replace", "replace", "replace"]
+	var logger := RecordingLogger.new()
+	var sync := Sync.new(source, null, logger)
+	root.add_child(sync)
+	sync.start(_session(_scope("i")))
+	check(await _until(func(): return sync.get_state().initial == "failed"), "repeated conflict settles as failed")
+	await create_timer(0.1).timeout
+	check(source.page_requests == 2, "repeated conflict resyncs only once")
+	check(sync.get_state().code == "HISTORY_EPOCH_MISMATCH", "repeated conflict keeps its code")
+	check(_has_error(logger), "repeated conflict writes an ERROR log")
+	sync.stop()
+	sync.queue_free()
+
+
+## 自动重新同步因断网失败后，这一轮同步已经结束；之后再遇到冲突（例如发送被拒后触发的重新同步）
+## 仍能自动重新同步一次，而不是直接写 ERROR。
+func _case_failed_resync_restores_retry() -> void:
+	var source := JsonServer.new()
+	source.state_script = ["replace", "offline", "replace"]
+	var logger := RecordingLogger.new()
+	var sync := Sync.new(source, null, logger)
+	root.add_child(sync)
+	sync.start(_session(_scope("j")))
+	check(await _until(func(): return sync.get_state().initial == "failed"), "offline resync settles as failed")
+	check(sync.get_state().code == "NETWORK_ERROR", "offline resync reports the network failure")
+	sync.resync()
+	check(await _until(func(): return sync.get_state().catchup == "done"), "later conflict resyncs again")
+	check(source.state_reads == 4 and source.page_requests == 3, "later conflict gets its own automatic resync")
+	check(sync.get_state().initial == "ready" and sync.get_history_epoch() == "epoch-3",
+		"later resync reaches the server's newest epoch")
+	check(not _has_error(logger), "later conflict writes no ERROR log")
+	sync.stop()
+	sync.queue_free()
+
+
+func _has_error(logger: RecordingLogger) -> bool:
+	for entry in logger.entries:
+		if entry.fields.get("level") == "ERROR" and entry.fields.get("code") == "HISTORY_EPOCH_MISMATCH":
+			return true
+	return false
 
 
 # ---------------------------------------------------------------- 夹具
