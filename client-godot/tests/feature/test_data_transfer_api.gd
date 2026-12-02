@@ -1,6 +1,7 @@
 extends SceneTree
 const Api = preload("res://src/network/data_transfer_api.gd")
 const TransferFiles = preload("res://src/storage/transfer_files.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 var failures: Array[String] = []
 var fixture: Fixture
@@ -162,7 +163,7 @@ func run() -> void:
 	for index in 256:
 		large_bytes.append_array(pattern)
 	check(large_bytes.size() == 1024 * 1024, "large streaming fixture is 1 MiB")
-	var api = Api.new(10.0)
+	var api = Api.new(RecordingLogger.new(), 10.0)
 	root.add_child(api)
 	await _test_export(api, server)
 	await _test_unicode_export(api, server)
@@ -313,7 +314,7 @@ func _test_preview(api, server: String) -> void:
 	response = await api.preview_import(server, "message-token", payload, {"source_format": "native"})
 	check(not response.ok and response.code == "INVALID_RESPONSE", "preview without preview_id is a business failure")
 
-	var small = Api.new(10.0, 4)
+	var small = Api.new(RecordingLogger.new(), 10.0, 4)
 	root.add_child(small)
 	var before := fixture.requests.size()
 	response = await small.preview_import(server, "message-token", PackedByteArray([1, 2, 3, 4, 5]), {"source_format": "auto"})

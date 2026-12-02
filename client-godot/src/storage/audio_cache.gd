@@ -2,21 +2,22 @@ extends RefCounted
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const JsonNumber = preload("res://src/domain/json_number.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const Pruner = preload("res://src/storage/cache_pruner.gd")
 const Policy = preload("res://src/storage/cache_pruner.gd")
 ## 单条与单账号配额：长会话/多账号使用不能无限占用磁盘。
 const MAX_ITEM_BYTES := 16 * 1024 * 1024
 const MAX_SCOPE_BYTES := 256 * 1024 * 1024
 var _root: String
+var _max_scope_bytes := MAX_SCOPE_BYTES
 var _directory := ""
 var _logger: RefCounted
 var _pending: Dictionary = {}
 var _owned := RegEx.new()
 var _now_seconds: Callable
 
-func _init(root: String = "user://audio", logger: RefCounted = null, now_seconds: Callable = Callable()) -> void:
+func _init(root: String, logger: RefCounted, now_seconds: Callable = Callable()) -> void:
 	_root = root.trim_suffix("/")
 	_logger = logger
 	_now_seconds = now_seconds
@@ -28,7 +29,7 @@ func set_scope(server: String, username: String) -> Error:
 	var address := ServerAddress.normalize(server)
 	if address.is_empty() or username.is_empty():
 		return ERR_INVALID_PARAMETER
-	var target := _root.path_join(AccountScope.key(server, username))
+	var target := _root.path_join(AccountScope.compute_key(server, username))
 	var ancestor := target
 	while not ancestor.is_empty():
 		if FileAccess.file_exists(ancestor):
@@ -63,6 +64,32 @@ func _path(id: String, extension: String) -> String:
 
 func get_directory() -> String:
 	return _directory
+
+func set_max_scope_bytes(limit_bytes: int) -> void:
+	_max_scope_bytes = maxi(0, limit_bytes)
+	_prune_scope_bytes()
+
+func get_max_scope_bytes() -> int:
+	return _max_scope_bytes
+
+func get_root() -> String:
+	return _root
+
+func is_busy() -> bool:
+	return not _pending.is_empty()
+
+func set_root(new_root: String) -> void:
+	var root := new_root.strip_edges().replace("\\", "/").trim_suffix("/")
+	if root.is_empty() or root == _root:
+		return
+	var target := "" if _directory.is_empty() else root.path_join(_directory.get_file())
+	if not target.is_empty() and DirAccess.make_dir_recursive_absolute(target) != OK:
+		_error("", ERR_CANT_CREATE)
+		return
+	abort_all()
+	_root = root
+	_directory = target
+	_prune_scope_bytes()
 
 
 func read_cached_bytes(path: String) -> PackedByteArray:
@@ -132,9 +159,8 @@ func commit(id: String, status: Dictionary, waveform: PackedFloat32Array,
 				DirAccess.remove_absolute(_path(id,extension))
 		_log_transaction(transaction_id, id, metadata, false, started)
 		return _error(id,result)
-	if _logger != null:
-		Events.file_transaction(_logger, "cache", "cache_commit", transaction_id, true, started, "OK",
-			{"reply_id":id, "bytes":metadata.bytes, "frames":metadata.frames})
+	Events.file_transaction(_logger, "cache", "cache_commit", transaction_id, true, started, "OK",
+		{"reply_id":id, "bytes":metadata.bytes, "frames":metadata.frames})
 	_prune_scope_bytes()
 	return OK
 func lookup(id: String) -> Dictionary:
@@ -171,7 +197,7 @@ func _valid_metadata_shape(data: Dictionary) -> bool:
 
 func _valid_integer_fields(data: Dictionary) -> bool:
 	for key in ["sample_rate","channels","bits","frames","bytes"]:
-		if JsonNumber.as_index(data.get(key)) < 0:
+		if JsonNumber.parse_index(data.get(key)) < 0:
 			return false
 	return true
 
@@ -266,7 +292,7 @@ func get_statistics() -> Dictionary:
 	return stats
 
 
-## 容量超额时只淘汰 user_audio；没有 user_audio 时该操作自然是 no-op。
+## 仅测试引用 / 清理候选（本轮不接入生产清理链）。
 func enforce_capacity(max_bytes: int) -> Dictionary:
 	if _directory.is_empty():
 		return {"ok": true, "removed_count": 0, "freed_bytes": 0, "skipped": []}
@@ -305,10 +331,9 @@ func _clear_older(days: int) -> Error:
 	_log_clear(result, removed_count)
 	return result
 func _error(id: String, result: Error) -> Error:
-	if _logger != null:
-		_logger.record_as("storage", "storage_cache_write_failed", {"scope":"file", "operation":"cache_write",
-			"outcome":"failure", "duration_ms":0, "reply_id":id, "code":"CACHE_WRITE_FAILED",
-			"detail":error_string(result), "phase":"error", "level":"ERROR"})
+	_logger.record_as("storage", "storage_cache_write_failed", {"scope":"file", "operation":"cache_write",
+		"outcome":"failure", "duration_ms":0, "reply_id":id, "code":"CACHE_WRITE_FAILED",
+		"detail":error_string(result), "phase":"error", "level":"ERROR"})
 	return result
 
 func _log_transaction(transaction_id: String, id: String, metadata: Dictionary, success: bool, started: int) -> void:
@@ -412,7 +437,7 @@ func _prune_scope_bytes() -> void:
 			and _user_audio_stem(name.trim_suffix(".audio")) \
 			and not _is_pinned_stem(name.trim_suffix(".audio")),
 		func(item): return _remove_cache_pair(str(item.path), str(item.path).get_basename() + ".json"),
-		MAX_SCOPE_BYTES,
+		_max_scope_bytes,
 	)
 
 
@@ -501,8 +526,6 @@ func _file_size(path: String) -> int:
 
 
 func _log_clear(result: Error, count: int) -> void:
-	if _logger == null:
-		return
 	_logger.record_as("storage", "storage_cache_cleared", {"scope":"file", "operation":"cache_clear",
 		"outcome":"success" if result == OK else "failure", "duration_ms":0,
 		"code":"OK" if result == OK else "CACHE_CLEAR_FAILED", "phase":"complete", "count":count})

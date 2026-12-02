@@ -1,22 +1,23 @@
 extends Node
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 只读连通性探测：先测公网基线，再测目标服务器。
 ## 只复用客户端自身的 HTTPRequest/TLS 栈，不写档案、不改会话状态。
 
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const JsonRequest = preload("res://src/network/json_request.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 
 const TARGET_ROUTE := "/auth/public_key"
-const PROBE_TIMEOUT := 5.0
-const PROBE_BODY_LIMIT := 64 * 1024
+const PROBE_TIMEOUT_SECONDS := Defaults.PROBE_TIMEOUT_SECONDS
+const PROBE_BODY_LIMIT_BYTES := Defaults.ACCOUNT_MAX_BODY_BYTES
 
 var _logger: RefCounted
 var _baseline_url := ""
 var _generation := 0
 var _active: Node
 
-func _init(logger: RefCounted = null, baseline_url: String = "") -> void:
+func _init(logger: RefCounted, baseline_url: String = "") -> void:
 	_logger = logger
 	_baseline_url = baseline_url.strip_edges()
 
@@ -33,7 +34,7 @@ func run(base: String) -> Dictionary:
 	if not ServerAddress.allows_insecure(address):
 		var insecure := {"ok":false, "stage":"INSECURE", "code":"INSECURE_SERVER",
 			"detail":"服务器地址必须使用 HTTPS（仅回环地址允许 HTTP）", "duration_ms":0,
-			"http_status":0, "origin":Schema.origin_for(address)}
+			"http_status":0, "origin":Schema.get_origin_for(address)}
 		var blocked := {"ok":false, "baseline":insecure, "target":insecure,
 			"verdict":"insecure_address", "duration_ms":0}
 		Events.probe(_logger, blocked)
@@ -71,9 +72,9 @@ func cancel() -> void:
 	_active = null
 
 func _request(url: String, generation: int) -> Dictionary:
-	var origin := Schema.origin_for(url)
+	var origin := Schema.get_origin_for(url)
 	var started := Time.get_ticks_usec()
-	var request := JsonRequest.new(PROBE_TIMEOUT, PROBE_BODY_LIMIT, _logger)
+	var request := JsonRequest.new(PROBE_TIMEOUT_SECONDS, PROBE_BODY_LIMIT_BYTES, _logger)
 	add_child(request)
 	_active = request
 	# 探测只关心链路是否打通，不要求响应是 JSON。

@@ -6,7 +6,7 @@ extends Node
 
 signal stopped
 
-const Schema = preload("res://src/storage/log_schema.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
 
 ## 一次命令的凭据：主线程 await 它，工作线程只会投递结果。
 class Ticket:
@@ -41,7 +41,7 @@ var _accepting := false
 var _stopped := false
 
 
-func _init(factory: Callable, logger: RefCounted = null) -> void:
+func _init(factory: Callable, logger: RefCounted) -> void:
 	_factory = factory
 	_logger = logger
 
@@ -179,8 +179,6 @@ func _drain() -> void:
 		entry.ticket.settle(entry.result)
 
 func _log_result(result: Dictionary) -> void:
-	if _logger == null:
-		return
 	var operation := str(result.get("operation", "unknown"))
 	var is_ok := bool(result.get("ok", false))
 	var duration := int(result.get("duration_ms", 0))

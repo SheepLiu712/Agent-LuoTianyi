@@ -1,6 +1,7 @@
 extends SceneTree
 const Cache = preload("res://src/storage/audio_cache.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 var failures: Array[String] = []
 func check(value: bool, description: String) -> void:
 	if not value:
@@ -17,7 +18,7 @@ func _initialize() -> void:
 func test_persistence() -> void:
 	var root := "user://cache-test-%s" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(root)
-	var cache := Cache.new(root)
+	var cache := Cache.new(root, RecordingLogger.new())
 	check(cache.set_scope("https://TEST.invalid:443/", "A") == OK, "valid scope created")
 	var bytes := Samples.tone(.08)
 	var decoder = ClassDB.instantiate("PcmStreamDecoder")
@@ -32,7 +33,7 @@ func test_persistence() -> void:
 	check(cache.commit("one",status,waveform) == OK, "validated stream committed")
 	check(cache.begin("user") == OK and cache.append("user",bytes) == OK
 		and cache.commit("user",status,waveform,"user_audio") == OK, "user audio stream committed")
-	var restored := Cache.new(root)
+	var restored := Cache.new(root, RecordingLogger.new())
 	restored.set_scope("https://test.invalid", "A")
 	var entry := restored.lookup("one")
 	check(not entry.is_empty(), "cache persists across instances and normalized server")
@@ -86,7 +87,7 @@ func test_persistence() -> void:
 	if DirAccess.dir_exists_absolute(root):
 		var file := FileAccess.open(obstacle,FileAccess.WRITE)
 		file.close()
-		var unwritable := Cache.new(obstacle + "/child")
+		var unwritable := Cache.new(obstacle + "/child", RecordingLogger.new())
 		_check_unwritable_scope_reports_failure(unwritable)
 		DirAccess.remove_absolute(obstacle)
 	restored.clear()
@@ -96,7 +97,7 @@ func test_persistence() -> void:
 	locked.store_8(0)
 	locked.close()
 	FileAccess.set_read_only_attribute(stale,true)
-	var stale_cache := Cache.new(root)
+	var stale_cache := Cache.new(root, RecordingLogger.new())
 	check(stale_cache.set_scope("https://test.invalid","A") != OK, "failed stale-file cleanup is reported")
 	FileAccess.set_read_only_attribute(stale,false)
 	DirAccess.remove_absolute(stale)
@@ -110,7 +111,7 @@ func test_persistence() -> void:
 func test_retention() -> void:
 	var path := "user://cache-age-%s" % Time.get_ticks_usec()
 	var clock: Array[int] = [int(Time.get_unix_time_from_system()) + 60 * 86400]
-	var cache = Cache.new(path, null, func(): return clock[0])
+	var cache = Cache.new(path, RecordingLogger.new(), func(): return clock[0])
 	cache.set_scope("https://cache-age.test", "alice")
 	var bytes: PackedByteArray = Samples.tone(0.1)
 	var decoder = ClassDB.instantiate("PcmStreamDecoder")
@@ -143,7 +144,7 @@ func test_retention() -> void:
 	meta = JSON.parse_string(FileAccess.get_file_as_string(meta_path))
 	meta.erase("saved_at_unix")
 	write_json(meta_path, meta)
-	var other = Cache.new(path)
+	var other = Cache.new(path, RecordingLogger.new())
 	other.set_scope("https://cache-age.test", "bob")
 	other.begin("other")
 	other.append("other",bytes)
@@ -165,7 +166,7 @@ func test_retention() -> void:
 
 func test_pinned_and_capacity() -> void:
 	var path := "user://cache-pin-%s" % Time.get_ticks_usec()
-	var cache = Cache.new(path)
+	var cache = Cache.new(path, RecordingLogger.new())
 	cache.set_scope("https://cache-pin.test", "alice")
 	var bytes: PackedByteArray = Samples.tone(0.08)
 	var decoder = ClassDB.instantiate("PcmStreamDecoder")

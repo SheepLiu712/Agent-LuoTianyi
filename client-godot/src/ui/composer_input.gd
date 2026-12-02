@@ -3,6 +3,13 @@ extends TextEdit
 signal send_requested
 signal image_pasted(image: Image)
 
+var send_shortcut := "enter"
+
+
+func set_send_shortcut(mode: String) -> void:
+	send_shortcut = "ctrl_enter" if mode == "ctrl_enter" else "enter"
+
+
 func _gui_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
@@ -31,9 +38,12 @@ func _move_focus(key: InputEventKey) -> void:
 func _is_paste_image(key: InputEventKey) -> bool:
 	return key.keycode == KEY_V and key.ctrl_pressed and input_service.has_clipboard_image()
 
+
 func _submit_key(event: InputEventKey) -> void:
-	var composing := has_ime_text()
-	composing = composing or input_service.is_composing()
-	if not event.shift_pressed and not composing:
+	var composing: bool = has_ime_text() or bool(input_service.is_composing())
+	if composing:
+		return
+	var should_send := event.ctrl_pressed if send_shortcut == "ctrl_enter" else not event.shift_pressed
+	if should_send:
 		accept_event()
 		send_requested.emit()

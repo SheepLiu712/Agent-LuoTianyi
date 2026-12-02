@@ -38,8 +38,9 @@ func _run() -> void:
 		return
 	AudioServer.add_bus_effect(0,capture)
 	var directory := "user://replay-test-%s" % Time.get_ticks_usec()
-	var cache = Cache.new(directory)
-	var audio = Audio.new(null,Callable(),cache)
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var cache = Cache.new(directory, logger)
+	var audio = Audio.new(logger,Callable(),cache)
 	root.add_child(audio)
 	check(audio.set_scope("https://example.test/", "alice") == OK,"cache scope configured")
 	audio.playback_finished.connect(func(id,_code): online.append(id))
@@ -113,7 +114,7 @@ func _run() -> void:
 	check(not audio.get_message_audio("saved").available,"server isolation")
 	audio.queue_free()
 	await process_frame
-	var restored = Audio.new(null,Callable(),Cache.new(directory))
+	var restored = Audio.new(logger,Callable(),Cache.new(directory, logger))
 	root.add_child(restored)
 	restored.set_scope("https://example.test","alice")
 	check(restored.get_message_audio("saved").available and restored.replay("saved") == OK,"new instance restores persisted voice")
@@ -122,7 +123,7 @@ func _run() -> void:
 	await process_frame
 	var blocker := directory.path_join("blocker")
 	FileAccess.open(blocker,FileAccess.WRITE).close()
-	var broken = Audio.new(null,Callable(),Cache.new(blocker + "/audio"))
+	var broken = Audio.new(logger,Callable(),Cache.new(blocker + "/audio", logger))
 	root.add_child(broken)
 	broken.set_scope("https://example.test","alice")
 	broken.append_reply_audio("unsaved",Marshalls.raw_to_base64(bytes),true)

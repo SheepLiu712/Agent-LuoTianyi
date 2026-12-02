@@ -4,7 +4,29 @@ const Session = preload("res://src/session/account_session.gd")
 const Store = preload("res://src/storage/credential_store.gd")
 const Api = preload("res://src/network/account_api.gd")
 const AccountView = preload("res://src/ui/account_view.gd")
+const InputService = preload("res://src/platform/input_service.gd")
 var failures: Array[String] = []
+
+
+class FakeImeController:
+	extends RefCounted
+	var calls: Array[bool] = []
+
+	func set_english(enabled: bool) -> Dictionary:
+		calls.append(enabled)
+		return {"ok": true}
+
+
+class FakeInputService:
+	extends InputService
+	var controller := FakeImeController.new()
+	var ime_active_calls: Array[bool] = []
+
+	func create_ime_controller() -> Object:
+		return controller
+
+	func set_ime_active(active: bool) -> void:
+		ime_active_calls.append(active)
 
 func check(value: bool, description: String) -> void:
 	if not value:
@@ -68,7 +90,8 @@ func run() -> void:
 	var folder := "user://account-view-test-%s" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(folder)
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var session = Session.new(Api.new(security), load("res://src/storage/godot_storage_service.gd").new(folder + "/account.cfg", Store.new(security, folder + "/tokens")))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var session = Session.new(Api.new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(folder + "/account.cfg", Store.new(security, folder + "/tokens", logger)), logger)
 	root.add_child(session)
 	var view = load(VIEW_SCENE).instantiate()
 	view.setup(session)
@@ -109,6 +132,7 @@ func run() -> void:
 	await _check_changed_agreement_ui(view, session)
 	await _check_conflict_ui(view, session)
 	await _check_resume_dialog(view, session)
+	await _check_password_ime_lock(session)
 	view.queue_free()
 	session.queue_free()
 	await process_frame
@@ -214,7 +238,7 @@ func _check_resume_dialog(view: Control, session: Node) -> void:
 	var dialog := _agreement(view)
 	if dialog == null: return
 	await _read_and_confirm(dialog)
-	check(await until(func(): return dialog.get_node("%Notice").text.contains("注册结果未知")), "lost response visibly requests original-input verification")
+	check(await until(func(): return dialog.get_node("%Notice").text.contains("无法确认上次注册是否成功") and dialog.get_node("%Notice").text.contains("原用户名、密码和邀请码")), "lost response visibly requests original-input verification")
 	dialog.request_close()
 	await process_frame
 	view.get_node("%Submit").pressed.emit()
@@ -289,19 +313,20 @@ func _check_probe_controls(view: Control) -> void:
 
 func _check_tls_messages() -> void:
 	var tls := AccountView._error_text("NETWORK_ERROR", 0, "RESULT_TLS_HANDSHAKE_ERROR")
-	check(tls == "当前版本过低，请更新最新版本", "tls certificate failure asks for a client update")
+	check(tls.contains("证书校验失败") and not tls.contains("版本过低"),
+		"tls certificate failure explains the certificate problem")
 	check(AccountView._error_text("PUBLIC_KEY_ERROR", 0, "RESULT_TLS_HANDSHAKE_ERROR") == tls,
 		"tls detail overrides public key generic text")
 	var engine_detail := "TLS handshake error: -9984 (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)"
 	check(AccountView._is_tls_failure(engine_detail),
 		"engine certificate detail is recognized")
 	check(AccountView._error_text("NETWORK_ERROR", 0, engine_detail) == tls,
-		"engine certificate detail asks for a client update")
+		"engine certificate detail uses the certificate failure message")
 	check(not AccountView._is_tls_failure("RESULT_CANT_CONNECT"), "non-tls transport failure is not misclassified")
 	check(AccountView._error_text("NETWORK_ERROR", 0, "RESULT_CANT_CONNECT") == "无法连接服务器，请检查地址和网络。",
 		"non-tls network message is unchanged")
-	check(AccountView._error_text("HTTP_ERROR", 400, "注册失败，请检查邀请码或用户名") == "注册失败，请检查邀请码或用户名",
-		"server business detail survives generic HTTP error")
+	check(AccountView._error_text("HTTP_ERROR", 400, "注册失败，请检查邀请码或用户名") == "服务器暂时无法处理，请稍后重试。",
+		"raw HTTP detail is not shown to the user")
 	var original := str(ProjectSettings.get_setting("network/tls/certificate_bundle_override", ""))
 	ProjectSettings.set_setting("network/tls/certificate_bundle_override", "")
 	check(AccountView._error_text("NETWORK_ERROR", 0, "RESULT_TLS_HANDSHAKE_ERROR").contains("证书校验失败"),
@@ -310,11 +335,13 @@ func _check_tls_messages() -> void:
 	var result := {"ok":false, "baseline":{"ok":true, "stage":"HTTP"},
 		"target":{"ok":false, "stage":"TLS", "detail":"RESULT_TLS_HANDSHAKE_ERROR"}}
 	var hint := AccountView._probe_status_text(result, "fallback")
-	check(hint == "当前版本过低，请更新最新版本", "probe result asks for a client update")
+	check(hint.contains("证书校验失败") and not hint.contains("版本过低"),
+		"probe result explains certificate validation failure")
 	var both := {"ok":false, "baseline":{"ok":false, "stage":"DNS"},
 		"target":{"ok":false, "stage":"TLS", "detail":"RESULT_TLS_HANDSHAKE_ERROR"}}
-	check(AccountView._probe_status_text(both, "fallback") == "当前版本过低，请更新最新版本",
-		"tls hint without baseline still asks for a client update")
+	var both_hint := AccountView._probe_status_text(both, "fallback")
+	check(both_hint.contains("证书校验失败") and not both_hint.contains("版本过低"),
+		"fixed CA certificate failure does not claim the client is outdated")
 	check(AccountView._probe_text({"stage":"TLS", "duration_ms":533}) == "TLS 证书校验失败 533ms",
 		"probe line names the tls stage")
 
@@ -339,3 +366,45 @@ func check_focus_order(view: Control, username: LineEdit) -> void:
 	press_tab()
 	await process_frame
 	check(focused_name(view) == "AutoLogin", "Tab reaches automatic login after remember login")
+
+
+func _check_password_ime_lock(session: Node) -> void:
+	var fake_input := FakeInputService.new()
+	var ime_view = load(VIEW_SCENE).instantiate()
+	ime_view.input_service = fake_input
+	ime_view.setup(session)
+	root.add_child(ime_view)
+	ime_view.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	ime_view.size = Vector2(500, 650)
+	await process_frame
+	ime_view.get_node("%Password").grab_focus()
+	await process_frame
+	check(fake_input.controller.calls == [true] and fake_input.ime_active_calls.back() == false,
+		"focusing password field forces English IME and disables OS composition")
+	ime_view.get_node("%TogglePassword").button_pressed = true
+	ime_view.get_node("%TogglePassword").grab_focus()
+	await process_frame
+	check(fake_input.controller.calls == [true] and fake_input.ime_active_calls.back() == false,
+		"toggling password visibility keeps English IME locked")
+	ime_view.get_node("%Username").grab_focus()
+	await process_frame
+	check(fake_input.controller.calls.back() == false and fake_input.ime_active_calls.back() == true,
+		"leaving password field restores keyboard layout and IME")
+	ime_view.select_mode("register")
+	ime_view.get_node("%Confirm").grab_focus()
+	await process_frame
+	check(fake_input.controller.calls.back() == true and fake_input.ime_active_calls.back() == false,
+		"focusing confirm password field locks English IME")
+	ime_view.hide()
+	await process_frame
+	check(fake_input.controller.calls.back() == false and fake_input.ime_active_calls.back() == true,
+		"hiding account view restores keyboard layout and IME")
+	ime_view.show()
+	ime_view.select_mode("login")
+	ime_view.get_node("%Password").grab_focus()
+	await process_frame
+	check(fake_input.controller.calls.back() == true, "re-focusing password re-locks English IME")
+	ime_view.queue_free()
+	await process_frame
+	check(fake_input.controller.calls.back() == false and fake_input.ime_active_calls.back() == true,
+		"exiting tree restores keyboard layout and IME")

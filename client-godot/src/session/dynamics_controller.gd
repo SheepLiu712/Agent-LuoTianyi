@@ -8,11 +8,11 @@ signal latest_unread_changed(post: Dictionary)
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
-const JsonNumber = preload("res://src/domain/json_number.gd")
-const Http = preload("res://src/network/json_request.gd")
+const DynamicsApi = preload("res://src/network/dynamics_api.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 
-const PAGE_SIZE := 10
-const COMMENT_PAGE_SIZE := 20
+const PAGE_SIZE := DynamicsApi.PAGE_SIZE
+const COMMENT_PAGE_SIZE := DynamicsApi.COMMENT_PAGE_SIZE
 const MAX_REFRESH_PAGES := 20
 const SYNC_CANDIDATES := 5
 const RETENTION_MS := 500
@@ -21,9 +21,8 @@ var _session := {}
 var _logger: RefCounted
 var _persistence: RefCounted
 var _history_root := ""
-var _timeout: float
+var _api: Node
 var _generation := 0
-var _requests: Array[Node] = []
 var _timer: Timer
 var _posts: Array[Dictionary] = []
 var _comments := {}
@@ -42,12 +41,25 @@ var _server_unread := 0
 var _server_comment_unread := 0
 var _feed_loaded := false
 var _storage_ready := false
+var _retention_days := 90
+
+func set_retention_days(days: int) -> void:
+	if days not in [30, 90, 365]:
+		return
+	_retention_days = days
+	if _persistence != null:
+		_persistence.set_retention_days(days)
+	if _storage_ready:
+		_reload_all.call_deferred()
+	else:
+		_posts.assign(_posts.filter(_within_retention))
 
 
-func _init(logger: RefCounted = null, persistence: RefCounted = null, timeout: float = 15.0) -> void:
+func _init(logger: RefCounted, persistence: RefCounted = null, timeout: float = Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, api: Node = null) -> void:
 	_logger = logger
 	_persistence = persistence
-	_timeout = timeout
+	_api = api if api != null else DynamicsApi.new(logger, timeout)
+	add_child(_api)
 
 
 func _ready() -> void:
@@ -83,8 +95,7 @@ func stop() -> void:
 	_generation += 1
 	if _timer != null:
 		_timer.stop()
-	for request in _requests.duplicate():
-		request.cancel()
+	_api.cancel()
 	_session.clear()
 	_posts.clear()
 	_comments.clear()
@@ -184,11 +195,9 @@ func load_more() -> void:
 
 
 func _sync_feed(cursor: String, refresh: bool, generation: int) -> Dictionary:
-	var result := await _request("/dynamics", HTTPClient.METHOD_GET, {}, PAGE_SIZE, cursor)
+	var result: Dictionary = await _api.fetch_page(_session, cursor)
 	if generation != _generation:
 		return _failure("CANCELLED")
-	if result.ok:
-		result = _page(result.data, cursor, false)
 	if not result.ok:
 		return result
 	var persisted := await _persist_posts(result.items, refresh)
@@ -236,13 +245,9 @@ func load_comments(id: String, more: bool = false) -> void:
 
 
 func _fetch_comment_page(id: String, state: Dictionary, cursor: String, generation: int) -> Dictionary:
-	var result := await _request(
-		"/dynamics/" + id.uri_encode() + "/comments", HTTPClient.METHOD_GET,
-		{}, COMMENT_PAGE_SIZE, cursor)
+	var result: Dictionary = await _api.fetch_page(_session, cursor, true, id)
 	if generation != _generation:
 		return _failure("CANCELLED")
-	if result.ok:
-		result = _page(result.data, cursor, true, id)
 	if not result.ok:
 		return result
 	var saved := await _save_comment_page(id, result.items, result.cursor, result.has_more, false, false, state)
@@ -304,7 +309,7 @@ func refresh_unread() -> void:
 		return
 	_unread_busy = true
 	var generation := _generation
-	var result := await _request("/dynamics/unread")
+	var result: Dictionary = await _api.unread(_session)
 	if generation != _generation:
 		return
 	if result.ok:
@@ -325,11 +330,9 @@ func sync_server_read() -> Dictionary:
 	if _session.is_empty():
 		return _failure("NOT_READY")
 	var generation := _generation
-	var result: Dictionary = await _request("/dynamics/read", HTTPClient.METHOD_POST)
+	var result: Dictionary = await _api.mark_read(_session)
 	if generation != _generation:
 		return _failure("CANCELLED")
-	if result.ok and result.data.get("ok") != true:
-		result = _failure("INVALID_RESPONSE")
 	_log("complete", result.code)
 	return result
 
@@ -368,9 +371,7 @@ func mark_read() -> void:
 		_notify()
 	if _session.is_empty():
 		return
-	var result: Dictionary = await _request("/dynamics/read", HTTPClient.METHOD_POST)
-	if result.ok and result.data.get("ok") != true:
-		result = _failure("INVALID_RESPONSE")
+	var result: Dictionary = await _api.mark_read(_session)
 	if result.ok:
 		await _apply_server_unread(result.data)
 	_state.unread_code = result.code
@@ -410,17 +411,11 @@ func _write(id: String, content: String, parent: String) -> Dictionary:
 		return _failure("BUSY", "dynamics write is blocked by another operation")
 	_writing = true
 	var generation := _generation
-	var data := {"content": content}
-	var path := "/dynamics"
-	if not id.is_empty():
-		path += "/" + id.uri_encode() + "/comments"
-		data.parent_comment_id = null if parent.is_empty() else parent
-	var result := await _request(path, HTTPClient.METHOD_POST, data)
+	var result: Dictionary = await _api.write(_session, id, content, parent)
+
 	_writing = false
 	if generation != _generation:
 		return _failure("CANCELLED", "dynamics write was cancelled")
-	if result.ok and not _valid_item(result.data.get("item"), not id.is_empty(), id):
-		result = _failure("INVALID_RESPONSE", "server item does not match the written post or comment")
 	if result.ok:
 		await _accept_written_item(id, result.data.item)
 	_notify()
@@ -445,7 +440,7 @@ func _accept_written_item(id: String, item: Dictionary) -> void:
 func _open_scope() -> bool:
 	if _persistence == null:
 		return false
-	var scope := AccountScope.key(str(_session.get("server", "")), str(_session.get("username", "")))
+	var scope := AccountScope.compute_key(str(_session.get("server", "")), str(_session.get("username", "")))
 	if scope.is_empty() or _history_root.is_empty():
 		return false
 	var result: Dictionary = await _persistence.open_scope(_history_root, scope)
@@ -456,7 +451,10 @@ func _open_scope() -> bool:
 func _reload_all() -> void:
 	if not _storage_ready:
 		return
+	var generation := _generation
 	var result: Dictionary = await _persistence.load_posts()
+	if generation != _generation:
+		return
 	if not result.ok:
 		_state.code = result.code
 		_notify()
@@ -552,10 +550,16 @@ func _persist_posts(items: Array, refresh: bool, prune: bool = true) -> Dictiona
 
 func _merge_memory(items: Array, refresh: bool) -> void:
 	_posts = _merge([] if refresh else _posts, items)
+	_posts.assign(_posts.filter(_within_retention))
 	_posts.sort_custom(func(a, b):
 		return (str(a.created_at) > str(b.created_at)
 			or (str(a.created_at) == str(b.created_at) and str(a.id) > str(b.id))))
 	_recompute_memory_unread()
+
+func _within_retention(post: Dictionary) -> bool:
+	var wall := int(Time.get_unix_time_from_system()) + int(Time.get_time_zone_from_system().bias) * 60
+	var cutoff := Time.get_datetime_string_from_unix_time(wall - _retention_days * 86400).replace("T", " ")
+	return str(post.get("created_at", "")).replace("T", " ") >= cutoff
 
 
 func _recompute_memory_unread() -> void:
@@ -575,11 +579,9 @@ func _recompute_memory_unread() -> void:
 
 
 func _read_unread_counts(result: Dictionary) -> Dictionary:
-	var count: Variant = result.data.get("unread_count")
-	var dynamic_count: Variant = result.data.get("unread_dynamic_count", 0)
-	var comment_count: Variant = result.data.get("unread_comment_count", 0)
-	if not _valid_count(count) or not _valid_count(dynamic_count) or not _valid_count(comment_count):
-		return _failure("INVALID_RESPONSE")
+	var count := int(result.data.unread_count)
+	var dynamic_count := int(result.data.get("unread_dynamic_count", 0))
+	var comment_count := int(result.data.get("unread_comment_count", 0))
 	_server_unread = int(dynamic_count)
 	_server_comment_unread = int(comment_count)
 	_state.unread = int(count) if not _feed_loaded else _state.unread
@@ -721,11 +723,7 @@ func _sync_tail_pages(id: String, state: Dictionary, start_cursor: String) -> Di
 	var has_more := false
 	for _page_index in MAX_REFRESH_PAGES:
 		guard[cursor] = true
-		var result: Dictionary = await _request(
-			"/dynamics/" + id.uri_encode() + "/comments", HTTPClient.METHOD_GET,
-			{}, COMMENT_PAGE_SIZE, cursor)
-		if result.ok:
-			result = _page(result.data, cursor, true, id)
+		var result: Dictionary = await _api.fetch_page(_session, cursor, true, id)
 		if not result.ok:
 			return {"ok": false}
 		has_more = bool(result.has_more)
@@ -745,80 +743,6 @@ func _poll() -> void:
 		return
 	await refresh_unread()
 	_schedule_comment_sync()
-
-
-func _request(path: String, method: int = HTTPClient.METHOD_GET, data: Dictionary = {},
-		limit: int = 0, cursor: String = "") -> Dictionary:
-	if _session.is_empty() or _requests.size() >= 8:
-		return _failure("BUSY")
-	var http := Http.new(_timeout, 8 * 1024 * 1024, _logger)
-	add_child(http)
-	_requests.append(http)
-	var url: String = str(_session.server) + path
-	var headers: PackedStringArray = []
-	if method == HTTPClient.METHOD_GET:
-		url += "?username=" + str(_session.username).uri_encode()
-		if limit > 0:
-			url += "&limit=%s" % limit
-		if not cursor.is_empty():
-			url += "&cursor=" + cursor.uri_encode()
-		headers.append("Authorization: Bearer " + str(_session.message_token))
-	else:
-		data = data.duplicate(true)
-		data.merge({"username": _session.username, "token": _session.message_token}, true)
-	var result: Dictionary = await http.send(url, method, data, headers)
-	_requests.erase(http)
-	http.queue_free()
-	return result
-
-
-func _page(data: Dictionary, cursor: String, comments: bool, id: String = "") -> Dictionary:
-	if not _valid_page_shape(data, cursor, comments, id):
-		return _failure("INVALID_RESPONSE")
-	return {
-		"ok": true, "code": "OK", "items": data.items,
-		"has_more": data.has_more, "cursor": _page_cursor(data, cursor),
-	}
-
-
-func _valid_page_shape(data: Dictionary, cursor: String, comments: bool, id: String) -> bool:
-	if not data.get("items") is Array or not data.get("has_more") is bool:
-		return false
-	if not _valid_next_cursor(data, data.get("next_cursor"), cursor):
-		return false
-	if data.items.size() > (COMMENT_PAGE_SIZE if comments else PAGE_SIZE):
-		return false
-	for item in data.items:
-		if not _valid_item(item, comments, id):
-			return false
-	return true
-
-
-func _page_cursor(data: Dictionary, cursor: String) -> String:
-	if data.has_more:
-		return str(data.next_cursor)
-	if not data.items.is_empty() and data.items[-1].get("cursor") is String:
-		return str(data.items[-1].cursor)
-	return cursor
-
-
-func _valid_item(item: Variant, comment: bool, id: String = "") -> bool:
-	if not item is Dictionary:
-		return false
-	for field in ["id", "author_name", "content", "created_at", "author_type"]:
-		if not item.get(field) is String:
-			return false
-	if str(item.id).is_empty():
-		return false
-	if comment:
-		return item.get("dynamic_id") == id \
-			and (item.get("parent_comment_id") == null or item.get("parent_comment_id") is String)
-	return item.get("allow_comment") is bool
-
-
-func _valid_next_cursor(data: Dictionary, next: Variant, cursor: String) -> bool:
-	return not data.has_more \
-		or (next is String and not str(next).is_empty() and str(next) != cursor and not data.items.is_empty())
 
 
 func _comments_blocked(id: String) -> bool:
@@ -884,15 +808,12 @@ func _notify() -> void:
 
 
 func _log(phase: String, code: String) -> void:
-	if _logger != null:
-		_logger.record_as("business", "dynamics_state", {
-			"phase": phase, "code": code, "reason": "dynamics",
-			"count": _posts.size(), "level": "WARN" if code not in ["", "OK"] else "INFO"})
+	_logger.record_as("business", "dynamics_state", {
+		"phase": phase, "code": code, "reason": "dynamics",
+		"count": _posts.size(), "level": "WARN" if code not in ["", "OK"] else "INFO"})
 
 
 func _log_write(event: String, result: Dictionary) -> void:
-	if _logger == null:
-		return
 	var ok: bool = result.get("ok", false)
 	_logger.record_as("business", event, {
 		"phase": "complete" if ok else "failed",
@@ -902,13 +823,8 @@ func _log_write(event: String, result: Dictionary) -> void:
 
 
 func _log_comment_rejected(code: String, detail: String) -> void:
-	if _logger != null:
-		_logger.record_as("business", "dynamics_comment_rejected", {
-			"phase": "failed", "code": code, "level": "WARN", "detail": detail})
-
-
-static func _valid_count(value: Variant) -> bool:
-	return JsonNumber.as_index(value) >= 0
+	_logger.record_as("business", "dynamics_comment_rejected", {
+		"phase": "failed", "code": code, "level": "WARN", "detail": detail})
 
 
 static func _now_ms() -> int:

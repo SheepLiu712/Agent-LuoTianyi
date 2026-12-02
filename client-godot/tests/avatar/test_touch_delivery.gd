@@ -10,9 +10,10 @@ func until(predicate: Callable) -> void:
 	var deadline := Time.get_ticks_msec() + 2500
 	while not predicate.call() and Time.get_ticks_msec() < deadline: await process_frame
 func run() -> void:
-	var transport = load("res://src/network/websocket_transport.gd").new()
-	var audio = load("res://tests/support/native_reply_audio.gd").new()
-	var session = load("res://src/session/chat_session.gd").new(transport, null, audio)
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var transport = load("res://src/network/websocket_transport.gd").new(Callable(), logger)
+	var audio = load("res://tests/support/native_reply_audio.gd").new(logger)
+	var session = load("res://src/session/chat_session.gd").new(transport, logger, audio)
 	root.add_child(session)
 	check(session.has_method("record_touch"), "session accepts avatar touches")
 	if failures.is_empty():

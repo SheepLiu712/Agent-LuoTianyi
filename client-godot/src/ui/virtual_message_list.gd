@@ -1,16 +1,16 @@
 extends ScrollContainer
 ## Virtualized chat timeline with deterministic scroll-to-latest convergence and reading-anchor preservation.
 
-signal visible_messages(ids: Array[String])
+signal visible_messages_changed(ids: Array[String])
 signal at_latest_changed(at_latest: bool)
 signal older_requested
 signal interacted
-signal audio_action(id: String, action: String)
+signal audio_action_requested(id: String, action: String)
 signal image_opened(texture: Texture2D)
-signal image_action(id: String, action: String)
-signal delivery_action(id: String, action: String)
+signal image_action_requested(id: String, action: String)
+signal delivery_action_requested(id: String, action: String)
 
-const Bubble = preload("res://scenes/ui/chat/message_bubble.tscn")
+const BUBBLE_SCENE = preload("res://scenes/ui/chat/message_bubble.tscn")
 const ChatTime = preload("res://src/ui/chat_time.gd")
 ## failed / DELIVERY_UNCERTAIN 必须留在时间线里可见；新状态机不再产生 uncertain。
 const HIDDEN_STATUSES: Array[String] = []
@@ -38,6 +38,8 @@ var _stable_follow := true
 var _stable_ready := false
 var _last_at_latest := true
 var _ui_style: RefCounted
+var _prefs: RefCounted
+var _last_tail_id := ""
 var _older_state := "idle"
 var _older_armed := false
 var _user_avatar: Texture2D
@@ -57,9 +59,37 @@ func set_agent_avatar(texture: Texture2D) -> void:
 
 
 func set_ui_style(style: RefCounted) -> void:
+	if _ui_style != null and _ui_style.style_changed.is_connected(_on_style_or_prefs_changed):
+		_ui_style.style_changed.disconnect(_on_style_or_prefs_changed)
 	_ui_style = style
+	if _ui_style != null:
+		_ui_style.style_changed.connect(_on_style_or_prefs_changed)
 	for bubble in _nodes.values():
 		bubble.set_ui_style(style)
+
+
+func set_preferences(prefs: RefCounted) -> void:
+	if _prefs != null and _prefs.changed.is_connected(_on_prefs_changed):
+		_prefs.changed.disconnect(_on_prefs_changed)
+	_prefs = prefs
+	if _prefs != null:
+		_prefs.changed.connect(_on_prefs_changed)
+	_on_style_or_prefs_changed()
+
+
+func _on_prefs_changed(keys: Array) -> void:
+	for key in ["time_group_minutes", "timestamp_format", "chat_density", "chat_font_size", "font_family", "image_thumb_max"]:
+		if keys.has(key):
+			_on_style_or_prefs_changed()
+			return
+
+
+func _on_style_or_prefs_changed() -> void:
+	if _messages.is_empty():
+		return
+	_heights.clear()
+	_sync_time_markers()
+	_layout(_layout_anchor(), _layout_follow())
 
 
 func _ready() -> void:
@@ -96,13 +126,33 @@ func set_messages(messages: Array[Dictionary]) -> void:
 	_sync_time_markers()
 	_rebuild_indices()
 	_prune_missing()
+	var next_tail := str(_messages.back().get("id", ""))
+	var appended_new := not _last_tail_id.is_empty() and next_tail != _last_tail_id and _indices.has(_last_tail_id)
+	_last_tail_id = next_tail
+	if appended_new and _should_auto_scroll_new_reply():
+		follow = true
+		_stable_follow = true
+		anchor = {}
 	anchor = _resolve_anchor(anchor, anchor_index)
 	_older_armed = false
 	_layout(anchor, follow)
 
 
+func _should_auto_scroll_new_reply() -> bool:
+	return _prefs != null and str(_prefs.get_value("history_new_reply_behavior")) == "scroll"
+
+
+func _bubble_spacing(system_message: bool) -> float:
+	if system_message:
+		return 4.0
+	var density := str(_ui_style.get_chat_density()) if (_ui_style != null and _ui_style.has_method("get_chat_density")) else "standard"
+	return 8.0 if density == "compact" else (24.0 if density == "spacious" else 17.0)
+
+
 func _sync_time_markers() -> void:
-	var next_markers := ChatTime.markers(_messages)
+	var gap := float(int(_prefs.get_value("time_group_minutes")) * 60) if _prefs != null else ChatTime.GAP_SECONDS
+	var fmt := str(_prefs.get_value("timestamp_format")) if _prefs != null else "absolute"
+	var next_markers := ChatTime.markers(_messages, gap, fmt)
 	for id in _heights.keys():
 		if _time_markers.get(id, "") != next_markers.get(id, ""):
 			_heights.erase(id)
@@ -363,7 +413,7 @@ func _collect_bubble_heights() -> bool:
 			continue
 		var system_message: bool = _nodes[id].get_node("%System").visible
 		var minimum_height := 18.0 if system_message else 54.0
-		var spacing := 4.0 if system_message else 17.0
+		var spacing := _bubble_spacing(system_message)
 		var height: float = maxf(minimum_height, _nodes[id].get_combined_minimum_size().y) + spacing
 		if absf(float(_heights.get(id, 100.0)) - height) > 1.0:
 			_heights[id] = height
@@ -460,7 +510,7 @@ func _render() -> void:
 	_prune_unwanted(wanted)
 	if visible != _visible:
 		_visible = visible
-		visible_messages.emit(get_visible_ids())
+		visible_messages_changed.emit(get_visible_ids())
 
 
 func _ensure_bubble(id: String, message: Dictionary) -> void:
@@ -497,17 +547,17 @@ func _at(position_y: float) -> int:
 
 
 func _create_bubble(id: String, message: Dictionary) -> void:
-	var bubble = Bubble.instantiate()
+	var bubble = BUBBLE_SCENE.instantiate()
 	if _ui_style != null:
 		bubble.set_ui_style(_ui_style)
 	bubble.set_user_avatar(_user_avatar)
 	bubble.set_agent_avatar(_agent_avatar)
 	_canvas.add_child(bubble)
 	bubble.configure(message)
-	bubble.audio_action.connect(func(action): audio_action.emit(id, action))
+	bubble.audio_action_requested.connect(func(action): audio_action_requested.emit(id, action))
 	bubble.image_opened.connect(func(texture): image_opened.emit(texture))
-	bubble.image_action.connect(func(action): image_action.emit(id, action))
-	bubble.delivery_action.connect(func(action): delivery_action.emit(id, action))
+	bubble.image_action_requested.connect(func(action): image_action_requested.emit(id, action))
+	bubble.delivery_action_requested.connect(func(action): delivery_action_requested.emit(id, action))
 	_nodes[id] = bubble
 	bubble.minimum_size_changed.connect(_bubble_minimum_changed.bind(id))
 	_queue_measure()

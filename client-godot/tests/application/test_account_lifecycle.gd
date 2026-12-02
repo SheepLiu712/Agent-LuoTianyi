@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Lifecycle = preload("res://src/application/account_lifecycle.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 var failures: Array[String] = []
 
 class Controller extends Node:
@@ -36,7 +37,7 @@ func _initialize() -> void:
 	root.add_child(models)
 	root.add_child(dynamics)
 	var optional := Capability.new()
-	var lifecycle := Lifecycle.new(chat, models, dynamics, optional)
+	var lifecycle := Lifecycle.new(chat, models, dynamics, RecordingLogger.new(), optional)
 	var session := {"server":"https://example.invalid", "username":"alice", "message_token":"token"}
 	chat.result = ERR_INVALID_PARAMETER
 	check(lifecycle.start(session) == ERR_INVALID_PARAMETER, "transport failure is returned")

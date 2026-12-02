@@ -29,14 +29,22 @@ var _finished: Dictionary = {}
 var _logged_replies: Dictionary = {}
 var _state := {"phase":"idle", "code":"", "thinking":false, "speaking":false}
 var _history: Node
-var _waiting_history := false
-var _pending_history: Dictionary = {}
+var _delivery: RefCounted
+var _waiting_history: bool:
+	get: return _delivery._waiting_history
+	set(value): _delivery._waiting_history = value
+var _pending_history: Dictionary:
+	get: return _delivery._pending_history
 ## 已提交到 local_messages 的待发记录。boundary 放行时只发送这些记录，
 ## 仍在 save_local 中的记录由保存协程在提交成功后自行发送。
-var _committed_local: Dictionary = {}
-var _outgoing: Dictionary = {}
-var _delivering: Dictionary = {}
-var _wire_ids: Dictionary = {}
+var _committed_local: Dictionary:
+	get: return _delivery._committed_local
+var _outgoing: Dictionary:
+	get: return _delivery._outgoing
+var _delivering: Dictionary:
+	get: return _delivery._delivering
+var _wire_ids: Dictionary:
+	get: return _delivery._wire_ids
 var _reading: RefCounted
 var _images: Node
 var _models: Node
@@ -49,7 +57,11 @@ var _history_root := ""
 var _media_migration: Object
 var _avatar_source: Node
 
-func _init(transport: Node, logger: RefCounted = null, media: Node = null, history: Node = null, reading: RefCounted = null, images: Node = null, models: Node = null, persistence: RefCounted = null) -> void:
+func _init(transport: Node, logger: RefCounted, media: Node = null, history: Node = null, reading: RefCounted = null, images: Node = null, models: Node = null, persistence: RefCounted = null) -> void:
+	_delivery = preload("res://src/session/message_delivery.gd").new(transport, history, persistence, logger,
+		func() -> Dictionary: return _by_id, func() -> Dictionary: return _state, _model_types)
+	_delivery.changed.connect(func(): changed.emit())
+	_delivery.system_error.connect(_system_error)
 	_transport = transport
 	_logger = logger
 	_models = models
@@ -59,8 +71,8 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 		# 模型结果不进可靠发送队列：服务端收到 llm_response 不回 server_ack，
 		# 断线时服务端会让该连接挂起的模型请求失败，补发没有接收方，所以断线时直接丢弃。
 		models.completed.connect(func(response): _transport.send_direct("llm_response", response))
-		if models.has_signal("stream_delta"):
-			models.stream_delta.connect(func(response): _transport.send_direct("llm_response", response))
+		if models.has_signal("stream_delta_received"):
+			models.stream_delta_received.connect(func(response): _transport.send_direct("llm_response", response))
 	_media = media if media != null else Audio.new(logger)
 	add_child(_media)
 	_media.playback_finished.connect(_audio_finished)
@@ -77,7 +89,7 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 		_state.speaking = state.playing
 		state_changed.emit(get_state()))
 	if _media.has_method("get_audio_cache"):
-		_user_audio = UserAudio.new(_media.get_audio_cache(), _media)
+		_user_audio = UserAudio.new(_media.get_audio_cache(), _logger, _media)
 		add_child(_user_audio)
 		_user_audio.changed.connect(func(id,state): user_audio_changed.emit(id,state))
 	add_child(transport)
@@ -90,11 +102,11 @@ func _init(transport: Node, logger: RefCounted = null, media: Node = null, histo
 	if history != null:
 		add_child(history)
 		history.page_received.connect(_latest_page)
-		history.older_page.connect(_history_page)
-		history.restore_page.connect(_restore_page)
+		history.older_page_received.connect(_history_page)
+		history.local_history_loaded.connect(_restore_page)
 		if history.has_signal("delivery_reconciled"):
 			history.delivery_reconciled.connect(_delivery_reconciled)
-		history.boundary_ready.connect(_release_history_sends)
+		history.send_boundary_released.connect(_release_history_sends)
 		# 媒体接口要的历史版本只在历史同步里有，账号 session 里没有。
 		if _user_audio != null and history.has_signal("history_epoch_changed"):
 			history.history_epoch_changed.connect(_user_audio.set_history_epoch)
@@ -142,11 +154,6 @@ func set_media_migration(migration: Object) -> void:
 	_media_migration = migration
 
 
-## 兼容旧装配入口：语义已扩展到语音与图片。
-func set_audio_migration(migration: Object) -> void:
-	set_media_migration(migration)
-
-
 ## 迁移落盘后让气泡重新问一次缓存：播放条不会因为早先的空结果一直缺席。
 func refresh_message_audio(ids: Array) -> void:
 	if _media != null:
@@ -162,7 +169,7 @@ func refresh_message_images(ids: Array) -> void:
 func _history_session(session: Dictionary) -> Dictionary:
 	var next := session.duplicate(true)
 	next.history_root = str(next.get("history_root", _history_root))
-	next.scope = AccountScope.key(str(session.get("server", "")), str(session.get("username", "")))
+	next.scope = AccountScope.compute_key(str(session.get("server", "")), str(session.get("username", "")))
 	return next
 
 func set_typing(active: bool, text_length: int = 0) -> Error:
@@ -179,7 +186,8 @@ func set_typing(active: bool, text_length: int = 0) -> Error:
 func send_text(text: String) -> String:
 	if text.strip_edges().is_empty() or _state.phase in ["idle", "auth_rejected"]:
 		return ""
-	set_typing(false)
+	# 正在输入仅为提示状态，发送失败不影响消息发送主链路。
+	var _typing_err: Error = set_typing(false)
 	var message := _make_local_message("text", text)
 	return _queue_or_send(message, "user_text", {"message": text})
 
@@ -198,7 +206,8 @@ func send_image(bytes: PackedByteArray, mime: String) -> String:
 	var id := _queue_or_send(_make_local_message("image", ""), "user_image", payload)
 	if id.is_empty():
 		return ""
-	_images.store_local(id, attachment.bytes)
+	# store_local 失败已由 HistoryImages 内部记录 storage_history_image_ready（CACHE_WRITE_FAILED）。
+	var _image_store_err: Error = _images.store_local(id, attachment.bytes)
 	_clear_image_error()
 	return id
 
@@ -207,11 +216,7 @@ func send_image(bytes: PackedByteArray, mime: String) -> String:
 ## 在发出时读取而不存进发送意图，手动重试和重启后补发都会用同步后的新版本。
 ## 版本未知时不带这个字段（服务端只在字段存在时校验，空字符串也会被判为不一致）。
 func _add_history_epoch(payload: Dictionary) -> void:
-	if _history == null or not _history.has_method("get_history_epoch"):
-		return
-	var epoch: String = _history.get_history_epoch()
-	if not epoch.is_empty():
-		payload["history_epoch"] = epoch
+	_delivery._add_history_epoch(payload)
 
 
 ## 本地接纳即落盘：重启后能辨认「未发送 / 结果不确定」，但不重建发送队列。
@@ -261,71 +266,20 @@ func _send_now(message: Dictionary, event_type: String, payload: Dictionary) -> 
 
 ## 本地尾部提交 → 视 boundary 状态立即发送或继续排队。
 func _persist_and_deliver(message: Dictionary, entry: Dictionary) -> void:
-	var id := str(message.id)
-	if _persistence != null:
-		var saved: Dictionary = await _persistence.save_local(message.duplicate(true), entry)
-		if not saved.ok:
-			_pending_history.erase(id)
-			_committed_local.erase(id)
-			_mark_failed(message, "CACHE_WRITE_FAILED")
-			return
-	if not _by_id.has(id) or message.status == "failed":
-		return
-	_committed_local[id] = true
-	if _waiting_history or _state.phase != "ready":
-		_pending_history[id] = entry
-		if _waiting_history and message.status != "waiting_history":
-			message.status = "waiting_history"
-			changed.emit()
-		return
-	_committed_local.erase(id)
-	await _deliver(message, entry)
+	await _delivery._persist_and_deliver(message, entry)
 
 
 func _deliver(message: Dictionary, entry: Dictionary) -> void:
-	var id := str(message.id)
-	if message.status in ["sending", "sent"] or _delivering.has(id):
-		return
-	if not _by_id.has(id):
-		return
-	if _waiting_history or _state.phase != "ready":
-		_pending_history[id] = entry
-		_committed_local[id] = true
-		return
-	_delivering[id] = true
-	var payload: Dictionary = entry.get("payload", {}).duplicate(true)
-	payload["llm_mode"] = {"types": _model_types(), "stream": true}
-	_add_history_epoch(payload)
-	var wire: String = _transport.send_event(str(entry.get("event", "")), payload, true, false, id)
-	if wire.is_empty():
-		_delivering.erase(id)
-		_system_error("SEND_REJECTED", "", "transport rejected %s (state %s)" % [
-			str(entry.get("event", "")), str(_transport.get_state().get("code", ""))])
-		_mark_failed(message, "SEND_REJECTED")
-		return
-	_wire_ids[wire] = id
-	message.status = "sending"
-	_outgoing[id] = entry
-	_delivering.erase(id)
-	var persisted: Dictionary = await _persist_state(message, {"attempts_delta": 1})
-	if not persisted.ok:
-		# 帧已经交给传输层，不能让库里的 pending 在重启后再次自动发送。
-		message.status = "failed"
-		message.code = "DELIVERY_UNCERTAIN"
-		changed.emit()
-		await _persist_state(message)
-		return
-	changed.emit()
+	await _delivery._deliver(message, entry)
 
 
 func _accept_local(message: Dictionary) -> String:
 	_messages.append(message)
 	_by_id[message.id] = message
-	if _logger != null:
-		_logger.record_as("business", "message_queued", {"reply_id": message.id, "phase":"queued", "code":"OK"})
-		var text: Variant = message.get("text", "")
-		_logger.record_as("system", "state_snapshot", {"level":"DEBUG",
-			"data":{"kind":str(message.get("type", "")), "text_chars":str(text).length() if text is String else 0, "has_image":message.get("image") != null}})
+	_logger.record_as("business", "message_queued", {"reply_id": message.id, "phase":"queued", "code":"OK"})
+	var text: Variant = message.get("text", "")
+	_logger.record_as("system", "state_snapshot", {"level":"DEBUG",
+		"data":{"kind":str(message.get("type", "")), "text_chars":str(text).length() if text is String else 0, "has_image":message.get("image") != null}})
 	changed.emit()
 	return message.id
 
@@ -403,6 +357,15 @@ func _avatar_changed(side: String, texture: Texture2D) -> void:
 func set_volume(value: float) -> void:
 	_media.set_volume(value)
 
+func set_auto_play(enabled: bool) -> void:
+	_media.set_auto_play(enabled)
+
+func set_playback_speed(speed: float) -> void:
+	_media.set_playback_speed(speed)
+
+func pause_voice() -> void:
+	_media.pause_active_audio()
+
 func get_audio_state() -> Dictionary:
 	return _media.get_state()
 
@@ -449,7 +412,8 @@ func stop() -> void:
 		_reading.start("","")
 	if _user_audio != null:
 		_user_audio.stop()
-	_media.set_scope("", "")
+	# 复位空作用域时 audio_cache.set_scope 固定返回 ERR_INVALID_PARAMETER，属预期复位行为。
+	var _scope_reset_err: Error = _media.set_scope("", "")
 	_messages.clear()
 	_by_id.clear()
 	_replies.clear()
@@ -472,10 +436,9 @@ func _fail_pending_history() -> void:
 		_persist_status(id)
 
 func _connection_changed(connection: Dictionary) -> void:
-	if _logger != null:
-		_logger.record_as("business", "connection_state", {"phase":connection.get("phase","unknown"),
-			"code":connection.get("code",""), "reason":"connection",
-			"level":"WARN" if connection.get("code","") not in ["", "OK"] else "INFO"})
+	_logger.record_as("business", "connection_state", {"phase":connection.get("phase","unknown"),
+		"code":connection.get("code",""), "reason":"connection",
+		"level":"WARN" if connection.get("code","") not in ["", "OK"] else "INFO"})
 	_state.phase = connection.phase
 	_state.code = connection.code
 	if connection.phase != "ready":
@@ -492,52 +455,24 @@ func _connection_changed(connection: Dictionary) -> void:
 	state_changed.emit(get_state())
 
 func _delivery_changed(wire_id: String, status: String, code: String) -> void:
-	var id := str(_wire_ids.get(wire_id, wire_id))
-	var next_state := _delivery_state(status)
-	var next_code := code
-	if status == "uncertain" and next_code.is_empty():
-		next_code = "DELIVERY_UNCERTAIN"
-	if _logger != null:
-		_logger.record_as("business", "message_delivery", {"reply_id":id,"phase":next_state,"code":next_code,
-			"level":"WARN" if next_state == "failed" else "INFO"})
-	_resync_stale_history(next_code)
-	if not _by_id.has(id):
-		return
-	_by_id[id].status = next_state
-	_by_id[id].code = next_code
-	if next_state == "sent":
-		_outgoing.erase(id)
-	_committed_local.erase(id)
-	_persist_state(_by_id[id])
-	changed.emit()
+	_delivery._delivery_changed(wire_id, status, code)
 
 
 ## 服务端以 HISTORY_EPOCH_MISMATCH 拒收文字或图片（adapter.py _receive_validated_event，
 ## 经 negative_ack_v1 回 server_ack ok=false、retryable=false）：本地的历史版本已过期。
 ## 触发一次历史重新同步；同步拿到新版本后，手动重试会带上新版本（_add_history_epoch 在发出时读取）。
 func _resync_stale_history(code: String) -> void:
-	if code == "HISTORY_EPOCH_MISMATCH" and _history != null and _history.has_method("resync"):
-		_history.resync()
+	_delivery._resync_stale_history(code)
 
 
 func _receipt_received(wire_id: String, receipt: Dictionary) -> void:
-	var id := str(_wire_ids.get(wire_id, receipt.get("client_request_id", "")))
-	if id.is_empty() or not _by_id.has(id):
-		return
-	var message: Dictionary = _by_id[id]
-	message.server_uuid = str(receipt.get("message_uuid", ""))
-	message.server_index = int(receipt.get("index", -1))
-	message.history_epoch = str(receipt.get("history_epoch", ""))
-	message.client_request_id = str(receipt.get("client_request_id", id))
-	message.duplicate = bool(receipt.get("duplicate", false))
-	_persist_state(message)
-	changed.emit()
+	_delivery._receipt_received(wire_id, receipt)
 
 
 func _receive_committed(payload: Dictionary) -> void:
 	if _history != null and _history.has_method("apply_committed"):
 		var saved: Dictionary = await _history.apply_committed(payload)
-		if not saved.ok:
+		if not saved.ok and saved.code != "STORAGE_UNAVAILABLE":
 			return
 	var item: Variant = payload.get("item")
 	if item is Dictionary:
@@ -546,7 +481,7 @@ func _receive_committed(payload: Dictionary) -> void:
 
 func _merge_committed_item(item: Dictionary) -> void:
 	var uuid := str(item.get("uuid", ""))
-	var index := JsonNumber.as_index(item.get("index"))
+	var index := JsonNumber.parse_index(item.get("index"))
 	if uuid.is_empty() or index < 0:
 		return
 	var message: Dictionary = _by_id.get(uuid, {})
@@ -594,20 +529,13 @@ func _processing_failed(payload: Dictionary) -> void:
 
 ## 传输层状态映射到新的本地尾部状态机：不再产生 uncertain。
 static func _delivery_state(status: String) -> String:
-	match status:
-		"sent":
-			return "sent"
-		"failed", "uncertain":
-			return "failed"
-		_:
-			return "sending"
+	return preload("res://src/session/message_delivery.gd")._delivery_state(status)
 
 func _system_error(code: String, reply_id: String = "", detail: String = "") -> void:
-	if _logger != null:
-		var fields := {"code":code, "detail":detail, "phase":"error", "level":"ERROR"}
-		if not reply_id.is_empty():
-			fields.reply_id = reply_id
-		_logger.record_as("business", "message_error", fields)
+	var fields := {"code":code, "detail":detail, "phase":"error", "level":"ERROR"}
+	if not reply_id.is_empty():
+		fields.reply_id = reply_id
+	_logger.record_as("business", "message_error", fields)
 	_state.code = code
 	state_changed.emit(get_state())
 
@@ -787,21 +715,7 @@ func _release_history_sends() -> void:
 	_release_pending_sends()
 
 func _release_pending_sends() -> void:
-	if _waiting_history or _state.phase != "ready":
-		return
-	var queued := _pending_history.duplicate()
-	_pending_history.clear()
-	for id in queued:
-		# restore_page 可能已经用历史窗口替换了视图；缺失条目不能按下标访问。
-		if not _by_id.has(id):
-			_committed_local.erase(id)
-			continue
-		# save_local 尚未提交：保存协程会在成功后看到 boundary 已释放并自行发送。
-		if _persistence != null and not _committed_local.has(id):
-			continue
-		_committed_local.erase(id)
-		await _deliver(_by_id[id], queued[id])
-	changed.emit()
+	await _delivery._release_pending_sends()
 
 
 ## 本地缓存先显示：用历史窗口替换服务端视图，但保留等待历史期间用户已产生的
@@ -872,7 +786,8 @@ func unsaved_count() -> int:
 
 ## 关闭前的准备：停止新增网络请求，并收口流式待写。
 func prepare_close() -> void:
-	set_typing(false)
+	# 关闭阶段清理输入状态，失败不影响关闭落盘流程。
+	var _typing_err: Error = set_typing(false)
 	if _history != null:
 		_history.pause_catchup(true)
 
@@ -890,32 +805,16 @@ func _persist_status(id: String) -> void:
 
 
 func _persist_state(message: Dictionary, patch: Dictionary = {}) -> Dictionary:
-	var ok := {"ok": true, "code": "OK", "data": {}}
-	if _persistence == null:
-		return ok
-	var next := patch.duplicate(true)
-	next["state"] = str(message.get("status", "pending"))
-	next["error_code"] = str(message.get("code", ""))
-	next["content"] = str(message.get("text", ""))
-	next["stream_complete"] = bool(message.get("stream_complete", true))
-	next["server_uuid"] = str(message.get("server_uuid", ""))
-	next["server_index"] = int(message.get("server_index", -1))
-	next["history_epoch"] = str(message.get("history_epoch", ""))
-	return await _persistence.update_local(str(message.id), next)
+	return await _delivery._persist_state(message, patch)
 
 
 ## 重试与首次发送共用的“先提交本地意图”：失败时绝不触碰网络。
 func _save_intent(message: Dictionary, entry: Dictionary) -> Dictionary:
-	if _persistence == null:
-		return {"ok": true, "code": "OK", "data": {}}
-	return await _persistence.save_local(message.duplicate(true), entry)
+	return await _delivery._save_intent(message, entry)
 
 
 func _mark_failed(message: Dictionary, code: String) -> void:
-	message.status = "failed"
-	message.code = code
-	changed.emit()
-	_persist_state(message)
+	_delivery._mark_failed(message, code)
 
 func _history_page(messages: Array[Dictionary]) -> void:
 	var prepend: Array[Dictionary] = []
@@ -1017,42 +916,7 @@ func _delivery_reconciled(ids: Array) -> void:
 
 ## 用户手动重试：只接受本地失败记录，sending/sent 永不重发。
 func retry_message(id: String) -> bool:
-	if not _by_id.has(id):
-		return false
-	var message: Dictionary = _by_id[id]
-	if str(message.get("id_source", "")) != "local" or str(message.get("status", "")) != "failed":
-		return false
-	var entry: Variant = _outgoing.get(id, _entry_from_message(message))
-	if not entry is Dictionary or not entry.has("event"):
-		return false
-	_outgoing[id] = entry
-	message.code = ""
-	if _waiting_history:
-		message.status = "waiting_history"
-		_pending_history[id] = entry
-		changed.emit()
-		var queued: Dictionary = await _save_intent(message, entry)
-		if not queued.ok:
-			_pending_history.erase(id)
-			_committed_local.erase(id)
-			_mark_failed(message, str(queued.code))
-			return false
-		if not _waiting_history:
-			# boundary 在保存期间释放，而这条记录当时还没提交；现在补发。
-			_committed_local.erase(id)
-			await _deliver(message, entry)
-			return true
-		_committed_local[id] = true
-		changed.emit()
-		return true
-	message.status = "pending"
-	changed.emit()
-	var saved: Dictionary = await _save_intent(message, entry)
-	if not saved.ok:
-		_mark_failed(message, str(saved.code))
-		return false
-	await _deliver(message, entry)
-	return true
+	return await _delivery.retry_message(id)
 
 
 ## 删除本地失败记录；服务器确认过的历史不允许从这里删除。
@@ -1079,9 +943,7 @@ func delete_message(id: String) -> bool:
 
 
 static func _entry_from_message(message: Dictionary) -> Dictionary:
-	if str(message.get("type", "text")) != "text":
-		return {}
-	return {"event": "user_text", "payload": {"message": str(message.get("text", ""))}}
+	return preload("res://src/session/message_delivery.gd")._entry_from_message(message)
 
 
 func _message_index(id: String) -> int:
@@ -1148,7 +1010,7 @@ func _model_types() -> Array:
 	return _models.enabled_types() if _models != null else []
 
 func _log_reply(id: String, payload: Dictionary) -> void:
-	if _logger == null or _logged_replies.has(id):
+	if _logged_replies.has(id):
 		return
 	var final: bool = payload.get("is_final_package", true) == true
 	var audio_error: bool = payload.get("audio_error", false) == true

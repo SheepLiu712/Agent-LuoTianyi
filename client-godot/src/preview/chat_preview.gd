@@ -5,7 +5,7 @@ extends Control
 @export var files: Resource = preload("res://src/platform/file_interaction.gd").new()
 @export var geometry_store: Resource
 const Session = preload("res://src/preview/demo_session.gd")
-const Bubble = preload("res://scenes/ui/chat/message_bubble.tscn")
+const BUBBLE_SCENE = preload("res://scenes/ui/chat/message_bubble.tscn")
 const ImagePresenter = preload("res://src/ui/image_presenter.gd")
 const EXPRESSIONS := ["微笑脸", "温柔脸", "喜欢脸", "卖萌", "生气脸", "难过脸", "唱歌"]
 const SCENARIOS := ["conversation", "empty", "disconnected", "error", "thinking"]
@@ -150,7 +150,7 @@ func _refresh() -> void:
 	_empty.visible = _session.get_messages().is_empty() and not empty_text.is_empty()
 	for message in _session.get_messages():
 		message.demo = true
-		var bubble = Bubble.instantiate()
+		var bubble = BUBBLE_SCENE.instantiate()
 		_messages.add_child(bubble)
 		var texture: Texture2D = _images.get(message.id)
 		if message.has("image"):

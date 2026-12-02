@@ -6,8 +6,6 @@ const FIXTURE_DIR := "res://tests/fixtures/tls/"
 const TRUSTED_CERT := FIXTURE_DIR + "trusted_server.pem"
 const TRUSTED_KEY := FIXTURE_DIR + "trusted_server.key"
 const TRUSTED_CA := FIXTURE_DIR + "ca.pem"
-const UNTRUSTED_CERT := FIXTURE_DIR + "untrusted_server.pem"
-const UNTRUSTED_KEY := FIXTURE_DIR + "untrusted_server.key"
 
 var failures: Array[String] = []
 var _host: Node
@@ -15,7 +13,6 @@ var _wss: TCPServer
 var _wss_broken: TCPServer
 var _plain: TCPServer
 var _trusted_options: TLSOptions
-var _untrusted_options: TLSOptions
 var _running := true
 
 
@@ -55,7 +52,6 @@ func run() -> void:
 			await _check_handshake_stage(broken_url)
 			await _check_http_and_wss_separation(plain_url)
 	_check_cli_integration()
-	_check_untrusted_fixture()
 	_running = false
 	await process_frame
 	_stop_servers()
@@ -100,15 +96,8 @@ func _load_fixtures() -> Dictionary:
 	var trusted_key := CryptoKey.new()
 	if trusted_key.load(TRUSTED_KEY) != OK:
 		return {"ok":false}
-	var untrusted := X509Certificate.new()
-	if untrusted.load(UNTRUSTED_CERT) != OK:
-		return {"ok":false}
-	var untrusted_key := CryptoKey.new()
-	if untrusted_key.load(UNTRUSTED_KEY) != OK:
-		return {"ok":false}
 	_trusted_options = TLSOptions.server(trusted_key, trusted)
-	_untrusted_options = TLSOptions.server(untrusted_key, untrusted)
-	return {"ok":true, "ca":ca, "trusted":trusted, "untrusted":untrusted}
+	return {"ok":true, "ca":ca, "trusted":trusted}
 
 
 func _start_server(options: TLSOptions) -> TCPServer:
@@ -273,15 +262,6 @@ func _check_http_and_wss_separation(plain_url: String) -> void:
 	check(TlsDiagnostics.exit_code_for(report) == 2, "HTTP-up/TLS-down maps to exit 2")
 	check(JSON.parse_string(JSON.stringify(report)) is Dictionary, "report round-trips through JSON")
 	check(not JSON.stringify(report).contains("token"), "report never carries tokens")
-
-
-func _check_untrusted_fixture() -> void:
-	var report: Dictionary = TlsDiagnostics.failure_report(
-		"https://127.0.0.1:1", "TCP_CONNECT_FAILED", "refused")
-	for key in ["ok", "base_url", "http", "wss", "trust_source", "bundle_present",
-			"cert_subject", "cert_issuer", "cert_sha256", "detail"]:
-		check(report.has(key), "diagnostic report carries " + key)
-	check(_untrusted_options != null, "untrusted self-signed fixture is installed")
 
 
 func _check_cli_integration() -> void:

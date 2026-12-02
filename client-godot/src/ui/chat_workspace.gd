@@ -3,7 +3,10 @@ extends Control
 
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const ExpressionFallback = preload("res://src/avatar/expression_fallback.gd")
+const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const ICON_NAV_MOON := preload("res://assets/ui/icons/nav_moon.svg")
+const ICON_NAV_SUN := preload("res://assets/ui/icons/nav_sun.svg")
 ## 导航节点 → 图标名。按图标语义而非节点名映射：NavDynamics 用 @（动态/提及），NavLogs 用卷宗（日志归档）。
 const NAV_ICONS := {"NavChat":"nav_chat", "NavDynamics":"nav_at", "NavSettings":"nav_settings", "NavLogs":"nav_scroll"}
 
@@ -24,7 +27,9 @@ const TIANYI_AVATAR := preload("res://assets/ui/tianyi_icon.png")
 @onready var _dynamics_unread: Control = %DynamicsUnread
 @onready var _dynamics_unread_count: Label = %DynamicsUnreadCount
 @onready var _nav_settings: Button = %NavSettings
+@onready var _nav_theme: Button = %NavTheme
 @onready var _nav_logs: Button = %NavLogs
+@onready var _log_unread: Control = %LogUnread
 @onready var _nav_avatar_button: Button = %NavAvatarButton
 @onready var _nav_avatar: TextureRect = %NavAvatar
 @onready var _split: HSplitContainer = %Split
@@ -43,9 +48,60 @@ var _rail_style: StyleBoxFlat
 var _ratio := 1.0 / 3.0
 var _initialized := false
 var _expression_fallback: Node
+var _prefs: RefCounted
+var _local_assets: RefCounted
 
 
-func setup(chat: Node, dynamics: Node, settings_store: Resource, scope: Dictionary, ui_style: RefCounted, log_sink: RefCounted = null, drafts: RefCounted = null) -> void:
+func set_personalization(prefs: RefCounted, local_assets: RefCounted = null) -> void:
+	if _prefs != null and _prefs.changed.is_connected(_on_prefs_changed):
+		_prefs.changed.disconnect(_on_prefs_changed)
+	_prefs = prefs
+	_local_assets = local_assets
+	if _prefs != null:
+		_prefs.changed.connect(_on_prefs_changed)
+	if is_node_ready():
+		_apply_personalization()
+
+
+func _on_prefs_changed(keys: Array) -> void:
+	if keys.has("workspace_layout"):
+		_apply_workspace_layout()
+
+
+func _apply_personalization() -> void:
+	if is_instance_valid(_avatar) and _avatar.has_method("set_personalization"):
+		_avatar.set_personalization(_prefs, _local_assets)
+	if is_instance_valid(_chat_view) and _chat_view.has_method("set_personalization"):
+		_chat_view.set_personalization(_prefs, _local_assets)
+	_apply_workspace_layout()
+
+
+func _apply_workspace_layout() -> void:
+	if not is_node_ready() or not is_instance_valid(_split):
+		return
+	var layout := str(_prefs.get_value("workspace_layout")) if _prefs != null else "avatar_left"
+	if layout == "focus_chat":
+		_avatar.visible = false
+		_split.split_offset = 0
+		return
+	_avatar.visible = true
+	if layout == "avatar_right":
+		_split.move_child(_chat_view, 0)
+		_split.move_child(_avatar, 1)
+	else:
+		_split.move_child(_avatar, 0)
+		_split.move_child(_chat_view, 1)
+	_resize_split.call_deferred()
+
+
+func reset_layout_visuals() -> void:
+	_ratio = 1.0 / 3.0
+	if is_instance_valid(_chat_view):
+		_chat_view.set_composer_height(0.0)
+	_resize_split.call_deferred()
+
+
+func setup(chat: Node, dynamics: Node, settings_store: Resource, scope: Dictionary, ui_style: RefCounted, log_sink: RefCounted, drafts: RefCounted = null) -> void:
 	_chat = chat
 	_dynamics = dynamics
 	_settings = settings_store
@@ -55,6 +111,11 @@ func setup(chat: Node, dynamics: Node, settings_store: Resource, scope: Dictiona
 	_log = log_sink
 	if is_node_ready():
 		_initialize()
+
+
+func set_log_problem(active: bool) -> void:
+	if is_instance_valid(_log_unread):
+		_log_unread.visible = active
 
 
 func get_chat_view() -> Control:
@@ -95,8 +156,10 @@ func focus_chat_nav() -> void:
 func _ready() -> void:
 	_bind_navigation()
 	UiMotion.bind_interactive_cursors(_navigation)
-	for nav_btn in [_nav_chat, _nav_dynamics, _nav_settings, _nav_logs, _nav_avatar_button]:
+	for nav_btn in [_nav_chat, _nav_dynamics, _nav_settings, _nav_theme, _nav_logs, _nav_avatar_button]:
 		UiMotion.bind_tactile_press(nav_btn, func(): return _ui_style)
+	if is_instance_valid(_nav_theme):
+		_nav_theme.add_theme_constant_override("icon_max_width", 20)
 	if _chat == null:
 		return
 	_initialize()
@@ -111,6 +174,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _exit_tree() -> void:
+	if _prefs != null and _prefs.changed.is_connected(_on_prefs_changed):
+		_prefs.changed.disconnect(_on_prefs_changed)
 	_disconnect_style()
 	_disconnect_dynamics()
 	_disconnect_chat()
@@ -119,8 +184,12 @@ func _exit_tree() -> void:
 
 
 func _disconnect_style() -> void:
-	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_workspace_style):
+	if _ui_style == null:
+		return
+	if _ui_style.style_changed.is_connected(_apply_workspace_style):
 		_ui_style.style_changed.disconnect(_apply_workspace_style)
+	if _ui_style.has_signal("before_theme_transition") and _ui_style.before_theme_transition.is_connected(_on_before_theme_transition):
+		_ui_style.before_theme_transition.disconnect(_on_before_theme_transition)
 
 
 func _disconnect_dynamics() -> void:
@@ -149,7 +218,7 @@ func _initialize() -> void:
 	_initialized = true
 	_restore_ratio()
 	_apply_style()
-	_scope_key = AccountScope.key(str(_scope.get("server", "")), str(_scope.get("username", "")))
+	_scope_key = AccountScope.compute_key(str(_scope.get("server", "")), str(_scope.get("username", "")))
 	_bind_session()
 	_split.resized.connect(_resize_split)
 	_split.dragged.connect(_on_split_dragged)
@@ -162,15 +231,19 @@ func _bind_navigation() -> void:
 		chat_requested.emit())
 	_nav_dynamics.pressed.connect(func(): dynamics_requested.emit())
 	_nav_settings.pressed.connect(func(): settings_requested.emit())
+	if is_instance_valid(_nav_theme):
+		_nav_theme.pressed.connect(_on_theme_toggle_pressed)
 	_nav_logs.pressed.connect(func(): logs_requested.emit())
 	if is_instance_valid(_nav_avatar_button):
 		_nav_avatar_button.pressed.connect(func(): settings_requested.emit())
 
 
 func _bind_session() -> void:
-	_avatar.touched.connect(_chat.record_touch)
+	_avatar.set_logger(_log)
+	_avatar.touched.connect(_on_avatar_touched)
 	_avatar.dynamic_requested.connect(func(post): dynamic_post_requested.emit(post))
 	_chat_view.setup(_chat, _drafts, _scope_key)
+	_apply_personalization()
 	_chat_view.image_requested.connect(func(provider): image_requested.emit(provider))
 	_chat_view.attachment_requested.connect(func(provider, confirm): attachment_requested.emit(provider, confirm))
 	_chat_view.attachment_cleared.connect(func(): attachment_cleared.emit())
@@ -199,9 +272,30 @@ func _apply_style() -> void:
 	_ui_style.apply_view(self, NAV_ICONS)
 	if not _ui_style.style_changed.is_connected(_apply_workspace_style):
 		_ui_style.style_changed.connect(_apply_workspace_style)
+	if _ui_style.has_signal("before_theme_transition") and not _ui_style.before_theme_transition.is_connected(_on_before_theme_transition):
+		_ui_style.before_theme_transition.connect(_on_before_theme_transition)
 	_apply_workspace_style()
 	_avatar.set_ui_style(_ui_style)
 	_chat_view.set_ui_style(_ui_style)
+
+
+func _on_before_theme_transition(expand_new: bool, origin_vp: Viewport, origin_pos: Vector2) -> void:
+	if not is_visible_in_tree():
+		return
+	var vp := get_viewport()
+	var origin := origin_pos if origin_vp == vp else Vector2(-1.0, -1.0)
+	ThemeTransition.begin_on_viewport(vp, expand_new, origin, _ui_style)
+
+
+func _on_theme_toggle_pressed() -> void:
+	if _ui_style == null or _prefs == null:
+		return
+	var is_dark_now: bool = _ui_style.has_method("is_dark") and bool(_ui_style.is_dark())
+	var next_mode := "light" if is_dark_now else "dark"
+	var origin := _nav_theme.get_global_rect().get_center() if is_instance_valid(_nav_theme) else Vector2(-1.0, -1.0)
+	if _ui_style.has_method("set_transition_origin"):
+		_ui_style.set_transition_origin(get_viewport(), origin)
+	_prefs.save_values({"theme_mode": next_mode})
 
 
 func _apply_workspace_style() -> void:
@@ -214,6 +308,11 @@ func _apply_workspace_style() -> void:
 	var backdrop := _background.texture as GradientTexture2D
 	if backdrop != null and backdrop.gradient != null:
 		backdrop.gradient.colors = _ui_style.backdrop_gradient_colors()
+	var dark: bool = _ui_style.has_method("is_dark") and bool(_ui_style.is_dark())
+	if is_instance_valid(_nav_theme):
+		_nav_theme.icon = ICON_NAV_SUN if dark else ICON_NAV_MOON
+		_nav_theme.text = "日间" if dark else "夜间"
+		_nav_theme.tooltip_text = "切换到浅色模式" if dark else "切换到深色模式"
 
 
 func _restore_ratio() -> void:
@@ -224,26 +323,38 @@ func _restore_ratio() -> void:
 		_ratio = clampf(float(ratio), 0.3, 0.6)
 
 
+func _on_avatar_touched(areas: Array[String]) -> void:
+	if _prefs != null and not bool(_prefs.get_value("avatar_report_touch")):
+		return
+	_chat.record_touch(areas)
+
+
 func _on_split_dragged(_offset: int) -> void:
+	var layout := str(_prefs.get_value("workspace_layout")) if _prefs != null else "avatar_left"
+	if layout == "focus_chat":
+		return
 	_ratio = _avatar.size.x / maxf(_split.size.x, 1.0)
 	if _settings == null:
 		return
 	_settings.set_value("layout", "ratio", _ratio)
-	if _settings.save_settings() != OK and _log != null:
-		_log.record_as("business", "settings_save_failed", {"code":"SETTINGS_SAVE_FAILED", "detail":"窗口布局保存失败", "phase":"failed", "level":"WARN"})
+	if _settings.save_settings() != OK:
+		_log.record_as("business", "settings_save_failed", {"module":"app", "code":"SETTINGS_SAVE_FAILED", "detail":"窗口布局保存失败", "phase":"failed", "level":"WARN"})
 
 
 func _resize_split() -> void:
-	if not is_node_ready() or not is_instance_valid(_avatar) or not is_instance_valid(_chat_view):
+	if not is_node_ready() or not is_instance_valid(_avatar) or not is_instance_valid(_chat_view) or not _avatar.visible:
 		return
 	var available := _split.size.x
 	if available <= 1.0:
 		return
 	var separation := float(_split.get_theme_constant("separation"))
-	var left_min := _avatar.get_combined_minimum_size().x
-	var right_min := _chat_view.get_combined_minimum_size().x
+	var left_ctrl: Control = _split.get_child(0) as Control
+	var right_ctrl: Control = _split.get_child(1) as Control
+	var left_min := left_ctrl.get_combined_minimum_size().x
+	var right_min := right_ctrl.get_combined_minimum_size().x
 	var max_left := maxf(left_min, available - right_min - separation)
-	_split.split_offset = roundi(clampf(available * _ratio, left_min, max_left))
+	var target_ratio := (1.0 - _ratio) if left_ctrl == _chat_view else _ratio
+	_split.split_offset = roundi(clampf(available * target_ratio, left_min, max_left))
 
 
 func _bind_composer_height(view: Control) -> void:
@@ -253,7 +364,7 @@ func _bind_composer_height(view: Control) -> void:
 
 
 func _composer_height_key(scope: Dictionary) -> String:
-	var scope_key := AccountScope.key(str(scope.get("server", "")), str(scope.get("username", "")))
+	var scope_key := AccountScope.compute_key(str(scope.get("server", "")), str(scope.get("username", "")))
 	return "composer_height" if scope_key.is_empty() else "composer_height." + scope_key
 
 
@@ -269,8 +380,8 @@ func _persist_composer_height(height: float, key: String) -> void:
 	if height <= 0.0 or _settings == null:
 		return
 	_settings.set_value("layout", key, height)
-	if _settings.save_settings() != OK and _log != null:
-		_log.record_as("business", "settings_save_failed", {"code":"SETTINGS_SAVE_FAILED", "detail":"输入框高度保存失败", "phase":"failed", "level":"WARN"})
+	if _settings.save_settings() != OK:
+		_log.record_as("business", "settings_save_failed", {"module":"app", "code":"SETTINGS_SAVE_FAILED", "detail":"输入框高度保存失败", "phase":"failed", "level":"WARN"})
 
 
 func _is_number(value: Variant) -> bool:

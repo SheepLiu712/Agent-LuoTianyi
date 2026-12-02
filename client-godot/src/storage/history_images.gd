@@ -5,11 +5,13 @@ const Locator = preload("res://src/storage/python_client_locator.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AtomicFile = preload("res://src/storage/atomic_file.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const Pruner = preload("res://src/storage/cache_pruner.gd")
 const MAX_SCOPE_BYTES := 256 * 1024 * 1024
+var _download_factory := Callable()
 var _root: String
+var _max_scope_bytes := MAX_SCOPE_BYTES
 var _logger: RefCounted
 var _session: Dictionary = {}
 var _directory := ""
@@ -20,7 +22,8 @@ var _queue: Array[String] = []
 var _recent: Array[String] = []
 var _volatile: Dictionary = {}
 var _local_source := Callable()
-func _init(root: String = "user://images",logger: RefCounted = null) -> void:
+func _init(root: String,logger: RefCounted, download_factory: Callable = Callable()) -> void:
+	_download_factory = download_factory
 	_root = root
 	_logger = logger
 ## Python 媒体目录由装配层注入；未选择或目录失效时返回空串即可。
@@ -28,6 +31,30 @@ func set_local_source(provider: Callable) -> void:
 	_local_source = provider
 func get_directory() -> String:
 	return _directory
+
+func set_max_scope_bytes(limit_bytes: int) -> void:
+	_max_scope_bytes = maxi(0, limit_bytes)
+	_prune_scope_bytes()
+
+func get_max_scope_bytes() -> int:
+	return _max_scope_bytes
+
+func get_root() -> String:
+	return _root
+
+func is_busy() -> bool:
+	return not _active.is_empty() or not _queue.is_empty()
+
+func set_root(new_root: String) -> void:
+	var root := new_root.strip_edges().replace("\\", "/").trim_suffix("/")
+	if root.is_empty() or root == _root:
+		return
+	var session := _session.duplicate()
+	_root = root
+	if session.is_empty():
+		return
+	session["message_token"] = session.token
+	start(session)
 func get_generation() -> int:
 	return _generation
 ## 图片的 pin 用同名 .pin 标记文件持久化；不新增数据库 schema。
@@ -47,7 +74,7 @@ func unpin(id: String) -> Error:
 func is_pinned(id: String) -> bool:
 	return not _directory.is_empty() and FileAccess.file_exists(_pin_path(id))
 ## 容量淘汰可供测试显式触发；pin 与使用中的图片不会被清理。
-func prune_scope_bytes(max_bytes: int = MAX_SCOPE_BYTES) -> void:
+func prune_scope_bytes(max_bytes: int = -1) -> void:
 	_prune_scope_bytes(max_bytes)
 ## 批量导入后让已加载的气泡重新问一次磁盘；无状态的条目会直接命中新缓存。
 func refresh(ids: Array) -> void:
@@ -66,12 +93,12 @@ func start(session: Dictionary) -> void:
 	if not ServerAddress.allows_insecure(server):
 		return
 	_session = {"server":server,"username":session.username,"token":session.message_token}
-	_directory = _root.path_join(AccountScope.key(server, session.username))
+	_directory = _root.path_join(AccountScope.compute_key(server, session.username))
 	_prune_scope_bytes()
 func stop() -> void:
 	_generation += 1
 	for http in _active.values():
-		http.cancel_request()
+		http.cancel()
 		http.queue_free()
 	_active.clear()
 	_queue.clear()
@@ -191,48 +218,30 @@ static func _detect_mime(bytes: PackedByteArray) -> String:
 		return "image/webp"
 	return ""
 func _pump() -> void:
-	while _active.size()<3 and not _queue.is_empty():
+	while _active.size() < 3 and not _queue.is_empty():
 		var id: String = _queue.pop_front()
-		var http := HTTPRequest.new()
-		var generation := _generation
-		var started := Time.get_ticks_usec()
-		var trace_id := Schema.new_trace_id("img")
-		_active[id] = http
-		http.timeout = 15
-		http.body_size_limit = 16*1024*1024
-		http.max_redirects = 0
-		add_child(http)
-		http.request_completed.connect(_on_completed.bind(http, id, generation, started, trace_id))
-		var error := http.request(_session.server+"/get_image",PackedStringArray(["Content-Type: application/json"]),HTTPClient.METHOD_POST,JSON.stringify({"username":_session.username,"token":_session.token,"uuid":id}))
-		if error != OK:
-			_active.erase(id)
-			http.queue_free()
-			_log_access(0, 0, started, trace_id, "failure", Events.request_error_detail(error))
-			_error(id,"NETWORK_ERROR",Events.request_error_detail(error))
+		if not _download_factory.is_valid():
+			_error(id, "NETWORK_ERROR", "image downloader is not configured")
+			continue
+		_download(id)
 
-func _on_completed(result: int, status: int, _headers: PackedStringArray, body: PackedByteArray,
-		http: HTTPRequest, id: String, generation: int, started: int, trace_id: String) -> void:
+func _download(id: String) -> void:
+	var api: Node = _download_factory.call()
+	var generation := _generation
+	_active[id] = api
+	add_child(api)
+	var response: Dictionary = await api.download_image(_session, id)
 	if generation != _generation:
 		return
 	_active.erase(id)
-	http.queue_free()
-	var success := result == HTTPRequest.RESULT_SUCCESS and status == 200
-	var detail := _failure_detail(result, status, body)
-	_log_access(status, body.size(), started, trace_id, "success" if success else "failure", detail)
-	if success:
-		_decode_fetched(id, body, started, trace_id)
+	api.queue_free()
+	if response.ok:
+		_decode_fetched(id, response.data.bytes, str(response.get("trace_id", "")))
 	else:
-		_error(id, "NETWORK_ERROR", detail)
+		_error(id, str(response.code), str(response.get("detail", "")))
 	_pump()
 
-func _failure_detail(result: int, status: int, body: PackedByteArray) -> String:
-	if result != HTTPRequest.RESULT_SUCCESS:
-		return Events.http_result_name(result)
-	if status != 200:
-		return Events.http_failure_detail(body, status)
-	return ""
-
-func _decode_fetched(id: String, body: PackedByteArray, started: int, trace_id: String) -> void:
+func _decode_fetched(id: String, body: PackedByteArray, trace_id: String) -> void:
 	var decode_started := Time.get_ticks_usec()
 	var image := _decode(body)
 	_log_performance("decode", Time.get_ticks_usec() - decode_started, body.size(),
@@ -257,18 +266,16 @@ func _ready_image(id: String,image: Image,code: String) -> void:
 		_states.erase(old)
 		_volatile.erase(old)
 	changed.emit(id,get_state(id))
-	if _logger != null:
-		_logger.record_as("storage", "storage_history_image_ready", {"scope":"file", "operation":"image_fetch",
-			"outcome":"success" if code.is_empty() else "failure", "duration_ms":0,
-			"reply_id":id, "code":"OK" if code.is_empty() else code, "phase":"complete"})
+	_logger.record_as("storage", "storage_history_image_ready", {"scope":"file", "operation":"image_fetch",
+		"outcome":"success" if code.is_empty() else "failure", "duration_ms":0,
+		"reply_id":id, "code":"OK" if code.is_empty() else code, "phase":"complete"})
 
 func _error(id: String,code: String,detail: String = "") -> void:
 	_states[id] = {"status":"error","texture":null,"original_size":Vector2i.ZERO,"code":code}
 	changed.emit(id,get_state(id))
-	if _logger != null:
-		_logger.record_as("storage", "storage_history_image_failed", {"scope":"file", "operation":"image_fetch",
-			"outcome":"failure", "duration_ms":0, "reply_id":id, "code":code, "detail":detail,
-			"phase":"error", "level":"ERROR"})
+	_logger.record_as("storage", "storage_history_image_failed", {"scope":"file", "operation":"image_fetch",
+		"outcome":"failure", "duration_ms":0, "reply_id":id, "code":code, "detail":detail,
+		"phase":"error", "level":"ERROR"})
 func _save(id: String,bytes: PackedByteArray) -> Error:
 	var started := Time.get_ticks_usec()
 	var transaction_id := Schema.new_transaction_id()
@@ -282,13 +289,7 @@ func _save(id: String,bytes: PackedByteArray) -> Error:
 	if error == OK:
 		_prune_scope_bytes()
 	return error
-func _log_access(status: int, bytes: int, started: int, trace_id: String, outcome: String, detail: String = "") -> void:
-	var response := {"ok":outcome == "success", "code":"OK" if outcome == "success" else "NETWORK_ERROR",
-		"status":status, "detail":detail}
-	Events.http(_logger, response, status, bytes, started, trace_id, "/get_image", "POST")
 func _log_performance(operation: String, duration_us: int, bytes: int, outcome: String, trace_id: String) -> void:
-	if _logger == null:
-		return
 	_logger.record_as("storage", "storage_image_operation", {"scope":"file", "operation":operation,
 		"outcome":outcome, "duration_ms":int(duration_us / 1000), "bytes":bytes,
 		"code":"OK" if outcome == "success" else "INVALID_IMAGE", "phase":"complete"})
@@ -302,7 +303,7 @@ func _pin_path(id: String) -> String:
 
 
 ## 按文件修改时间淘汰旧图片；不读取图片内容，也不影响当前内存纹理。
-func _prune_scope_bytes(max_bytes: int = MAX_SCOPE_BYTES) -> void:
+func _prune_scope_bytes(max_bytes: int = -1) -> void:
 	if _directory.is_empty():
 		return
 	Pruner.prune(
@@ -312,7 +313,7 @@ func _prune_scope_bytes(max_bytes: int = MAX_SCOPE_BYTES) -> void:
 		func(item):
 			DirAccess.remove_absolute(str(item.path).get_basename() + ".pin")
 			return DirAccess.remove_absolute(str(item.path)),
-		max_bytes,
+		_max_scope_bytes if max_bytes < 0 else max_bytes,
 	)
 func _decode(bytes: PackedByteArray) -> Image:
 	return Codec.decode(bytes)

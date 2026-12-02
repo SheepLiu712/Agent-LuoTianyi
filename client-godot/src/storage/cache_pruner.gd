@@ -2,7 +2,7 @@ extends RefCounted
 ## 缓存策略：容量档位、分类统计、LRU 淘汰与安全清理计划。
 ## 本模块只读文件/清单，不持有连接；执行删除必须由调用方显式传入 remove。
 
-const CAPACITY_OPTIONS_MIB: Array[int] = [256, 512, 1024, 2048]
+const CAPACITY_OPTIONS_MIB: Array[int] = [128, 256, 512, 1024]
 const DEFAULT_CAPACITY_MIB := 512
 const MONTH_OPTIONS: Array[int] = [1, 3, 6]
 const MODE_MONTHS := "months"

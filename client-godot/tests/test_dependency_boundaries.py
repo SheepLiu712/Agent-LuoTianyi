@@ -80,6 +80,15 @@ class DependencyBoundaries(unittest.TestCase):
                     self.assert_no_imports([path], 'res://src/storage/' + storage_name)
                 self.assert_no_calls([path], r'\bWindow\s*\.\s*MODE_|\bImage\s*\.\s*load_from_file')
 
+    def test_logger_is_required(self):
+        for path in (ROOT / 'src').rglob('*.gd'):
+            self.assert_no_calls([path], r'(?:_logger|logger|_log|log_sink)\s*:\s*RefCounted\s*=\s*null')
+
+    def test_logging_layer_boundaries(self):
+        logging_paths = list((ROOT / 'src/logging').rglob('*.gd'))
+        for forbidden in ['storage', 'network', 'session', 'ui', 'media', 'avatar', 'application', 'composition', 'preview']:
+            self.assert_no_imports(logging_paths, f'res://src/{forbidden}/')
+
 
 if __name__ == '__main__':
     unittest.main(testRunner=unittest.TextTestRunner(stream=sys.stdout))

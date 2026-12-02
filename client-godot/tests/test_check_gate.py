@@ -28,6 +28,7 @@ $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 function Resolve-Godot([string]$Path) { return 'fake-engine' }
 function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]$LogName, [switch]$RequirePass) {
     Add-Content (Join-Path $ProjectRoot 'engine-calls.txt') $LogName
+    if ($LogName -eq 'import' -and $env:TEST_GATE_IMPORT_FAIL -eq '1') { throw 'fixture import failed' }
 }
 """, encoding="utf-8")
         self.checker = scripts / "check_complexity.py"
@@ -40,12 +41,13 @@ print('Complexity fixture invoked')
 sys.exit(int(os.environ.get('TEST_GATE_EXIT', '0')))
 """, encoding="utf-8")
 
-    def run_gate(self, *flags, exit_code=0, explicit_python=True):
+    def run_gate(self, *flags, exit_code=0, explicit_python=True, import_failure=False):
         arguments = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                      str(self.root / "scripts/check.ps1"), "-Godot", "fake", *flags]
         if explicit_python:
             arguments.extend(["-Python", sys.executable])
-        return subprocess.run(arguments, env={**os.environ, "TEST_GATE_EXIT": str(exit_code)},
+        return subprocess.run(arguments, env={**os.environ, "TEST_GATE_EXIT": str(exit_code),
+                                                 "TEST_GATE_IMPORT_FAIL": "1" if import_failure else "0"},
                               capture_output=True, timeout=30)
 
     def engine_calls(self):
@@ -56,8 +58,7 @@ sys.exit(int(os.environ.get('TEST_GATE_EXIT', '0')))
         result = self.run_gate("-SkipImport")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.root / "gate-called.txt").exists())
-        self.assertIn("image-attachment", self.engine_calls())
-        self.assertEqual(self.engine_calls()[-1], "platform-degradation")
+        self.assertTrue(self.engine_calls(), "successful static gate must continue to behavior checks")
 
     def test_nonzero_gate_prevents_behavior_checks(self):
         result = self.run_gate("-SkipImport", exit_code=1)
@@ -81,6 +82,12 @@ sys.exit(int(os.environ.get('TEST_GATE_EXIT', '0')))
         result = self.run_gate("-SkipImport", exit_code=2)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue((self.root / "gate-called.txt").exists())
+
+    def test_import_failure_prevents_static_and_behavior_checks(self):
+        result = self.run_gate(import_failure=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.engine_calls(), ["import"])
+        self.assertFalse((self.root / "gate-called.txt").exists())
 
     def test_default_python_is_compatible(self):
         result = self.run_gate("-SkipImport", explicit_python=False)

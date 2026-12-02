@@ -60,4 +60,4 @@ static func valid_media(media: Variant) -> bool:
 
 
 static func valid_index(value: Variant) -> bool:
-	return JsonNumber.as_index(value) >= 0
+	return JsonNumber.parse_index(value) >= 0

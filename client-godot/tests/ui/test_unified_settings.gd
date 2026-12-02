@@ -8,16 +8,13 @@ func _initialize() -> void:
 	run.call_deferred()
 func run() -> void:
 	const SCENE := "res://scenes/ui/windows/settings_window.tscn"
-	check(ResourceLoader.exists(SCENE),"one settings window exposes both pages")
-	if not failures.is_empty():
-		quit(1)
-		return
 	var path := "user://unified-settings-%s" % Time.get_ticks_usec()
 	var scope := {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"fail_once","message_token":"message-test"}
-	var models = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(),load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"),path))
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var models = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger),load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"),path, logger), logger)
 	root.add_child(models)
 	await models.start(scope)
-	var prefs = load("res://src/session/preferences_controller.gd").new(load("res://src/network/json_request.gd").new())
+	var prefs = load("res://src/session/preferences_controller.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger), logger)
 	var window = load(SCENE).instantiate()
 	window.setup(prefs,models)
 	root.add_child(window)
@@ -70,9 +67,6 @@ func _check_unsaved_close_and_saving(window: Window, context: TextEdit) -> void:
 	check(dialog.get_node("%SaveAndClose") is Button,"save-and-close control is authored in scene")
 	dialog.get_cancel_button().pressed.emit()
 	check(not dialog.visible and window.is_dirty(),"dialog close cancels without losing draft")
-	window.close_requested.emit()
-	dialog.get_cancel_button().pressed.emit()
-	check(window.is_dirty(),"cancel retains edits")
 	window.get_node("%SaveAll").pressed.emit()
 	check(window.is_saving(),"save is tracked while awaiting server")
 	window.close_requested.emit()

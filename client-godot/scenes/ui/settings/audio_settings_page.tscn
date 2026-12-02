@@ -64,7 +64,7 @@ text = "整盘 --"
 unique_name_in_owner = true
 custom_minimum_size = Vector2(96, 40)
 layout_mode = 2
-tooltip_text = "扫描 Godot 客户端数据与所在磁盘容量。"
+tooltip_text = "扫描客户端数据与所在磁盘容量。"
 theme_type_variation = &"SettingsButton"
 text = "开始扫描"
 
@@ -329,7 +329,7 @@ text = "删除"
 unique_name_in_owner = true
 custom_minimum_size = Vector2(116, 40)
 layout_mode = 2
-tooltip_text = "依据本机缓存保存时间；旧记录使用文件修改时间，时间未知则保留。"
+tooltip_text = "按缓存保存时间清理，无法识别时间的记录会保留。"
 max_value = 36500.0
 value = 30.0
 rounded = true

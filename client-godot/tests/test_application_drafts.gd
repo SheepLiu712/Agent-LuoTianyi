@@ -15,7 +15,8 @@ func _run() -> void:
 	var path := "user://draft-app-test-%s"%Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(path)
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security), load("res://src/storage/godot_storage_service.gd").new(path+"/account.cfg", load("res://src/storage/credential_store.gd").new(security,path+"/tokens")))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(path+"/account.cfg", load("res://src/storage/credential_store.gd").new(security,path+"/tokens", logger)), logger)
 	var app = load(APP_SCENE).instantiate()
 	app.setup(session,path+"/window.cfg")
 	root.add_child(app)
@@ -47,7 +48,6 @@ func _run() -> void:
 	var window = app.find_child("SettingsWindow",true,false)
 	check(window != null,"settings navigation opens unified window")
 	check(window == prewarmed,"settings navigation reuses the prewarmed window")
-	check(_logout_button(window) is Button,"settings provides logout action")
 	if not _require_logout_button(window):
 		app.queue_free()
 		await process_frame

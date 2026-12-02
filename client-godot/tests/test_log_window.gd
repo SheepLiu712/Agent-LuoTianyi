@@ -1,6 +1,6 @@
 extends SceneTree
 const APP_SCENE := "res://scenes/main.tscn"
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 func check(value: bool, text: String) -> void:
 	if not value:
@@ -26,7 +26,8 @@ func _run() -> void:
 
 func _check_application(directory: String) -> void:
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var account = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security), load("res://src/storage/godot_storage_service.gd").new(directory+"/account.cfg", load("res://src/storage/credential_store.gd").new(security,directory+"/accounts")))
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var account = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(directory+"/account.cfg", load("res://src/storage/credential_store.gd").new(security,directory+"/accounts", logger)), logger)
 	var app = load(APP_SCENE).instantiate()
 	app.setup(account,directory+"/layout.cfg")
 	root.add_child(app)
@@ -124,7 +125,8 @@ func _check_drop_status(directory: String) -> void:
 	await process_frame
 	await process_frame
 	var dropped: Label = viewer.get_node("%Dropped")
-	check(dropped.text.contains("丢弃") and dropped.text.contains("容量 2"), "dropped entries are visible in status")
+	check(logger.get_stats().dropped_limit == 2 and dropped.text.contains("有 2 条日志未能保留")
+		and dropped.tooltip_text.contains("容量限制 2"), "dropped entries are visible in status")
 	viewer.queue_free()
 	await process_frame
 	logger.finish()

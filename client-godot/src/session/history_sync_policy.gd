@@ -7,6 +7,14 @@ const JsonNumber = preload("res://src/domain/json_number.gd")
 
 ## 每批 30 条：首屏与上翻统一口径。
 const PAGE_SIZE := 30
+static var page_size := PAGE_SIZE
+
+static func set_page_size(size: int) -> void:
+	if size in [30, 50]:
+		page_size = size
+
+static func get_page_size() -> int:
+	return page_size
 
 const RETRYABLE_CODES := ["NETWORK_ERROR", "TIMEOUT"]
 const RETRYABLE_STATUS := [408, 429]
@@ -18,7 +26,7 @@ static func valid_bounds(end_index: int, start: Variant, size: int, count: int) 
 		return false
 	if end_index < 0:
 		return _valid_first(int(start), size, count)
-	return _valid_older(end_index, int(start), size)
+	return _valid_older(end_index, int(start), size, count)
 
 
 ## 首批：起点为 0，或整页取满；空页且 start=0 合法。
@@ -27,10 +35,11 @@ static func _valid_first(start: int, size: int, count: int) -> bool:
 
 
 ## 更早页：必须紧接在请求边界之前，且不能声明越过 0 的负区间。
-static func _valid_older(end_index: int, start: int, size: int) -> bool:
+static func _valid_older(end_index: int, start: int, size: int, count: int = -1) -> bool:
 	if end_index <= 0 or size <= 0:
 		return false
-	return start == maxi(0, end_index - PAGE_SIZE) and start + size == end_index
+	var limit := get_page_size() if count < 0 else count
+	return start == maxi(0, end_index - limit) and start + size == end_index
 
 
 ## 只有传输层与限流/服务端瞬时错误值得自动重试；鉴权与格式错误不重试。
@@ -50,4 +59,4 @@ static func continue_catchup(state: Dictionary) -> bool:
 
 
 static func _valid_start(value: Variant) -> bool:
-	return JsonNumber.as_index(value) >= 0
+	return JsonNumber.parse_index(value) >= 0

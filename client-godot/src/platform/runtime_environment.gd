@@ -17,3 +17,7 @@ func os_name() -> String:
 	return "unavailable"
 func supports_blur() -> bool:
 	return false
+func release_info() -> Dictionary:
+	return {}
+func release_title() -> String:
+	return ""

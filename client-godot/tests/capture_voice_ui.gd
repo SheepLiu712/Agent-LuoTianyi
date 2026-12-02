@@ -3,6 +3,7 @@ const Session = preload("res://src/session/chat_session.gd")
 const Transport = preload("res://src/network/websocket_transport.gd")
 const Audio = preload("res://tests/support/native_reply_audio.gd")
 const Cache = preload("res://src/storage/audio_cache.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 const CAPTURE_SCENE := "res://tests/scenes/voice_capture.tscn"
 var failures: Array[String] = []
 
@@ -18,7 +19,8 @@ func _run() -> void:
 	root.size = Vector2i(1200,800)
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	var directory := "user://capture-voice-%s" % Time.get_ticks_usec()
-	var session := Session.new(Transport.new(),null,Audio.new(null,Callable(),Cache.new(directory)))
+	var logger := RecordingLogger.new()
+	var session := Session.new(Transport.new(Callable(), logger), logger, Audio.new(logger, Callable(), Cache.new(directory, logger)))
 	root.add_child(session)
 	var split = load(CAPTURE_SCENE).instantiate()
 	var avatar = split.get_node("AvatarPanel")

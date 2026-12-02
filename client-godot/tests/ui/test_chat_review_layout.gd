@@ -30,10 +30,12 @@ func run() -> void:
 	var directory := "user://chat-review-%s" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(directory)
 	var security = ClassDB.instantiate("WindowsSecurity")
+	var logger = load("res://tests/support/recording_logger.gd").new()
 	var account = load("res://src/session/account_session.gd").new(
-		load("res://src/network/account_api.gd").new(security),
+		load("res://src/network/account_api.gd").new(security, 15.0, logger),
 		load("res://src/storage/godot_storage_service.gd").new(directory + "/account.cfg",
-		load("res://src/storage/credential_store.gd").new(security, directory + "/tokens")))
+		load("res://src/storage/credential_store.gd").new(security, directory + "/tokens", logger)),
+		logger)
 	var app = load("res://scenes/main.tscn").instantiate()
 	app.setup(account, directory + "/window.cfg")
 	root.add_child(app)
@@ -170,7 +172,7 @@ func capture_samples(app: Control, workspace: Control, chat: Control) -> void:
 	var audio: Dictionary = app._chat.get_message_audio("redesign-voice")
 	app._chat.stop()
 	var scroll = chat.get_node("%Scroll")
-	scroll.visible_messages.disconnect(chat._visible_audio)
+	scroll.visible_messages_changed.disconnect(chat._visible_audio)
 	var samples: Array[Dictionary] = [
 		{"id":"date", "role":"system", "text":"今天 · 9 月 30 日"},
 		{"id":"greeting", "role":"assistant", "text":"回来啦。今天过得怎么样？", "status":"sent", "code":""},

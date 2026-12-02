@@ -10,6 +10,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_lock.svg" id="lock_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_eye.svg" id="eye_icon"]
 [ext_resource type="Script" uid="uid://djctuicoo0ekh" path="res://src/ui/account_view.gd" id="script"]
+[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
 [ext_resource type="Theme" uid="uid://dxbfy2n125n1p" path="res://theme/app_theme.tres" id="theme"]
 
 [sub_resource type="InputEventKey" id="EscapeKey"]
@@ -27,6 +28,7 @@ grow_vertical = 2
 theme = ExtResource("theme")
 theme_type_variation = &"LoginSurface"
 script = ExtResource("script")
+input_service = ExtResource("isolation_input_service")
 
 [node name="Column" type="VBoxContainer" parent="." unique_id=429136037]
 layout_mode = 2
@@ -52,6 +54,22 @@ theme_type_variation = &"LoginIcon"
 toggle_mode = true
 icon = ExtResource("menu_icon")
 icon_alignment = 1
+
+[node name="LogUnread" type="PanelContainer" parent="Column/Header/MenuButton" unique_id=1957468511]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(10, 10)
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -11.0
+offset_top = 3.0
+offset_right = -1.0
+offset_bottom = 13.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_type_variation = &"NavigationUnreadDot"
 
 [node name="RightInset" type="Control" parent="Column/Header" unique_id=667355449]
 custom_minimum_size = Vector2(10, 0)

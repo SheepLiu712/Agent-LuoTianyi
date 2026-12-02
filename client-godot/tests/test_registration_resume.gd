@@ -60,7 +60,8 @@ func fields(username: String) -> Dictionary:
 
 func session_for(label: String) -> Node:
 	var storage := Storage.new(_folder.path_join(label + "/account.cfg"))
-	var session := Session.new(Api.new(ClassDB.instantiate("WindowsSecurity"), 1.0), storage)
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	var session := Session.new(Api.new(ClassDB.instantiate("WindowsSecurity"), 1.0, logger), storage, logger)
 	root.add_child(session)
 	return session
 
@@ -116,13 +117,13 @@ func _check_record_privacy(record: Dictionary) -> void:
 		check(not text.contains(forbidden), "no credential or guessable digest persisted: " + forbidden)
 
 func _upgrade(prefix: String) -> void:
-	var http = preload("res://src/network/json_request.gd").new()
+	var http = preload("res://src/network/json_request.gd").new(15.0, 8*1024*1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	await http.send(_server + "/__fixture/upgrade", HTTPClient.METHOD_POST, {"prefix":prefix, "version":"terms-v2"})
 	http.queue_free()
 
 func _check_replay_identity(identity: String) -> void:
-	var http = preload("res://src/network/json_request.gd").new()
+	var http = preload("res://src/network/json_request.gd").new(15.0, 8*1024*1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	var response: Dictionary = await http.send(_server + "/__fixture/stats", HTTPClient.METHOD_GET)
 	var records: Array = response.data.submissions.filter(func(item): return item.id == identity)
@@ -164,7 +165,7 @@ func _version_change() -> void:
 	check(storage.read_registration(server, "change-once").data.is_empty(), "confirmed version change releases obsolete pending record")
 	response = await session.complete_agreement("terms-v2")
 	check(response.ok, "new version uses a new request identity after rereading")
-	var http = preload("res://src/network/json_request.gd").new()
+	var http = preload("res://src/network/json_request.gd").new(15.0, 8*1024*1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	var stats: Dictionary = await http.send(_server + "/__fixture/stats", HTTPClient.METHOD_GET)
 	var records: Array = stats.data.submissions.filter(func(item): return item.prefix == "/terms-version")
@@ -231,7 +232,7 @@ func _legacy_policy_change() -> void:
 	var storage := Storage.new(_folder + "/legacy-policy/account.cfg")
 	await session.perform("register", server, fields("legacy-policy"))
 	var original: Dictionary = storage.read_registration(server, "legacy-policy").data
-	var http = preload("res://src/network/json_request.gd").new()
+	var http = preload("res://src/network/json_request.gd").new(15.0, 8*1024*1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	await http.send(_server + "/__fixture/upgrade", HTTPClient.METHOD_POST,
 		{"prefix":prefix, "version":"terms-v2", "require_acceptance":true})

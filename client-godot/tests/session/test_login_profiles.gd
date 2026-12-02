@@ -3,6 +3,7 @@ const Session = preload("res://src/session/account_session.gd")
 const Api = preload("res://src/network/account_api.gd")
 const Storage = preload("res://src/storage/godot_storage_service.gd")
 const Tokens = preload("res://src/storage/credential_store.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 var failures: Array[String] = []
 var pending: Dictionary = {}
 
@@ -14,22 +15,17 @@ func check(ok: bool, label: String) -> void:
 func change_server(session: Node, address: String) -> void:
 	pending = await session.set_server(address)
 func fresh(storage: RefCounted, security: Object) -> Node:
-	var session = Session.new(Api.new(security, 2), storage)
+	var logger := RecordingLogger.new()
+	var session = Session.new(Api.new(security, 2, logger), storage, logger)
 	root.add_child(session)
 	return session
 
 func run() -> void:
-	var script: Script = load("res://src/session/account_session.gd")
-	var methods := script.get_script_method_list().map(func(method): return method.name)
-	for name in ["get_history", "select_account", "remove_account", "set_login_options", "login_saved", "set_server"]:
-		check(name in methods, "account exposes " + name)
-	if not failures.is_empty():
-		quit(1)
-		return
 	var path := "user://login-profiles-%s" % Time.get_ticks_usec()
 	var server := OS.get_environment("GODOT_TEST_SERVER")
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var storage = Storage.new(path + "/account.cfg", Tokens.new(security, path + "/tokens"))
+	var logger := RecordingLogger.new()
+	var storage = Storage.new(path + "/account.cfg", Tokens.new(security, path + "/tokens", logger))
 	var session := fresh(storage, security)
 	_check_both_options_default_off(session)
 	var result: Dictionary = await session.perform("login", server, {"username":"alice","password":"synthetic-password"}, true, false)
@@ -97,7 +93,7 @@ func run() -> void:
 	session.queue_free()
 	await process_frame
 	# Migrate the existing single-account config without changing its credential key.
-	var legacy = Storage.new(path + "/legacy.cfg", Tokens.new(security, path + "/legacy-tokens"))
+	var legacy = Storage.new(path + "/legacy.cfg", Tokens.new(security, path + "/legacy-tokens", RecordingLogger.new()))
 	legacy.write_login_profile({"server":server,"username":"test","remember":true})
 	legacy.save_login_token(server, "test", "login-test")
 	session = fresh(legacy, security)

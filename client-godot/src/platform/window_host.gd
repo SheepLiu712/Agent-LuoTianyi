@@ -9,9 +9,11 @@ func select_layout(_key: String, _size: Vector2i, _minimum: Vector2i) -> void:
 	pass
 func open_window() -> void:
 	pass
+func reset_layout(_size: Vector2i, _minimum: Vector2i) -> void:
+	pass
 func tick(_delta: float) -> void:
 	pass
-func save() -> void:
-	pass
+func save() -> Error:
+	return OK
 func detach() -> void:
 	pass

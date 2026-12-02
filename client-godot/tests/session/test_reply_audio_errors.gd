@@ -5,7 +5,7 @@ const Transport = preload("res://src/network/websocket_transport.gd")
 const Audio = preload("res://tests/support/native_reply_audio.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
 const Cache = preload("res://src/storage/audio_cache.gd")
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 var mouth := -1.0
 
@@ -31,9 +31,9 @@ func run() -> void:
 	var directory := "user://reply-errors-%s" % Time.get_ticks_usec()
 	var logger := Log.new(directory)
 	logger.set_debug_enabled(true)
-	var cache := Cache.new(directory.path_join("audio"))
+	var cache := Cache.new(directory.path_join("audio"), logger)
 	var audio := Audio.new(logger, Callable(), cache)
-	var session := Session.new(Transport.new(), logger, audio)
+	var session := Session.new(Transport.new(Callable(), logger), logger, audio)
 	root.add_child(session)
 	check(audio.set_scope("http://localhost:8000", "test") == OK, "isolated cache scope starts")
 	session._connection_changed({"phase":"ready", "code":""})

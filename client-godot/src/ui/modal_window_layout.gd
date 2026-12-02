@@ -14,7 +14,7 @@ static func present(
 	min_content_height: int = MINIMUM_SIZE.y,
 	preferred_size: Vector2i = PREFERRED_SIZE
 ) -> void:
-	if dialog == null or panel == null:
+	if not is_instance_valid(dialog) or not is_instance_valid(panel):
 		return
 	_inset_panel(panel)
 	var host_size := _host_size(dialog)
@@ -28,7 +28,7 @@ static func present(
 	dialog.show()
 	dialog.size = Vector2i(width, height)
 	_recenter(dialog)
-	if content != null:
+	if is_instance_valid(content):
 		content.reset_size()
 	if dialog.has_method("_refine_modal_height"):
 		dialog.call_deferred("_refine_modal_height")
@@ -40,7 +40,7 @@ static func refine_height(
 	content: Control = null,
 	min_content_height: int = MINIMUM_SIZE.y
 ) -> void:
-	if dialog == null or panel == null or not dialog.visible:
+	if not is_instance_valid(dialog) or not is_instance_valid(panel) or not dialog.visible:
 		return
 	_inset_panel(panel)
 	var host_size := _host_size(dialog)
@@ -55,7 +55,7 @@ static func refine_height(
 
 static func _compute_needed_height(panel: Control, content: Control) -> int:
 	var panel_min := ceili(panel.get_combined_minimum_size().y)
-	if content == null:
+	if not is_instance_valid(content):
 		return panel_min + DIALOG_GUTTER * 2
 	var scroll := content.get_parent() as ScrollContainer
 	if scroll != null:
@@ -91,3 +91,26 @@ static func _host_size(dialog: Window) -> Vector2i:
 	if host.size.x <= 0 or host.size.y <= 0:
 		return Vector2i(800, 600)
 	return host.size
+
+
+static func refine_after_layout(dialog: Variant, panel: Variant, content: Variant, current: Callable, min_height: int = MINIMUM_SIZE.y) -> void:
+	if not is_instance_valid(dialog) or not dialog.is_inside_tree():
+		return
+	for _pass in 4:
+		await dialog.get_tree().process_frame
+		if not _can_refine(dialog, panel, content, current):
+			return
+		var width := float(dialog.size.x - DIALOG_GUTTER * 2)
+		if absf(panel.size.x - width) <= 2.0 and content.size.x > 1.0:
+			break
+	if dialog.visible and current.call():
+		refine_height(dialog, panel, content, min_height)
+
+static func _can_refine(dialog: Variant, panel: Variant, content: Variant, current: Callable) -> bool:
+	return is_instance_valid(dialog) and is_instance_valid(panel) and is_instance_valid(content) \
+		and dialog.is_inside_tree() and current.is_valid() and dialog.visible and current.call()
+
+static func handle_cancel(dialog: Window, event: InputEvent, dismiss: Callable) -> void:
+	if dialog.visible and event.is_action_pressed("ui_cancel"):
+		dialog.get_viewport().set_input_as_handled()
+		dismiss.call()

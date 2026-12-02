@@ -1,9 +1,10 @@
 extends Control
 signal dirty_changed
 signal plaintext_answer(allowed: bool)
-const Card = preload("res://scenes/ui/settings/model_purpose_card.tscn")
+const CARD_SCENE = preload("res://scenes/ui/settings/model_purpose_card.tscn")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
+const Builder = preload("res://src/ui/setting_row_builder.gd")
 var _settings: Node
 var _executor: Node
 var _types: Array = []
@@ -24,8 +25,19 @@ func setup(settings: Node, executor: Node = null) -> void:
 	if is_node_ready() and _settings != null: _initialize()
 
 func _ready() -> void:
+	_decorate_header()
 	%RefreshTypes.disabled = _settings == null
 	if _settings != null: _initialize()
+
+
+func _decorate_header() -> void:
+	var header := get_node_or_null("Column/Header") as HBoxContainer
+	var title_node := header.get_node_or_null("Title") as Control if header != null else null
+	if header == null or title_node == null:
+		return
+	var badge := Builder.make_badge("API Key 仅存本机", "local")
+	header.add_child(badge)
+	header.move_child(badge, title_node.get_index() + 1)
 
 func _initialize() -> void:
 	if _initialized: return
@@ -72,7 +84,7 @@ func _update(state: Dictionary) -> void:
 		_types = _settings.get_types()
 		for purpose in _types:
 			_drafts[purpose.id] = _as_draft(_settings.get_config(purpose.id))
-			var card := Card.instantiate()
+			var card := CARD_SCENE.instantiate()
 			card.setup(purpose, _drafts[purpose.id], _types, _executor != null)
 			card.edited.connect(func(id, draft):
 				_drafts[id] = draft
@@ -94,6 +106,7 @@ func _update(state: Dictionary) -> void:
 			ErrorDialog.present(self, "部分配置未能恢复，可刷新重试。")
 	else:
 		_last_error_code = ""
+		_set_status("", "muted")
 	_set_editable()
 	dirty_changed.emit()
 

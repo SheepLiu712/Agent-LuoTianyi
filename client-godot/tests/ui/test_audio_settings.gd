@@ -26,8 +26,8 @@ func _check_contract(page: Control) -> void:
 	check(capacity is OptionButton, "cache page owns a capacity selector")
 	if capacity != null:
 		check(capacity.item_count == 4, "capacity selector offers four tiers")
-		check(not capacity.disabled, "capacity selector is usable before a scan")
-		check(int(capacity.get_item_metadata(1)) == 512 and capacity.selected == 1,
+		check(not capacity.is_visible_in_tree(), "legacy capacity dropdown stays hidden behind segmented control")
+		check(int(capacity.get_item_metadata(2)) == 512 and capacity.selected == 2,
 			"capacity defaults to 512 MiB")
 	var mode: OptionButton = page.get_node_or_null("%CleanupMode")
 	check(mode is OptionButton, "cache page owns a cleanup mode selector")
@@ -107,15 +107,13 @@ func run() -> void:
 	check(page.get_node("%MigrateMedia").disabled, "media import stays disabled until a service is wired")
 	check(page.get_node("%CacheStatsAssistantTts").text.contains("尚未统计"),
 		"TTS statistics are not fabricated before a scan")
-	page.get_node("%CacheCapacity").select(3)
-	page.get_node("%CacheCapacity").item_selected.emit(3)
-	check(int(store.get_value("storage", "cache_limit_mib", 0)) == 2048,
-		"capacity selection is persisted")
+	store.set_value("storage", "cache_limit_mib", 1024)
+	store.save_settings()
 	var reopened := _make_window(store, clear_stub)
 	await process_frame
 	await process_frame
 	check(reopened.get_node("%AudioPage").get_node("%CacheCapacity").selected == 3,
-		"persisted capacity is restored")
+		"saved 1 GiB capacity preference is retained")
 	reopened.queue_free()
 	await process_frame
 
@@ -135,7 +133,7 @@ func run() -> void:
 	var dialog: Window = page.get_node("%ClearDialog")
 	await _check_dialog_fit(window, dialog)
 	check(dialog.visible, "cleanup requires confirmation")
-	check(dialog.dialog_text.contains("预计释放") and dialog.dialog_text.contains("受保护 TTS"),
+	check(dialog.dialog_text.contains("预计释放") and dialog.dialog_text.contains("角色语音缓存"),
 		"confirmation repeats the preview and the protected set")
 	check(FileAccess.file_exists(user_path) and FileAccess.file_exists(image_path),
 		"opening confirmation does not delete cache files")

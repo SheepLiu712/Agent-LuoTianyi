@@ -1,5 +1,6 @@
 extends SceneTree
 const Controller = preload("res://src/session/data_transfer_controller.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 var failures: Array[String] = []
 var pending_a: Dictionary = {}
@@ -8,7 +9,7 @@ var pending_b: Dictionary = {}
 
 class FakeApi:
 	extends Node
-	signal progress(downloaded: int, total: int)
+	signal progress_changed(downloaded: int, total: int)
 	signal released
 
 	var calls: Array[String] = []
@@ -69,7 +70,7 @@ func _initialize() -> void:
 
 func run() -> void:
 	var api := FakeApi.new()
-	var controller = Controller.new(api)
+	var controller = Controller.new(RecordingLogger.new(), api)
 	root.add_child(controller)
 	controller.set_session("http://127.0.0.1:1", "message-token")
 	await _test_busy(controller, api)
@@ -94,7 +95,7 @@ func _test_busy(controller, api: FakeApi) -> void:
 	var busy: Dictionary = await controller.preview_import("payload.json", {})
 	check(not busy.ok and busy.code == "BUSY", "a second operation is refused while busy")
 	check(api.count("preview") == 0, "a refused operation never reaches the API")
-	api.progress.emit(1024, 4096)
+	api.progress_changed.emit(1024, 4096)
 	check(controller.get_state().progress_bytes == 1024, "download progress is mirrored in state")
 	api.hold = false
 	api.release()

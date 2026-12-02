@@ -6,6 +6,7 @@ const Bubble = preload("res://src/ui/message_bubble.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
 const Chat = preload("res://src/session/chat_session.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 var failures: Array[String] = []
 var temp_root := ""
@@ -245,7 +246,7 @@ func run() -> void:
 		"server": server, "message_token": "media-token",
 		"history_epoch": "epoch-1", "character_id": "luotianyi",
 	}
-	var api = Api.new(5.0)
+	var api = Api.new(RecordingLogger.new(), 5.0)
 	root.add_child(api)
 	await test_status(api, session)
 	await test_download(api, session)
@@ -349,11 +350,12 @@ func test_decoder() -> void:
 
 
 func test_player(session: Dictionary) -> void:
-	var cache = Cache.new(temp_root.path_join("audio"))
+	var logger := RecordingLogger.new()
+	var cache = Cache.new(temp_root.path_join("audio"), logger)
 	check(cache.set_scope(session.server, "alice") == OK, "cache scope opens")
 	var tts := FakeTts.new()
 	root.add_child(tts)
-	var player = Player.new(cache, tts)
+	var player = Player.new(cache, logger, tts)
 	root.add_child(player)
 	# 账号 session 不含历史版本；版本由历史同步经 set_history_epoch 提供。
 	player.start({"server": session.server, "message_token": session.message_token})
@@ -449,11 +451,12 @@ func test_player(session: Dictionary) -> void:
 ## 账号 session 里没有历史版本：同步完成后，聊天会话里的语音播放器要从历史同步拿到版本和角色，
 ## 播放一条本地没有缓存的语音时，两个媒体请求都必须带上它们。
 func test_chat_after_sync(server: String) -> void:
-	var cache = Cache.new(temp_root.path_join("audio-chat"))
+	var logger := RecordingLogger.new()
+	var cache = Cache.new(temp_root.path_join("audio-chat"), logger)
 	check(cache.set_scope(server, "alice") == OK, "chat cache scope opens")
 	var media := CacheMedia.new()
 	media.cache = cache
-	var chat = Chat.new(FakeTransport.new(), null, media, HistorySync.new(SyncedHistorySource.new()), null, QuietImages.new())
+	var chat = Chat.new(FakeTransport.new(), logger, media, HistorySync.new(SyncedHistorySource.new(), null, logger), null, QuietImages.new())
 	root.add_child(chat)
 	chat.start({"server": server, "username": "alice", "message_token": "media-token"})
 	check(await until(func(): return chat.get_history_state().phase == "complete"), "history sync completes")

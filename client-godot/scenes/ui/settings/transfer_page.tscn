@@ -3,6 +3,7 @@
 [ext_resource type="Script" path="res://src/ui/transfer_page.gd" id="1_transfer"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="3_decision"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="4_dropdown"]
 
 [node name="TransferPage" type="MarginContainer"]
 layout_mode = 2
@@ -27,7 +28,7 @@ text = "聊天与记忆迁移"
 [node name="Description" type="Label" parent="Column"]
 layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
-text = "导出本人聊天与记忆，或从本项目、ChatGPT、SillyTavern 与通用文字记录导入。目录包会先请求 ZIP，再在本机解包。"
+text = "导出聊天与记忆，或从本项目、ChatGPT、SillyTavern 与通用文字记录导入。"
 autowrap_mode = 3
 
 [node name="ExportCard" type="PanelContainer" parent="Column"]
@@ -67,7 +68,7 @@ layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 text = "导出范围"
 
-[node name="ExportScope" type="OptionButton" parent="Column/ExportCard/Content/ScopeRow"]
+[node name="ExportScope" parent="Column/ExportCard/Content/ScopeRow" instance=ExtResource("4_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
@@ -83,7 +84,7 @@ layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 text = "导出格式"
 
-[node name="ExportFormat" type="OptionButton" parent="Column/ExportCard/Content/FormatRow"]
+[node name="ExportFormat" parent="Column/ExportCard/Content/FormatRow" instance=ExtResource("4_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
@@ -148,7 +149,7 @@ visible = false
 custom_minimum_size = Vector2(156, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
-text = "下载本人备份"
+text = "下载备份"
 
 [node name="ExportProgress" type="ProgressBar" parent="Column/ExportCard/Content"]
 unique_name_in_owner = true
@@ -226,7 +227,7 @@ layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 text = "来源格式"
 
-[node name="SourceFormat" type="OptionButton" parent="Column/ImportCard/Content/SourceFormatRow"]
+[node name="SourceFormat" parent="Column/ImportCard/Content/SourceFormatRow" instance=ExtResource("4_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
@@ -242,7 +243,7 @@ layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 text = "导入范围"
 
-[node name="ImportScope" type="OptionButton" parent="Column/ImportCard/Content/ImportScopeRow"]
+[node name="ImportScope" parent="Column/ImportCard/Content/ImportScopeRow" instance=ExtResource("4_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
@@ -276,7 +277,7 @@ layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 text = "导入模式"
 
-[node name="ImportMode" type="OptionButton" parent="Column/ImportCard/Content/ModeRow"]
+[node name="ImportMode" parent="Column/ImportCard/Content/ModeRow" instance=ExtResource("4_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
@@ -340,7 +341,7 @@ visible = false
 custom_minimum_size = Vector2(156, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
-text = "下载本人备份"
+text = "下载备份"
 
 [node name="ImportProgress" type="ProgressBar" parent="Column/ImportCard/Content"]
 unique_name_in_owner = true
@@ -408,7 +409,7 @@ use_native_dialog = true
 
 [node name="BackupFileDialog" type="FileDialog" parent="."]
 unique_name_in_owner = true
-title = "保存本人备份"
+title = "保存备份"
 size = Vector2i(720, 500)
 visible = false
 file_mode = 4

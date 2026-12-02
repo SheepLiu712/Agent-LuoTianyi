@@ -71,7 +71,7 @@ func _render_contract() -> void:
 	view.queue_free()
 
 func _http_contract() -> void:
-	var api := Api.new()
+	var api := Api.new(15.0, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(api)
 	var server := OS.get_environment("GODOT_TEST_SERVER")
 	var response := await api.fetch_document(server)
@@ -84,7 +84,7 @@ func _http_contract() -> void:
 	api.queue_free()
 
 func _readonly_retry() -> void:
-	var api := Api.new()
+	var api := Api.new(15.0, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(api)
 	var dialog := Dialog.instantiate()
 	var server := OS.get_environment("GODOT_TEST_SERVER") + "/document-once"
@@ -108,7 +108,7 @@ func _readonly_retry() -> void:
 	await process_frame
 
 func _close_during_load() -> void:
-	var api := Api.new()
+	var api := Api.new(15.0, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(api)
 	var dialog := Dialog.instantiate()
 	var server := OS.get_environment("GODOT_TEST_SERVER") + "/slow-agreement"
@@ -124,13 +124,14 @@ func _close_during_load() -> void:
 
 func _settings_entry() -> void:
 	var server := OS.get_environment("GODOT_TEST_SERVER")
+	var logger = preload("res://tests/support/recording_logger.gd").new()
 	var session = preload("res://src/session/account_session.gd").new(
-		preload("res://src/network/account_api.gd").new(ClassDB.instantiate("WindowsSecurity")),
-		preload("res://src/storage/godot_storage_service.gd").new("user://readonly-settings/account.cfg"))
+		preload("res://src/network/account_api.gd").new(ClassDB.instantiate("WindowsSecurity"), 15.0, logger),
+		preload("res://src/storage/godot_storage_service.gd").new("user://readonly-settings/account.cfg"), logger)
 	root.add_child(session)
 	await session.perform("login", server, {"username":"test", "password":"synthetic-password"})
 	var original: Dictionary = session.get_session()
-	var api := Api.new()
+	var api := Api.new(15.0, logger)
 	root.add_child(api)
 	var settings := preload("res://scenes/ui/windows/settings_window.tscn").instantiate()
 	settings.setup(null, null)

@@ -1,4 +1,5 @@
 extends Node
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 头像的账号态：本地立即生效，远端同步在后台跑。
 ## 存储与 HTTP 都由装配层注入，所以这里不碰文件系统，也不依赖具体请求实现。
 signal avatar_changed(side: String, texture: Texture2D)
@@ -13,7 +14,7 @@ var user_texture: Texture2D
 var agent_texture: Texture2D
 ## 测试可替换时钟与重试间隔；生产默认 10/30/120 秒。
 var clock: Callable = Callable()
-var retry_delays_ms: Array = [10000, 30000, 120000]
+var retry_delays_ms: Array = Defaults.AVATAR_RETRY_DELAYS_MS.duplicate()
 var retry_timer: Timer
 var _store: RefCounted
 var _logger: RefCounted
@@ -31,7 +32,7 @@ var _requesting := false
 var _retry_index := 0
 var _last_success_ms := -1
 
-func _init(store: RefCounted, logger: RefCounted = null, api: Node = null) -> void:
+func _init(store: RefCounted, logger: RefCounted, api: Node = null) -> void:
 	_store = store
 	_logger = logger
 	_api = api if api != null else AvatarApi.new(15.0, logger)
@@ -202,23 +203,31 @@ func _commit_local(side: String, result: Dictionary) -> Dictionary:
 ## 一次只发一个请求：PUT 优先处理待办，没有待办才 GET。
 ## 每次本地修改都会递增 generation，旧请求回来时连快照都不许落盘。
 func _sync_next() -> void:
-	if not _active or not _foreground or _requesting:
-		return
-	if _username.is_empty() or _message_token.is_empty() or not is_inside_tree():
+	if not _can_sync():
 		return
 	var pending_side: String = _store.first_pending_side()
 	_requesting = true
 	var generation := _generation
-	var response: Dictionary
-	if not pending_side.is_empty():
-		response = await _api.put(_session, pending_side, _store.pending_image(pending_side), _sync_token)
-	else:
-		response = await _api.fetch(_session, _revision, _sync_token)
+	var response: Dictionary = await _send_sync_request(pending_side)
 	_requesting = false
 	if generation != _generation or not _active:
 		if _active:
 			_sync_next.call_deferred()
 		return
+	_apply_sync_response(pending_side, response)
+
+
+func _can_sync() -> bool:
+	return _active and _foreground and not _requesting and not _username.is_empty() and not _message_token.is_empty() and is_inside_tree()
+
+
+func _send_sync_request(pending_side: String) -> Dictionary:
+	if not pending_side.is_empty():
+		return await _api.put(_session, pending_side, _store.pending_image(pending_side), _sync_token)
+	return await _api.fetch(_session, _revision, _sync_token)
+
+
+func _apply_sync_response(pending_side: String, response: Dictionary) -> void:
 	if bool(response.get("clear_sync_token", false)):
 		_sync_token = ""
 		_store.clear_sync_token()
@@ -232,6 +241,7 @@ func _sync_next() -> void:
 		_adopt_sync_token(response)
 		return
 	if not pending_side.is_empty():
+		# clear_pending 内部经 _persist_state 写盘，失败已由 AvatarStore 记录 storage_avatar_save_failed。
 		_store.clear_pending(pending_side)
 	_apply_snapshot(response)
 	_adopt_sync_token(response)
@@ -251,7 +261,9 @@ func _apply_snapshot(response: Dictionary) -> void:
 		if value == null:
 			var changed: bool = _store.has_avatar(side) or get_texture(side) != null
 			# clear_side 也把共享的 username 级记录写成已知 null，换服才会继续迁移。
-			_store.clear_side(side)
+			var clear_side_err: Error = _store.clear_side(side)
+			if clear_side_err != OK:
+				_log_clear_failure(side, "clear_side", clear_side_err)
 			if changed:
 				_set_side_texture(side, null, true)
 			continue
@@ -285,6 +297,7 @@ func _handle_sync_failure(pending_side: String, response: Dictionary) -> void:
 	if pending_side.is_empty() or str(response.get("code", "")) != "INVALID_IMAGE":
 		_schedule_retry()
 		return
+	# clear_pending 内部失败已由 AvatarStore 记录 storage_avatar_save_failed。
 	_store.clear_pending(pending_side)
 	_revision = ""
 	_store.set_revision("")
@@ -317,20 +330,22 @@ func _now_ms() -> int:
 	return int(clock.call()) if clock.is_valid() else Time.get_ticks_msec()
 
 func _log_success() -> void:
-	if _logger != null:
-		_logger.record_as("business", "avatar_applied", {"code":"OK", "phase":"complete"})
+	_logger.record_as("business", "avatar_applied", {"code":"OK", "phase":"complete"})
 
 func _log_upload_rejected(side: String, detail: String) -> void:
-	if _logger != null:
-		_logger.record_as("business", "avatar_applied", {"code":"INVALID_IMAGE", "phase":"failed",
-			"outcome":"failure", "level":"WARN",
-			"detail":"server rejected the %s avatar upload; pending upload cleared: %s" % [side, detail]})
+	_logger.record_as("business", "avatar_applied", {"code":"INVALID_IMAGE", "phase":"failed",
+		"outcome":"failure", "level":"WARN",
+		"detail":"server rejected the %s avatar upload; pending upload cleared: %s" % [side, detail]})
+
+func _log_clear_failure(side: String, action: String, err: Error) -> void:
+	_logger.record_as("business", "avatar_applied", {"code":"STORAGE_ERROR", "phase":"cleanup",
+		"outcome":"failure", "level":"WARN",
+		"detail":"avatar %s %s failed: %s" % [side, action, error_string(err)]})
 
 ## 保存失败已由 AvatarStore 记录一次；这里只补读盘失败，避免重复告警。
 func _log_read_failure() -> void:
-	if _logger != null:
-		_logger.record_as("business", "avatar_applied", {"code":"IMAGE_READ_FAILED", "phase":"failed",
-			"outcome":"failure", "detail":"selected image file could not be read", "level":"ERROR"})
+	_logger.record_as("business", "avatar_applied", {"code":"IMAGE_READ_FAILED", "phase":"failed",
+		"outcome":"failure", "detail":"selected image file could not be read", "level":"ERROR"})
 
 static func _failure(code: String, detail: String = "") -> Dictionary:
 	return {"ok": false, "code": code, "detail": detail}

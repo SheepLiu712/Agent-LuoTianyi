@@ -29,8 +29,14 @@ func run() -> void:
 		var mutable: Dictionary = capability.get_capabilities()
 		mutable.available = true
 		check(not capability.get_capabilities().available, "capability snapshots do not leak state")
-	for result in [appearance.request_change("a","luotianyi","outfit","ai"),appearance.request_change("u","luotianyi","outfit","user"),world.apply_state({"sample":[1]}),world.request_action("w",{}),devices.request_control("d","device",{})]:
-		_check_reserved_operations_explicitly_reject(result)
+	for operation in [
+		[appearance, "request_change", ["a", "luotianyi", "outfit", "ai"]],
+		[appearance, "request_change", ["u", "luotianyi", "outfit", "user"]],
+		[world, "apply_state", [{"sample": [1]}]],
+		[world, "request_action", ["w", {}]],
+		[devices, "request_control", ["d", "device", {}]],
+	]:
+		_check_reserved_operations_explicitly_reject(operation[0].callv(operation[1], operation[2]), operation[1])
 	for capability in [appearance,world,devices]:
 		capability.cancel("unknown")
 		capability.stop()
@@ -40,10 +46,11 @@ func run() -> void:
 
 	# Real application/account/controller lifecycle; only the future external module is a probe.
 	var directory := "user://extension-contract-%s" % Time.get_ticks_usec()
+	var logger = load("res://tests/support/recording_logger.gd").new()
 	var protection = load("res://src/platform/windows_secret_protection.gd").new()
-	var api = load("res://src/network/account_api.gd").new(load("res://src/platform/windows_password_encryption.gd").new())
-	var storage = load("res://src/storage/godot_storage_service.gd").new(directory+"/account.cfg",load("res://src/storage/credential_store.gd").new(protection,directory+"/tokens"))
-	var session = load("res://src/session/account_session.gd").new(api,storage)
+	var api = load("res://src/network/account_api.gd").new(load("res://src/platform/windows_password_encryption.gd").new(), 15.0, logger)
+	var storage = load("res://src/storage/godot_storage_service.gd").new(directory+"/account.cfg",load("res://src/storage/credential_store.gd").new(protection,directory+"/tokens", logger))
+	var session = load("res://src/session/account_session.gd").new(api,storage,logger)
 	var first := AppearanceProbe.new()
 	var second := AppearanceProbe.new()
 	var app = load("res://scenes/main.tscn").instantiate()
@@ -75,8 +82,8 @@ func _remove_tree(path: String) -> void:
 	for file in DirAccess.get_files_at(path): DirAccess.remove_absolute(path.path_join(file))
 	DirAccess.remove_absolute(path)
 
-func _check_reserved_operations_explicitly_reject(result: Variant) -> void:
-	check(not result.ok and result.code == "NOT_IMPLEMENTED", "reserved operations explicitly reject")
+func _check_reserved_operations_explicitly_reject(result: Variant, operation: String) -> void:
+	check(not result.ok and result.code == "NOT_IMPLEMENTED", "reserved operation explicitly rejects: " + operation)
 
 func _check_extensions_receive_only_scope_generation_and_character_identity(first: Variant) -> void:
 	check(first.contexts[-1].keys().size() == 3 and first.contexts[-1].character_id == "luotianyi", "extensions receive only scope generation and character identity")

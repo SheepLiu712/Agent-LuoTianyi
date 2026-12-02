@@ -8,3 +8,9 @@ func set_value(_section: String, _key: String, _value: Variant) -> void:
 	pass
 func save_settings() -> Error:
 	return ERR_UNAVAILABLE
+
+func reset_layout_values() -> Error:
+	return ERR_UNAVAILABLE
+
+func clear_section(_section: String) -> Error:
+	return ERR_UNAVAILABLE

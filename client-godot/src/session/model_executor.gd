@@ -1,8 +1,9 @@
 extends Node
+const Defaults = preload("res://src/network/network_defaults.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 signal completed(response: Dictionary)
-signal stream_delta(response: Dictionary)
+signal stream_delta_received(response: Dictionary)
 const Http = preload("res://src/network/json_request.gd")
 const Sse = preload("res://src/network/sse_request.gd")
 ## 只缓存近期已完成的请求，避免长时间会话把全部模型正文留在内存里。
@@ -18,7 +19,7 @@ var _results := {}
 var _result_order: Array[String] = []
 var _active_requests: Dictionary = {}
 
-func _init(settings: Node,logger: RefCounted = null,timeout: float = 120.0) -> void:
+func _init(settings: Node, logger: RefCounted, timeout: float = Defaults.MODEL_TIMEOUT_SECONDS) -> void:
 	_settings = settings
 	_logger = logger
 	_timeout = timeout
@@ -61,6 +62,8 @@ func submit(payload: Dictionary) -> void:
 	else:
 		response.error = result.code
 		response.detail = str(result.get("detail", ""))
+		response.status = int(result.get("status", 0))
+		response.trace_id = str(result.get("trace_id", ""))
 	_results[id] = response
 	_result_order.append(id)
 	_trim_results()
@@ -111,7 +114,7 @@ func _execute(request: Dictionary,config: Dictionary) -> Dictionary:
 	var request_id := str(request.get("request_id", ""))
 	if stream:
 		return await _execute_stream(request_id, config, body)
-	var http := Http.new(_timeout)
+	var http := Http.new(_timeout, Defaults.DEFAULT_MAX_BODY_BYTES, _logger)
 	add_child(http)
 	_requests.append(http)
 	_active_requests[request_id] = http
@@ -128,17 +131,16 @@ func _execute(request: Dictionary,config: Dictionary) -> Dictionary:
 
 
 func _execute_stream(request_id: String, config: Dictionary, body: Dictionary) -> Dictionary:
-	var sse := Sse.new()
+	var sse := Sse.new(_logger)
 	add_child(sse)
 	_requests.append(sse)
 	_active_requests[request_id] = sse
 	var counter := {"sequence": 0}
-	sse.delta.connect(func(piece: String):
-		stream_delta.emit({"request_id":request_id, "sequence":int(counter.sequence), "delta":piece, "done":false})
+	sse.delta_received.connect(func(piece: String):
+		stream_delta_received.emit({"request_id":request_id, "sequence":int(counter.sequence), "delta":piece, "done":false})
 		counter.sequence = int(counter.sequence) + 1)
 	body.stream = true
 	body.stream_options = {"include_usage": true}
-	var started := Time.get_ticks_msec()
 	var result: Dictionary = await sse.run(
 		ServerAddress.normalize(config.base_url)+"/chat/completions",
 		JSON.stringify(body),
@@ -147,8 +149,6 @@ func _execute_stream(request_id: String, config: Dictionary, body: Dictionary) -
 	_requests.erase(sse)
 	_active_requests.erase(request_id)
 	sse.queue_free()
-	_log("complete" if result.ok else "error", str(result.code), str(body.get("model", "")),
-		Time.get_ticks_msec() - started, str(result.get("detail", "")))
 	if result.ok:
 		result.sequence = int(counter.sequence)
 		result.done = true
@@ -168,11 +168,10 @@ func _failure(code: String, detail: String = "") -> Dictionary:
 	return {"ok":false,"code":code,"detail":detail}
 
 func _log(phase: String,code: String,type_id: String,elapsed: int,detail: String = "") -> void:
-	if _logger != null:
-		_logger.record_as("business", "model_execution", {"operation":"model_execution",
-			"outcome":"success" if code == "OK" else "failure", "phase":phase, "code":code,
-			"model_type":type_id, "duration_ms":elapsed, "detail":detail,
-			"level":"INFO" if code == "OK" else "ERROR"})
+	_logger.record_as("business", "model_execution", {"operation":"model_execution",
+		"outcome":"success" if code == "OK" else "failure", "phase":phase, "code":code,
+		"model_type":type_id, "duration_ms":elapsed, "detail":detail,
+		"level":"INFO" if code == "OK" else "ERROR"})
 
 func _exit_tree() -> void:
 	stop()

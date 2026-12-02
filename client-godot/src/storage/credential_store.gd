@@ -1,18 +1,18 @@
 extends RefCounted
 const AccountScope = preload("res://src/domain/account_scope.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 var _security: Object
 var _root: String
 var _logger: RefCounted
 
-func _init(security: Object, root: String = "user://accounts", logger: RefCounted = null) -> void:
+func _init(security: Object, root: String, logger: RefCounted) -> void:
 	_security = security
 	_root = root.trim_suffix("/")
 	_logger = logger
 
 func _scope(server: String, username: String) -> String:
-	return AccountScope.key(server, username)
+	return AccountScope.compute_key(server, username)
 
 func save(server: String, username: String, token: String) -> Error:
 	if server.is_empty() or username.is_empty() or token.is_empty():

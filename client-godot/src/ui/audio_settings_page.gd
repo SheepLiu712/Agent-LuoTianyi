@@ -3,14 +3,13 @@ extends MarginContainer
 const StorageService = preload("res://src/storage/storage_service.gd")
 const MigrationPort = preload("res://src/storage/python_media_migration_port.gd")
 const CachePolicy = preload("res://src/storage/cache_pruner.gd")
-const AccountScope = preload("res://src/domain/account_scope.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
-const SETTINGS_SECTION := "storage"
-const SETTINGS_LAST_SCAN := "last_scan_at"
-const SETTINGS_SNAPSHOT := "usage_snapshot"
-const SETTINGS_CACHE_LIMIT := "cache_limit_mib"
-const SNAPSHOT_VERSION := 1
+const Builder = preload("res://src/ui/setting_row_builder.gd")
+const SegmentedControl = preload("res://src/ui/segmented_control.gd")
+const StorageBar = preload("res://src/ui/storage_bar.gd")
+const ErrorDialog = preload("res://src/ui/error_dialog.gd")
+const DECISION_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
 const BUTTON_START := "开始扫描"
 const BUTTON_RESCAN := "重新扫描"
 const BUTTON_SCANNING := "正在扫描…"
@@ -22,34 +21,75 @@ const ACTION_START := "start"
 const ACTION_DETECT := "detect"
 const ACTION_IMPORT := "import"
 
+const CacheSettingsController = preload("res://src/session/cache_settings_controller.gd")
+var _controller := CacheSettingsController.new()
+
 var _ui_style: RefCounted
 var _migration_kind := "muted"
 var _cache_kind := "muted"
 
-var _clear_cache: Callable
-var _clearing := false
-var _storage: StorageService
-var _directory := ""
-var _app_directory := ""
-var _scan_generation := 0
+var _clear_cache: Callable:
+	get: return _controller._clear_cache
+	set(value): _controller._clear_cache = value
+var _clearing: bool:
+	get: return _controller._clearing
+	set(value): _controller._clearing = value
+var _directory: String:
+	get: return _controller._directory
+	set(value): _controller._directory = value
 var _pending_days := 0
-var _migration: MigrationPort
-var _last_imported := 0
-var _settings_store: Resource
-var _scope := ""
-var _scanning := false
-var _last_scan_at := 0
-var _has_snapshot := false
+var _migration: MigrationPort:
+	get: return _controller._migration
+var _last_imported: int:
+	get: return _controller._last_imported
+	set(value): _controller._last_imported = value
+var _scanning: bool:
+	get: return _controller._scanning
+	set(value): _controller._scanning = value
+var _last_scan_at: int:
+	get: return _controller._last_scan_at
+	set(value): _controller._last_scan_at = value
+var _has_snapshot: bool:
+	get: return _controller._has_snapshot
+	set(value): _controller._has_snapshot = value
 var _scan_ok := false
 var _importable := false
 var _already_imported := false
 var _pending_audio := 0
 var _pending_images := 0
 var _button_action := ACTION_START
-var _capacity_mib := CachePolicy.DEFAULT_CAPACITY_MIB
-var _pending_plan: Dictionary = {}
-var _cache_stats: Dictionary = {}
+var _capacity_mib: int:
+	get: return _controller._capacity_mib
+	set(value): _controller._capacity_mib = value
+var _pending_plan: Dictionary:
+	get: return _controller._pending_plan
+	set(value): _controller._pending_plan = value
+var _cache_stats: Dictionary:
+	get: return _controller._cache_stats
+	set(value): _controller._cache_stats = value
 var _policy_ui_ready := false
+var _storage_extra_ready := false
+var _prefs: RefCounted
+var _apply_cache_limit: Callable
+var _apply_media_root: Callable
+var _storage_bar: StorageBar
+var _storage_summary: Label
+var _storage_limit_lbl: Label
+var _storage_audio_lbl: Label
+var _storage_image_lbl: Label
+var _capacity_seg: SegmentedControl
+var _media_dir_input: LineEdit
+var _media_dir_btn: Button
+var _media_dir_picker: FileDialog
+var _migrate_dir_dialog: Window
+var _pending_media_dir := ""
+var _log: RefCounted:
+	get: return _controller._log
+	set(value): _controller._log = value
+
+
+func set_logger(logger: RefCounted) -> void:
+	_log = logger.for_module("settings")
 
 
 func setup(
@@ -61,15 +101,7 @@ func setup(
 	settings_store: Resource = null,
 	scope: String = ""
 ) -> void:
-	_clear_cache = clear_cache
-	_storage = storage_service
-	_directory = cache_directory
-	_app_directory = app_data_directory if not app_data_directory.is_empty() else cache_directory
-	_migration = migration
-	_settings_store = settings_store
-	_scope = scope
-	_scan_generation += 1
-	_scanning = false
+	_controller.configure(clear_cache, storage_service, cache_directory, migration, app_data_directory, settings_store, scope)
 	if is_node_ready():
 		_ensure_policy_ui()
 		_load_capacity()
@@ -83,16 +115,11 @@ func setup(
 
 ## 设置窗可能在页面就绪后才拿到导入服务，所以允许二次注入。
 func set_media_migration(migration: MigrationPort) -> void:
-	_migration = migration
+	_controller.set_migration(migration)
 	if is_node_ready():
 		_apply_migration()
 		if is_visible_in_tree():
 			_reset_import_view()
-
-
-## 兼容旧调用名：该页面现在同时管理语音与图片。
-func set_audio_migration(migration: MigrationPort) -> void:
-	set_media_migration(migration)
 
 
 func set_ui_style(ui_style: RefCounted) -> void:
@@ -112,10 +139,12 @@ func _reapply_banner_styles() -> void:
 
 
 func _ready() -> void:
+	_bind_controller()
 	UiMotion.bind_interactive_cursors(self)
 	%OlderThanDays.custom_minimum_size.y = maxf(%OlderThanDays.custom_minimum_size.y, 40.0)
 	%OlderThanDays.get_line_edit().theme_type_variation = &"SettingsLineEdit"
 	_ensure_policy_ui()
+	_ensure_storage_extras()
 	_update_cache_controls()
 	%ClearCache.pressed.connect(_request_clear)
 	%MigrateMedia.pressed.connect(_request_migrate)
@@ -146,8 +175,6 @@ func _apply_migration() -> void:
 		_set_migration_status("导入暂不可用。", "muted")
 		_update_import_button(false)
 		return
-	if not _migration.progress.is_connected(_on_migration_progress):
-		_migration.progress.connect(_on_migration_progress)
 	var state: Dictionary = _migration.get_state()
 	# 预暖时同步一次已有进度，不能把历史导入量当成刚刚发生的缓存变化。
 	_last_imported = int(state.get("imported", 0))
@@ -159,7 +186,7 @@ func _refresh_scan() -> void:
 	if _migration == null:
 		_set_migration_status("导入暂不可用。", "muted")
 		return
-	var result := _migration.scan()
+	var result := _controller.scan_migration()
 	_show_target()
 	_apply_scan(result)
 
@@ -280,7 +307,7 @@ func _request_pick() -> void:
 func _on_python_selected(path: String) -> void:
 	if _migration == null:
 		return
-	var result := _migration.set_target(path)
+	var result := _controller.select_migration_target(path)
 	_show_target()
 	_apply_scan(result)
 
@@ -305,23 +332,14 @@ func _clear() -> void:
 		%PreviewClear.disabled = true
 	_set_cache_status("正在清理…", "info")
 	await get_tree().process_frame
-	var plan := _pending_plan if not _pending_plan.is_empty() else _build_plan()
-	var mode: Dictionary = plan.get("mode", _selected_mode())
-	var outcome := CachePolicy.execute(plan, func(entry): return CachePolicy.remove_entry(entry))
-	_pending_plan = {}
-	if str(mode.get("kind", "")) == CachePolicy.MODE_ALL_CACHE and _clear_cache.is_valid():
-		var history_result: Error = _clear_cache.call(0)
-		if history_result != OK:
-			outcome.ok = false
-			outcome.code = "HISTORY_CLEAR_FAILED"
+	var outcome := _controller.execute_cleanup(_selected_mode())
 	_clearing = false
 	_update_cache_controls()
 	if bool(outcome.get("ok", false)):
-		_invalidate_usage()
-		_refresh_cache_stats()
+		_render_cache_stats()
 		_set_cache_status(_clear_result_text(outcome), "success" if int(outcome.get("removed_count", 0)) > 0 else "info")
 	else:
-		_refresh_cache_stats()
+		_render_cache_stats()
 		_set_cache_status("有 %d 个文件被占用，已跳过；其余缓存已清理。" % int(outcome.get("skipped", []).size()), "warning")
 
 
@@ -358,7 +376,7 @@ func _migrate() -> void:
 		return
 	_set_migration_status("正在导入 Python 客户端媒体…", "info")
 	_update_import_button(true)
-	_migration.request_import()
+	_controller.import_media()
 
 
 ## 进度由端口推来：批量显示双进度，结束后给出可核对的计数。
@@ -373,7 +391,6 @@ func _on_migration_progress(state: Dictionary) -> void:
 		_show_migration_progress(state)
 	else:
 		_show_migration_result(state, mode, imported)
-	_track_imported(imported)
 
 
 func _show_migration_progress(state: Dictionary) -> void:
@@ -408,12 +425,6 @@ func _set_detection_action() -> void:
 	_update_import_button(false)
 
 
-func _track_imported(imported: int) -> void:
-	if imported == _last_imported:
-		return
-	_last_imported = imported
-	if imported > 0:
-		_invalidate_usage()
 
 
 func _unavailable(code: String) -> String:
@@ -449,28 +460,20 @@ func _summary(state: Dictionary) -> String:
 
 ## 唯一的容量入口：只有用户点击按钮时才读盘。
 func _scan_usage() -> void:
-	if _scanning:
+	var generation := _controller.begin_scan()
+	if generation < 0:
 		return
-	_scan_generation += 1
-	var generation := _scan_generation
-	_scanning = true
 	%UsageState.text = LABEL_SCANNING
 	_update_scan_controls()
 	await get_tree().process_frame
-	if generation != _scan_generation or not is_inside_tree():
+	if not is_inside_tree():
 		return
-	var root_directory := _app_directory if not _app_directory.is_empty() else _directory
-	var root_data := _query_directory(root_directory)
-	var cache_data := root_data if _directory == root_directory else _query_directory(_directory)
-	if generation != _scan_generation:
+	var usage := _controller.complete_scan(generation)
+	if usage.is_empty():
 		return
-	_scanning = false
-	_has_snapshot = _is_renderable(root_data, cache_data)
-	_last_scan_at = int(Time.get_unix_time_from_system())
-	_render_usage(root_data, cache_data)
-	_refresh_cache_stats()
+	_render_usage(usage.root, usage.cache)
+	_render_cache_stats()
 	_update_scan_controls()
-	_persist_usage(root_data, cache_data)
 
 
 func _render_usage(root_data: Dictionary, cache_data: Dictionary) -> void:
@@ -527,98 +530,29 @@ func _format_scan_time(timestamp: int) -> String:
 	return Time.get_datetime_string_from_unix_time(timestamp + bias).replace("T", " ").substr(0, 16)
 
 
-func _is_renderable(root_data: Dictionary, cache_data: Dictionary) -> bool:
-	var client := int(root_data.get("directory_bytes", -1))
-	var total := int(root_data.get("total_bytes", -1))
-	var free := int(root_data.get("free_bytes", -1))
-	return client >= 0 and total > 0 and free >= 0 and free <= total
 
 
 func _load_saved_usage() -> void:
-	_last_scan_at = 0
-	_has_snapshot = false
-	if _settings_store != null:
-		var saved_at: Variant = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_LAST_SCAN, 0)
-		if saved_at is int or saved_at is float:
-			_last_scan_at = maxi(0, int(saved_at))
-		var snapshot: Variant = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_SNAPSHOT, {})
-		if _last_scan_at > 0 and _valid_snapshot(snapshot):
-			_has_snapshot = true
-			var root_data := {
-				"directory_bytes": int(snapshot.app_bytes),
-				"total_bytes": int(snapshot.total_bytes),
-				"free_bytes": int(snapshot.free_bytes),
-			}
-			_render_usage(root_data, {"directory_bytes": int(snapshot.account_bytes)})
-			_update_scan_controls()
-			return
-	_last_scan_at = 0
-	_render_unscanned()
+	var usage := _controller.load_usage()
+	if usage.is_empty():
+		_render_unscanned()
+	else:
+		_render_usage(usage.root, usage.cache)
+		_update_scan_controls()
 
 
-func _valid_snapshot(snapshot: Variant) -> bool:
-	if not snapshot is Dictionary:
-		return false
-	if int(snapshot.get("version", 0)) != SNAPSHOT_VERSION:
-		return false
-	if str(snapshot.get("scope", "")) != _scope:
-		return false
-	return _valid_snapshot_bytes(snapshot)
 
 
-func _valid_snapshot_bytes(snapshot: Dictionary) -> bool:
-	for key in ["app_bytes", "total_bytes", "free_bytes", "account_bytes"]:
-		var value: Variant = snapshot.get(key)
-		if not (value is int or value is float):
-			return false
-	var app_bytes := int(snapshot.app_bytes)
-	var total_bytes := int(snapshot.total_bytes)
-	var free_bytes := int(snapshot.free_bytes)
-	var account_bytes := int(snapshot.account_bytes)
-	if app_bytes < 0 or total_bytes <= 0 or free_bytes < 0:
-		return false
-	return free_bytes <= total_bytes and account_bytes >= -1
 
 
-func _persist_usage(root_data: Dictionary, cache_data: Dictionary) -> void:
-	if _settings_store == null:
-		return
-	_settings_store.set_value(SETTINGS_SECTION, SETTINGS_LAST_SCAN, _last_scan_at)
-	_settings_store.set_value(SETTINGS_SECTION, SETTINGS_SNAPSHOT, _snapshot(root_data, cache_data) if _has_snapshot else {})
-	var error: Error = _settings_store.save_settings()
-	if error != OK:
-		push_warning("Storage usage could not be saved (%s)" % error)
 
 
-func _snapshot(root_data: Dictionary, cache_data: Dictionary) -> Dictionary:
-	return {
-		"version": SNAPSHOT_VERSION,
-		"scope": _scope,
-		"app_bytes": int(root_data.get("directory_bytes", -1)),
-		"total_bytes": int(root_data.get("total_bytes", -1)),
-		"free_bytes": int(root_data.get("free_bytes", -1)),
-		"account_bytes": int(cache_data.get("directory_bytes", -1)),
-	}
 
 
 func _invalidate_usage() -> void:
-	_scan_generation += 1
-	_scanning = false
-	_last_scan_at = 0
-	_has_snapshot = false
-	if _settings_store != null:
-		_settings_store.set_value(SETTINGS_SECTION, SETTINGS_LAST_SCAN, 0)
-		_settings_store.set_value(SETTINGS_SECTION, SETTINGS_SNAPSHOT, {})
-		var error: Error = _settings_store.save_settings()
-		if error != OK:
-			push_warning("Storage usage could not be cleared (%s)" % error)
-	_render_unscanned()
+	_controller.invalidate_usage()
 
 
-func _query_directory(path: String) -> Dictionary:
-	if _storage == null or path.is_empty():
-		return {"directory_bytes":-1, "total_bytes":-1, "free_bytes":-1}
-	return _storage.query_directory(path)
 
 
 func _segment_bytes(segments: Array, kind: String) -> int:
@@ -702,11 +636,12 @@ func _ensure_policy_ui() -> void:
 	_add_stats_label(stats, "CacheStatsDatabase", "数据库：尚未统计")
 	_add_stats_label(stats, "CacheStatsImages", "图片：尚未统计")
 	_add_stats_label(stats, "CacheStatsUserAudio", "用户语音：尚未统计")
-	_add_stats_label(stats, "CacheStatsAssistantTts", "受保护 TTS：尚未统计")
+	_add_stats_label(stats, "CacheStatsAssistantTts", "角色语音缓存：尚未统计")
 	content.move_child(stats, title.get_index() + 1)
 
 	var capacity_row := HBoxContainer.new()
 	capacity_row.name = "CapacityRow"
+	capacity_row.hide()
 	capacity_row.add_theme_constant_override("separation", 12)
 	content.add_child(capacity_row)
 	capacity_row.owner = self
@@ -716,12 +651,10 @@ func _ensure_policy_ui() -> void:
 	var capacity := OptionButton.new()
 	capacity.name = "CacheCapacity"
 	capacity.custom_minimum_size = Vector2(140, 40)
-	capacity.tooltip_text = "超出上限时按最近使用时间优先淘汰非 TTS 缓存。"
 	for mib in CachePolicy.capacity_options():
 		var index := capacity.item_count
 		capacity.add_item("%d MiB" % mib)
 		capacity.set_item_metadata(index, mib)
-	capacity.item_selected.connect(_on_capacity_selected)
 	capacity_row.add_child(capacity)
 	capacity.owner = self
 	capacity.unique_name_in_owner = true
@@ -738,7 +671,7 @@ func _ensure_policy_ui() -> void:
 	var mode := OptionButton.new()
 	mode.name = "CleanupMode"
 	mode.custom_minimum_size = Vector2(200, 40)
-	mode.tooltip_text = "自然月按日历月计算；全部缓存不会删除受保护 TTS。"
+	mode.tooltip_text = "自然月按日历月计算；全部缓存不会删除角色语音缓存。"
 	for months in CachePolicy.MONTH_OPTIONS:
 		var index := mode.item_count
 		mode.add_item("最近 %d 个自然月" % months)
@@ -781,7 +714,7 @@ func _ensure_policy_ui() -> void:
 	content.move_child(preview_row, mode_row.get_index() + 1)
 	(%CleanupCard.get_node("Content/AgeRow") as Control).visible = false
 	(%CleanupCard.get_node("Content/CleanupHint") as Label).text = \
-		"受保护 TTS、pinned/使用中项目、消息索引、未决发送、凭据与设置不会被清理。"
+		"语音和图片缓存分别按原有 256 MiB 阈值清理。角色语音及保留或正在使用的文件会保留。手动清理按所选范围执行，不删除消息记录、尚未发送的消息、登录信息和设置。"
 	_policy_ui_ready = true
 
 
@@ -799,10 +732,7 @@ func _add_stats_label(parent: VBoxContainer, name: String, text: String) -> void
 func _load_capacity() -> void:
 	if not _policy_ui_ready:
 		return
-	var stored: Variant = CachePolicy.DEFAULT_CAPACITY_MIB
-	if _settings_store != null:
-		stored = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, CachePolicy.DEFAULT_CAPACITY_MIB)
-	_capacity_mib = CachePolicy.normalize_capacity_mib(stored)
+	_capacity_mib = _controller.load_capacity()
 	_select_capacity(_capacity_mib)
 	_render_cache_stats()
 
@@ -814,22 +744,8 @@ func _select_capacity(mib: int) -> void:
 			return
 
 
-func _selected_capacity() -> int:
-	var index: int = %CacheCapacity.selected
-	if index < 0:
-		return CachePolicy.DEFAULT_CAPACITY_MIB
-	return CachePolicy.normalize_capacity_mib(%CacheCapacity.get_item_metadata(index))
 
 
-func _on_capacity_selected(_index: int) -> void:
-	_capacity_mib = _selected_capacity()
-	if _settings_store != null:
-		_settings_store.set_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, _capacity_mib)
-		var error: Error = _settings_store.save_settings()
-		if error != OK:
-			push_warning("Cache capacity could not be saved (%s)" % error)
-	_render_cache_stats()
-	%ReleasePreview.text = "容量上限已设为 %d MiB；超额淘汰只处理非 TTS。" % _capacity_mib
 
 
 func _selected_mode() -> Dictionary:
@@ -852,11 +768,9 @@ func _refresh_preview() -> void:
 
 
 func _build_plan() -> Dictionary:
-	if _cache_stats.is_empty() or not bool(_cache_stats.get("ok", false)):
-		_cache_stats = _scan_cache_stats()
-		_render_cache_stats()
-	var entries: Array = _cache_stats.get("entries", [])
-	return CachePolicy.plan(entries, _selected_mode(), int(Time.get_unix_time_from_system()))
+	var plan := _controller.preview(_selected_mode())
+	_render_cache_stats()
+	return plan
 
 
 func _preview_text(plan: Dictionary) -> String:
@@ -864,7 +778,7 @@ func _preview_text(plan: Dictionary) -> String:
 	var skipped := int(plan.get("skipped_count", 0))
 	if count <= 0:
 		return "预计释放：0 bytes（没有符合条件的缓存；受保护项已保留 %d 项）" % skipped
-	return "预计释放：%s（%d 个文件）；受保护 TTS %s、跳过 %d 项（pinned/使用中）。" % [
+	return "预计释放：%s（%d 个文件）；角色语音缓存 %s，跳过 %d 项（保留或正在使用的文件）。" % [
 		_format_bytes(int(plan.get("bytes", 0))), count,
 		_format_bytes(int(plan.get("protected_bytes", 0))),
 		skipped,
@@ -873,7 +787,7 @@ func _preview_text(plan: Dictionary) -> String:
 
 func _confirmation_text(plan: Dictionary) -> String:
 	var count := int(plan.get("count", 0))
-	return "清理范围：%s\n预计释放：%s（%d 个文件）\n\n将保留：受保护 TTS %s、pinned/使用中项目、消息索引、未决发送、凭据与设置。\n\n继续清理？" % [
+	return "清理范围：%s\n预计释放：%s（%d 个文件）\n\n将保留：角色语音缓存 %s、保留或正在使用的文件、消息索引、尚未发送的消息、登录信息与设置。\n\n继续清理？" % [
 		_mode_text(_selected_mode()), _format_bytes(int(plan.get("bytes", 0))), count,
 		_format_bytes(int(plan.get("protected_bytes", 0))),
 	]
@@ -882,8 +796,8 @@ func _confirmation_text(plan: Dictionary) -> String:
 func _clear_result_text(outcome: Dictionary) -> String:
 	var removed := int(outcome.get("removed_count", 0))
 	if removed <= 0:
-		return "没有可清理的缓存；受保护 TTS 与 pinned 项已保留。"
-	return "已清理 %d 个文件，释放 %s；受保护 TTS 与 pinned/使用中项目已保留。" % [
+		return "没有可清理的缓存；角色语音缓存与保留或正在使用的文件已保留。"
+	return "已清理 %d 个文件，释放 %s；角色语音缓存与保留或正在使用的文件已保留。" % [
 		removed, _format_bytes(int(outcome.get("freed_bytes", 0))),
 	]
 
@@ -897,25 +811,12 @@ func _mode_text(mode: Dictionary) -> String:
 
 
 func _refresh_cache_stats() -> void:
-	_cache_stats = _scan_cache_stats()
+	_controller.refresh_stats()
 	_render_cache_stats()
 
 
-func _scan_cache_stats() -> Dictionary:
-	return CachePolicy.scan(_directory, _scoped_cache_directory("images"), _scoped_cache_directory("history"))
 
 
-func _scoped_cache_directory(kind: String) -> String:
-	if _app_directory.is_empty():
-		return ""
-	var root := _app_directory.path_join(kind)
-	if _scope.is_empty():
-		return root
-	var parts := _scope.split("\n", true, 1)
-	if parts.size() < 2:
-		return root
-	var key := AccountScope.key(parts[0], parts[1])
-	return root if key.is_empty() else root.path_join(key)
 
 
 func _render_cache_stats() -> void:
@@ -925,8 +826,8 @@ func _render_cache_stats() -> void:
 		_render_cache_stats_unscanned()
 		return
 	var messages := int(_cache_stats.get("messages", -1))
-	%CacheStatsTotal.text = "缓存总量：%s / 上限 %d MiB" % [
-		_format_bytes(int(_cache_stats.get("total_bytes", 0))), _capacity_mib,
+	%CacheStatsTotal.text = "缓存总量：%s" % [
+		_format_bytes(int(_cache_stats.get("total_bytes", 0))),
 	]
 	%CacheStatsMessages.text = "消息：%s" % ("尚未统计" if messages < 0 else "%d 条" % messages)
 	%CacheStatsDatabase.text = "数据库：%s（%d 个）" % [
@@ -935,24 +836,26 @@ func _render_cache_stats() -> void:
 	]
 	%CacheStatsImages.text = "图片：%s" % _format_bytes(int(_cache_stats.get("images_bytes", 0)))
 	%CacheStatsUserAudio.text = "用户语音：%s" % _format_bytes(int(_cache_stats.get("user_audio_bytes", 0)))
-	%CacheStatsAssistantTts.text = "受保护 TTS：%s" % _format_bytes(int(_cache_stats.get("assistant_tts_bytes", 0)))
+	%CacheStatsAssistantTts.text = "角色语音缓存：%s" % _format_bytes(int(_cache_stats.get("assistant_tts_bytes", 0)))
+	_update_storage_bar()
 
 
 func _render_cache_stats_unscanned() -> void:
 	if not _policy_ui_ready:
 		return
-	%CacheStatsTotal.text = "缓存总量：尚未统计 / 上限 %d MiB" % _capacity_mib
+	%CacheStatsTotal.text = "缓存总量：尚未统计"
 	var labels := {
 		"CacheStatsMessages": "消息",
 		"CacheStatsDatabase": "数据库",
 		"CacheStatsImages": "图片",
 		"CacheStatsUserAudio": "用户语音",
-		"CacheStatsAssistantTts": "受保护 TTS",
+		"CacheStatsAssistantTts": "角色语音缓存",
 	}
 	for name in labels:
 		var label := get_node_or_null("%" + name) as Label
 		if label != null:
 			label.text = "%s：尚未统计" % labels[name]
+	_update_storage_bar()
 
 
 func _update_cache_controls(busy: bool = false) -> void:
@@ -963,3 +866,210 @@ func _update_cache_controls(busy: bool = false) -> void:
 	%PreviewClear.disabled = not enabled
 	%CacheCapacity.disabled = busy or _clearing
 	%CleanupMode.disabled = busy or _clearing
+
+
+func set_cache_controller(controller: CacheSettingsController) -> void:
+	if _controller.usage_invalidated.is_connected(_render_unscanned):
+		_controller.usage_invalidated.disconnect(_render_unscanned)
+	if _controller.migration_progress.is_connected(_on_migration_progress):
+		_controller.migration_progress.disconnect(_on_migration_progress)
+	_controller = controller
+	if is_node_ready():
+		_bind_controller()
+		_load_saved_usage()
+
+func _bind_controller() -> void:
+	if not _controller.usage_invalidated.is_connected(_render_unscanned):
+		_controller.usage_invalidated.connect(_render_unscanned)
+	if not _controller.migration_progress.is_connected(_on_migration_progress):
+		_controller.migration_progress.connect(_on_migration_progress)
+
+
+func setup_storage_controls(preferences: RefCounted, apply_cache_limit: Callable = Callable(), apply_media_root: Callable = Callable()) -> void:
+	_prefs = preferences
+	_apply_cache_limit = apply_cache_limit
+	_apply_media_root = apply_media_root
+	if is_node_ready():
+		_sync_storage_controls()
+
+
+func _ensure_storage_extras() -> void:
+	if _storage_extra_ready:
+		return
+	_storage_extra_ready = true
+	var col := get_node("Column") as VBoxContainer
+	var title_lbl := col.get_node_or_null("Title") as Label
+	if title_lbl != null:
+		title_lbl.text = "存储与缓存"
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		col.add_child(row)
+		col.move_child(row, title_lbl.get_index())
+		title_lbl.reparent(row)
+		row.add_child(Builder.make_badge("本机", "local"))
+	_build_storage_bar_section()
+	_build_capacity_location_card(col)
+	_build_media_dir_dialogs()
+	_sync_storage_controls()
+
+
+func _build_storage_bar_section() -> void:
+	var content := %StorageCard.get_node("Content") as VBoxContainer
+	var wrap := VBoxContainer.new()
+	wrap.add_theme_constant_override("separation", 8)
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 8)
+	_storage_summary = Label.new()
+	_storage_summary.text = "--"
+	_storage_summary.add_theme_font_size_override("font_size", 18)
+	top.add_child(_storage_summary)
+	_storage_limit_lbl = Label.new()
+	_storage_limit_lbl.text = "/ 上限 512 MiB"
+	_storage_limit_lbl.theme_type_variation = &"SettingsHelpText"
+	top.add_child(_storage_limit_lbl)
+	wrap.add_child(top)
+	_storage_bar = StorageBar.new()
+	wrap.add_child(_storage_bar)
+	var legend := HBoxContainer.new()
+	legend.add_theme_constant_override("separation", 16)
+	_storage_audio_lbl = Label.new()
+	_storage_audio_lbl.text = "语音 --"
+	_storage_audio_lbl.theme_type_variation = &"SettingsHelpText"
+	legend.add_child(_storage_audio_lbl)
+	_storage_image_lbl = Label.new()
+	_storage_image_lbl.text = "聊天图片 --"
+	_storage_image_lbl.theme_type_variation = &"SettingsHelpText"
+	legend.add_child(_storage_image_lbl)
+	var hint := Label.new()
+	hint.text = "超出上限时会自动清理最早的文件"
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hint.theme_type_variation = &"SettingsHelpText"
+	legend.add_child(hint)
+	wrap.add_child(legend)
+	content.add_child(wrap)
+	content.move_child(wrap, 1)
+
+
+func _build_capacity_location_card(col: VBoxContainer) -> void:
+	var card := Builder.make_card("容量与位置")
+	col.add_child(card.card)
+	col.move_child(card.card, %StorageCard.get_index() + 1)
+	_capacity_seg = SegmentedControl.new()
+	_capacity_seg.set_items([
+		{"id": 128, "label": "128 MiB"},
+		{"id": 256, "label": "256 MiB"},
+		{"id": 512, "label": "512 MiB"},
+		{"id": 1024, "label": "1 GiB"},
+	])
+	_capacity_seg.selected.connect(_on_capacity_picked)
+	Builder.add_row(card.body, "媒体缓存上限", "超过上限后按最近使用时间自动清理非受保护媒体", [_capacity_seg])
+	_media_dir_input = LineEdit.new()
+	_media_dir_input.editable = false
+	_media_dir_input.custom_minimum_size = Vector2(210, 32)
+	_media_dir_input.theme_type_variation = &"SettingsLineEdit"
+	_media_dir_input.placeholder_text = "默认数据目录"
+	_media_dir_btn = Button.new()
+	_media_dir_btn.text = "更改…"
+	_media_dir_btn.custom_minimum_size = Vector2(72, 32)
+	_media_dir_btn.theme_type_variation = &"SettingsButton"
+	_media_dir_btn.pressed.connect(func(): _media_dir_picker.popup_centered_ratio(0.65))
+	Builder.add_row(card.body, "媒体存储目录", "audio/ 和 images/ 可以移到其他磁盘", [_media_dir_input, _media_dir_btn])
+	card.body.add_child(Builder.make_divider())
+	card.body.add_child(Builder.make_security_note("账号记录和受保护的凭据始终保存在 %APPDATA%\\AgentLuo-Godot，不会随媒体目录一起迁移。"))
+
+
+func _build_media_dir_dialogs() -> void:
+	_media_dir_picker = FileDialog.new()
+	_media_dir_picker.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	_media_dir_picker.access = FileDialog.ACCESS_FILESYSTEM
+	_media_dir_picker.use_native_dialog = true
+	_media_dir_picker.dir_selected.connect(_on_media_dir_selected)
+	_media_dir_picker.canceled.connect(_media_dir_picker.hide)
+	add_child(_media_dir_picker)
+	_migrate_dir_dialog = DECISION_SCENE.instantiate()
+	_migrate_dir_dialog.title = "迁移媒体存储目录"
+	_migrate_dir_dialog.ok_button_text = "开始迁移"
+	_migrate_dir_dialog.cancel_button_text = "取消"
+	_migrate_dir_dialog.confirmed.connect(_confirm_media_dir_migration)
+	add_child(_migrate_dir_dialog)
+
+
+func _sync_storage_controls() -> void:
+	if not _storage_extra_ready:
+		return
+	var mib := _capacity_mib
+	if _prefs != null:
+		mib = int(_prefs.get_value("cache_limit_mib"))
+	_capacity_seg.set_selected_id(mib)
+	_select_capacity(mib)
+	var root_path := str(_prefs.get_value("media_root")) if _prefs != null else ""
+	_media_dir_input.text = root_path if not root_path.is_empty() else "默认数据目录"
+	_media_dir_input.tooltip_text = root_path
+	_media_dir_btn.disabled = not _apply_media_root.is_valid()
+	_update_storage_bar()
+
+
+func _on_capacity_picked(value: Variant) -> void:
+	var mib := int(value)
+	_capacity_mib = mib
+	_select_capacity(mib)
+	if _prefs != null:
+		_prefs.save_values({"cache_limit_mib": mib})
+	elif _controller.has_method("save_capacity"):
+		_controller.save_capacity(mib)
+	if _apply_cache_limit.is_valid():
+		_apply_cache_limit.call(mib)
+	_update_storage_bar()
+
+
+func _on_media_dir_selected(dir: String) -> void:
+	if dir.strip_edges().is_empty():
+		return
+	_pending_media_dir = dir
+	_migrate_dir_dialog.dialog_text = "将本账号的 audio/ 与 images/ 缓存迁移到：\n%s\n\n账号记录与受保护凭据仍保留在默认应用目录。" % dir
+	_migrate_dir_dialog.popup_centered()
+
+
+func _confirm_media_dir_migration() -> void:
+	if _pending_media_dir.is_empty() or not _apply_media_root.is_valid():
+		return
+	var target := _pending_media_dir
+	_pending_media_dir = ""
+	var res: Variant = _apply_media_root.call(target)
+	if res is Dictionary and bool(res.get("ok", false)):
+		_sync_storage_controls()
+		_set_cache_status("媒体目录已迁移至：%s" % str(res.get("target_root", target)), "success")
+	else:
+		var detail := str(res.get("code", "")) if res is Dictionary else ""
+		ErrorDialog.present(self, "媒体目录迁移失败（%s），原有缓存未受影响。" % (detail if not detail.is_empty() else "目录不可写"))
+
+
+func _update_storage_bar() -> void:
+	if not _storage_extra_ready or _storage_bar == null:
+		return
+	var limit_mib := maxi(128, _capacity_mib)
+	var limit_text := "1 GiB" if limit_mib == 1024 else "%d MiB" % limit_mib
+	_storage_limit_lbl.text = "/ 上限 %s" % limit_text
+	if _cache_stats.is_empty() or not bool(_cache_stats.get("ok", false)):
+		_storage_summary.text = "尚未扫描"
+		_storage_audio_lbl.text = "语音 --"
+		_storage_image_lbl.text = "聊天图片 --"
+		_storage_bar.set_usage(0, 0, limit_mib * 1024 * 1024)
+		return
+	var audio_bytes := int(_cache_stats.get("user_audio_bytes", 0)) + int(_cache_stats.get("assistant_tts_bytes", 0))
+	var img_bytes := int(_cache_stats.get("images_bytes", 0))
+	_storage_summary.text = _format_bytes(audio_bytes + img_bytes)
+	_storage_audio_lbl.text = "语音 %s" % _format_bytes(audio_bytes)
+	_storage_image_lbl.text = "聊天图片 %s" % _format_bytes(img_bytes)
+	_storage_bar.set_usage(audio_bytes, img_bytes, limit_mib * 1024 * 1024)
+
+
+func apply_theme_palette(palette: Dictionary, dark: bool) -> void:
+	if not _storage_extra_ready:
+		return
+	var accent: Color = palette.get("accent", Color("66ccff"))
+	var deep: Color = palette.get("deep", Color("1278ad"))
+	Builder.apply_dark_surfaces(self, dark)
+	_capacity_seg.apply_palette(deep, dark)
+	_storage_bar.apply_palette(accent, dark)

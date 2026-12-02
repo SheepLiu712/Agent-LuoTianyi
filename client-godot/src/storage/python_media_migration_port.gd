@@ -2,7 +2,7 @@ extends Node
 ## Python 媒体导入端口：界面只依赖这里的选择、扫描与进度语义，
 ## 不接触文件系统，也不知道缓存文件名与线程细节。
 
-signal progress(state: Dictionary)
+signal progress_changed(state: Dictionary)
 signal imported(kind: String, ids: Array)
 
 

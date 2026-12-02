@@ -2,6 +2,9 @@ extends "res://src/avatar/avatar_driver.gd"
 ## 面向项目的 Live2D 边界：只允许主线程调用。
 
 const MAPPING_PATH = "res://assets/live2d/live2d_interface_config.json"
+const MANUAL_PROCESS := 2
+var _frame_phase := 0.0
+var _since_update := 0.0
 var _model: Node2D
 var _parameters: Dictionary = {}
 var _mapping: Dictionary = {}
@@ -51,6 +54,7 @@ func load_avatar(model_path: String,mapping_path: String = MAPPING_PATH) -> Erro
 	if checked != OK:
 		return checked
 	var candidate: Node2D = ClassDB.instantiate("GDCubismUserModel")
+	candidate.set("playback_process_mode", MANUAL_PROCESS)
 	var effects: Node = ClassDB.instantiate("GDCubismEffectCustom")
 	candidate.add_child(ClassDB.instantiate("GDCubismEffectBreath"))
 	candidate.add_child(effects)
@@ -70,11 +74,33 @@ func load_avatar(model_path: String,mapping_path: String = MAPPING_PATH) -> Erro
 	effects.connect("cubism_process", _apply_parameters)
 	_mouth_override = -1.0
 	_elapsed = 0.0
+	_frame_phase = 0.0
+	_since_update = 0.0
 	_gaze = Vector2.ZERO
 	_gaze_target = Vector2.ZERO
 	_index_touch_meshes()
 	apply_expression("normal")
 	return OK
+
+func set_target_fps(fps: int) -> void:
+	super.set_target_fps(fps)
+	_frame_phase = 0.0
+
+func get_target_fps() -> int:
+	return super.get_target_fps()
+
+func _process(delta: float) -> void:
+	if not is_instance_valid(_model):
+		return
+	_frame_phase += delta
+	_since_update += delta
+	var interval := 1.0 / float(get_target_fps())
+	if _frame_phase + 0.000001 < interval:
+		return
+	_frame_phase = fmod(maxf(0.0, _frame_phase - interval), interval)
+	var elapsed := _since_update
+	_since_update = 0.0
+	_model.call("advance", elapsed)
 func apply_expression(command: String) -> bool:
 	if not is_instance_valid(_model):
 		return false

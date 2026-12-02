@@ -38,6 +38,10 @@ func start(reply_id: String, metadata: Dictionary, stream: RefCounted, factory: 
 func set_volume(value: float) -> void:
 	_player.volume_linear = value
 
+func set_playback_speed(speed: float) -> void:
+	if speed in [0.8, 1.0, 1.25, 1.5]:
+		_player.pitch_scale = speed
+
 func pause() -> void:
 	if status == "playing":
 		_player.stream_paused = true
@@ -115,7 +119,8 @@ func _read_more(decoded: Dictionary) -> Dictionary:
 func _pump_playback(decoded: Dictionary) -> bool:
 	var available := _playback.get_frames_available()
 	var buffered := _capacity - available
-	var heard := maxi(0,_pushed - buffered - int(AudioServer.get_output_latency()*decoded.sample_rate))
+	# Generator frame counts already advance at pitch_scale; only latency needs scaling.
+	var heard := maxi(0,_pushed - buffered - int(AudioServer.get_output_latency()*decoded.sample_rate*_player.pitch_scale))
 	position = minf(_duration,float(heard)/decoded.sample_rate)
 	mouth_changed.emit(clampf(_decoder.get_amplitude(heard)*3.0,0,1))
 	var count := mini(available,mini(int(decoded.queued_frames),16384))

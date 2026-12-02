@@ -1,10 +1,11 @@
 extends "res://src/ui/draft_window.gd"
 @export var window_system: Resource = preload("res://src/platform/window_system.gd").new()
-const Detail = preload("res://src/ui/dynamic_detail.gd")
-const DetailScene = preload("res://scenes/ui/dynamics/dynamic_detail.tscn")
-const PostRow = preload("res://scenes/ui/dynamics/dynamics_post_row.tscn")
-const PublishOverlay = preload("res://scenes/ui/dynamics/publish_overlay.tscn")
+const DynamicDetail = preload("res://src/ui/dynamic_detail.gd")
+const DYNAMIC_DETAIL_SCENE = preload("res://scenes/ui/dynamics/dynamic_detail.tscn")
+const POST_ROW_SCENE = preload("res://scenes/ui/dynamics/dynamics_post_row.tscn")
+const PUBLISH_OVERLAY_SCENE = preload("res://scenes/ui/dynamics/publish_overlay.tscn")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
+const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 @onready var _unread_chip: PanelContainer = %UnreadChip
@@ -41,6 +42,11 @@ var _avatar_source: Node
 var _custom_avatar: Texture2D
 var _agent_avatar: Texture2D
 var _username := ""
+var _log: RefCounted
+
+
+func set_logger(logger: RefCounted) -> void:
+	_log = logger.for_module("dynamics")
 
 
 func set_avatar_source(source: Node) -> void:
@@ -67,7 +73,7 @@ func _sync_avatar(side: String, texture: Texture2D) -> void:
 
 
 func _row_avatar(post: Dictionary) -> Texture2D:
-	return Detail.avatar_texture(post, _custom_avatar, _username, _agent_avatar)
+	return DynamicDetail.avatar_texture(post, _custom_avatar, _username, _agent_avatar)
 
 
 func _find_post(id: String) -> Dictionary:
@@ -78,11 +84,32 @@ func _find_post(id: String) -> Dictionary:
 
 
 func set_ui_style(style: RefCounted) -> void:
-	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
-		_ui_style.style_changed.disconnect(_apply_ui_style)
+	if _ui_style != null:
+		if _ui_style.style_changed.is_connected(_apply_ui_style):
+			_ui_style.style_changed.disconnect(_apply_ui_style)
+		if _ui_style.has_signal("before_theme_transition") and _ui_style.before_theme_transition.is_connected(_on_before_theme_transition):
+			_ui_style.before_theme_transition.disconnect(_on_before_theme_transition)
 	_ui_style = style
-	_ui_style.style_changed.connect(_apply_ui_style)
+	if _ui_style != null:
+		if not _ui_style.style_changed.is_connected(_apply_ui_style):
+			_ui_style.style_changed.connect(_apply_ui_style)
+		if _ui_style.has_signal("before_theme_transition") and not _ui_style.before_theme_transition.is_connected(_on_before_theme_transition):
+			_ui_style.before_theme_transition.connect(_on_before_theme_transition)
 	if is_node_ready(): _apply_ui_style()
+
+
+func _exit_tree() -> void:
+	if _ui_style != null:
+		if _ui_style.style_changed.is_connected(_apply_ui_style):
+			_ui_style.style_changed.disconnect(_apply_ui_style)
+		if _ui_style.has_signal("before_theme_transition") and _ui_style.before_theme_transition.is_connected(_on_before_theme_transition):
+			_ui_style.before_theme_transition.disconnect(_on_before_theme_transition)
+
+
+func _on_before_theme_transition(expand_new: bool, _origin_vp: Viewport, _origin_pos: Vector2) -> void:
+	if not visible:
+		return
+	ThemeTransition.begin_on_viewport(self, expand_new, Vector2(-1.0, -1.0), _ui_style)
 
 
 func _apply_ui_style() -> void:
@@ -125,13 +152,14 @@ func _initialize() -> void:
 	if _initialized: return
 	_initialized = true
 	var config = settings
-	if config.load_settings() == OK:
+	var load_error: Error = config.load_settings()
+	if load_error == OK:
 		var saved: Variant = config.get_value("window", "size", size)
 		if saved is Vector2i: size = saved.max(min_size)
 		var ratio: Variant = config.get_value("window", "ratio", .35)
 		if (ratio is float or ratio is int) and is_finite(ratio): _ratio = clampf(ratio, .25, .7)
-	else:
-		push_warning("Dynamics window layout could not be loaded")
+	elif load_error != ERR_FILE_NOT_FOUND and _log != null:
+		_log.warn("window_state_changed", {"action": "dynamics", "code": "INVALID_CONFIG", "phase": "failed", "detail": "dynamics window layout load failed: %s" % error_string(load_error)})
 	_publish.pressed.connect(_open_publisher)
 	_refresh_button.pressed.connect(_refresh)
 	%NoticeRefresh.pressed.connect(_refresh)
@@ -177,7 +205,7 @@ func select_post(id: String) -> bool:
 	_empty.hide()
 	for detail in _details.values(): detail.hide()
 	if not _details.has(id):
-		var detail = DetailScene.instantiate()
+		var detail = DYNAMIC_DETAIL_SCENE.instantiate()
 		if _ui_style != null: detail.set_ui_style(_ui_style)
 		detail.setup(_controller, posts[0], _drafts, _scope)
 		detail.set_avatar_context(_custom_avatar, _username, _agent_avatar)
@@ -346,7 +374,7 @@ func _sync_rows(posts: Array) -> void:
 
 
 func _create_row(post: Dictionary) -> Control:
-	var row = PostRow.instantiate()
+	var row = POST_ROW_SCENE.instantiate()
 	row.name = "Post_" + str(post.id)
 	row.setup(post, _row_avatar(post))
 	row.pressed.connect(func(): select_post(post.id))
@@ -425,7 +453,7 @@ func _refresh() -> void:
 
 func _open_publisher() -> void:
 	if not is_instance_valid(_publisher):
-		_publisher = PublishOverlay.instantiate()
+		_publisher = PUBLISH_OVERLAY_SCENE.instantiate()
 		if _ui_style != null:
 			_publisher.set_ui_style(_ui_style)
 			_ui_style.apply_view(_publisher, {"PublishButton":"action_send", "CancelPublish":"action_close"})
@@ -459,5 +487,6 @@ func _save_layout() -> void:
 	var config = settings
 	config.set_value("window", "size", size)
 	config.set_value("window", "ratio", _ratio)
-	if config.save_settings() != OK:
-		push_warning("Dynamics window layout could not be saved")
+	var save_error: Error = config.save_settings()
+	if save_error != OK and _log != null:
+		_log.warn("window_state_changed", {"action": "dynamics", "code": "SAVE_FAILED", "phase": "failed", "detail": "dynamics window layout save failed: %s" % error_string(save_error)})

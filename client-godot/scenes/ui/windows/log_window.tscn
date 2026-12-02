@@ -429,7 +429,7 @@ unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
-text = "丢弃 0（容量 0 / 队列 0）"
+text = "有 0 条日志因数量过多没有记录"
 
 [node name="BottomSpacer" type="Control" parent="Panel/Column/BottomBar"]
 layout_mode = 2

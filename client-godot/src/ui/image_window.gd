@@ -8,7 +8,6 @@ var _previous_focus: WeakRef
 var _provider: Callable
 var _confirm: Callable
 var _active := false
-var _hidden_by_source := false
 var _fitting := true
 var _zoom := 1.0
 var _error_announced := false
@@ -44,7 +43,6 @@ func present(source: Window, provider: Callable, confirm: Callable = Callable())
 	_provider = provider
 	_confirm = confirm
 	_active = true
-	_hidden_by_source = false
 	_fitting = true
 	_zoom = 1
 	_error_announced = false
@@ -146,7 +144,6 @@ func _zoom_by(factor: float) -> void:
 
 func close_image() -> void:
 	_active = false
-	_hidden_by_source = false
 	hide()
 	%Picture.texture = null
 	_stop_animation()
@@ -164,13 +161,6 @@ func _process(_delta: float) -> void:
 	_tick_animation(_delta)
 	var source = _source.get_ref() if _source != null else null
 	if not is_instance_valid(source): close_image(); return
-	if window_system.minimized(source):
-		if not _hidden_by_source and not window_system.minimized(self):
-			_hidden_by_source = true
-			hide()
-	elif _hidden_by_source:
-		_hidden_by_source = false
-		_reveal()
 
 func _input(event: InputEvent) -> void:
 	if not visible:

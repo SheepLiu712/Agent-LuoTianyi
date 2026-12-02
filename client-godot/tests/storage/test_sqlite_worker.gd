@@ -34,7 +34,7 @@ func check(ok: bool, label: String) -> void:
 ## 只用假仓储验证运输语义，不碰 SQLite。
 func _case_fifo() -> void:
 	var recorder := Recorder.new()
-	var worker := Worker.new(func() -> RefCounted: return recorder)
+	var worker := Worker.new(func() -> RefCounted: return recorder, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(worker)
 	check(worker.start().ok, "worker starts")
 	var first: RefCounted = worker.submit("first", {})
@@ -55,7 +55,7 @@ func _case_fifo() -> void:
 ## 真实仓储：open / 写入 / 读取都要跨线程完成。
 func _case_real_database() -> void:
 	var scope := ("c" + "0".repeat(64)).substr(0, 64)
-	var worker := Worker.new(func() -> RefCounted: return Database.new())
+	var worker := Worker.new(func() -> RefCounted: return Database.new(), preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(worker)
 	worker.start()
 	var opened: Dictionary = await worker.submit("open_scope", {"root": _root, "scope": scope}).wait()
@@ -80,7 +80,7 @@ func _case_real_database() -> void:
 
 
 func _case_closed() -> void:
-	var worker := Worker.new(func() -> RefCounted: return Recorder.new())
+	var worker := Worker.new(func() -> RefCounted: return Recorder.new(), preload("res://tests/support/recording_logger.gd").new())
 	var unstarted: Dictionary = await worker.submit("any", {}).wait()
 	check(unstarted.code == "STORAGE_UNAVAILABLE", "submit before start fails fast")
 	root.add_child(worker)

@@ -30,12 +30,13 @@ func _initialize() -> void:
 func _run() -> void:
 	_root = "user://test-dynamics-%d" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_root))
-	_worker = Worker.new(func() -> RefCounted: return Database.new())
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	_worker = Worker.new(func() -> RefCounted: return Database.new(), logger)
 	root.add_child(_worker)
 	_worker.start()
 	_scope_session = ScopeSession.new(_worker)
 	_persistence = DynamicsPersistence.new(_scope_session)
-	_controller = Controller.new(null, _persistence)
+	_controller = Controller.new(logger, _persistence)
 	root.add_child(_controller)
 	_controller.set_history_root(_root)
 	await _case_cache_first()
@@ -68,7 +69,7 @@ func _marks() -> Dictionary:
 
 
 func _stats() -> Dictionary:
-	var http := Http.new(5.0)
+	var http := Http.new(5.0, 8 * 1024 * 1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	var result: Dictionary = await http.send(
 		OS.get_environment("GODOT_TEST_SERVER") + "/stats", HTTPClient.METHOD_GET)

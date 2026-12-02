@@ -1,7 +1,7 @@
 extends Node
 ## 只协调账号弹窗；凭据和恢复判断由 session 持有，UI 从不落盘。
-const AgreementDialog = preload("res://scenes/ui/windows/agreement_dialog.tscn")
-const DecisionDialog = preload("res://scenes/ui/components/decision_dialog.tscn")
+const AGREEMENT_DIALOG_SCENE = preload("res://scenes/ui/windows/agreement_dialog.tscn")
+const DECISION_DIALOG_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
 signal completed(operation: String, response: Dictionary)
 signal login_confirmation(username: String)
 signal exit_requested
@@ -24,9 +24,12 @@ func _interaction(kind: String, context: Dictionary) -> void:
 
 func _open_agreement() -> void:
 	if is_instance_valid(_dialog): return
-	_dialog = AgreementDialog.instantiate()
+	_dialog = AGREEMENT_DIALOG_SCENE.instantiate()
 	var server := str(_context.server)
 	_dialog.setup(func(): return await _session.fetch_agreement(server), true)
+	var host_style: Variant = _host.get("_ui_style") if _host != null else null
+	if host_style != null and _dialog.has_method("set_ui_style"):
+		_dialog.set_ui_style(host_style)
 	_dialog.set_reject_text("不同意，返回注册" if _context.get("purpose", "register") == "register" else "不同意并退出")
 	_host.add_child(_dialog)
 	_dialog.submit_requested.connect(_submit)
@@ -65,11 +68,11 @@ func _handle_failure(response: Dictionary) -> void:
 
 static func _failure_text(response: Dictionary) -> String:
 	var messages := {
-		"REGISTRATION_RESULT_UNKNOWN":"注册结果未知。请用原用户名、密码和邀请码重试确认，确认前不能修改注册信息。",
+		"REGISTRATION_RESULT_UNKNOWN":"无法确认上次注册是否成功。请使用原用户名、密码和邀请码重试，或先尝试登录确认。",
 		"REGISTRATION_REQUEST_CONFLICT":"注册请求与原记录不一致。请核验原用户名、密码和邀请码，或先登录确认。",
 		"REGISTRATION_LOGIN_REQUIRED":"原注册结果无法核验，请使用同一用户名和密码登录确认。",
 		"STORAGE_ERROR":"无法保存注册恢复记录，已停止提交。请检查本地存储后重试。"}
-	return messages.get(response.code, str(response.get("detail", "")) if not str(response.get("detail", "")).is_empty() else "提交失败，请检查网络后重试。")
+	return messages.get(response.code, "提交未能完成，请检查网络后重试。")
 
 func _closed(accepted: bool) -> void:
 	var dialog := _dialog
@@ -88,7 +91,7 @@ func _closed(accepted: bool) -> void:
 
 func _decision_window(title_text: String, message: String, confirm: String, cancel_flow: bool = true) -> Window:
 	if is_instance_valid(_decision): _decision.queue_free()
-	_decision = DecisionDialog.instantiate()
+	_decision = DECISION_DIALOG_SCENE.instantiate()
 	_decision.title = title_text
 	_decision.dialog_text = message
 	_decision.ok_button_text = confirm
@@ -100,7 +103,7 @@ func _decision_window(title_text: String, message: String, confirm: String, canc
 func _offer_resume() -> void:
 	var message := "上次注册结果尚未确认。请确保填写的是原用户名、密码和邀请码；继续将核验同一请求，不会自动创建新请求。"
 	if _context.get("mode") == "legacy":
-		message = "上次注册结果未知，服务端旧注册接口没有幂等回执。仅当填写的是原用户名、密码和邀请码时继续；将再次提交原信息，若提示账号或邀请码占用，必须登录确认。"
+		message = "无法确认上次注册是否成功。请使用原用户名、密码和邀请码重试，或先尝试登录确认；请勿修改原注册信息后重新提交。"
 	var decision := _decision_window("继续上次注册", message, "使用原信息继续核验")
 	decision.confirmed.connect(_resume_registration)
 	decision.popup_centered()

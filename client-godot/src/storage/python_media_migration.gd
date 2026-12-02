@@ -5,8 +5,8 @@ extends "res://src/storage/python_media_migration_port.gd"
 const Locator = preload("res://src/storage/python_client_locator.gd")
 const AudioImport = preload("res://src/storage/audio_import.gd")
 const ImageImport = preload("res://src/storage/image_import.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 
 const SETTINGS_SECTION := "migration"
@@ -559,8 +559,6 @@ func _save_path(path: String) -> void:
 
 
 func _log_scan(outcome: String) -> void:
-	if _logger == null:
-		return
 	var counts := {
 		"audio":int(_scan_result.get("audio_count", 0)),
 		"images":int(_scan_result.get("image_count", 0)),
@@ -575,15 +573,13 @@ func _log_scan(outcome: String) -> void:
 
 
 func _log_warning(code: String) -> void:
-	if _logger == null:
-		return
 	_logger.record_as("business", "settings_save_failed", {"code":code, "detail":"Python 客户端路径保存失败", "phase":"failed", "level":"WARN"})
 
 
 func _report() -> void:
 	_last_report = Time.get_ticks_msec()
 	_last_done = _done
-	progress.emit(get_state())
+	progress_changed.emit(get_state())
 
 
 func _report_if_moved() -> void:

@@ -24,14 +24,14 @@ var _account: Dictionary = {}
 var _logger: RefCounted
 var _state: Dictionary = {}
 
-func _init(root: String = "user://avatar", logger: RefCounted = null) -> void:
+func _init(root: String, logger: RefCounted) -> void:
 	_root = root
 	_logger = logger
 
 func set_scope(server: String, username: String) -> void:
 	_server = ServerAddress.normalize(server)
 	_username = username
-	var scope := AccountScope.key(server, username)
+	var scope := AccountScope.compute_key(server, username)
 	_directory = _root.path_join(scope) if not scope.is_empty() else ""
 	_state = {}
 	_account_path = ""
@@ -95,10 +95,6 @@ func read_image(path: String) -> Image:
 	return image if image != null and not image.is_empty() else null
 
 
-func save_image(image: Image) -> Dictionary:
-	return save_image_side("user", image)
-
-
 func save_image_side(side: String, image: Image) -> Dictionary:
 	if side not in SIDES:
 		return _result("INVALID_INPUT", "unknown avatar side")
@@ -114,10 +110,6 @@ func save_image_side(side: String, image: Image) -> Dictionary:
 	_remember_png(side, png)
 	return {"ok": true, "code": "OK", "texture": ImageTexture.create_from_image(squared),
 		"bytes": png}
-
-
-func save(bytes: PackedByteArray) -> Dictionary:
-	return save_side("user", bytes)
 
 
 func save_side(side: String, bytes: PackedByteArray) -> Dictionary:
@@ -145,10 +137,6 @@ func save_side(side: String, bytes: PackedByteArray) -> Dictionary:
 	return {"ok": true, "code": "OK", "texture": ImageTexture.create_from_image(squared),
 		"bytes": png}
 
-func clear() -> Error:
-	return clear_side("user")
-
-
 func clear_side(side: String) -> Error:
 	if side not in SIDES:
 		return OK
@@ -158,7 +146,7 @@ func clear_side(side: String) -> Error:
 	var error := DirAccess.remove_absolute(ProjectSettings.globalize_path(path(side)))
 	if error == OK:
 		_remember_side(side, null)
-	if error != OK and _logger != null:
+	if error != OK:
 		_logger.record_as("storage", "storage_avatar_clear_failed", {"scope":"file", "operation":"avatar_clear",
 			"outcome":"failure", "duration_ms":0, "code":"AVATAR_WRITE_FAILED",
 			"detail":error_string(error), "phase":"error", "level":"ERROR"})
@@ -435,8 +423,6 @@ func _write_json(target: String, data: Dictionary, operation: String) -> void:
 
 
 func _log_state_failure(detail: String, operation: String = "avatar_state") -> void:
-	if _logger == null:
-		return
 	_logger.record_as("storage", "storage_avatar_save_failed", {"scope":"file", "operation":"avatar_state",
 		"target":operation,
 		"outcome":"failure", "duration_ms":0, "code":"AVATAR_WRITE_FAILED",
@@ -472,7 +458,7 @@ func _migrate_legacy() -> void:
 		DirAccess.remove_absolute(temporary)
 
 func _result(code: String, detail: String = "") -> Dictionary:
-	if code != "OK" and _logger != null:
+	if code != "OK":
 		_logger.record_as("storage", "storage_avatar_save_failed", {"scope":"file", "operation":"avatar_save",
 			"outcome":"failure", "duration_ms":0, "code":code, "detail":detail, "phase":"error", "level":"ERROR"})
 	return {"ok": false, "code": code, "detail": detail, "texture": null}

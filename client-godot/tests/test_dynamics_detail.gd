@@ -42,7 +42,8 @@ func test_source_labels() -> void:
 			"list row falls back for source '%s'" % source_type)
 		fallback_row.queue_free()
 		await process_frame
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"source-labels","message_token":"fixture-token"})
 	await controller.refresh()
@@ -78,7 +79,8 @@ func _source_post(source_type: String) -> Dictionary:
 	}
 
 func test_details() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"detail","message_token":"fixture-token"})
 	await controller.refresh()
@@ -175,7 +177,8 @@ func test_details() -> void:
 	DirAccess.remove_absolute(layout_path)
 ## 服务端删除动态后刷新：行、详情与选中一起消失；四种状态互斥。
 func test_pruning_and_states() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"shrinking","message_token":"fixture-token"})
 	await controller.refresh()
@@ -199,7 +202,7 @@ func test_pruning_and_states() -> void:
 
 
 func _check_empty_and_failure_placeholders() -> void:
-	var empty_feed = load("res://src/session/dynamics_controller.gd").new()
+	var empty_feed = load("res://src/session/dynamics_controller.gd").new(load("res://tests/support/recording_logger.gd").new())
 	root.add_child(empty_feed)
 	await empty_feed.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"empty-feed","message_token":"fixture-token"})
 	await empty_feed.refresh()
@@ -210,7 +213,7 @@ func _check_empty_and_failure_placeholders() -> void:
 	empty_window.queue_free()
 	empty_feed.queue_free()
 	await process_frame
-	var failing = load("res://src/session/dynamics_controller.gd").new()
+	var failing = load("res://src/session/dynamics_controller.gd").new(load("res://tests/support/recording_logger.gd").new())
 	root.add_child(failing)
 	await failing.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"fail-first-page","message_token":"fixture-token"})
 	await failing.refresh()
@@ -226,7 +229,8 @@ func _check_empty_and_failure_placeholders() -> void:
 
 ## 角色卡片只带预览快照：确认它能选中详情、清空预览且不会把删除条目当成成功。
 func test_open_post_from_card() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	var scope := {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"detail","message_token":"fixture-token"}
 	await controller.start(scope)
@@ -288,7 +292,8 @@ func _wait_comments(controller: Node, id: String) -> void:
 		return state.loaded and not state.busy, "comments loaded before reading-position checks")
 
 func test_publish_failure() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"fail-write","message_token":"fixture-token"})
 	await controller.refresh()
@@ -330,12 +335,13 @@ func _open_publisher(window: Node) -> void:
 
 
 func test_draft_persistence() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"draft-user","message_token":"fixture-token"})
 	await controller.refresh()
 	var draft_root := "user://dynamics-drafts-%s" % Time.get_ticks_usec()
-	var store = load("res://src/storage/draft_store.gd").new(draft_root)
+	var store = load("res://src/storage/draft_store.gd").new(draft_root, logger)
 	var scope := "draft-scope"
 	var scene: PackedScene = load("res://scenes/ui/windows/dynamics_window.tscn")
 	var first = _open_draft_window(scene, controller, store, scope)

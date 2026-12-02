@@ -1,4 +1,12 @@
 extends Node2D
+var _target_fps := 60
+
+func set_target_fps(fps: int) -> void:
+	if fps in [30, 60]:
+		_target_fps = fps
+
+func get_target_fps() -> int:
+	return _target_fps
 ## 渲染能力接口：原生模型对象与资源由具体实现独占。
 func load_character(_descriptor_path: String) -> Error: return ERR_UNAVAILABLE
 func load_avatar(_model_path: String, _mapping_path: String = "") -> Error: return ERR_UNAVAILABLE

@@ -4,7 +4,7 @@ const Session = preload("res://src/session/chat_session.gd")
 const VIEW_SCENE := "res://scenes/ui/chat/chat_view.tscn"
 const Audio = preload("res://tests/support/native_reply_audio.gd")
 const Cache = preload("res://src/storage/audio_cache.gd")
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 var capture := AudioEffectCapture.new()
 var peak := 0.0
@@ -32,8 +32,8 @@ func _run() -> void:
 	AudioServer.add_bus_effect(0,capture)
 	var directory := "user://voice-chat-test-%s" % Time.get_ticks_usec()
 	var logger = Log.new(directory)
-	var cache = Cache.new(directory + "/audio")
-	var session = Session.new(Transport.new(),logger,Audio.new(logger,Callable(),cache))
+	var cache = Cache.new(directory + "/audio", logger)
+	var session = Session.new(Transport.new(Callable(), logger),logger,Audio.new(logger,Callable(),cache))
 	root.add_child(session)
 	session.expression_requested.connect(func(value): expressions.append(value))
 	session.mouth_changed.connect(func(value): mouth = value; mouth_max = maxf(mouth_max,value))

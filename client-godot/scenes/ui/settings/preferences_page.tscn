@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="3_dropdown"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/toast_overlay.tscn" id="4_toast"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/status_banner.tscn" id="5_banner"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="6_toggle"]
 
 [node name="PreferencesPage" type="MarginContainer"]
 layout_mode = 2
@@ -40,10 +41,29 @@ layout_mode = 2
 theme_type_variation = &"SettingsCardTitle"
 text = "关系与表达"
 
-[node name="RelationshipLabel" type="Label" parent="Column/RelationshipCard/Content"]
+[node name="RelationshipHeader" type="HBoxContainer" parent="Column/RelationshipCard/Content"]
 layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="RelationshipLabel" type="Label" parent="Column/RelationshipCard/Content/RelationshipHeader"]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_type_variation = &"SettingsFieldLabel"
 text = "关系"
+
+[node name="RelationshipCustomLabel" type="Label" parent="Column/RelationshipCard/Content/RelationshipHeader"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "自定义"
+
+[node name="RelationshipCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/RelationshipHeader"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "开启后可自由输入自定义关系"
+toggle_mode = true
+script = ExtResource("6_toggle")
 
 [node name="RelationshipPresets" parent="Column/RelationshipCard/Content" instance=ExtResource("3_dropdown")]
 unique_name_in_owner = true
@@ -55,15 +75,35 @@ placeholder = "选择关系预设"
 
 [node name="RelationshipField" type="LineEdit" parent="Column/RelationshipCard/Content"]
 unique_name_in_owner = true
+visible = false
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsLineEdit"
-placeholder_text = "也可以直接输入，如：恋人"
+placeholder_text = "输入自定义关系，如：恋人"
 
-[node name="SpeakingStyleLabel" type="Label" parent="Column/RelationshipCard/Content"]
+[node name="SpeakingStyleHeader" type="HBoxContainer" parent="Column/RelationshipCard/Content"]
 layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="SpeakingStyleLabel" type="Label" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_type_variation = &"SettingsFieldLabel"
 text = "表达风格"
+
+[node name="SpeakingStyleCustomLabel" type="Label" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "自定义"
+
+[node name="SpeakingStyleCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "开启后可自由输入自定义表达风格"
+toggle_mode = true
+script = ExtResource("6_toggle")
 
 [node name="SpeakingStylePresets" parent="Column/RelationshipCard/Content" instance=ExtResource("3_dropdown")]
 unique_name_in_owner = true
@@ -75,10 +115,11 @@ placeholder = "选择表达风格预设"
 
 [node name="SpeakingStyleField" type="LineEdit" parent="Column/RelationshipCard/Content"]
 unique_name_in_owner = true
+visible = false
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsLineEdit"
-placeholder_text = "也可以直接输入，如：元气满满"
+placeholder_text = "输入自定义表达风格，如：元气满满"
 
 [node name="ContextCard" type="PanelContainer" parent="Column"]
 layout_mode = 2

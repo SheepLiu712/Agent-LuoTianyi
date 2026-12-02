@@ -4,6 +4,7 @@ const JsonRequest = preload("res://src/network/json_request.gd")
 const ModelSettings = preload("res://src/session/model_settings.gd")
 const ModelStore = preload("res://src/storage/model_store.gd")
 const ModelExecutor = preload("res://src/session/model_executor.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 var failures: Array[String] = []
 var base := ""
@@ -27,32 +28,35 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_check_sse_failures()
+	_check_sse_terminal_events()
 	base = OS.get_environment("GODOT_TEST_SERVER")
 	check(not base.is_empty(), "offline fixture server is configured")
 	if base.is_empty():
 		await _finish()
 		return
 	directory = "user://stream-test-%s" % Time.get_ticks_usec()
-	settings = ModelSettings.new(JsonRequest.new(),
-		ModelStore.new(ClassDB.instantiate("WindowsSecurity"), directory))
+	var logger := RecordingLogger.new()
+	settings = ModelSettings.new(JsonRequest.new(15.0, 8 * 1024 * 1024, logger),
+		ModelStore.new(ClassDB.instantiate("WindowsSecurity"), directory, logger), logger)
 	root.add_child(settings)
 	await settings.start({"server":base, "username":"stream"})
 	check(str(settings.get_state().get("phase", "")) == "ready",
 		"model settings load the fixture types")
 	check(_save_text_config("stream-basic", true), "text model config saves")
-	executor = ModelExecutor.new(settings, null, 5.0)
+	executor = ModelExecutor.new(settings, logger, 5.0)
 	root.add_child(executor)
 	executor.completed.connect(func(response: Dictionary):
 		if not completions.has(str(response.get("request_id", ""))):
 			completions[str(response.get("request_id", ""))] = response)
-	executor.stream_delta.connect(func(response: Dictionary):
+	executor.stream_delta_received.connect(func(response: Dictionary):
 		delta_log.append(response)
 		var id := str(response.get("request_id", ""))
 		if not deltas.has(id):
 			deltas[id] = []
 		deltas[id].append(response))
 	executor.start()
-	http = JsonRequest.new()
+	http = JsonRequest.new(15.0, 8 * 1024 * 1024, logger)
 	root.add_child(http)
 	await _check_order_and_content()
 	await _check_split_utf8()
@@ -249,3 +253,55 @@ func _fetch_stats() -> Dictionary:
 func _fetch_provider_stats() -> Dictionary:
 	var provider: Dictionary = await http.send(base + "/provider-stats", HTTPClient.METHOD_GET)
 	return provider.get("data", {}) if provider.get("ok") is bool and provider.ok else {}
+
+
+func _sse_probe(logger: RefCounted) -> Node:
+	var sse = preload("res://src/network/sse_request.gd").new(logger)
+	sse._active = true
+	sse._response_status = 200
+	sse._trace_id = "req_0123456789abcdef"
+	return sse
+
+
+func _check_sse_failures() -> void:
+	for scenario in ["http", "json", "error", "object_error", "missing_end", "tail", "disconnect"]:
+		var logger := RecordingLogger.new()
+		var sse := _sse_probe(logger)
+		match scenario:
+			"http": sse._accept_status(503)
+			"json": sse._consume("data: {broken}\n\n".to_utf8_buffer())
+			"error": sse._consume("event: error\ndata: {}\n\n".to_utf8_buffer())
+			"object_error": sse._consume('data: {"error":{"message":"private input"}}\n\n'.to_utf8_buffer())
+			"missing_end": sse._end_stream(true)
+			"tail":
+				sse._normal_end = true
+				sse._consume("data: {".to_utf8_buffer())
+				sse._end_stream(true)
+			"disconnect": sse._end_stream(false)
+		check(not sse._result.ok, "SSE rejects " + scenario)
+		check(logger.entries.size() == 1, "one primary SSE failure log: " + scenario)
+		check(not sse._result.detail.is_empty() and sse._result.trace_id == sse._trace_id,
+			"SSE failure preserves reason and trace: " + scenario)
+		check(logger.entries[0].fields.status == sse._result.status, "SSE log preserves HTTP status")
+		check(not JSON.stringify(logger.entries).contains("private input"), "SSE error excludes model content")
+		sse.free()
+
+
+func _check_sse_terminal_events() -> void:
+	var logger := RecordingLogger.new()
+	var sse := _sse_probe(logger)
+	sse._consume(": heartbeat\n\ndata: \n\n".to_utf8_buffer())
+	check(sse._active and logger.entries.is_empty(), "heartbeat and empty event keep stream open")
+	sse._consume('data: {"delta":"hi"}\r\n\r\ndata: [DONE]\r\n\r\n'.to_utf8_buffer())
+	check(sse._result.ok and sse._result.content == "hi", "CRLF deltas and DONE complete normally")
+	sse.free()
+	sse = _sse_probe(logger)
+	sse._consume('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'.to_utf8_buffer())
+	sse._end_stream(true)
+	check(sse._result.ok, "terminal choice permits clean HTTP end without DONE")
+	sse.free()
+	sse = _sse_probe(logger)
+	sse.cancel()
+	check(sse._result.code == "CANCELLED" and logger.entries[-1].level != "ERROR",
+		"normal cancellation is not a program error")
+	sse.free()

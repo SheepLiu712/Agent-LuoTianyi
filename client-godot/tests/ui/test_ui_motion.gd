@@ -38,6 +38,7 @@ func _check_tactile_press(style: RefCounted) -> void:
 	UiMotion.bind_tactile_press(btn, style)
 	btn.button_down.emit()
 	await create_timer(0.11).timeout
+	await process_frame
 	check(btn.pivot_offset.is_equal_approx(Vector2(60, 20)), "tactile press centers pivot")
 	check(btn.scale.x < 0.99, "tactile press scales down cleanly")
 	btn.button_up.emit()

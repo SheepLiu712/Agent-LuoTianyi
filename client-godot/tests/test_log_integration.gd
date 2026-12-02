@@ -1,22 +1,16 @@
 extends SceneTree
 const Transport = preload("res://src/network/websocket_transport.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const CredentialStore = preload("res://src/storage/credential_store.gd")
-const EngineSink = preload("res://src/storage/engine_log_sink.gd")
+const EngineSink = preload("res://src/logging/engine_log_sink.gd")
 const HistoryApi = preload("res://src/network/history_api.gd")
 const AvatarStore = preload("res://src/storage/avatar_store.gd")
 const AvatarProfile = preload("res://src/session/avatar_profile.gd")
 const JsonRequest = preload("res://src/network/json_request.gd")
 const MediaApi = preload("res://src/network/media_api.gd")
 const AvatarApi = preload("res://src/network/avatar_api.gd")
+const FakeLogger = preload("res://tests/support/recording_logger.gd")
 var failures: Array[String] = []
-
-class FakeLogger:
-	extends RefCounted
-	var entries: Array = []
-	func record_as(category: String, event: String, fields: Dictionary) -> Error:
-		entries.append({"category":category, "event":event, "fields":fields})
-		return OK
 
 class FakeSecurity:
 	extends RefCounted
@@ -115,7 +109,7 @@ func _check_detail_mapping(logger: FakeLogger) -> void:
 	check(auth.fields.detail == "invalid credentials", "security failure detail carried")
 
 func _check_history_api() -> void:
-	var api = HistoryApi.new()
+	var api = HistoryApi.new(15.0, FakeLogger.new())
 	var transport: Dictionary = api._transport_failure(HTTPRequest.RESULT_CANT_CONNECT, 0)
 	check(transport.code == "NETWORK_ERROR" and transport.detail.contains("RESULT_CANT_CONNECT"),
 		"history transport failure keeps enum")
@@ -135,13 +129,14 @@ func _check_runtime_not_ready() -> void:
 	var plain: Dictionary = JsonRequest._http_failure(503, body)
 	check(plain.code == "SYSTEM_RUNTIME_NOT_READY" and plain.detail.contains("尚未完成配置"),
 		"json request reads the 503 object detail code")
-	var history = HistoryApi.new()
+	var log_stub := FakeLogger.new()
+	var history = HistoryApi.new(15.0, log_stub)
 	check(history._http_failure(503, body).code == "SYSTEM_RUNTIME_NOT_READY", "history api reads the 503 object detail code")
 	history.free()
-	var media = MediaApi.new()
+	var media = MediaApi.new(log_stub)
 	check(media._http_failure(503, body).code == "SYSTEM_RUNTIME_NOT_READY", "media api reads the 503 object detail code")
 	media.free()
-	var avatar = AvatarApi.new()
+	var avatar = AvatarApi.new(15.0, log_stub)
 	check(avatar._decode(HTTPRequest.RESULT_SUCCESS, 503, PackedStringArray(), body).code == "SYSTEM_RUNTIME_NOT_READY",
 		"avatar api reads the 503 object detail code")
 	avatar.free()

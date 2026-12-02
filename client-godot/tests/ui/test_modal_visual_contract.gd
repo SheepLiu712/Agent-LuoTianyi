@@ -60,6 +60,14 @@ func _check_decision(mode: String, host_size: Vector2i) -> void:
 		shot.save_png(ARTIFACTS.path_join("decision-%s-%s.png" % [mode, host_size.x]))
 	dialog.get_cancel_button().pressed.emit()
 	check(not dialog.visible, "decision cancel closes: " + mode + "/" + str(host_size.x))
+	dialog.popup_centered()
+	await process_frame
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	dialog.push_input(esc)
+	await process_frame
+	check(not dialog.visible, "decision escape closes: " + mode + "/" + str(host_size.x))
 	dialog.queue_free()
 	await process_frame
 

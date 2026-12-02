@@ -1,12 +1,16 @@
 extends Node
+const Character = preload("res://src/domain/character.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 聊天与记忆迁移 HTTP 客户端：Bearer 鉴权、禁止重定向、只接受受控业务结果。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const TransferFiles = preload("res://src/storage/transfer_files.gd")
 const TransferStream = preload("res://src/storage/transfer_stream.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const LogEvents = preload("res://src/logging/log_events.gd")
 
-const MAX_JSON_BYTES := 4 * 1024 * 1024
-const MAX_DOWNLOAD_BYTES := 1024 * 1024 * 1024
+const MAX_JSON_BYTES := Defaults.TRANSFER_JSON_MAX_BODY_BYTES
+const MAX_DOWNLOAD_BYTES := Defaults.TRANSFER_MAX_DOWNLOAD_BYTES
 const READ_CHUNK_SIZE := 256 * 1024
 const CHUNKS_PER_FRAME := 8
 const PROGRESS_STEP := 1024 * 1024
@@ -21,8 +25,9 @@ const CONTROLLED_FIELDS := [
 
 signal _completed(response: Dictionary)
 ## 下载进度：已写入 .part 的字节数与 Content-Length（未知时为 -1）。
-signal progress(downloaded: int, total: int)
+signal progress_changed(downloaded: int, total: int)
 
+var _logger: RefCounted
 var _timeout: float
 var _in_memory_limit: int
 var _http: HTTPRequest
@@ -33,7 +38,8 @@ var _emitted := false
 var _progress := {"bytes": 0, "total": -1}
 
 
-func _init(timeout: float = 180.0, in_memory_limit: int = 67108864) -> void:
+func _init(logger: RefCounted, timeout: float = Defaults.TRANSFER_TIMEOUT_SECONDS, in_memory_limit: int = Defaults.TRANSFER_MEMORY_LIMIT_BYTES) -> void:
+	_logger = logger
 	_timeout = maxf(timeout, 0.05)
 	_in_memory_limit = maxi(in_memory_limit, 1)
 
@@ -56,7 +62,7 @@ func preview_import(server: String, token: String, source: Variant, options: Dic
 		return prepared
 	var source_format := str(options.get("source_format", "auto"))
 	var scope := str(options.get("scope", "all"))
-	var character_id := str(options.get("character_id", "luotianyi"))
+	var character_id := str(options.get("character_id", Character.DEFAULT_ID))
 	if source_format not in SOURCE_FORMATS:
 		return _failure("INVALID_SOURCE_FORMAT", 0, "导入来源格式无效")
 	if scope not in SCOPES:
@@ -160,10 +166,11 @@ func get_progress() -> Dictionary:
 
 
 func _perform(url: String, headers: PackedStringArray, method: int, body: PackedByteArray, expect_json: bool) -> Dictionary:
+	var started := Time.get_ticks_usec()
 	if _busy:
-		return _failure("BUSY", 0, "已有迁移请求正在进行")
+		return _log_http(method, url, started, _failure("BUSY", 0, "已有迁移请求正在进行"))
 	if not is_inside_tree():
-		return _failure("NOT_READY", 0, "客户端尚未就绪")
+		return _log_http(method, url, started, _failure("NOT_READY", 0, "客户端尚未就绪"))
 	_busy = true
 	_cancelled = false
 	_emitted = false
@@ -177,27 +184,28 @@ func _perform(url: String, headers: PackedStringArray, method: int, body: Packed
 	if error != OK:
 		_release(http)
 		_busy = false
-		return _failure("NETWORK_ERROR", 0, error_string(error))
+		return _log_http(method, url, started, _failure("NETWORK_ERROR", 0, error_string(error)))
 	var response: Dictionary = await _completed
 	_release(http)
 	_busy = false
-	return response
+	return _log_http(method, url, started, response)
 
 
 func _download(url: String, token: String, destination: String, directory: bool) -> Dictionary:
+	var started := Time.get_ticks_usec()
 	if _busy:
-		return _failure("BUSY", 0, "已有迁移请求正在进行")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("BUSY", 0, "已有迁移请求正在进行"))
 	if not is_inside_tree():
-		return _failure("NOT_READY", 0, "客户端尚未就绪")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("NOT_READY", 0, "客户端尚未就绪"))
 	var target := _absolute_path(destination)
 	if target.is_empty():
-		return _failure("INVALID_DESTINATION", 0, "保存位置为空")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("INVALID_DESTINATION", 0, "保存位置为空"))
 	var parent := target.get_base_dir()
 	if not TransferStream.directory_exists(parent):
-		return _failure("PARENT_MISSING", 0, "保存位置不存在")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("PARENT_MISSING", 0, "保存位置不存在"))
 	if TransferStream.target_exists(target):
 		if directory:
-			return _failure("DESTINATION_EXISTS", 0, "目录包的目标已存在，请选择新的目录名")
+			return _log_http(HTTPClient.METHOD_GET, url, started, _failure("DESTINATION_EXISTS", 0, "目录包的目标已存在，请选择新的目录名"))
 	_busy = true
 	_cancelled = false
 	_emitted = false
@@ -205,26 +213,35 @@ func _download(url: String, token: String, destination: String, directory: bool)
 	var part := target + ".part"
 	if TransferStream.exists(part) and TransferStream.remove(part) != OK:
 		_busy = false
-		return _failure("IO_ERROR", 0, "无法清理旧的临时文件")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("IO_ERROR", 0, "无法清理旧的临时文件"))
 	var response: Dictionary = await _stream_download(url, token, part)
 	if not response.ok:
 		_remove_file(part)
 		_busy = false
-		return response
+		return _log_http(HTTPClient.METHOD_GET, url, started, response)
 	response.bytes = response.data.get("bytes", 0)
 	if int(response.get("bytes", 0)) <= 0 or not TransferStream.exists(part):
 		_remove_file(part)
 		_busy = false
-		return _failure("INVALID_RESPONSE", response.get("status", 0), "服务器未返回下载内容")
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("INVALID_RESPONSE", response.get("status", 0), "服务器未返回下载内容"))
 	var committed := TransferFiles.commit_download(part, target, directory, func(): return _cancelled)
 	if not committed.ok:
 		_remove_file(part)
 		_busy = false
-		return _failure(committed.code, response.get("status", 0), committed.detail, committed.data)
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure(committed.code, response.get("status", 0), committed.detail, committed.data))
 	var data: Dictionary = committed.data.duplicate(true)
 	data.bytes = response.get("bytes", 0)
 	_busy = false
-	return _ok(data, response.get("status", 0))
+	return _log_http(HTTPClient.METHOD_GET, url, started, _ok(data, response.get("status", 0)))
+
+
+func _log_http(method: int, url: String, started_usec: int, response: Dictionary) -> Dictionary:
+	var raw_data: Variant = response.get("data", {})
+	var data_bytes: int = int(raw_data.get("bytes", 0)) if raw_data is Dictionary else 0
+	var byte_count := int(response.get("bytes", data_bytes))
+	LogEvents.http(_logger, response, int(response.get("status", 0)), byte_count, started_usec,
+		Schema.new_trace_id("req"), Schema.get_route_for(url), LogEvents.method_name(method), Schema.get_origin_for(url))
+	return response
 
 
 ## HTTPClient 分块流式下载：正文直接写入 .part，绝不整包进内存。
@@ -356,7 +373,7 @@ func _stream_download(url: String, token: String, part: String) -> Dictionary:
 		_progress.bytes = received
 		if received - last_emit >= PROGRESS_STEP:
 			last_emit = received
-			progress.emit(received, declared)
+			progress_changed.emit(received, declared)
 		chunks_this_frame += 1
 		if chunks_this_frame >= CHUNKS_PER_FRAME:
 			chunks_this_frame = 0
@@ -379,7 +396,7 @@ func _stream_download(url: String, token: String, part: String) -> Dictionary:
 	if file_error != OK:
 		return _failure("IO_ERROR", status, "下载文件写入失败")
 	_progress.bytes = received
-	progress.emit(received, declared)
+	progress_changed.emit(received, declared)
 	return _ok({"bytes": received}, status)
 
 

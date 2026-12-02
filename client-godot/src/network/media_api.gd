@@ -1,35 +1,34 @@
 extends Node
+const Character = preload("res://src/domain/character.gd")
+const Transport = preload("res://src/network/http_transport.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 历史媒体 HTTP 客户端：只负责 status 查询与按需下载。
 ## 与图片接口完全分离：不读取 /get_image，也不复用它的响应格式。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const HttpErrorBody = preload("res://src/network/http_error_body.gd")
 
-const MAX_JSON_BYTES := 1024 * 1024
-const MAX_MEDIA_BYTES := 16 * 1024 * 1024
+const MAX_JSON_BYTES := Defaults.MEDIA_JSON_MAX_BODY_BYTES
+const MAX_MEDIA_BYTES := Defaults.MEDIA_MAX_BODY_BYTES
 ## 与服务端 history_routes.MediaIdentity.purpose 一致。
 const PURPOSES: Array[String] = ["user_audio", "assistant_tts", "image"]
 
-signal _completed(response: Dictionary)
 
-var _timeout: float
-var _http: HTTPRequest
+var _logger: RefCounted
+var _transport: Node
 
 
-func _init(timeout: float = 20.0) -> void:
-	_timeout = maxf(timeout, 0.05)
+func _init(logger: RefCounted, timeout: float = Defaults.MEDIA_TIMEOUT_SECONDS) -> void:
+	_logger = logger
+	_transport = Transport.new(timeout, MAX_MEDIA_BYTES, logger)
+	add_child(_transport)
 
 
 func is_busy() -> bool:
-	return _http != null
-
+	return _transport.is_busy()
 
 func cancel() -> void:
-	if _http == null:
-		return
-	_http.cancel_request()
-	_completed.emit(_failure("CANCELLED"))
-
+	_transport.cancel()
 
 func _exit_tree() -> void:
 	cancel()
@@ -108,38 +107,15 @@ func download(session: Dictionary, message_uuid: String, purpose: String = "user
 
 
 func _perform(url: String, token: String, method: int, body: PackedByteArray, expect_json: bool) -> Dictionary:
-	if _http != null:
-		return _failure("BUSY")
-	if not is_inside_tree():
-		return _failure("CANCELLED")
-	var http := HTTPRequest.new()
-	_http = http
-	http.timeout = _timeout
-	http.max_redirects = 0
-	http.body_size_limit = MAX_JSON_BYTES if expect_json else MAX_MEDIA_BYTES
-	add_child(http)
-	http.request_completed.connect(_on_completed.bind(http, expect_json))
 	var headers := PackedStringArray([
 		"Authorization: Bearer " + token,
 		"Accept: " + ("application/json" if expect_json else "audio/mp4, audio/wav, application/octet-stream"),
 	])
 	if expect_json:
 		headers.append("Content-Type: application/json")
-	var error := http.request(url, headers, method, "" if method == HTTPClient.METHOD_GET else body.get_string_from_utf8())
-	if error != OK:
-		_release(http)
-		return _failure("NETWORK_ERROR", 0, error_string(error))
-	var response: Dictionary = await _completed
-	_release(http)
-	return response
-
-
-func _on_completed(result: int, status: int, headers: PackedStringArray, body: PackedByteArray,
-		http: HTTPRequest, expect_json: bool) -> void:
-	if _http != http:
-		return
-	_completed.emit(_response(result, status, headers, body, expect_json))
-
+	return await _transport.send(url, method, headers,
+		"" if method == HTTPClient.METHOD_GET else body.get_string_from_utf8(),
+		_response.bind(expect_json), MAX_JSON_BYTES if expect_json else MAX_MEDIA_BYTES)
 
 func _response(result: int, status: int, headers: PackedStringArray, body: PackedByteArray,
 		expect_json: bool) -> Dictionary:
@@ -173,11 +149,6 @@ func _http_failure(status: int, body: PackedByteArray) -> Dictionary:
 	return _failure(failure.code, status, failure.detail)
 
 
-func _release(http: HTTPRequest) -> void:
-	if _http == http:
-		_http = null
-	if is_instance_valid(http):
-		http.queue_free()
 
 
 func _prepare(session: Dictionary) -> Dictionary:
@@ -227,7 +198,7 @@ static func _content_type(headers: PackedStringArray) -> String:
 
 func _character(session: Dictionary) -> String:
 	var value := _text(session, "character_id")
-	return value if not value.is_empty() else "luotianyi"
+	return value if not value.is_empty() else Character.DEFAULT_ID
 
 
 func _text(session: Dictionary, key: String) -> String:
@@ -237,3 +208,14 @@ func _text(session: Dictionary, key: String) -> String:
 
 static func _failure(code: String, status: int = 0, detail: String = "") -> Dictionary:
 	return {"ok": false, "code": code, "status": status, "detail": detail, "data": {}}
+
+## Legacy image protocol; storage receives bytes through an injected downloader.
+func download_image(session: Dictionary, id: String) -> Dictionary:
+	var base := ServerAddress.normalize(str(session.get("server", "")))
+	var payload := JSON.stringify({"username": session.get("username", ""),
+		"token": session.get("token", ""), "uuid": id})
+	var response: Dictionary = await _transport.send(base + "/get_image", HTTPClient.METHOD_POST,
+		PackedStringArray(["Content-Type: application/json"]), payload, _response.bind(false))
+	if response.ok:
+		response.data = {"bytes": response.bytes_raw}
+	return response

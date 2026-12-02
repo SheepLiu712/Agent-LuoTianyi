@@ -2,7 +2,7 @@ extends RefCounted
 ## 按账号保存未发送的界面草稿；文字与图片分文件，写入走原子替换。
 
 const AtomicFile = preload("res://src/storage/atomic_file.gd")
-const LogEvents = preload("res://src/storage/log_events.gd")
+const LogEvents = preload("res://src/logging/log_events.gd")
 const VERSION := 1
 
 var _root := "user://drafts"
@@ -10,7 +10,7 @@ var _logger: RefCounted
 var _documents: Dictionary = {}
 
 
-func _init(root: String = "user://drafts", logger: RefCounted = null) -> void:
+func _init(root: String, logger: RefCounted) -> void:
 	_root = root
 	_logger = logger
 
@@ -66,13 +66,17 @@ func read_attachment(scope: String, key: String) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		_remove_attachment(scope, document, key, false)
-		_save(scope, document, "draft_image_clear", key)
+		var cleanup_err := _save(scope, document, "draft_image_clear", key)
+		if cleanup_err != OK:
+			_log_failure("draft_image_clear", "DRAFT_SAVE_FAILED", error_string(cleanup_err))
 		return {"ok": false, "code": "IMAGE_MISSING"}
 	var bytes := file.get_buffer(file.get_length())
 	file.close()
 	if bytes.is_empty():
 		_remove_attachment(scope, document, key, false)
-		_save(scope, document, "draft_image_clear", key)
+		var empty_cleanup_err := _save(scope, document, "draft_image_clear", key)
+		if empty_cleanup_err != OK:
+			_log_failure("draft_image_clear", "DRAFT_SAVE_FAILED", error_string(empty_cleanup_err))
 		return {"ok": false, "code": "IMAGE_MISSING"}
 	return {"ok": true, "bytes": bytes, "mime": str(meta.get("mime", ""))}
 
@@ -173,7 +177,5 @@ func _attachment_path(scope: String, key: String) -> String:
 
 
 func _log_failure(operation: String, code: String, detail: String) -> void:
-	if _logger == null:
-		return
 	var started := Time.get_ticks_usec()
 	LogEvents.file_transaction(_logger, "app", operation, "draft-" + str(started), false, started, code, {"detail": detail})

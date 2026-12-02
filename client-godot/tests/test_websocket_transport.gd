@@ -27,7 +27,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	server = OS.get_environment("GODOT_TEST_SERVER")
-	transport = Transport.new(func(): return now_ms)
+	transport = Transport.new(func(): return now_ms, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(transport)
 	transport.delivery_changed.connect(func(id, state, code): states[id] = [state, code])
 	transport.event_received.connect(func(event): events.append(event))

@@ -9,6 +9,7 @@ const Cache = preload("res://src/storage/audio_cache.gd")
 const Migration = preload("res://src/storage/python_media_migration.gd")
 const Store = preload("res://src/storage/godot_settings_store.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 const UUID_A := "11111111-2222-4333-8444-555555555555"
 const UUID_B := "66666666-7777-4888-9999-aaaaaaaaaaaa"
@@ -70,7 +71,7 @@ func run() -> void:
 	_client = _root.path_join("python")
 	_audio_sources = _client.path_join("temp/tts_output")
 	_image_sources = _client.path_join("temp/images")
-	_audio_cache = Cache.new(_root.path_join("audio"))
+	_audio_cache = Cache.new(_root.path_join("audio"), RecordingLogger.new())
 	check(_audio_cache.set_scope("https://migrate.invalid", "alice") == OK, "cache scope created")
 	_audio_dir = _audio_cache.get_directory()
 	_image_dir = _root.path_join("images")
@@ -170,6 +171,7 @@ func test_image_import() -> void:
 
 func test_incremental() -> void:
 	_migration = Migration.new()
+	_migration.set_logger(RecordingLogger.new())
 	root.add_child(_migration)
 	_migration.bind(func() -> String: return _audio_dir, func() -> String: return _image_dir)
 	_migration.set_scope_provider(func() -> Dictionary: return {"username":"alice", "server":"https://client.invalid"})
@@ -219,6 +221,7 @@ func _check_completed_marker() -> void:
 	check(bool(completed.has_previous_import) and int(completed.pending_audio_count) == 0 \
 		and int(completed.pending_image_count) == 0 and bool(completed.already_imported), "completed bulk scan restores imported state")
 	var restored := Migration.new()
+	restored.set_logger(RecordingLogger.new())
 	root.add_child(restored)
 	restored.bind(func() -> String: return _audio_dir, func() -> String: return _image_dir)
 	restored.set_scope_provider(func() -> Dictionary: return {"username":"alice", "server":"https://client.invalid"})
@@ -261,7 +264,7 @@ func _check_source_switch() -> void:
 
 
 func test_history_image_source() -> void:
-	var images = load("res://src/storage/history_images.gd").new(_root.path_join("history-images"))
+	var images = load("res://src/storage/history_images.gd").new(_root.path_join("history-images"), RecordingLogger.new())
 	root.add_child(images)
 	images.start({"server":"https://client.invalid", "username":"alice", "message_token":"token"})
 	images.set_local_source(func() -> String: return _image_sources)
@@ -283,6 +286,7 @@ func test_settings() -> void:
 	var store = Store.new(_root.path_join("settings.cfg"))
 	check(store.load_settings() != OK, "settings start empty")
 	var migration = Migration.new()
+	migration.set_logger(RecordingLogger.new())
 	root.add_child(migration)
 	migration.set_settings(store)
 	check(migration.set_target(_client).ok, "target saved through settings")
@@ -290,6 +294,7 @@ func test_settings() -> void:
 	check(reloaded.load_settings() == OK, "settings file written")
 	check(str(reloaded.get_value("migration", "python_client_path", "")) == _client, "selected path persisted")
 	var restored = Migration.new()
+	restored.set_logger(RecordingLogger.new())
 	root.add_child(restored)
 	restored.set_settings(reloaded)
 	var restored_scan: Dictionary = restored.scan()

@@ -122,7 +122,7 @@ func open_menu() -> void:
 	var bottom := Vector2i(transform * Vector2(0,size.y))
 	var panel: StyleBoxFlat = _popup.get_theme_stylebox("panel")
 	var shadow := panel.shadow_size + ceili(maxf(absf(panel.shadow_offset.x),absf(panel.shadow_offset.y)))
-	var width := maxi(int(size.x), 230)
+	var width := maxi(int(size.x), 148 if action_menu else 230)
 	for row in _buttons: width = maxi(width, int(row.get_combined_minimum_size().x + 32))
 	width = mini(width, maxi(1, int(available.x) - shadow * 2))
 	var height := mini(mini(_buttons.size()*36 + 24, 420), maxi(1, int(available.y) - shadow * 2))
@@ -217,7 +217,7 @@ func _focus_menu_items() -> void:
 		var row := _buttons[index]
 		var selected: bool = not action_menu and row.get_meta("id") == _selected
 		row.theme_type_variation = SELECTED_VARIATION if selected else DEFAULT_VARIATION
-		row.text = ("✓  " if selected else "    ") + _label(row.get_meta("id"))
+		row.text = _label(row.get_meta("id")) if action_menu else (("✓  " if selected else "    ") + _label(row.get_meta("id")))
 		if selected: _focus_index = index
 	if _focus_index >= 0: _buttons[_focus_index].grab_focus()
 

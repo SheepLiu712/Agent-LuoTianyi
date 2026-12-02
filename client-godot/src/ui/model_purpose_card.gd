@@ -14,9 +14,9 @@ var _refreshing := false
 @onready var _enabled: BaseButton = %Enabled
 @onready var _description: Label = %Description
 @onready var _fields_box: VBoxContainer = %Fields
-@onready var _provider_input: LineEdit = %provider
-@onready var _base_url_input: LineEdit = %base_url
-@onready var _api_key_input: LineEdit = %api_key
+@onready var _provider_input: LineEdit = %ProviderInput
+@onready var _base_url_input: LineEdit = %BaseUrlInput
+@onready var _api_key_input: LineEdit = %ApiKeyInput
 @onready var _model_input: LineEdit = %ModelName
 @onready var _json_check: BaseButton = %Json
 @onready var _thinking_check: BaseButton = %Thinking
@@ -65,7 +65,7 @@ func _populate_chips() -> void:
 	if _purpose.get("requires_json", false):
 		_add_chip("需要 JSON")
 	if _purpose.get("requires_thinking", false):
-		_add_chip("需要 thinking")
+		_add_chip("需要思考功能")
 
 
 func _add_chip(label_text: String) -> void:

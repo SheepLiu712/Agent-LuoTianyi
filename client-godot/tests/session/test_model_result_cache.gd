@@ -14,7 +14,7 @@ func check(ok: bool, label: String) -> void:
 
 
 func _initialize() -> void:
-	var executor = Executor.new(null)
+	var executor = Executor.new(null, preload("res://tests/support/recording_logger.gd").new())
 	for index in 300:
 		var id := "request-%d" % index
 		executor._results[id] = {"request_id":id, "content":"cached"}

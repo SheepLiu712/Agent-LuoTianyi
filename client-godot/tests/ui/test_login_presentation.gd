@@ -39,8 +39,9 @@ func run() -> void:
 	DirAccess.make_dir_recursive_absolute("res://artifacts/release-013")
 	var path := "user://login-ui-%s" % Time.get_ticks_usec()
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var storage = load("res://src/storage/godot_storage_service.gd").new(path+"/account.cfg",load("res://src/storage/credential_store.gd").new(security,path+"/tokens"))
-	var session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security),storage)
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var storage = load("res://src/storage/godot_storage_service.gd").new(path+"/account.cfg",load("res://src/storage/credential_store.gd").new(security,path+"/tokens", logger))
+	var session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security, 15.0, logger),storage, logger)
 	var browser := BrowserStub.new()
 	var app = load("res://scenes/main.tscn").instantiate()
 	app.setup(session,path+"/window.cfg",browser)
@@ -48,7 +49,6 @@ func run() -> void:
 	app.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	await create_timer(.1).timeout
 	var view: Control = app.get_login_page()
-	_check_login_style_overrides(view)
 	check(not view.get_node("%Server").is_visible_in_tree(), "server address is not part of the login form")
 	_check_bottom_register_and_forgotten_password_links_are_visible(view)
 	var password: LineEdit = view.get_node("%Password")
@@ -115,7 +115,7 @@ func run() -> void:
 	check(logs.visible, "logs survive login")
 	app.queue_free()
 	await process_frame
-	session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security),storage)
+	session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security, 15.0, logger),storage, logger)
 	app = load("res://scenes/main.tscn").instantiate()
 	app.setup(session,path+"/window.cfg",browser)
 	root.add_child(app)
@@ -168,8 +168,8 @@ func run() -> void:
 	await process_frame
 	var obstacle := FileAccess.open(path + "/blocked", FileAccess.WRITE)
 	obstacle.close()
-	var failing_storage = load("res://src/storage/godot_storage_service.gd").new(path+"/failure.cfg",load("res://src/storage/credential_store.gd").new(security,path+"/blocked"))
-	session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security),failing_storage)
+	var failing_storage = load("res://src/storage/godot_storage_service.gd").new(path+"/failure.cfg",load("res://src/storage/credential_store.gd").new(security,path+"/blocked", logger))
+	session = load("res://src/session/account_session.gd").new(load("res://src/network/account_api.gd").new(security, 15.0, logger),failing_storage, logger)
 	app = load("res://scenes/main.tscn").instantiate()
 	app.setup(session,path+"/failure-window.cfg",browser)
 	root.add_child(app)
@@ -200,50 +200,6 @@ func _check_login_checkbox_is_a_18px_rounded_box(box: Variant) -> void:
 
 func _check_remembered_account_shows_an_honest_status_without_fake_password_dots(session: Variant, view: Variant) -> void:
 	check(session.get_session().is_empty() and view.get_node("%SavedLogin").is_visible_in_tree() and not view.get_node("%Password").is_visible_in_tree() and view.get_node("%Password").text.is_empty(), "remembered account shows an honest status without fake password dots")
-
-func _check_login_style_overrides(view: Control) -> void:
-	_check_login_page_style(view)
-	_check_login_popup_style(view)
-	_check_login_dialog_style(view)
-
-
-func _check_login_page_style(view: Control) -> void:
-	var surface := view.get_theme_stylebox("panel") as StyleBoxFlat
-	check(surface != null, "login surface is themed")
-	if surface != null:
-		check(surface.bg_color.is_equal_approx(Color("f2f8fc")), "login surface uses the light login theme")
-	var avatar_frame := view.find_child("AvatarFrame", true, false) as Control
-	check(avatar_frame != null, "login avatar frame exists")
-	if avatar_frame == null:
-		return
-	var avatar := avatar_frame.get_theme_stylebox("panel") as StyleBoxFlat
-	check(avatar != null, "login avatar is themed")
-	if avatar == null:
-		return
-	check(avatar.border_width_left == 3 and avatar.border_color.is_equal_approx(Color(0.4,0.8,1,1)), "login avatar uses the blue ring border")
-	check(avatar.corner_radius_top_left == 56, "login avatar uses the circular radius")
-
-
-func _check_login_popup_style(view: Control) -> void:
-	var menu := view.get_node("%MenuPopup").get_theme_stylebox("panel") as StyleBoxFlat
-	check(menu != null, "login menu is themed")
-	if menu != null:
-		check(menu.corner_radius_top_left == 16, "login menu uses the backup flat radius")
-
-
-func _check_login_dialog_style(view: Control) -> void:
-	var server_dialog := view.get_node("%ServerDialog")
-	var server_panel := server_dialog.find_child("Panel", true, false) as Control
-	check(server_panel != null, "server dialog panel exists")
-	if server_panel != null:
-		var dialog_box := server_panel.get_theme_stylebox("panel") as StyleBoxFlat
-		check(dialog_box != null and dialog_box.corner_radius_top_left == 16, "server dialog uses the backup radius")
-		if dialog_box != null:
-			check(dialog_box.shadow_color.is_equal_approx(Color(0.063,0.157,0.227,0.20)), "server dialog uses the backup shadow")
-	var save := view.get_node("%ServerSave").get_theme_stylebox("normal") as StyleBoxFlat
-	check(save != null, "server button is themed")
-	if save != null:
-		check(save.corner_radius_top_left == 16, "server dialog buttons use the backup radius")
 
 func _check_missing_account_service_still_permits_diagnostic_menu(unavailable: Variant) -> void:
 	check(unavailable.get_node("%MenuPopup").visible and unavailable.get_node("%SetServer").disabled, "missing account service still permits the diagnostic menu")

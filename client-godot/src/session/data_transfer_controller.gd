@@ -7,6 +7,8 @@ signal changed(state: Dictionary)
 const Api = preload("res://src/network/data_transfer_api.gd")
 
 var _api: Node
+var _logger: RefCounted
+var _log: RefCounted
 var _server := ""
 var _token := ""
 var _generation := 0
@@ -22,12 +24,14 @@ var _state := {
 
 
 ## api 可注入测试替身；默认真实的 DataTransferApi。
-func _init(api: Node = null) -> void:
-	_api = api if api != null else Api.new()
+func _init(logger: RefCounted, api: Node = null) -> void:
+	_logger = logger
+	_log = logger.for_module("storage")
+	_api = api if api != null else Api.new(logger)
 	if _api.get_parent() == null:
 		add_child(_api)
-	if _api.has_signal("progress"):
-		_api.progress.connect(_on_progress)
+	if _api.has_signal("progress_changed"):
+		_api.progress_changed.connect(_on_progress)
 
 
 func set_session(server: String, token: String) -> void:
@@ -154,9 +158,19 @@ func _finish(generation: int, response: Dictionary) -> Dictionary:
 			"detail": "操作已取消",
 			"data": {},
 		}
+	var failed := not bool(response.get("ok", false))
+	var code := str(response.get("code", ""))
+	if failed and code != "CANCELLED":
+		_log.warn("storage_file_write", {
+			"operation": _state.phase,
+			"phase": "rolled_back",
+			"outcome": "failure",
+			"code": code if not code.is_empty() else "TRANSFER_FAILED",
+			"detail": str(response.get("detail", "")),
+		})
 	_state.busy = false
-	_state.phase = "done" if bool(response.get("ok", false)) else "error"
-	_state.code = str(response.get("code", ""))
+	_state.phase = "done" if not failed else "error"
+	_state.code = code
 	_state.detail = str(response.get("detail", ""))
 	_last_result = response.duplicate(true)
 	_notify()
@@ -164,6 +178,13 @@ func _finish(generation: int, response: Dictionary) -> Dictionary:
 
 
 func _reject(code: String, detail: String) -> Dictionary:
+	_log.warn("storage_file_write", {
+		"operation": "transfer",
+		"phase": "rejected",
+		"outcome": "failure",
+		"code": code,
+		"detail": detail,
+	})
 	_state.busy = false
 	_state.phase = "error"
 	_state.code = code

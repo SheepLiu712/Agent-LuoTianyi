@@ -1,6 +1,7 @@
 extends SceneTree
 const Access = preload("res://src/storage/sqlite_access.gd")
 const Worker = preload("res://src/storage/sqlite_worker.gd")
+const FakeLogger = preload("res://tests/support/recording_logger.gd")
 var failures: Array[String] = []
 
 class FakeDB:
@@ -10,13 +11,6 @@ class FakeDB:
 	var error_message := "synthetic sqlite error"
 	func query_with_bindings(sql: String, _bindings: Array = []) -> bool:
 		return sql != fail_on
-
-class FakeLogger:
-	extends RefCounted
-	var entries: Array = []
-	func record_as(category: String, event: String, fields: Dictionary) -> Error:
-		entries.append({"category":category, "event":event, "fields":fields})
-		return OK
 
 func check(value: bool, description: String) -> void:
 	if not value:

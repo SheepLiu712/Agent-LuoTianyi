@@ -1,7 +1,9 @@
 """Keep owned review entrypoints, local links and version metadata consistent."""
+import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 import unittest
 from urllib.parse import unquote
 
@@ -34,11 +36,24 @@ class ReviewDocumentationTests(unittest.TestCase):
                 self.assertNotIn("client_godot", block, str(document))
 
     def test_shared_fixture_is_local_and_preserves_events(self):
-        runner = (PROJECT / "tests/run_websocket_tests.py").read_text(encoding="utf-8")
-        self.assertIn('PROJECT / "tests/fixtures/chat/reply_events.json"', runner)
-        self.assertNotIn('PROJECT.parent / "contracts/', runner)
         events = json.loads((PROJECT / "tests/fixtures/chat/reply_events.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(events), 9)
+        spec = importlib.util.spec_from_file_location("review_event_types", PROJECT.parent / "client/src/network/event_types.py")
+        wire = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = wire
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(wire)
+        self.assertTrue(events)
+        for event in events:
+            with self.subTest(event=event["type"]):
+                parsed = wire.parse_server_message(json.dumps(event))
+                self.assertIsNotNone(parsed.event_type)
+                if event["type"] == "agent_message":
+                    message = wire.normalize_agent_message(parsed)
+                    payload = event["payload"]
+                    self.assertEqual(message.uuid, payload["uuid"])
+                    self.assertEqual(message.display_in_chat, payload["display_in_chat"])
+                    self.assertEqual(message.is_ephemeral, payload["is_ephemeral"])
+                    self.assertEqual(wire.is_audio_terminal(message), payload["is_final_package"])
         messages = [event["payload"] for event in events if event["type"] == "agent_message"]
         self.assertTrue(any(not message["display_in_chat"] for message in messages))
         self.assertTrue(any(message["is_ephemeral"] for message in messages))
@@ -52,10 +67,12 @@ class ReviewDocumentationTests(unittest.TestCase):
         self.assertIn(f'config/version="{version}"', project)
         for field in ("file_version", "product_version"):
             self.assertIn(f'application/{field}="{native}"', preset)
-        self.assertIn(f"## {version} 当前源码", (PROJECT / "PREVIEW.md").read_text(encoding="utf-8"))
+        preview = (PROJECT / "PREVIEW.md").read_text(encoding="utf-8")
         readme = (PROJECT / "README.md").read_text(encoding="utf-8")
-        self.assertIn(f"当前源码版本为 `{version}`", readme)
-        self.assertIn(f"`release.json` 是版本的唯一来源，当前为 `{version}`", readme)
+        self.assertRegex(preview, rf"(?m)^## {re.escape(version)} 当前源码$")
+        current_source = re.search(r"当前源码版本为 `([^`]+)`", readme)
+        self.assertIsNotNone(current_source)
+        self.assertEqual(current_source.group(1), version)
         self.assertIn("docs/*", preset)
 
     def test_import_metadata_has_local_lf_policy(self):

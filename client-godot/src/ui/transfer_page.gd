@@ -1,4 +1,5 @@
 extends MarginContainer
+const Character = preload("res://src/domain/character.gd")
 ## 聊天与记忆迁移页：只调用 DataTransferController，不直接发 HTTP。
 
 signal reconnect_requested
@@ -94,7 +95,7 @@ func _ready() -> void:
 	%BackupFileDialog.file_selected.connect(_on_backup_file_selected)
 	%ReplaceDialog.confirmed.connect(_on_replace_confirmed)
 	%ReplaceDialog.canceled.connect(func(): _replace_pending = false)
-	%ExportFormat.item_selected.connect(func(_index): _on_export_format_changed())
+	%ExportFormat.activated.connect(func(_id): _on_export_format_changed())
 	visibility_changed.connect(func():
 		if is_visible_in_tree():
 			refresh_session())
@@ -103,34 +104,31 @@ func _ready() -> void:
 
 
 func _populate_options() -> void:
-	if %ExportScope.item_count == 0:
-		for value in ["all", "chat", "memory"]:
-			%ExportScope.add_item(SCOPE_LABELS[value])
-			%ExportScope.set_item_metadata(%ExportScope.item_count - 1, value)
-	if %ExportFormat.item_count == 0:
-		for pair in [["zip", "ZIP 压缩包"], ["directory", "目录包（解包到目录）"],
-				["markdown", "Markdown"], ["txt", "纯文本 TXT"]]:
-			%ExportFormat.add_item(pair[1])
-			%ExportFormat.set_item_metadata(%ExportFormat.item_count - 1, pair[0])
-	if %SourceFormat.item_count == 0:
-		for value in ["auto", "native", "chatgpt", "sillytavern", "generic"]:
-			%SourceFormat.add_item(SOURCE_LABELS[value])
-			%SourceFormat.set_item_metadata(%SourceFormat.item_count - 1, value)
-	if %ImportScope.item_count == 0:
-		for value in ["all", "chat", "memory"]:
-			%ImportScope.add_item(SCOPE_LABELS[value])
-			%ImportScope.set_item_metadata(%ImportScope.item_count - 1, value)
-	if %ImportMode.item_count == 0:
-		%ImportMode.add_item("合并（保留现有内容）")
-		%ImportMode.set_item_metadata(0, "merge")
-		%ImportMode.add_item("替换（覆盖所选范围）")
-		%ImportMode.set_item_metadata(1, "replace")
-	%ExportScope.selected = 0
-	%ExportFormat.selected = 0
-	%SourceFormat.selected = 0
-	%ImportScope.selected = 0
-	%ImportMode.selected = 0
-	%CharacterId.text = "luotianyi"
+	var scope_items: Array = []
+	for value in ["all", "chat", "memory"]:
+		scope_items.append({"id": value, "label": SCOPE_LABELS[value]})
+	var format_items: Array = []
+	for pair in [["zip", "ZIP 压缩包"], ["directory", "目录包（解包到目录）"],
+			["markdown", "Markdown"], ["txt", "纯文本 TXT"]]:
+		format_items.append({"id": pair[0], "label": pair[1]})
+	var source_items: Array = []
+	for value in ["auto", "native", "chatgpt", "sillytavern", "generic"]:
+		source_items.append({"id": value, "label": SOURCE_LABELS[value]})
+	var mode_items: Array = [
+		{"id": "merge", "label": "合并（保留现有内容）"},
+		{"id": "replace", "label": "替换（覆盖所选范围）"},
+	]
+	%ExportScope.set_items(scope_items)
+	%ExportScope.set_selected_id("all")
+	%ExportFormat.set_items(format_items)
+	%ExportFormat.set_selected_id("zip")
+	%SourceFormat.set_items(source_items)
+	%SourceFormat.set_selected_id("auto")
+	%ImportScope.set_items(scope_items)
+	%ImportScope.set_selected_id("all")
+	%ImportMode.set_items(mode_items)
+	%ImportMode.set_selected_id("merge")
+	%CharacterId.text = Character.DEFAULT_ID
 
 
 func _bind_controller() -> void:
@@ -238,7 +236,7 @@ func _on_export_format_changed() -> void:
 	var format := _selected_data(%ExportFormat)
 	_last_export_destination = ""
 	if format == "directory":
-		%ExportStatus.text = "目录包会先请求 ZIP，再在本地解包到所选目录。"
+		%ExportStatus.text = "导出内容将直接保存到所选目录。"
 	elif format in FORMAT_SUFFIX:
 		%ExportStatus.text = ""
 
@@ -511,7 +509,7 @@ func _apply_commit_result(result: Dictionary) -> void:
 		%CommitImport.text = "确认导入"
 		reconnect_requested.emit()
 	elif code == "TRANSFER_CONFLICT":
-		%ImportStatus.text = "服务器正忙（409），本次导入未确认完成；可重试。"
+		%ImportStatus.text = "服务器正忙，本次导入未确认完成；可重试。"
 		%RetryCommit.visible = _controller != null and _controller.has_preview()
 	elif code == "CANCELLED":
 		%ImportStatus.text = "导入已取消。"
@@ -552,7 +550,7 @@ func _commit_result_text(
 	if not str(data.get("rollback_error", "")).is_empty():
 		lines.append("恢复错误：%s" % str(data.get("rollback_error", "")))
 	if not str(data.get("backup_id", "")).is_empty():
-		lines.append("替换前恢复备份已生成，可下载本人备份。")
+		lines.append("替换前恢复备份已生成，可下载备份。")
 	var warnings: Variant = data.get("warnings", [])
 	if warnings is Array:
 		for warning in warnings:
@@ -612,10 +610,10 @@ func _clear_preview_view() -> void:
 	%RetryCommit.visible = false
 
 
-func _selected_data(option: OptionButton) -> String:
-	if option.selected < 0:
+func _selected_data(option: Control) -> String:
+	if option == null or not option.has_method("get_selected_id"):
 		return ""
-	return str(option.get_item_metadata(option.selected))
+	return option.get_selected_id()
 
 
 func _counts_text(value: Variant) -> String:
@@ -628,7 +626,6 @@ func _counts_text(value: Variant) -> String:
 
 
 func _friendly_error(code: String, detail: String) -> String:
-	var text := detail if not detail.is_empty() else code
 	match code:
 		"DESTINATION_EXISTS":
 			return "保存位置已存在，请选择新的文件名或目录。"
@@ -637,7 +634,7 @@ func _friendly_error(code: String, detail: String) -> String:
 		"IO_ERROR":
 			return "磁盘写入失败，请检查空间与权限后重试。"
 		"TRANSFER_CONFLICT":
-			return "服务器正忙（409），请稍后重试。"
+			return "服务器正忙，请稍后重试。"
 		"NOT_LOGGED_IN":
 			return "请先登录后再迁移数据。"
 		"AUTH_REJECTED":
@@ -651,11 +648,11 @@ func _friendly_error(code: String, detail: String) -> String:
 		"UPLOAD_TOO_LARGE":
 			return "文件超过 1 GiB 上传上限。"
 		"REDIRECT_BLOCKED":
-			return "服务器返回了重定向，已拒绝跟随。"
+			return "服务器地址异常，请检查服务器设置后重试。"
 		"TIMEOUT":
 			return "请求超时，请检查网络后重试。"
 		_:
-			return text
+			return "操作未能完成，请检查网络或稍后重试。"
 
 
 func _format_bytes(bytes: int) -> String:

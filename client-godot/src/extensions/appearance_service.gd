@@ -1,5 +1,5 @@
 extends Resource
-## 预留外观能力：既不是 AI 策略，也不是渲染器。
+## 预留扩展边界（尚未实现，当前主要由契约测试覆盖；start/stop 有生产调用需保留）。
 signal completed(request_id: String, result: Dictionary)
 signal state_changed(state: Dictionary)
 func get_capabilities() -> Dictionary:

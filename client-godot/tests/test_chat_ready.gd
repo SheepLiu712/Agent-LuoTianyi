@@ -3,14 +3,14 @@ extends SceneTree
 const Transport = preload("res://src/network/websocket_transport.gd")
 const Session = preload("res://src/session/chat_session.gd")
 const View = preload("res://scenes/ui/chat/chat_view.tscn")
-const Schema = preload("res://src/storage/log_schema.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
 var failures: Array[String] = []
 
 class HeldHistory extends Node:
 	signal page_received(messages: Array[Dictionary])
-	signal older_page(messages: Array[Dictionary])
-	signal restore_page(messages: Array[Dictionary])
-	signal boundary_ready
+	signal older_page_received(messages: Array[Dictionary])
+	signal local_history_loaded(messages: Array[Dictionary])
+	signal send_boundary_released
 	signal state_changed(state: Dictionary)
 	var phase: String = "first_loading"
 	func start(_session: Dictionary) -> void: pass
@@ -21,7 +21,7 @@ class HeldHistory extends Node:
 		return {"phase":phase, "code":"", "count":0, "incomplete":false}
 	func skip() -> void:
 		phase = "skipped"
-		boundary_ready.emit()
+		send_boundary_released.emit()
 		state_changed.emit(get_state())
 
 func _initialize() -> void:
@@ -42,7 +42,7 @@ func run() -> void:
 	quit(0 if failures.is_empty() else 1)
 
 func _case_identity_validation() -> void:
-	var transport := Transport.new()
+	var transport := Transport.new(Callable(), preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(transport)
 	transport.set_process(false)
 	transport._session = {"character_id":"luotianyi"}
@@ -71,7 +71,8 @@ func _case_identity_validation() -> void:
 	transport.queue_free()
 
 func _case_stale_connections() -> void:
-	var transport := Transport.new()
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	var transport := Transport.new(Callable(), logger)
 	root.add_child(transport)
 	transport.set_process(false)
 	transport._session = {"character_id":"luotianyi"}
@@ -98,7 +99,7 @@ func _case_stale_connections() -> void:
 	transport.stop()
 	transport.queue_free()
 
-	var missing := Transport.new()
+	var missing := Transport.new(Callable(), logger)
 	root.add_child(missing)
 	missing.set_process(false)
 	missing._session = {"character_id":"luotianyi"}
@@ -111,7 +112,7 @@ func _case_stale_connections() -> void:
 	missing.queue_free()
 
 func _case_delayed_ready() -> void:
-	var transport := Transport.new()
+	var transport := Transport.new(Callable(), preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(transport)
 	var deliveries: Dictionary = {}
 	transport.delivery_changed.connect(func(id, state, _code): deliveries[id] = state)
@@ -130,8 +131,9 @@ func _case_delayed_ready() -> void:
 	await process_frame
 
 func _case_cancel_and_retry() -> void:
-	var transport := Transport.new()
-	var session := Session.new(transport, null, null, HeldHistory.new())
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	var transport := Transport.new(Callable(), logger)
+	var session := Session.new(transport, logger, null, HeldHistory.new())
 	root.add_child(session)
 	check(session.start(_credentials("ready-retry")) == OK, "slow chat session starts")
 	check(await _until(func(): return session.get_state().phase == "initializing"), "chat session distinguishes initialization from online")
@@ -166,7 +168,7 @@ func _case_cancel_and_retry() -> void:
 	await process_frame
 
 func _case_temporary_occupancy() -> void:
-	var transport := Transport.new()
+	var transport := Transport.new(Callable(), preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(transport)
 	for username in ["runtime-close", "runtime-busy"]:
 		check(transport.start(_credentials(username)) == OK, "temporary occupancy connects")

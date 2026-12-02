@@ -5,7 +5,8 @@ extends Node
 
 const Policy = preload("res://src/session/history_sync_policy.gd")
 
-const RETRY_DELAY := 1.0
+const Defaults = preload("res://src/network/network_defaults.gd")
+const RETRY_DELAY_SECONDS := Defaults.HISTORY_RETRY_DELAY_SECONDS
 
 var _api: Node
 var _generation := 0
@@ -22,7 +23,8 @@ func cancel() -> void:
 	_api.cancel()
 
 
-func fetch(session: Dictionary, after_index: int, through_index: int, count: int = Policy.PAGE_SIZE, direction: String = "desc") -> Dictionary:
+func fetch(session: Dictionary, after_index: int, through_index: int, count: int = -1, direction: String = "desc") -> Dictionary:
+	count = Policy.get_page_size() if count < 0 else count
 	_generation += 1
 	var generation := _generation
 	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)
@@ -41,7 +43,7 @@ func fetch_state(session: Dictionary) -> Dictionary:
 
 
 func _retry(session: Dictionary, after_index: int, through_index: int, count: int, direction: String, generation: int) -> Dictionary:
-	await get_tree().create_timer(RETRY_DELAY).timeout
+	await get_tree().create_timer(RETRY_DELAY_SECONDS).timeout
 	if generation != _generation:
 		return _cancelled()
 	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)

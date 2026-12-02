@@ -1,7 +1,7 @@
 extends SceneTree
 const Audio = preload("res://tests/support/native_reply_audio.gd")
 const Samples = preload("res://tests/support/audio_samples.gd")
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 var received: Array[String] = []
 var played: Array[String] = []

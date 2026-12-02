@@ -44,7 +44,8 @@ func clear() -> void:
 	if is_instance_valid(_timer):
 		_timer.stop()
 	if _bound:
-		_store.clear_text(_scope, _key)
+		# 草稿清理失败已由 DraftStore._save 内部记录。
+		var _clear_err: Error = _store.clear_text(_scope, _key)
 	_failed = false
 
 

@@ -19,7 +19,10 @@ func _run() -> void:
 		return
 	var directory := "user://images-test-%s"%Time.get_ticks_usec()
 	var script = load("res://src/storage/history_images.gd")
-	var images = script.new(directory)
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var downloader := func(): return preload("res://src/network/media_api.gd").new(logger,
+		preload("res://src/network/network_defaults.gd").IMAGE_TIMEOUT_SECONDS)
+	var images = script.new(directory, logger, downloader)
 	root.add_child(images)
 	var scope := {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"images","message_token":"message-test"}
 	images.start(scope)
@@ -49,7 +52,7 @@ func _run() -> void:
 	check(images.get_state("slow").status == "idle","old account late image ignored")
 	images.queue_free()
 	await process_frame
-	var cache = load("res://src/storage/audio_cache.gd").new(directory+"/audio")
+	var cache = load("res://src/storage/audio_cache.gd").new(directory+"/audio", logger)
 	cache.set_scope(scope.server,scope.username)
 	var bytes: PackedByteArray = load("res://tests/support/audio_samples.gd").tone(.2)
 	var decoder = ClassDB.instantiate("PcmStreamDecoder")
@@ -58,8 +61,8 @@ func _run() -> void:
 	cache.begin("history-119")
 	cache.append("history-119",bytes)
 	check(cache.commit("history-119",decoder.get_status(),decoder.get_waveform(24)) == OK,"seed actual complete voice cache")
-	var history = load("res://src/session/history_sync.gd").new(load("res://src/network/history_api.gd").new())
-	var chat = load("res://src/session/chat_session.gd").new(load("res://src/network/websocket_transport.gd").new(),null,load("res://tests/support/native_reply_audio.gd").new(null,Callable(),cache),history,null,script.new(directory+"/chat_images"))
+	var history = load("res://src/session/history_sync.gd").new(load("res://src/network/history_api.gd").new(15.0, logger), null, logger)
+	var chat = load("res://src/session/chat_session.gd").new(load("res://src/network/websocket_transport.gd").new(Callable(), logger),logger,load("res://tests/support/native_reply_audio.gd").new(logger,Callable(),cache),history,null,script.new(directory+"/chat_images", logger, downloader))
 	root.add_child(chat)
 	chat.start(scope)
 	check(await until(func(): return chat.get_history_state().phase == "complete"),"media messages restored from real history")
@@ -91,7 +94,7 @@ func _run() -> void:
 	view.queue_free()
 	chat.queue_free()
 	await process_frame
-	var pinned_images = script.new(directory+"/pin_images")
+	var pinned_images = script.new(directory+"/pin_images", logger)
 	root.add_child(pinned_images)
 	pinned_images.start(scope)
 	var generation: int = pinned_images.get_generation()

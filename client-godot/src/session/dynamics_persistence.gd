@@ -6,6 +6,11 @@ const POST_LIMIT := 500
 const COMMENT_LIMIT := 1000
 
 var _scope_session: RefCounted
+var _retention_days := 90
+
+func set_retention_days(days: int) -> void:
+	if days in [30, 90, 365]:
+		_retention_days = days
 
 
 func _init(scope_session: RefCounted = null) -> void:
@@ -33,19 +38,19 @@ func close_scope() -> Dictionary:
 
 
 func load_posts(limit: int = POST_LIMIT) -> Dictionary:
-	return await _submit("dynamics_load", {"limit": limit})
+	return await _submit("dynamics_load", {"limit": limit, "retention_days": _retention_days})
 
 
 func load_summary() -> Dictionary:
-	return await _submit("dynamics_load", {"summary_only": true})
+	return await _submit("dynamics_load", {"summary_only": true, "retention_days": _retention_days})
 
 
 func load_comments(post_id: String, limit: int = COMMENT_LIMIT) -> Dictionary:
-	return await _submit("dynamics_load", {"post_id": post_id, "limit": limit})
+	return await _submit("dynamics_load", {"post_id": post_id, "limit": limit, "retention_days": _retention_days})
 
 
 func save_posts(rows: Array, options: Dictionary = {}) -> Dictionary:
-	var payload := {"rows": rows.duplicate(true), "prune": true}
+	var payload := {"rows": rows.duplicate(true), "prune": true, "retention_days": _retention_days}
 	payload.merge(options, true)
 	return await _submit("dynamics_save_posts", payload)
 

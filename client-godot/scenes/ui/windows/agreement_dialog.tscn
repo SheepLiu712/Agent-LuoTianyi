@@ -3,12 +3,21 @@
 [ext_resource type="Script" path="res://src/ui/agreement_dialog.gd" id="script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
 
+[sub_resource type="StyleBoxFlat" id="AgreementShell"]
+content_margin_left = 20.0
+content_margin_top = 18.0
+content_margin_right = 20.0
+content_margin_bottom = 18.0
+bg_color = Color(0.94902, 0.972549, 0.988235, 1)
+
 [node name="AgreementDialog" type="Window"]
 title = "用户协议"
-size = Vector2i(640, 560)
+size = Vector2i(720, 620)
 visible = false
-transient = true
-exclusive = true
+transient = false
+exclusive = false
+min_size = Vector2i(520, 440)
+force_native = true
 theme = ExtResource("theme")
 script = ExtResource("script")
 
@@ -19,7 +28,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_type_variation = &"SettingsDialogSurface"
+theme_override_styles/panel = SubResource("AgreementShell")
 
 [node name="Column" type="VBoxContainer" parent="Panel"]
 layout_mode = 2
@@ -51,7 +60,7 @@ layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
 theme_override_constants/line_separation = 6
-theme_override_colors/default_color = Color(0.09, 0.16, 0.24, 1)
+autowrap_mode = 1
 context_menu_enabled = false
 selection_enabled = true
 

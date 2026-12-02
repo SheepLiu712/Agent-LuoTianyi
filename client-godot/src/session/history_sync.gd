@@ -1,18 +1,20 @@
 extends Node
+const Character = preload("res://src/domain/character.gd")
 ## 历史同步控制器：本地优先、单请求分页、写失败停游标。
 ## 只做编排：谁先显示、补到哪停、失败怎么报。落地与网络分别由
 ## MessagePersistence 与 HistoryFetcher 负责，因此这里既没有 SQL 也没有 HTTP。
 
 signal page_received(messages: Array[Dictionary])
-signal older_page(messages: Array[Dictionary])
-signal restore_page(messages: Array[Dictionary])
+signal older_page_received(messages: Array[Dictionary])
+signal local_history_loaded(messages: Array[Dictionary])
 signal delivery_reconciled(ids: Array)
-signal boundary_ready
+signal send_boundary_released
 signal state_changed(state: Dictionary)
 ## 服务端历史状态校验通过、得到（或换成）新的历史版本时发出；stop() 后发出空版本。
 ## character_id 是这份历史所属的角色，媒体接口要和 history_epoch 一起带上。
 signal history_epoch_changed(epoch: String, character_id: String)
 
+const Result = preload("res://src/domain/result.gd")
 const Policy = preload("res://src/session/history_sync_policy.gd")
 const Fetcher = preload("res://src/session/history_fetcher.gd")
 const Contract = preload("res://src/storage/history_page_contract.gd")
@@ -46,7 +48,7 @@ var _conflict_resynced := false
 var _resync_queued := false
 
 
-func _init(source: Node, persistence: RefCounted = null, logger: RefCounted = null, _legacy_reconcile_source: Node = null) -> void:
+func _init(source: Node, persistence: RefCounted, logger: RefCounted, _legacy_reconcile_source: Node = null) -> void:
 	_persistence = persistence
 	_logger = logger
 	_fetcher = _build_fetcher(source)
@@ -130,7 +132,9 @@ func apply_committed(payload: Dictionary) -> Dictionary:
 		resync()
 		return _failure("HISTORY_EPOCH_MISMATCH")
 	item.history_epoch = epoch
-	var saved := {"ok": true, "code": "OK", "data": {"removed": []}}
+	var saved := _storage_unavailable()
+	if not _open:
+		_state.code = str(saved.code)
 	if _open and _persistence != null:
 		saved = await _persistence.apply_committed(item, epoch)
 		if not saved.ok:
@@ -279,22 +283,20 @@ func _open_storage(generation: int) -> bool:
 
 
 func _log_open_failure(code: String, detail: String) -> void:
-	if _logger == null:
-		return
 	_logger.record_as("storage", "history_storage_unavailable", {
 		"scope":"sqlite", "operation":"open_scope", "outcome":"failure", "duration_ms":0,
 		"code":code, "phase":"failed", "level":"ERROR", "detail":detail})
 
 
 func _restore_local(generation: int) -> void:
-	var result: Dictionary = await _persistence.read_latest(Policy.PAGE_SIZE)
+	var result: Dictionary = await _persistence.read_latest(Policy.get_page_size())
 	if generation != _generation or not result.ok:
 		return
 	var messages: Array = result.data.get("messages", [])
 	if messages.is_empty():
 		return
 	_oldest_id = str(messages[0].id)
-	restore_page.emit(_typed(messages))
+	local_history_loaded.emit(_typed(messages))
 	# 本地尾部非空不等于服务端基线已知：只有持久化过基线时才允许先发送。
 	if _state.has_baseline:
 		_release_boundary_once()
@@ -310,19 +312,24 @@ func _fetch_initial(generation: int, refresh_state: bool = true) -> void:
 		if not summary.ok:
 			_fail_initial(str(summary.code))
 			return
-	var response: Dictionary = await _fetcher.fetch(_session, 0, _through_index, Policy.PAGE_SIZE, "desc")
+	var count := Policy.get_page_size()
+	var response: Dictionary = await _fetcher.fetch(_session, 0, _through_index, count, "desc")
 	if generation != _generation:
 		return
-	var page := _validated(response, _through_index)
+	var page := _validated(response, _through_index, count)
 	if not page.ok:
 		_fail_initial(str(page.code))
 		return
 	var saved := await _persist(page.data.page, "initial")
 	if generation != _generation:
 		return
-	if not saved.ok:
+	if not _can_display(saved):
 		_fail_initial(str(saved.code))
 		return
+	_complete_initial(page, saved)
+
+
+func _complete_initial(page: Dictionary, saved: Dictionary) -> void:
 	var previous_baseline := _join_target
 	_apply_saved(saved)
 	_join_target = previous_baseline
@@ -331,7 +338,7 @@ func _fetch_initial(generation: int, refresh_state: bool = true) -> void:
 	_state.joined = previous_baseline < 0 or _next_end <= previous_baseline
 	_state.has_older = _next_end > 0
 	_state.initial = "ready"
-	_state.code = ""
+	_state.code = "" if saved.ok or not _open else str(saved.code)
 	_notify()
 	var messages := _messages_of(page.data.rows)
 	_remember(messages, true)
@@ -375,7 +382,7 @@ func _valid_summary(summary: Dictionary) -> bool:
 	for key in ["user_id", "character_id", "history_epoch"]:
 		if not summary.get(key) is String or str(summary[key]).strip_edges().is_empty():
 			return false
-	if str(summary.character_id) != str(_session.get("character_id", "luotianyi")):
+	if str(summary.character_id) != str(_session.get("character_id", Character.DEFAULT_ID)):
 		return false
 	return Contract.valid_index(summary.get("latest_index"))
 
@@ -395,7 +402,7 @@ func _reset_epoch_progress() -> void:
 	_state.catchup = "idle"
 	_state.count = 0
 	if restored:
-		restore_page.emit(_typed([]))
+		local_history_loaded.emit(_typed([]))
 
 
 func _fail_initial(code: String) -> void:
@@ -437,8 +444,6 @@ func _resync_on_conflict(stage: String, code: String) -> bool:
 
 
 func _log_unresolved_conflict(stage: String) -> void:
-	if _logger == null:
-		return
 	_logger.record_as("business", "history_state", {
 		"code":"HISTORY_EPOCH_MISMATCH", "phase":"failed", "level":"ERROR", "outcome":"failure",
 		"operation":stage, "reason":"history",
@@ -449,17 +454,18 @@ func _catchup(generation: int) -> void:
 	while generation == _generation and Policy.continue_catchup(_catchup_facts()):
 		_state.catchup = "running"
 		_notify()
-		var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, Policy.PAGE_SIZE, "desc")
+		var count := Policy.get_page_size()
+		var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, count, "desc")
 		if generation != _generation:
 			return
-		var page := _validated(response, _next_end)
+		var page := _validated(response, _next_end, count)
 		if not page.ok:
 			_fail_stage("catchup", str(page.code))
 			return
 		var saved := await _persist(page.data.page, "catchup")
 		if generation != _generation:
 			return
-		if not saved.ok:
+		if not _can_display(saved):
 			_fail_stage("catchup", str(saved.code))
 			return
 		_apply_saved(saved)
@@ -517,22 +523,23 @@ func _read_local_older(generation: int) -> Dictionary:
 	var unusable := not _open or _oldest_id.is_empty()
 	if unusable:
 		return {"ok": false, "code": "STORAGE_UNAVAILABLE", "data": {}}
-	var result: Dictionary = await _persistence.read_before(_oldest_id, Policy.PAGE_SIZE)
+	var result: Dictionary = await _persistence.read_before(_oldest_id, Policy.get_page_size())
 	return result if generation == _generation else {"ok": false, "code": "CANCELLED", "data": {}}
 
 
 func _fetch_older(generation: int) -> void:
-	var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, Policy.PAGE_SIZE, "desc")
+	var count := Policy.get_page_size()
+	var response: Dictionary = await _fetcher.fetch(_session, 0, _next_end, count, "desc")
 	if generation != _generation:
 		return
-	var page := _validated(response, _next_end)
+	var page := _validated(response, _next_end, count)
 	if not page.ok:
 		_fail_stage("older", str(page.code))
 		return
 	var saved := await _persist(page.data.page, "older")
 	if generation != _generation:
 		return
-	if not saved.ok:
+	if not _can_display(saved):
 		_fail_stage("older", str(saved.code))
 		return
 	_apply_saved(saved)
@@ -549,7 +556,7 @@ func _finish_older(messages: Array) -> void:
 	_state.has_older = _next_end > 0
 	_state.older = "idle" if _state.has_older else "exhausted"
 	_notify()
-	older_page.emit(_typed(messages))
+	older_page_received.emit(_typed(messages))
 
 
 func _exhaust_older() -> void:
@@ -560,7 +567,7 @@ func _exhaust_older() -> void:
 
 func _persist(page: Dictionary, direction: String) -> Dictionary:
 	if not _open or _persistence == null:
-		return {"ok": true, "code": "OK", "data": {"baseline_index": _through_index}}
+		return _storage_unavailable()
 	return await _persistence.save_page(
 		page,
 		{"direction": direction, "through_index": int(page.covered_range.through_index)}
@@ -578,13 +585,14 @@ func _emit_removed(saved: Dictionary) -> void:
 		delivery_reconciled.emit(removed)
 
 
-func _validated(response: Dictionary, end_index: int) -> Dictionary:
+func _validated(response: Dictionary, end_index: int, count: int = -1) -> Dictionary:
 	if not response.ok:
 		return _failure(str(response.code))
 	var data: Dictionary = response.data
 	if str(data.get("history_epoch", "")) != str(_session.get("history_epoch", "")):
 		return _failure("HISTORY_EPOCH_MISMATCH")
-	if not Contract.valid_page(data, str(_session.history_epoch), end_index, Policy.PAGE_SIZE):
+	var limit := Policy.get_page_size() if count < 0 else count
+	if not Contract.valid_page(data, str(_session.history_epoch), end_index, limit):
 		return _failure("HISTORY_INVALID")
 	var rows: Array = data.items
 	if not _valid_rows(rows):
@@ -649,7 +657,7 @@ func _release_boundary_once() -> void:
 	if _boundary_released:
 		return
 	_boundary_released = true
-	boundary_ready.emit()
+	send_boundary_released.emit()
 
 
 func _empty() -> Dictionary:
@@ -673,12 +681,11 @@ func _legacy_phase() -> String:
 
 func _notify() -> void:
 	_state.next_end = _next_end
-	if _logger != null:
-		_logger.record_as("business", "history_state", {
-			"storage": _state.storage, "initial": _state.initial,
-			"catchup": _state.catchup, "older": _state.older,
-			"code": _state.code, "count": _state.count, "next_end": _next_end, "reason":"history",
-			"phase":"running", "level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
+	_logger.record_as("business", "history_state", {
+		"storage": _state.storage, "initial": _state.initial,
+		"catchup": _state.catchup, "older": _state.older,
+		"code": _state.code, "count": _state.count, "next_end": _next_end, "reason":"history",
+		"phase":"running", "level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
 	state_changed.emit(get_state())
 
 
@@ -695,4 +702,14 @@ func _exit_tree() -> void:
 
 
 static func _failure(code: String) -> Dictionary:
-	return {"ok": false, "code": code, "data": {}}
+	return Result.fail(code)
+
+
+func _storage_unavailable() -> Dictionary:
+	var result := Result.fail("STORAGE_UNAVAILABLE", "History database is not open")
+	result.persisted = false
+	return result
+
+
+func _can_display(saved: Dictionary) -> bool:
+	return saved.ok or (not _open and saved.code == "STORAGE_UNAVAILABLE")

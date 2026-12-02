@@ -1,29 +1,25 @@
 extends Node
+const Transport = preload("res://src/network/http_transport.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 头像同步 HTTP 客户端：只负责发请求、解析快照与分类失败。
 ## 重试、节流与本地待办都在 AvatarProfile，避免这里再长一套状态机。
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const HttpErrorBody = preload("res://src/network/http_error_body.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Events = preload("res://src/logging/log_events.gd")
 
 const SIDES := ["user", "agent"]
-const MAX_BODY_BYTES := 8 * 1024 * 1024
+const MAX_BODY_BYTES := Defaults.DEFAULT_MAX_BODY_BYTES
 const PNG_PREFIX := "data:image/png;base64,"
 
-signal _completed(response: Dictionary)
 
-var _http: HTTPRequest
-var _timeout: float
+var _transport: Node
 var _logger: RefCounted
-var _started := 0
-var _trace_id := ""
-var _route := "/avatars"
-var _method := "GET"
 
-func _init(timeout: float = 15.0, logger: RefCounted = null) -> void:
-	_timeout = maxf(timeout, 0.05)
+func _init(timeout: float, logger: RefCounted) -> void:
 	_logger = logger
+	_transport = Transport.new(timeout, MAX_BODY_BYTES, logger)
+	add_child(_transport)
 
 func fetch(session: Dictionary, revision: String = "", sync_token: String = "") -> Dictionary:
 	var base := _base(session)
@@ -61,46 +57,10 @@ func _authenticated(session: Dictionary, url: String, method: int, body: String,
 	return response
 
 func _send(url: String, method: int, body: String, extra_headers: PackedStringArray, token: String) -> Dictionary:
-	if _http != null:
-		return _failure("INVALID_RESPONSE", 0, "avatar request already in flight")
-	var started := Time.get_ticks_usec()
-	var trace_id := Schema.new_trace_id("req")
-	var route := Schema.route_for(url)
-	var target := Schema.origin_for(url)
-	_started = started
-	_trace_id = trace_id
-	_route = route
-	_method = Events.method_name(method)
-	var http := HTTPRequest.new()
-	_http = http
-	http.timeout = _timeout
-	# 头像接口不应跟随重定向：3xx 一律按异常响应处理。
-	http.max_redirects = 0
-	http.body_size_limit = MAX_BODY_BYTES
-	add_child(http)
-	http.request_completed.connect(func(result, status, headers, bytes):
-		if _http != http:
-			return
-		var response := _decode(result, status, headers, bytes)
-		Events.http(_logger, response, status, bytes.size(), started, trace_id, route, _method, target)
-		response.trace_id = trace_id
-		response.duration_ms = int((Time.get_ticks_usec() - started) / 1000)
-		response.bytes = bytes.size()
-		_completed.emit(response))
-	var request_headers := extra_headers.duplicate()
-	request_headers.append("Authorization: Bearer " + token)
-	request_headers.append("Content-Type: application/json")
-	var error := http.request(url, request_headers, method, body)
-	var response: Dictionary
-	if error != OK:
-		response = _failure("NETWORK_ERROR", 0, Events.request_error_detail(error))
-		Events.http(_logger, response, 0, 0, started, trace_id, route, _method, target)
-	else:
-		response = await _completed
-	if _http == http:
-		_http = null
-	http.queue_free()
-	return response
+	var headers := extra_headers.duplicate()
+	headers.append("Authorization: Bearer " + token)
+	headers.append("Content-Type: application/json")
+	return await _transport.send(url, method, headers, body, _decode)
 
 func _decode(result: int, status: int, headers: PackedStringArray, body: PackedByteArray) -> Dictionary:
 	var etag := _header(headers, "etag")
@@ -192,10 +152,7 @@ static func _valid_base64_text(text: String) -> bool:
 	return true
 
 func cancel() -> void:
-	if _http == null:
-		return
-	_http.cancel_request()
-	_completed.emit(_failure("CANCELLED"))
+	_transport.cancel()
 
 func _exit_tree() -> void:
 	cancel()

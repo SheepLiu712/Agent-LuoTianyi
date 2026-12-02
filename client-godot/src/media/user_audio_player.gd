@@ -18,6 +18,8 @@ const STATE_EMIT_MS := 200
 var _api: Node
 var _cache: RefCounted
 var _tts: Node
+var _logger: RefCounted
+var _log: RefCounted
 var _session: Dictionary = {}
 var _history_epoch := ""
 var _character_id := ""
@@ -34,10 +36,12 @@ var _started_ms := 0
 var _end_ms := 0
 
 
-func _init(cache: RefCounted = null, tts: Node = null, api: Node = null) -> void:
+func _init(cache: RefCounted, logger: RefCounted, tts: Node = null, api: Node = null) -> void:
 	_cache = cache
+	_logger = logger
+	_log = logger.for_module("audio")
 	_tts = tts
-	_api = api if api != null else MediaApi.new()
+	_api = api if api != null else MediaApi.new(logger)
 	add_child(_api)
 	add_child(_player)
 	_player.process_mode = Node.PROCESS_MODE_ALWAYS
@@ -108,9 +112,13 @@ func play(id: String, force: bool = false) -> Dictionary:
 	if generation != _generation:
 		return get_state(id)
 	if not loaded.ok:
-		var state := _error_state(id, str(loaded.get("code", "AUDIO_ERROR")),
+		var code := str(loaded.get("code", "AUDIO_ERROR"))
+		var detail := str(loaded.get("detail", ""))
+		if code != "CANCELLED":
+			_log.warn("audio_error", {"operation": "play", "phase": "failed", "code": code, "detail": detail})
+		var state := _error_state(id, code,
 			int(loaded.get("duration_ms", _known_duration(id))), str(loaded.get("mime_type", _known_mime(id))))
-		state.detail = str(loaded.get("detail", ""))
+		state.detail = detail
 		return _publish(id, state)
 	return _start_playback(id, loaded)
 
@@ -329,10 +337,13 @@ func _start_playback(id: String, loaded: Dictionary) -> Dictionary:
 	_player.play()
 	_playback = _player.get_stream_playback()
 	if _playback == null:
+		_log.warn("audio_error", {"operation": "play", "phase": "playback", "code": "PLAYBACK_FAILED", "detail": "AudioStreamGeneratorPlayback unavailable"})
 		_stop_playback()
 		return _publish(id, _error_state(id, "PLAYBACK_FAILED", _duration_ms, str(loaded.mime_type)))
 	if _cache != null:
-		_cache.set_pinned(id, true)
+		var pin_err: Error = _cache.set_pinned(id, true)
+		if pin_err != OK:
+			_log.warn("storage_cache_write_failed", {"operation": "pin", "code": "CACHE_PIN_FAILED", "detail": error_string(pin_err)})
 	_started_ms = Time.get_ticks_msec()
 	_end_ms = _started_ms + int(decoded.duration_ms) + 150
 	set_process(true)
@@ -387,7 +398,8 @@ func _stop_playback() -> void:
 	if not _active.is_empty():
 		_player.stop()
 		if _cache != null:
-			_cache.set_pinned(_active, false)
+			# 停止播放时取消缓存锁定仅影响后续淘汰顺序，不影响当前播放状态。
+			var _unpin_err: Error = _cache.set_pinned(_active, false)
 		var state: Dictionary = _states.get(_active, {})
 		if not state.is_empty():
 			state.status = "idle"

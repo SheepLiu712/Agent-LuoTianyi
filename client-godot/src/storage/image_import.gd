@@ -2,6 +2,7 @@ extends RefCounted
 ## 历史图片导入器：把 Python 客户端 `temp/images/<uuid>.<ext>` 复制成
 ## 当前账号的 `<sha256(uuid)>.image`。源文件只读，已有缓存不覆盖。
 
+const AtomicFile = preload("res://src/storage/atomic_file.gd")
 const Locator = preload("res://src/storage/python_client_locator.gd")
 const Codec = preload("res://src/storage/history_image_codec.gd")
 const EXTENSION := ".image"
@@ -43,23 +44,10 @@ static func _read(path: String) -> PackedByteArray:
 	return bytes
 
 
-static func _write(directory: String, target: String, bytes: PackedByteArray) -> bool:
-	if DirAccess.make_dir_recursive_absolute(directory) != OK:
-		return false
-	var temporary := target + TEMP_EXTENSION
-	var file := FileAccess.open(temporary, FileAccess.WRITE)
-	if file == null:
-		return false
-	file.store_buffer(bytes)
-	file.flush()
-	var error := file.get_error()
-	file.close()
-	if error == OK:
-		error = DirAccess.rename_absolute(temporary, target)
-	if error != OK:
-		DirAccess.remove_absolute(temporary)
-		return false
-	return true
+static func _write(_directory: String, target: String, bytes: PackedByteArray) -> bool:
+	return AtomicFile.write_bytes(target, bytes, TEMP_EXTENSION) == OK
+
+
 
 
 static func _result(status: String, code: String) -> Dictionary:

@@ -31,11 +31,12 @@ func run() -> void:
 
 func _check_capacity_options() -> void:
 	var options := Policy.capacity_options()
-	check(options == [256, 512, 1024, 2048], "capacity offers 256/512/1024/2048 MiB")
+	check(options == [128, 256, 512, 1024], "capacity offers 128/256/512/1024 MiB")
 	check(Policy.DEFAULT_CAPACITY_MIB == 512, "capacity default is 512 MiB")
 	check(Policy.normalize_capacity_mib(null) == 512, "missing capacity falls back to 512")
 	check(Policy.normalize_capacity_mib(999) == 512, "unknown capacity falls back to 512")
-	check(Policy.normalize_capacity_mib(256) == 256 and Policy.normalize_capacity_mib(2048) == 2048,
+	check(Policy.normalize_capacity_mib(2048) == 512, "unsupported 2048 MiB capacity falls back to 512")
+	check(Policy.normalize_capacity_mib(128) == 128 and Policy.normalize_capacity_mib(1024) == 1024,
 		"known capacity values survive normalization")
 	check(Policy.capacity_bytes(512) == 512 * 1024 * 1024, "capacity bytes use MiB")
 
@@ -55,7 +56,7 @@ func _check_natural_months() -> void:
 
 
 func _check_tts_protection(root: String) -> void:
-	var cache = Cache.new(root.path_join("audio"))
+	var cache = Cache.new(root.path_join("audio"), preload("res://tests/support/recording_logger.gd").new())
 	check(cache.set_scope("https://policy.invalid", "alice") == OK, "policy scope created")
 	var bytes := Samples.tone(0.1)
 	var decoder = ClassDB.instantiate("PcmStreamDecoder")
@@ -171,8 +172,6 @@ func _check_preview_and_full_clear(root: String) -> void:
 		"full clear preserves assistant_tts")
 	check(FileAccess.file_exists(pinned_path) and FileAccess.file_exists(pinned_manifest),
 		"full clear preserves pinned entries")
-	check(FileAccess.file_exists(media_dir.path_join("history.db")) or true,
-		"full clear never schedules the protected database")
 	check(not _plan_contains(preview, media_dir.path_join("history.db")),
 		"database is excluded from the cleanup plan")
 	# 图片 pin 由同名 .pin 标记文件表达，扫描与清理都必须跳过。

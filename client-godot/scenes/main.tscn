@@ -35,16 +35,6 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
-[node name="LogProblem" type="Label" parent="." unique_id=1100606634]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 10
-anchor_right = 1.0
-offset_bottom = 23.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.7176471, 0.16470589, 0.16470589, 1)
-autowrap_mode = 3
-
 [node name="ExitDialog" parent="." unique_id=769923390 instance=ExtResource("Decision")]
 unique_name_in_owner = true
 destructive_action = true
@@ -57,7 +47,7 @@ cancel_button_text = "返回继续编辑"
 unique_name_in_owner = true
 visible = false
 layout_mode = 0
-text = "凭据保护组件缺失，请重新解压完整程序。"
+text = "登录信息保护组件缺失，请重新解压完整程序。"
 
 [node name="AccountStorageWarning" type="Label" parent="." unique_id=2088089257]
 unique_name_in_owner = true

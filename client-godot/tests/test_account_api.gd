@@ -29,7 +29,8 @@ func run() -> void:
 	check(ServerAddress.normalize("https://[::1]:8443/") == "https://[::1]:8443", "IPv6 supported")
 	for invalid in ["", "ftp://host", "https://user:pass@host", "https://host?token=x", "https://host:99999", "https://host/a b", "https://999.1.1.1", "https://1.2.3.999", "https://1.2.3.4.5"]:
 		check(ServerAddress.normalize(invalid).is_empty(), "unsafe address rejected")
-	var api = Api.new(ClassDB.instantiate("WindowsSecurity"))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var api = Api.new(ClassDB.instantiate("WindowsSecurity"), 15.0, logger)
 	root.add_child(api)
 	var insecure: Dictionary = await api.request("login", "http://example.com", {"username":"test", "password":"synthetic-password"})
 	check(not insecure.ok and insecure.code == "INSECURE_SERVER", "non-loopback plaintext HTTP is rejected")
@@ -105,7 +106,7 @@ func _check_key_rotation(api: Node, server: String) -> void:
 	var accepted: Dictionary = await api.accept_agreement(server + "/rotate-agree", "terms-v1",
 		{"kind":"password", "username":"rotated", "password":"synthetic-password"})
 	check(accepted.ok, "agreement accept refreshes public key and retries after decryption failure")
-	var http = preload("res://src/network/json_request.gd").new()
+	var http = preload("res://src/network/json_request.gd").new(15.0, 8*1024*1024, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(http)
 	var stats: Dictionary = await http.send(server + "/__fixture/stats", HTTPClient.METHOD_GET)
 	var rotated: Array = stats.data.submissions.filter(func(item): return item.id == "rotation-request")
@@ -114,7 +115,7 @@ func _check_key_rotation(api: Node, server: String) -> void:
 	http.queue_free()
 
 func _check_request_timeout(server: String) -> void:
-	var timeout_api = Api.new(ClassDB.instantiate("WindowsSecurity"), 0.15)
+	var timeout_api = Api.new(ClassDB.instantiate("WindowsSecurity"), 0.15, preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(timeout_api)
 	var response: Dictionary = await timeout_api.request("login", server + "/slow", {"username":"test", "password":"synthetic-password"})
 	check(response.code == "TIMEOUT", "public key failure: /slow")

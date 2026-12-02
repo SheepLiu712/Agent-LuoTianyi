@@ -7,7 +7,8 @@ func check(ok: bool, label: String) -> void:
 		print("FAIL: ", label)
 func run() -> void:
 	var path := "user://model-cards-%s" % Time.get_ticks_usec()
-	var settings = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(), load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"), path))
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var settings = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger), load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"), path, logger), logger)
 	root.add_child(settings)
 	await settings.start({"server":OS.get_environment("GODOT_TEST_SERVER"), "username":"cards", "message_token":"test"})
 	var window = load("res://scenes/ui/windows/settings_window.tscn").instantiate()
@@ -17,6 +18,7 @@ func run() -> void:
 	var page = window.get_node("%ModelPage")
 	var cards = page.get_node_or_null("%Cards")
 	check(cards != null and cards.get_child_count() == 2, "every server purpose has its own card")
+	check(not page.get_node("%Status").visible and page.get_node("%Status").text.is_empty(), "ready model page clears loading status")
 	if failures.is_empty():
 		if DisplayServer.get_name() != "headless":
 			await create_timer(0.2).timeout
@@ -44,10 +46,7 @@ func run() -> void:
 		first.get_node("%Enabled").button_pressed = false
 		result = await window.save_changes()
 		check(result.ok and not window.is_dirty(), "whole-window save commits disabled draft without provider traffic")
-		page.get_node("%RefreshTypes").pressed.emit()
-		var deadline := Time.get_ticks_msec() + 2500
-		while settings.get_state().phase == "loading" and Time.get_ticks_msec() < deadline: await process_frame
-		_check_refresh_rebuilds_requirements_and_retains_saved_configuration(cards, settings, window)
+		await _check_refresh_hides_loading_status(page, settings, cards, window)
 		await _check_save_reuses_validated_config(page, settings)
 	window.queue_free()
 	settings.queue_free()
@@ -63,6 +62,16 @@ func remove_folder(path: String) -> void:
 
 func _check_refresh_rebuilds_requirements_and_retains_saved_configuration(cards: Variant, settings: Variant, window: Variant) -> void:
 	check(cards.get_child_count() == 2 and settings.get_config("text-purpose").model == "draft-kept" and not window.is_dirty(), "refresh rebuilds requirements and retains saved configuration")
+
+
+func _check_refresh_hides_loading_status(page: Variant, settings: Variant, cards: Variant, window: Variant) -> void:
+	page.get_node("%RefreshTypes").pressed.emit()
+	check(page.get_node("%Status").visible and page.get_node("%Status").text.contains("正在获取模型用途"), "refresh shows loading status while fetching")
+	var deadline := Time.get_ticks_msec() + 2500
+	while settings.get_state().phase == "loading" and Time.get_ticks_msec() < deadline:
+		await process_frame
+	check(not page.get_node("%Status").visible and page.get_node("%Status").text.is_empty(), "completed refresh hides loading status")
+	_check_refresh_rebuilds_requirements_and_retains_saved_configuration(cards, settings, window)
 
 func _check_save_reuses_validated_config(page: Variant, settings: Variant) -> void:
 	var card = page.get_node("%Cards").get_child(0)

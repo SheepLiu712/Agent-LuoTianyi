@@ -15,7 +15,7 @@ func run() -> void:
 		quit(1)
 		return
 	var path := "user://login-storage-%s" % Time.get_ticks_usec()
-	var credentials = load("res://src/storage/credential_store.gd").new(ClassDB.instantiate("WindowsSecurity"), path + "/tokens")
+	var credentials = load("res://src/storage/credential_store.gd").new(ClassDB.instantiate("WindowsSecurity"), path + "/tokens", preload("res://tests/support/recording_logger.gd").new())
 	service = load("res://src/storage/godot_storage_service.gd").new(path + "/account.cfg", credentials)
 	var empty: Dictionary = service.read_login_profile()
 	check(empty.ok and empty.data.is_empty(), "missing profile is a fresh install")

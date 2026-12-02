@@ -86,7 +86,7 @@ func _write(row: Dictionary, state: Dictionary) -> Dictionary:
 	var inserted: Dictionary = _access.execute(Schema.INSERT_SERVER_V2, [
 		row.uuid, int(row.index), row.source, row.type,
 		"" if str(row.type) == "image" else str(row.get("content", "")),
-		MessageTime.to_display_ms(row.get("timestamp")), MessageTime.now_ms(),
+		MessageTime.convert_to_display_ms(row.get("timestamp")), MessageTime.get_now_ms(),
 		state.user_id, state.character_id, state.history_epoch, str(row.get("client_request_id", "") if row.get("client_request_id") != null else ""),
 		JSON.stringify(row.get("media", [])), JSON.stringify(row)])
 	if not inserted.ok:

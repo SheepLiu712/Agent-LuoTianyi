@@ -1,4 +1,5 @@
 extends RefCounted
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## 无登录 TLS / WSS 诊断：只读探测，不登录、不读取凭据、不写档案、不发送鉴权。
 ##
 ## 正式连接仍由 WebSocketPeer / HTTPRequest 使用默认严格证书校验；这里的 TLS 预检
@@ -8,14 +9,14 @@ const ServerAddress = preload("res://src/domain/server_address.gd")
 const TlsTrust = preload("res://src/network/tls_trust.gd")
 const ConnectivityProbe = preload("res://src/network/connectivity_probe.gd")
 
-const DEFAULT_SERVER := "https://www-api.u3493359.nyat.app:11664"
+const DEFAULT_SERVER := Defaults.DEFAULT_SERVER
 const HTTP_ROUTE := "/auth/public_key"
 const WS_ROUTE := "/chat_ws"
-const DNS_TIMEOUT_MS := 5000
-const TCP_TIMEOUT_MS := 5000
-const TLS_TIMEOUT_MS := 8000
-const WS_TIMEOUT_MS := 10000
-const CERT_TIMEOUT_MS := 5000
+const DNS_TIMEOUT_MS := Defaults.DNS_TIMEOUT_MS
+const TCP_TIMEOUT_MS := Defaults.TCP_TIMEOUT_MS
+const TLS_TIMEOUT_MS := Defaults.TLS_TIMEOUT_MS
+const WS_TIMEOUT_MS := Defaults.WS_TIMEOUT_MS
+const CERT_TIMEOUT_MS := Defaults.CERT_TIMEOUT_MS
 const MAX_TLS_RECORD := 64 * 1024
 
 const OID_LABELS := {
@@ -213,7 +214,7 @@ static func _parse_target(base_url: String) -> Dictionary:
 
 
 func _resolve(host: String, node: Node, timeout_ms: int) -> Dictionary:
-	var limit := DNS_TIMEOUT_MS if timeout_ms <= 0 else timeout_ms
+	var limit := Defaults.effective_timeout_ms(DNS_TIMEOUT_MS) if timeout_ms <= 0 else timeout_ms
 	var id := IP.resolve_hostname_queue_item(host, IP.TYPE_ANY)
 	if id == IP.RESOLVER_INVALID_ID:
 		return {"ok":false, "timeout":false, "detail":"resolver rejected"}
@@ -233,7 +234,7 @@ func _resolve(host: String, node: Node, timeout_ms: int) -> Dictionary:
 
 
 func _connect_tcp(address: String, port: int, node: Node, timeout_ms: int) -> Dictionary:
-	var limit := TCP_TIMEOUT_MS if timeout_ms <= 0 else timeout_ms
+	var limit := Defaults.effective_timeout_ms(TCP_TIMEOUT_MS) if timeout_ms <= 0 else timeout_ms
 	var peer := StreamPeerTCP.new()
 	var error := peer.connect_to_host(address, port)
 	if error != OK:
@@ -255,7 +256,7 @@ func _connect_tcp(address: String, port: int, node: Node, timeout_ms: int) -> Di
 
 
 func _poll_tls(tls: StreamPeerTLS, node: Node, timeout_ms: int) -> Dictionary:
-	var limit := TLS_TIMEOUT_MS if timeout_ms <= 0 else timeout_ms
+	var limit := Defaults.effective_timeout_ms(TLS_TIMEOUT_MS) if timeout_ms <= 0 else timeout_ms
 	var deadline := Time.get_ticks_msec() + limit
 	while Time.get_ticks_msec() < deadline:
 		tls.poll()
@@ -277,7 +278,7 @@ func _probe_websocket(url: String, node: Node, options: TLSOptions, timeout_ms: 
 	var error := peer.connect_to_url(url, options)
 	if error != OK:
 		return _wss_failure("HANDSHAKE", "WS_CONNECT_FAILED", "connect_to_url error=%d" % error)
-	var limit := WS_TIMEOUT_MS if timeout_ms <= 0 else timeout_ms
+	var limit := Defaults.effective_timeout_ms(WS_TIMEOUT_MS) if timeout_ms <= 0 else timeout_ms
 	var deadline := Time.get_ticks_msec() + limit
 	while Time.get_ticks_msec() < deadline:
 		peer.poll()
@@ -297,7 +298,7 @@ func _read_peer_certificate(peer: StreamPeerTCP, host_name: String, node: Node,
 		timeout_ms: int) -> PackedByteArray:
 	if peer.put_data(_client_hello(host_name)) != OK:
 		return PackedByteArray()
-	var limit := CERT_TIMEOUT_MS if timeout_ms <= 0 else timeout_ms
+	var limit := Defaults.effective_timeout_ms(CERT_TIMEOUT_MS) if timeout_ms <= 0 else timeout_ms
 	var deadline := Time.get_ticks_msec() + limit
 	var buffer := PackedByteArray()
 	var handshake := PackedByteArray()

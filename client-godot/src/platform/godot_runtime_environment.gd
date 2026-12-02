@@ -20,3 +20,11 @@ func supports_blur() -> bool:
 		return false
 	var renderer: String = str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility"))
 	return renderer in ["gl_compatibility", "mobile", "forward_plus"]
+func release_info() -> Dictionary:
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://release.json"))
+	return parsed if parsed is Dictionary else {}
+func release_title() -> String:
+	var info := release_info()
+	var product := str(info.get("product", ""))
+	var version := str(info.get("version", ""))
+	return ("%s %s" % [product, version]).strip_edges()

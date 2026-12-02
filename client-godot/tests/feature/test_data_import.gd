@@ -149,9 +149,9 @@ func _check_controls(page: Control) -> void:
 			"ImportResult", "ImportWarnings", "DownloadImportBackup", "ImportFileDialog", "ReplaceDialog"]:
 		check(page.get_node_or_null("%" + name) != null, "import control exists: " + name)
 	check(page.get_node("%CharacterId").text == "luotianyi", "character id defaults to luotianyi")
-	check(page.get_node("%SourceFormat").item_count == 5, "source format offers auto/native/chatgpt/sillytavern/generic")
-	check(page.get_node("%ImportScope").item_count == 3, "import scope offers all/chat/memory")
-	check(page.get_node("%ImportMode").item_count == 2, "import mode offers merge/replace")
+	check(page.get_node("%SourceFormat").get_items().size() == 5, "source format offers auto/native/chatgpt/sillytavern/generic")
+	check(page.get_node("%ImportScope").get_items().size() == 3, "import scope offers all/chat/memory")
+	check(page.get_node("%ImportMode").get_items().size() == 2, "import mode offers merge/replace")
 	check(page.get_node("%CommitImport").disabled, "commit starts disabled until preview")
 
 
@@ -279,7 +279,7 @@ func _check_conflict_retry(page: Control, controller: FakeController) -> void:
 		"data": {"backup_id": "bk-9", "retryable": true, "committed": false},
 	}]
 	await page.commit_now()
-	check(page.get_node("%ImportStatus").text.contains("409"), "409 is reported as busy")
+	check(page.get_node("%ImportStatus").text.contains("服务器正忙"), "409 is reported as busy")
 	check(page.get_node("%RetryCommit").visible, "409 offers commit retry")
 	check(page.get_node("%DownloadImportBackup").visible, "409 keeps the backup id downloadable")
 	controller.commit_responses = [_ok({
@@ -327,11 +327,10 @@ func _check_reconnect_on_restore_failure(page: Control, controller: FakeControll
 	check(_reconnected, "restore failure requests a reconnect")
 
 
-func _select_metadata(option: OptionButton, value: String) -> void:
-	for index in option.item_count:
-		if str(option.get_item_metadata(index)) == value:
-			option.select(index)
-			return
+func _select_metadata(option: Control, value: String) -> void:
+	if option != null and option.has_method("set_selected_id"):
+		option.set_selected_id(value)
+		option.activated.emit(value)
 
 
 func _ok(data: Dictionary) -> Dictionary:

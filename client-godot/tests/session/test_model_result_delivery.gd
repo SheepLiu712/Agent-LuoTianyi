@@ -35,16 +35,12 @@ class InstantPersistence extends RefCounted:
 		return 0
 
 
-class RecordingLogger extends RefCounted:
-	var entries: Array[Dictionary] = []
-	func record_as(category: String, event: String, fields: Dictionary = {}) -> Error:
-		entries.append({"category": category, "event": event, "fields": fields.duplicate(true)})
-		return OK
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 
 class FakeModels extends Node:
 	signal completed(response: Dictionary)
-	signal stream_delta(response: Dictionary)
+	signal stream_delta_received(response: Dictionary)
 	func start() -> void: pass
 	func stop() -> void: pass
 	func submit(_payload: Dictionary) -> void: pass
@@ -131,7 +127,7 @@ func _case_results_bypass_reliable_outbox(server: LoopbackServer, port: int) -> 
 	logger = RecordingLogger.new()
 	var transport: Node = Transport.new(func(): return now_ms, logger)
 	var models := FakeModels.new()
-	var session: Node = Session.new(transport, null, QuietMedia.new(), null, null, null, models, InstantPersistence.new())
+	var session: Node = Session.new(transport, logger, QuietMedia.new(), null, null, null, models, InstantPersistence.new())
 	root.add_child(session)
 	var login := {"server": "http://127.0.0.1:%d" % port, "username": "loopback", "message_token": "message-test"}
 	_check(transport.start(login) == OK, "transport starts against the loopback fixture")
@@ -139,7 +135,7 @@ func _case_results_bypass_reliable_outbox(server: LoopbackServer, port: int) -> 
 	var outbox: Dictionary = transport._outbox._pending
 	# 客户端模型流式输出超过 128 个分片（可靠发送队列的上限）。
 	for sequence in FRAGMENTS:
-		models.stream_delta.emit({"request_id": "req-1", "sequence": sequence, "delta": "字", "done": false})
+		models.stream_delta_received.emit({"request_id": "req-1", "sequence": sequence, "delta": "字", "done": false})
 	models.completed.emit({"request_id": "req-1", "content": "完整回复"})
 	_check(outbox.is_empty(), "200 stream fragments and the final result leave the reliable outbox empty")
 	var id: String = session.send_text("模型输出期间发的消息")
@@ -157,7 +153,7 @@ func _check_disconnected_result_dropped(server: LoopbackServer, transport: Node,
 	server.drop()
 	_check(await _until(func(): return transport.get_state().phase == "reconnecting"), "server close puts the transport into reconnecting")
 	models.completed.emit({"request_id": "req-2", "content": "断线时完成的回复"})
-	models.stream_delta.emit({"request_id": "req-2", "sequence": 0, "delta": "断", "done": false})
+	models.stream_delta_received.emit({"request_id": "req-2", "sequence": 0, "delta": "断", "done": false})
 	_check(not outbox.values().any(func(entry): return entry.packet.type == "llm_response"), "results produced while disconnected are not queued")
 	var dropped := logger.entries.filter(func(entry): return entry.event == "network_ws" \
 		and entry.fields.get("method") == "llm_response" and entry.fields.get("code") == "DISCONNECTED")

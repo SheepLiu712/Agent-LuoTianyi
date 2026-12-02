@@ -7,7 +7,7 @@ const MAX_SAFE_INTEGER := 9007199254740991
 
 
 ## int 或有限、无小数部分的非负 float 返回对应的 int；其余输入（含 bool、字符串、负数）返回 -1。
-static func as_index(value: Variant) -> int:
+static func parse_index(value: Variant) -> int:
 	if value is int:
 		return value if value >= 0 else -1
 	if not value is float:

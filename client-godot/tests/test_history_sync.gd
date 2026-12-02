@@ -17,16 +17,17 @@ func _initialize() -> void:
 func credentials(user: String) -> Dictionary:
 	return {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":user,"message_token":"message-test:"+user}
 func _run() -> void:
-	var probe = Chat.new(Transport.new())
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var probe = Chat.new(Transport.new(Callable(), logger), logger)
 	check(probe.has_method("get_history_state"),"chat exposes history synchronization and send barrier")
 	probe.free()
 	if not failures.is_empty():
 		quit(1)
 		return
-	var api = load("res://src/network/history_api.gd").new()
-	var history = load("res://src/session/history_sync.gd").new(api)
+	var api = load("res://src/network/history_api.gd").new(15.0, logger)
+	var history = load("res://src/session/history_sync.gd").new(api, null, logger)
 	var chat_script: Variant = Chat
-	var chat = chat_script.new(Transport.new(),null,null,history)
+	var chat = chat_script.new(Transport.new(Callable(), logger),logger,null,history)
 	root.add_child(chat)
 	chat.expression_requested.connect(func(_command): expressions+=1)
 	chat.start(credentials("normal"))

@@ -73,6 +73,7 @@ class JsonServer:
 	extends Node
 
 	const HistoryApi = preload("res://src/network/history_api.gd")
+	const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 	const CONFLICT_BODY := '{"detail": {"code": "HISTORY_EPOCH_MISMATCH"}}'
 
 	var total := 10
@@ -80,7 +81,7 @@ class JsonServer:
 	var state_script: Array = []
 	var state_reads := 0
 	var page_requests := 0
-	var _api: Node = HistoryApi.new()
+	var _api: Node = HistoryApi.new(15.0, RecordingLogger.new())
 
 	func _init() -> void:
 		add_child(_api)
@@ -120,12 +121,7 @@ class JsonServer:
 		return {"ok": true, "code": "OK", "status": 200, "data": JSON.parse_string(body)}
 
 
-class RecordingLogger extends RefCounted:
-	var entries: Array[Dictionary] = []
-
-	func record_as(category: String, event: String, fields: Dictionary = {}) -> Error:
-		entries.append({"category": category, "event": event, "fields": fields.duplicate(true)})
-		return OK
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 
 
 class FaultyPersistence extends RefCounted:
@@ -206,7 +202,7 @@ func _session(scope: String) -> Dictionary:
 
 
 func _open(scope: String) -> Dictionary:
-	var worker := Worker.new(func() -> RefCounted: return Database.new())
+	var worker := Worker.new(func() -> RefCounted: return Database.new(), RecordingLogger.new())
 	root.add_child(worker)
 	worker.start()
 	var scope_session := ScopeSession.new(worker)
@@ -217,11 +213,11 @@ func _open(scope: String) -> Dictionary:
 
 
 func _sync(source: Node, persistence: RefCounted) -> Node:
-	var sync := Sync.new(source, persistence)
+	var sync := Sync.new(source, persistence, RecordingLogger.new())
 	root.add_child(sync)
-	sync.restore_page.connect(func(rows): events.append(["restore", rows.size(), _first_id(rows)]))
+	sync.local_history_loaded.connect(func(rows): events.append(["restore", rows.size(), _first_id(rows)]))
 	sync.page_received.connect(func(rows): events.append(["page", rows.size(), _first_id(rows)]))
-	sync.older_page.connect(func(rows): events.append(["older", rows.size(), _first_id(rows)]))
+	sync.older_page_received.connect(func(rows): events.append(["older", rows.size(), _first_id(rows)]))
 	return sync
 
 
@@ -353,7 +349,7 @@ func _case_initial_failure_releases_boundary() -> void:
 	source.fail = true
 	var sync: Node = _sync(source, opened.persistence)
 	var released := [false]
-	sync.boundary_ready.connect(func(): released[0] = true)
+	sync.send_boundary_released.connect(func(): released[0] = true)
 	sync.start(_session(scope))
 	check(await _until(func(): return sync.get_state().initial == "failed"), "initial failure settles")
 	check(not released[0], "initial failure keeps sends waiting")
@@ -371,7 +367,7 @@ func _case_warm_cache_failure_releases_boundary() -> void:
 	source.fail = true
 	var sync: Node = _sync(source, opened.persistence)
 	var released := [false]
-	sync.boundary_ready.connect(func(): released[0] = true)
+	sync.send_boundary_released.connect(func(): released[0] = true)
 	sync.start(_session(scope))
 	check(await _until(func(): return sync.get_state().initial == "failed"), "warm cache initial failure settles")
 	check(released[0], "warm cache with a persisted baseline releases sends")
@@ -416,7 +412,7 @@ func _case_media_rows_are_accepted() -> void:
 ## 同步拿到服务端历史状态后公布历史版本和角色；停止后公布空版本。
 func _case_epoch_is_announced() -> void:
 	var source := JsonServer.new()
-	var sync := Sync.new(source)
+	var sync := Sync.new(source, null, RecordingLogger.new())
 	root.add_child(sync)
 	var announced: Array = []
 	sync.history_epoch_changed.connect(func(epoch, character_id): announced.append([epoch, character_id]))

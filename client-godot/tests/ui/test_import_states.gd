@@ -26,7 +26,7 @@ class ImportProbe extends "res://src/storage/python_media_migration_port.gd":
 	func request_import() -> void:
 		import_requests += 1
 		result = make_result(0, 0, true, 52, 2)
-		progress.emit({"busy":false, "mode":"done", "imported":1, "skipped":0, "failed":0, "code":"",
+		progress_changed.emit({"busy":false, "mode":"done", "imported":1, "skipped":0, "failed":0, "code":"",
 			"total":1, "done":1, "audio_total":52, "image_total":2, "audio_done":52, "image_done":2})
 
 	func make_result(pending_audio: int, pending_images: int, previous: bool,
@@ -65,11 +65,16 @@ func _run() -> void:
 	var page = load("res://scenes/ui/settings/audio_settings_page.tscn").instantiate() as Control
 	host.add_child(page)
 	await process_frame
+	host.hide()
 	var probe := ImportProbe.new()
 	var usage := UsageProbe.new()
 	page.set_media_migration(probe)
 	page.setup(func(_days: int) -> Error: return OK, usage, "user://import-cache-account", probe, "user://import-cache-app")
 	await process_frame
+	check(probe.scan_count == 0 and usage.query_count == 0, "hidden prewarm does not scan media or capacity")
+	host.show()
+	await process_frame
+	check(probe.scan_count == 0 and usage.query_count == 0, "showing the page does not scan media or capacity")
 	var status_panel: Control = page.get_node("%MigrationStatusPanel")
 	var status: Label = page.get_node("%MigrationStatus")
 	var migrate: Button = page.get_node("%MigrateMedia")

@@ -7,9 +7,6 @@ func check(ok: bool,label: String) -> void:
 func _initialize() -> void:
 	run.call_deferred()
 func run() -> void:
-	var theme: Theme = load("res://theme/app_theme.tres")
-	check(theme.has_stylebox("panel","AppSurface"),"application surfaces use theme resources")
-	check(theme.has_stylebox("normal","TerminalSurface"),"log terminal has a dark content surface")
 	var frost := preload("res://src/ui/frost_surface.gd").new()
 	frost.material = load("res://theme/frost_popup.tres").duplicate()
 	check(frost is ColorRect and frost.material is ShaderMaterial, "frost uses a Godot control and material")

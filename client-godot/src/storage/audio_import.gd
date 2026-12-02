@@ -9,6 +9,7 @@ extends RefCounted
 ##   - 已存在的条目一律不覆盖，导入天然幂等；
 ##   - 源文件只读，不移动、不删除。
 
+const AtomicFile = preload("res://src/storage/atomic_file.gd")
 const Wav = preload("res://src/storage/wav_metadata.gd")
 const Locator = preload("res://src/storage/python_client_locator.gd")
 
@@ -135,16 +136,7 @@ static func _playable(status: Dictionary, size: int) -> bool:
 static func _write(stem: String, bytes: PackedByteArray, metadata: Dictionary, waveform: PackedFloat32Array, saved_at: int) -> bool:
 	var audio_path := stem + AUDIO_EXTENSION
 	var manifest_path := stem + MANIFEST_EXTENSION
-	var part_path := stem + ".part"
-	var file := FileAccess.open(part_path, FileAccess.WRITE)
-	if file == null:
-		return false
-	file.store_buffer(bytes)
-	file.flush()
-	var error := file.get_error()
-	file.close()
-	if error != OK or DirAccess.rename_absolute(part_path, audio_path) != OK:
-		_remove([part_path])
+	if AtomicFile.write_bytes(audio_path, bytes, ".part") != OK:
 		return false
 	var manifest := {
 		"version": VERSION,
@@ -152,17 +144,8 @@ static func _write(stem: String, bytes: PackedByteArray, metadata: Dictionary, w
 		"bits": int(metadata.bits), "frames": int(metadata.frames), "bytes": bytes.size(),
 		"waveform": Array(waveform), "saved_at_unix": saved_at,
 	}
-	var temporary := manifest_path + ".tmp"
-	var json := FileAccess.open(temporary, FileAccess.WRITE)
-	if json == null:
+	if AtomicFile.write_text(manifest_path, JSON.stringify(manifest)) != OK:
 		_remove([audio_path])
-		return false
-	json.store_string(JSON.stringify(manifest))
-	json.flush()
-	error = json.get_error()
-	json.close()
-	if error != OK or DirAccess.rename_absolute(temporary, manifest_path) != OK:
-		_remove([audio_path, temporary])
 		return false
 	return true
 

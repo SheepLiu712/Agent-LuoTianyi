@@ -1,4 +1,5 @@
 extends RefCounted
+const Result = preload("res://src/domain/result.gd")
 ## 聊天持久化门面：会话层唯一知道「要写库」的地方。
 ## 关键写操作（本地尾部、历史页、状态流转）都返回结果，调用方决定失败处理；
 ## 流式正文的节流写入可以不等结果，失败只计入 discarded。
@@ -137,12 +138,15 @@ func save_live(message: Dictionary) -> void:
 func flush() -> Dictionary:
 	if not is_open():
 		return _failure("STORAGE_UNAVAILABLE")
-	var before := _discarded
 	var flushed: Dictionary = await _worker().submit("flush", {"scope": scope()}).wait()
 	await _drain_inflight()
 	if not flushed.ok:
 		return flushed
-	return _success({"dropped": _discarded - before})
+	if _discarded > 0:
+		var failed := Result.fail("CACHE_WRITE_FAILED", "Pending message writes were discarded", {"dropped":_discarded})
+		failed.persisted = false
+		return failed
+	return _success({"dropped": 0})
 
 
 func drain_pending_writes() -> Dictionary:
@@ -194,7 +198,7 @@ func _row_to_message(row: Dictionary) -> Dictionary:
 		"role": role,
 		"type": str(row.get("kind", "text")),
 		"text": str(row.get("content", "")),
-		"timestamp": MessageTime.display_text(sent),
+		"timestamp": MessageTime.format_display_text(sent),
 		"status": str(row.get("state", "received")) if local else "received",
 		"code": str(row.get("error_code", "")),
 		"stream_complete": int(row.get("stream_complete", 1)) == 1,
@@ -236,8 +240,8 @@ func _worker() -> Node:
 
 
 static func _failure(code: String) -> Dictionary:
-	return {"ok": false, "code": code, "data": {}}
+	return Result.fail(code)
 
 
 static func _success(data: Dictionary = {}) -> Dictionary:
-	return {"ok": true, "code": "OK", "data": data}
+	return Result.ok(data)

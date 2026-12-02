@@ -1,4 +1,5 @@
 extends RefCounted
+const Character = preload("res://src/domain/character.gd")
 ## Python 桌面客户端定位器：只读目录指纹与媒体索引，不写源磁盘、不解密凭据。
 ## 目录判据不依赖 exe 文件名，允许用户重命名程序或选择旧版本目录。
 ## 旧客户端把媒体留在 temp/；新版客户端把消息与媒体放在
@@ -117,10 +118,10 @@ static func resolve_account(root: String) -> Dictionary:
 ## Python LocalChatCache 的目录名：json.dumps(scope, sort_keys=True) 的 sha256。
 ## Python 默认分隔符是 ", " 与 ": "，并且 ensure_ascii=True；
 ## 不能用 Godot 的 JSON.stringify（它输出紧凑文本且保留 UTF-8）。
-static func scope_digest(server: String, user_id: String, character_id: String = "luotianyi") -> String:
+static func scope_digest(server: String, user_id: String, character_id: String = Character.DEFAULT_ID) -> String:
 	var character := character_id.strip_edges()
 	if character.is_empty():
-		character = "luotianyi"
+		character = Character.DEFAULT_ID
 	var text := '{"character_id": %s, "server": %s, "user_id": %s}' % [
 		_python_quote(character), _python_quote(_rstrip_slash(server)), _python_quote(user_id),
 	]
@@ -236,7 +237,7 @@ static func _session_digest(session: Dictionary) -> String:
 	var user_id := str(session.get("user_id", "")).strip_edges()
 	if server.is_empty() or user_id.is_empty():
 		return ""
-	return scope_digest(server, user_id, str(session.get("character_id", "luotianyi")))
+	return scope_digest(server, user_id, str(session.get("character_id", Character.DEFAULT_ID)))
 
 
 static func _read_cache(root: String) -> Dictionary:

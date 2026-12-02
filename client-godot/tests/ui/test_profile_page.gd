@@ -21,7 +21,8 @@ func run() -> void:
 	var page = Scene.instantiate()
 	root.add_child(page)
 	await process_frame
-	var profile = AvatarProfile.new(AvatarStore.new(_temp.path_join("avatar")))
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var profile = AvatarProfile.new(AvatarStore.new(_temp.path_join("avatar"), logger), logger)
 	profile.start({"server": "https://example.com", "username": "魂"})
 	page.set_avatar_source(profile)
 	await process_frame

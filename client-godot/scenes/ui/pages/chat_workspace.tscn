@@ -6,6 +6,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_chat.svg" id="icon_nav_chat"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_scroll.svg" id="icon_nav_scroll"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_settings.svg" id="icon_nav_settings"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/nav_moon.svg" id="icon_nav_moon"]
 [ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="avatar_icon"]
 [ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="avatar_shader"]
 [ext_resource type="PackedScene" path="res://scenes/avatar/avatar_panel.tscn" id="3_avatar"]
@@ -170,6 +171,18 @@ layout_mode = 2
 size_flags_vertical = 3
 mouse_filter = 2
 
+[node name="NavTheme" type="Button" parent="Navigation/Items"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(60, 60)
+layout_mode = 2
+size_flags_horizontal = 4
+theme_type_variation = &"NavigationButton"
+text = "夜间"
+icon = ExtResource("icon_nav_moon")
+clip_text = true
+icon_alignment = 1
+vertical_icon_alignment = 0
+
 [node name="NavLogs" type="Button" parent="Navigation/Items"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(60, 60)
@@ -181,6 +194,22 @@ icon = ExtResource("icon_nav_scroll")
 clip_text = true
 icon_alignment = 1
 vertical_icon_alignment = 0
+
+[node name="LogUnread" type="PanelContainer" parent="Navigation/Items/NavLogs"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(10, 10)
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -14.0
+offset_top = 4.0
+offset_right = -4.0
+offset_bottom = 14.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_type_variation = &"NavigationUnreadDot"
 
 [node name="NavAvatarWrap" type="CenterContainer" parent="Navigation/Items"]
 layout_mode = 2

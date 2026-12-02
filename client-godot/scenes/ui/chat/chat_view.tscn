@@ -190,7 +190,7 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
-text = "重试历史"
+text = "重新加载"
 
 [node name="HistorySkip" type="Button" parent="Margin/Column/MessagesMargin/Messages/HistoryBanner/HistoryRow"]
 unique_name_in_owner = true
@@ -204,7 +204,7 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
-text = "重建库"
+text = "修复本地记录"
 
 [node name="MessagesStage" type="Control" parent="Margin/Column/MessagesMargin/Messages"]
 layout_mode = 2
@@ -386,7 +386,7 @@ theme_override_font_sizes/font_size = 15
 theme_override_styles/normal = SubResource("ComposerInputTransparent")
 theme_override_styles/focus = SubResource("ComposerInputTransparent")
 theme_override_styles/read_only = SubResource("ComposerInputTransparent")
-placeholder_text = "想说什么，都可以慢慢说…"
+placeholder_text = "输入消息…"
 wrap_mode = 1
 script = ExtResource("5_composer")
 input_service = ExtResource("isolation_input_service")

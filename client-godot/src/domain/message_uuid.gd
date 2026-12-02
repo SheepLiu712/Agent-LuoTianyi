@@ -1,5 +1,6 @@
 extends RefCounted
 
+
 static func create() -> String:
 	var bytes := Crypto.new().generate_random_bytes(16)
 	bytes[6] = (bytes[6] & 0x0f) | 0x40

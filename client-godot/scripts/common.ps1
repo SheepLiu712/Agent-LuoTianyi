@@ -36,7 +36,12 @@ function Restore-Environment([hashtable]$Previous) {
     }
 }
 
-function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]$LogName, [switch]$RequirePass, [switch]$UseHostUserData) {
+function Get-GodotFailurePattern([bool]$AllowEngineErrors) {
+    if ($AllowEngineErrors) { return '(?m)(Parse Error:|^FAIL:|:\sFAIL(?:\s|$))' }
+    return '(?m)(SCRIPT ERROR:|Parse Error:|^ERROR:|^USER ERROR:|^FAIL:|:\sFAIL(?:\s|$))'
+}
+
+function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]$LogName, [switch]$RequirePass, [switch]$UseHostUserData, [switch]$AllowEngineErrors) {
     $logDirectory = Join-Path $ProjectRoot 'artifacts'
     New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
     # A GUI-subsystem export does not expose stdout like the editor console.
@@ -96,7 +101,8 @@ function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]
     }) -join "`n"
     $text | Set-Content -LiteralPath (Join-Path $logDirectory "$LogName.log") -Encoding UTF8
     $scriptCheck = $Arguments -contains '--script'
-    if ($exitCode -ne 0 -or $text -match '(?m)(SCRIPT ERROR:|Parse Error:|^ERROR:|^USER ERROR:|^FAIL:|:\sFAIL(?:\s|$))' -or (($RequirePass -or $scriptCheck) -and $text -notmatch '(?m):\sPASS(?:\s|$)')) {
+    $errorPattern = Get-GodotFailurePattern $AllowEngineErrors.IsPresent
+    if ($exitCode -ne 0 -or $text -match $errorPattern -or (($RequirePass -or $scriptCheck) -and $text -notmatch '(?m):\sPASS(?:\s|$)')) {
         throw "Godot $LogName failed (exit $exitCode).`n$text"
     }
     Write-Host "$LogName passed"

@@ -4,19 +4,19 @@ signal feedback_requested
 signal exit_requested
 const Session = preload("res://src/session/account_session.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
-const HistoryRow = preload("res://scenes/ui/components/login_account_row.tscn")
+const HISTORY_ROW_SCENE = preload("res://scenes/ui/components/login_account_row.tscn")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const LoginStyle = preload("res://src/ui/login_style.gd")
 const ModalStack = preload("res://src/ui/modal_stack.gd")
 const ModalWindowLayout = preload("res://src/ui/modal_window_layout.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
-const STALE_CA_MESSAGE := "当前版本过低，请更新最新版本"
 const EYE_ICON := preload("res://assets/ui/icons/ui_eye.svg")
 const EYE_OFF_ICON := preload("res://assets/ui/icons/ui_eye_off.svg")
 const FIELD_ICON_NORMAL := Color("526470")
 const FIELD_ICON_FOCUS := Color("1278ad")
 const FIELD_BORDER_NORMAL := Color("dbe7f0")
 const FIELD_BORDER_FOCUS := Color("66ccff")
+@export var input_service: Resource = preload("res://src/platform/input_service.gd").new()
 var _session: Node
 var _fields: Dictionary = {}
 var _initialized := false
@@ -30,12 +30,25 @@ var _removing := ""
 var _menu_trigger: RefCounted
 var _history_trigger: RefCounted
 var _ui_style: RefCounted
+var _log: RefCounted
 var _flow_dialogs: Node
+var _ime_controller: Object
+var _ime_locked := false
 @onready var _form: VBoxContainer = %Form
 @onready var _remember: CheckBox = %Remember
 @onready var _automatic: CheckBox = %AutoLogin
 @onready var _submit: Button = %Submit
 @onready var _status: Label = %Status
+@onready var _log_unread: Control = %LogUnread
+
+
+func set_logger(logger: RefCounted) -> void:
+	_log = logger.for_module("account")
+
+
+func set_log_problem(active: bool) -> void:
+	if is_instance_valid(_log_unread):
+		_log_unread.visible = active
 
 func setup(session: Node, ui_style: RefCounted = null) -> void:
 	_session = session
@@ -65,6 +78,7 @@ func _ready() -> void:
 	_bind_field_focus(%Invite, %InviteFrame, %InviteIcon)
 	for button in [%Submit,%Remember,%AutoLogin,%RegisterLink,%ResetLink,%SetServer,%HistoryButton,%ServerProbe,%TogglePassword]: button.disabled = true
 	%RemoveAccountDialog.visibility_changed.connect(func(): _apply_login_style.call_deferred())
+	_bind_password_ime()
 	if _session != null: _initialize()
 
 func _apply_login_style() -> void:
@@ -112,7 +126,7 @@ func _initialize() -> void:
 	for button in [%Submit,%Remember,%AutoLogin,%RegisterLink,%ResetLink,%SetServer,%HistoryButton,%ServerProbe,%TogglePassword]: button.disabled = false
 	_sync_selected()
 	if _session.get_login_defaults().storage_error:
-		push_warning("Login storage was not ready")
+		_log_warn("account_state", "STORAGE_ERROR", "login storage was not ready", "initializing")
 
 func select_mode(mode: String) -> void:
 	if _busy or mode not in ["login","register","reset"]: return
@@ -244,7 +258,8 @@ func _options_changed(automatic_source: bool) -> void:
 		if not result.ok:
 			_remember.set_pressed_no_signal(entry.remember)
 			_automatic.set_pressed_no_signal(entry.auto_login)
-			push_warning("set_login_options failed: %s" % result.code)
+			_log_warn("account_state", str(result.code), "set_login_options failed", "failed", true)
+			_set_status("登录选项保存失败，请重试。")
 	_apply_mode()
 
 func _send() -> void:
@@ -288,7 +303,7 @@ func _report_state(state: Dictionary) -> void:
 	else:
 		_set_status(_error_text(state.code, 0, str(state.get("detail", ""))))
 	if state.storage_error:
-		push_warning("Account storage failed during %s" % state.phase)
+		_log_warn("account_state", "STORAGE_ERROR", "account storage failed during %s" % state.phase, str(state.phase))
 
 func _open_menu() -> void:
 	if not _menu_trigger.should_open(): return
@@ -319,7 +334,7 @@ func _open_history() -> void:
 	var history: Array = _session.get_history()
 	%HistoryEmpty.visible = history.is_empty()
 	for entry in history:
-		var row := HistoryRow.instantiate()
+		var row := HISTORY_ROW_SCENE.instantiate()
 		row.get_node("%Choose").text = entry.username
 		row.get_node("%Choose").pressed.connect(func(): %HistoryPopup.hide(); _session.select_account(entry.username))
 		row.get_node("%Remove").pressed.connect(func():
@@ -336,7 +351,14 @@ func _open_history() -> void:
 func _remove_record() -> void:
 	var response: Dictionary = _session.remove_account(_removing)
 	_removing = ""
-	if not response.ok: push_warning("remove_account failed: %s" % response.code)
+	if not response.ok:
+		_log_warn("account_state", str(response.code), "remove_account failed", "failed", true)
+		_set_status("移除本机账号记录失败，请重试。")
+
+
+func _log_warn(event: String, code: String, detail: String, phase: String = "failed", user_initiated: bool = false) -> void:
+	if _log != null:
+		_log.failure(event, {"code": code, "detail": detail}, {"level": "WARN", "phase": phase, "user_initiated": user_initiated})
 
 func _open_server() -> void:
 	%MenuPopup.hide()
@@ -426,6 +448,65 @@ func _toggle_password_visibility(shown: bool) -> void:
 	%Password.secret = not shown
 	%TogglePassword.icon = EYE_OFF_ICON if shown else EYE_ICON
 	%TogglePassword.tooltip_text = "隐藏密码" if shown else "显示密码"
+	if _is_password_field_focused():
+		_sync_password_ime()
+		_sync_password_ime.call_deferred()
+
+
+func _exit_tree() -> void:
+	_set_password_ime_locked(false)
+
+
+func _bind_password_ime() -> void:
+	_ime_controller = input_service.create_ime_controller() if input_service != null else null
+	for control in [%Password, %Confirm, %TogglePassword]:
+		control.focus_entered.connect(_on_password_focus_entered)
+		control.focus_exited.connect(_on_password_focus_exited)
+	visibility_changed.connect(_on_visibility_changed)
+
+
+func _on_visibility_changed() -> void:
+	if not is_visible_in_tree():
+		_set_password_ime_locked(false)
+
+
+func _is_password_field_focused() -> bool:
+	if not is_inside_tree() or is_queued_for_deletion() or not is_visible_in_tree():
+		return false
+	for node_path in ["%Password", "%Confirm", "%TogglePassword"]:
+		var control := get_node_or_null(node_path) as Control
+		if is_instance_valid(control) and control.has_focus():
+			return true
+	return false
+
+
+func _on_password_focus_entered() -> void:
+	_sync_password_ime()
+	_sync_password_ime.call_deferred()
+
+
+func _on_password_focus_exited() -> void:
+	_sync_password_ime.call_deferred()
+
+
+func _sync_password_ime() -> void:
+	_set_password_ime_locked(_is_password_field_focused())
+
+
+func _set_password_ime_locked(locked: bool) -> void:
+	if locked:
+		if input_service != null:
+			input_service.set_ime_active(false)
+		if not _ime_locked:
+			_ime_locked = true
+			if _ime_controller != null:
+				_ime_controller.set_english(true)
+	elif _ime_locked:
+		_ime_locked = false
+		if _ime_controller != null:
+			_ime_controller.set_english(false)
+		if input_service != null:
+			input_service.set_ime_active(true)
 
 
 func _bind_field_focus(field: LineEdit, frame: PanelContainer, icon: TextureRect) -> void:
@@ -445,35 +526,24 @@ func _style_field_frame(frame: PanelContainer, icon: TextureRect, focused: bool)
 	icon.modulate = FIELD_ICON_FOCUS if focused else FIELD_ICON_NORMAL
 
 static func _error_text(code: String, status: int = 0, detail: String = "") -> String:
-	if _is_ca_expiry_failure(detail):
-		return STALE_CA_MESSAGE
 	if _is_tls_failure(detail):
 		return "服务器证书校验失败，连接已到达服务器但证书未被信任。请检查系统时间、代理或安全软件；可在“设置服务器”中测试连通性，或稍后重试。"
-	if code == "HTTP_ERROR" and not detail.is_empty():
-		return detail
 	return {"OK":"登录成功。", "LOGGED_OUT":"已退出登录。", "PENDING":"正在处理…", "CANCELLED":"请求已取消。",
 		"REGISTRATION_RESULT_UNKNOWN":"注册结果未知，请使用原信息继续核验；也可以先登录确认。",
 		"REGISTRATION_INPUT_CHANGED":"上次注册结果尚未确认，请先使用原用户名、密码和邀请码核验，不能修改后新建请求。",
 		"PASSWORD_DECRYPT_FAILED":"服务端无法解密密码，请稍后重试；待确认注册记录仍保留。",
 		"AGREEMENT_CHANGED":"用户协议已更新，请重新阅读。",
 		"INVALID_AGREEMENT_INPUT":"协议提交字段不合法，请重新打开协议后重试。",
-		"AUTH_REJECTED":"用户名或密码错误，或自动登录凭据已失效。", "INVALID_INPUT":"请填写完整信息并检查服务器地址。",
+		"AUTH_REJECTED":"用户名或密码错误，或已保存的登录信息已失效。", "INVALID_INPUT":"请填写完整信息并检查服务器地址。",
 		"TIMEOUT":"连接超时，请稍后重试。", "NETWORK_ERROR":"无法连接服务器，请检查地址和网络。",
 		"PUBLIC_KEY_ERROR":"无法连接服务器，请检查网络或服务器地址。", "ENCRYPTION_ERROR":"登录暂时无法完成，请稍后重试。",
-		"INVALID_RESPONSE":"服务器响应异常，请稍后重试。", "CREDENTIAL_UNAVAILABLE":"无法读取自动登录凭据，请重新登录。",
+		"INVALID_RESPONSE":"服务器响应异常，请稍后重试。", "CREDENTIAL_UNAVAILABLE":"无法读取已保存的登录信息，请重新登录。",
 		"HTTP_ERROR":"服务器暂时无法处理，请稍后重试。",
-		"NO_SAVED_LOGIN":"请使用密码登录。", "SERVER_CHANGED":"服务器已更新。", "CHECKING_SERVER":"正在验证服务器…", "INSECURE_SERVER":"该地址未启用 HTTPS，已拒绝发送账号信息。", "ACCOUNT_SELECTED":"", "ACCOUNT_REMOVED":"本机账号记录已移除。", "OPTIONS_CHANGED":"", "STORAGE_ERROR":"无法保存账号或注册恢复记录，请检查本地存储后重试。", "BUSY":"正在处理中，请稍候。"}.get(code, detail if not detail.is_empty() else "操作未完成，请重试。")
+		"NO_SAVED_LOGIN":"请使用密码登录。", "SERVER_CHANGED":"服务器已更新。", "CHECKING_SERVER":"正在验证服务器…", "INSECURE_SERVER":"该地址未启用 HTTPS，已拒绝发送账号信息。", "ACCOUNT_SELECTED":"", "ACCOUNT_REMOVED":"本机账号记录已移除。", "OPTIONS_CHANGED":"", "STORAGE_ERROR":"无法保存账号或注册恢复记录，请检查本地存储后重试。", "BUSY":"正在处理中，请稍候。"}.get(code, "操作未能完成，请重试。")
 
 static func _is_tls_failure(detail: String) -> bool:
 	return detail == "RESULT_TLS_HANDSHAKE_ERROR" \
 		or detail.contains("MBEDTLS_ERR_X509_CERT_VERIFY_FAILED")
-
-## mbedTLS 只暴露 -9984，不区分根缺失、根过期和主机名错误；固定 CA 生效时，
-## 证书链被拒说明本机客户端的 CA 快照已经落后于服务器证书链。
-static func _is_ca_expiry_failure(detail: String) -> bool:
-	if not _is_tls_failure(detail):
-		return false
-	return not str(ProjectSettings.get_setting("network/tls/certificate_bundle_override", "")).strip_edges().is_empty()
 
 ## 探测结果比单次登录失败更能说明失败发生在链路哪一段。
 static func _probe_status_text(result: Dictionary, fallback: String) -> String:
@@ -482,11 +552,9 @@ static func _probe_status_text(result: Dictionary, fallback: String) -> String:
 		return "服务器地址必须使用 HTTPS；仅本机回环地址允许明文 HTTP。"
 	if str(target.get("stage", "")) != "TLS":
 		return fallback
-	if _is_ca_expiry_failure(str(target.get("detail", ""))):
-		return STALE_CA_MESSAGE
 	if bool(result.get("baseline", {}).get("ok", false)):
-		return "服务器证书校验失败：基础网络正常，目标服务器 TLS 握手未通过。请检查系统时间、代理/安全软件或服务器证书。"
-	return "目标服务器 TLS 证书校验失败。请检查系统时间、代理/安全软件或服务器证书。"
+		return "目标服务器证书校验失败：基础网络正常，但目标服务器证书未通过验证。请检查系统时间、代理或安全软件，并联系服务器维护者确认其证书。"
+	return "服务器证书校验失败。请检查系统时间、代理或安全软件，并联系服务器维护者确认其证书。"
 
 static func _probe_text(entry: Dictionary) -> String:
 	var stage := str(entry.get("stage", "UNKNOWN"))
@@ -550,4 +618,4 @@ func _confirm_registration_login(username: String) -> void:
 	_fields.username.text = username
 	_manual_password = true
 	_apply_mode()
-	_set_status("请使用原账号密码登录，成功后确认该账号的待决注册结果。")
+	_set_status("请使用原账号密码登录，以确认上次注册是否成功。")

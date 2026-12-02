@@ -6,7 +6,7 @@ func _initialize() -> void:
 	run.call_deferred()
 func run() -> void:
 	# No native decoder: receiving and playback still finish once, with an error.
-	var audio = preload("res://src/media/reply_audio.gd").new()
+	var audio = preload("res://src/media/reply_audio.gd").new(preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(audio)
 	var received: Array = []
 	var played: Array = []

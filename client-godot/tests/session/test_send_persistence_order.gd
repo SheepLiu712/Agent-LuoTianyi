@@ -68,19 +68,22 @@ class FakeTransport extends Node:
 		return "wire-1"
 
 	func get_state() -> Dictionary: return {"phase": "ready", "code": ""}
-	func start(_session: Dictionary) -> Error: return OK
+	func start(_session: Dictionary) -> Error:
+		state_changed.emit({"phase": "ready", "code": ""})
+		return OK
 	func stop() -> void: pass
 
 
 class EpochHistory extends Node:
 	signal page_received(messages: Array[Dictionary])
-	signal older_page(messages: Array[Dictionary])
-	signal restore_page(messages: Array[Dictionary])
-	signal boundary_ready
+	signal older_page_received(messages: Array[Dictionary])
+	signal local_history_loaded(messages: Array[Dictionary])
+	signal send_boundary_released
 	signal state_changed(state: Dictionary)
 	func get_state() -> Dictionary: return {"phase": "complete", "code": "", "count": 0, "incomplete": false}
 	var epoch := "epoch-a"
 	func get_history_epoch() -> String: return epoch
+	func start(_session: Dictionary) -> Error: return OK
 	func stop() -> void: pass
 
 
@@ -153,14 +156,18 @@ func check(ok: bool, label: String) -> void:
 	print("FAIL: ", label)
 
 
-func _session() -> Dictionary:
+func _session(waiting_history: bool = false) -> Dictionary:
 	order.clear()
 	var transport := FakeTransport.new(order)
 	var persistence := FakePersistence.new(order)
-	var session = Session.new(transport, null, QuietMedia.new(), null, null, null, null, persistence)
+	var history := EpochHistory.new()
+	var session = Session.new(transport, preload("res://tests/support/recording_logger.gd").new(), QuietMedia.new(), history, null, null, null, persistence)
 	root.add_child(session)
-	session._connection_changed({"phase": "ready", "code": ""})
-	return {"session": session, "transport": transport, "persistence": persistence}
+	if waiting_history:
+		check(session.start({"server": "http://127.0.0.1", "username": "test"}) == OK, "session starts with history pending")
+	else:
+		transport.state_changed.emit({"phase": "ready", "code": ""})
+	return {"session": session, "transport": transport, "persistence": persistence, "history": history}
 
 
 func _until(predicate: Callable, timeout_ms: int = 2000) -> bool:
@@ -177,9 +184,9 @@ func _case_save_before_send() -> void:
 	check(context.transport.sent.is_empty(), "network frame waits for the database commit")
 	check(await _until(func(): return context.transport.sent.size() == 1), "frame is sent after the commit")
 	check(order.slice(0, 2) == ["save_local", "send"], "save_local happens before send")
-	check(str(context.session._by_id[id].status) == "sending", "wire accepted moves to sending")
-	context.session._delivery_changed("wire-1", "sent", "")
-	check(str(context.session._by_id[id].status) == "sent", "ACK moves to sent")
+	check(str(_message(context.session, id).status) == "sending", "wire accepted moves to sending")
+	context.transport.delivery_changed.emit("wire-1", "sent", "")
+	check(str(_message(context.session, id).status) == "sent", "ACK moves to sent")
 	check(await _until(func(): return order.has("update_local")), "state transitions are persisted")
 	context.session.queue_free()
 	await process_frame
@@ -189,57 +196,56 @@ func _case_failed_save_blocks_send() -> void:
 	var context := _session()
 	context.persistence.fail = true
 	var id: String = context.session.send_text("must not leave")
-	check(await _until(func(): return str(context.session._by_id[id].status) == "failed"), "failed commit marks the bubble failed")
-	check(str(context.session._by_id[id].code) == "CACHE_WRITE_FAILED", "failed commit is explicit")
+	check(await _until(func(): return str(_message(context.session, id).status) == "failed"), "failed commit marks the bubble failed")
+	check(str(_message(context.session, id).code) == "CACHE_WRITE_FAILED", "failed commit is explicit")
 	check(context.transport.sent.is_empty(), "failed commit never sends a frame")
 	context.session.queue_free()
 	await process_frame
 
 
 func _case_waiting_history_saves_then_sends() -> void:
-	var context := _session()
-	context.session._waiting_history = true
+	var context := _session(true)
 	var id: String = context.session.send_text("queued")
 	check(await _until(func(): return order.has("save_local")), "queued message still persists first")
 	check(context.transport.sent.is_empty(), "waiting history keeps the frame local")
-	check(str(context.session._by_id[id].status) == "waiting_history", "queued message reports waiting_history")
-	context.session._release_history_sends()
+	check(str(_message(context.session, id).status) == "waiting_history", "queued message reports waiting_history")
+	context.history.send_boundary_released.emit()
 	check(await _until(func(): return context.transport.sent.size() == 1), "boundary release sends the queued frame")
-	check(str(context.session._by_id[id].status) == "sending", "released message moves to sending")
+	check(str(_message(context.session, id).status) == "sending", "released message moves to sending")
 	context.session.queue_free()
 	await process_frame
 
 
 ## boundary 可能在 save_local 还在排队时到达；此时必须等提交完成再发。
 func _case_boundary_waits_for_commit() -> void:
-	var context := _session()
+	var context := _session(true)
 	context.persistence.save_delay_ms = 250
-	context.session._waiting_history = true
 	var id: String = context.session.send_text("slow commit")
 	check(not id.is_empty(), "slow commit is accepted")
 	await process_frame
-	context.session._release_history_sends()
+	context.history.send_boundary_released.emit()
 	check(context.transport.sent.is_empty(), "boundary cannot overtake an in-flight commit")
 	check(await _until(func(): return context.transport.sent.size() == 1), "slow commit eventually sends")
 	check(order.slice(0, 2) == ["save_local", "send"], "slow commit still preserves save-before-send")
-	check(str(context.session._by_id[id].status) == "sending", "slow commit reaches sending")
+	check(str(_message(context.session, id).status) == "sending", "slow commit reaches sending")
 	context.session.queue_free()
 	await process_frame
 
 
 ## boundary 放行后保存失败：记录转为 failed，且网络帧永远不发出。
 func _case_boundary_failure_blocks_send() -> void:
-	var context := _session()
+	var context := _session(true)
 	context.persistence.save_delay_ms = 100
 	context.persistence.fail = true
-	context.session._waiting_history = true
 	var id: String = context.session.send_text("never send")
 	await process_frame
-	context.session._release_history_sends()
-	check(await _until(func(): return str(context.session._by_id[id].status) == "failed"),
+	context.history.send_boundary_released.emit()
+	check(await _until(func(): return str(_message(context.session, id).status) == "failed"),
 		"boundary failure is reported")
 	check(context.transport.sent.is_empty(), "failed boundary commit never sends")
-	check(not context.session._pending_history.has(id), "failed boundary commit leaves the queue")
+	context.history.send_boundary_released.emit()
+	await process_frame
+	check(context.transport.sent.is_empty(), "repeated boundary release cannot resend a failed commit")
 	context.session.queue_free()
 	await process_frame
 
@@ -249,9 +255,9 @@ func _case_boundary_failure_blocks_send() -> void:
 func _case_send_carries_history_epoch() -> void:
 	order.clear()
 	var transport := FakeTransport.new(order)
-	var session = Session.new(transport, null, QuietMedia.new(), EpochHistory.new(), null, null, null, FakePersistence.new(order))
+	var session = Session.new(transport, preload("res://tests/support/recording_logger.gd").new(), QuietMedia.new(), EpochHistory.new(), null, null, null, FakePersistence.new(order))
 	root.add_child(session)
-	session._connection_changed({"phase": "ready", "code": ""})
+	transport.state_changed.emit({"phase": "ready", "code": ""})
 	session.send_text("with epoch")
 	var png := Image.create(2, 2, false, Image.FORMAT_RGB8).save_png_to_buffer()
 	session.send_image(png, "image/png")
@@ -268,9 +274,9 @@ func _case_retry_uses_current_history_epoch() -> void:
 	order.clear()
 	var transport := FakeTransport.new(order)
 	var history := EpochHistory.new()
-	var session = Session.new(transport, null, QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
+	var session = Session.new(transport, preload("res://tests/support/recording_logger.gd").new(), QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
 	root.add_child(session)
-	session._connection_changed({"phase": "ready", "code": ""})
+	transport.state_changed.emit({"phase": "ready", "code": ""})
 	var id: String = session.send_text("retry with new epoch")
 	check(await _until(func(): return transport.sent.size() == 1), "text is sent before the epoch changes")
 	transport.delivery_changed.emit("wire-1", "failed", "HISTORY_EPOCH_MISMATCH")
@@ -290,16 +296,16 @@ func _case_epoch_rejection_resyncs_history() -> void:
 	var transport := OutboxTransport.new()
 	var history := ResyncHistory.new()
 	history.next_state = '{"history_epoch": "epoch-b", "latest_index": 3, "user_id": "u-1", "character_id": "luotianyi"}'
-	var session = Session.new(transport, null, QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
+	var session = Session.new(transport, preload("res://tests/support/recording_logger.gd").new(), QuietMedia.new(), history, null, null, null, FakePersistence.new(order))
 	root.add_child(session)
-	session._connection_changed({"phase": "ready", "code": ""})
+	transport.state_changed.emit({"phase": "ready", "code": ""})
 	var id: String = session.send_text("sent with a stale epoch")
 	check(await _until(func(): return transport.sent.size() == 1), "stale text is sent")
 	check(transport.sent[0].payload.get("history_epoch") == "epoch-a", "first attempt carries the stale epoch")
 	transport.server_frame(JSON.stringify({"type": "server_ack", "reply_to": transport.sent[0].client_msg_id,
 		"payload": {"received_event_type": "user_text", "code": "HISTORY_EPOCH_MISMATCH",
 			"message": "历史已改变，请重新同步", "retryable": false, "ok": false}}))
-	check(str(session._by_id[id].status) == "failed" and str(session._by_id[id].code) == "HISTORY_EPOCH_MISMATCH",
+	check(str(_message(session, id).status) == "failed" and str(_message(session, id).code) == "HISTORY_EPOCH_MISMATCH",
 		"epoch rejection marks the text failed")
 	check(history.resyncs == 1, "epoch rejection triggers one history resync")
 	check(await session.retry_message(id), "rejected text can be retried after the resync")
@@ -307,7 +313,14 @@ func _case_epoch_rejection_resyncs_history() -> void:
 		"retry after the resync carries the server's new epoch")
 	transport.server_frame(JSON.stringify({"type": "server_ack", "reply_to": transport.sent[1].client_msg_id,
 		"payload": {"ok": true, "received_event_type": "user_text"}}))
-	check(str(session._by_id[id].status) == "sent", "retry with the new epoch is accepted")
+	check(str(_message(session, id).status) == "sent", "retry with the new epoch is accepted")
 	check(history.resyncs == 1, "accepted retry does not resync again")
 	session.queue_free()
 	await process_frame
+
+
+func _message(session: Node, id: String) -> Dictionary:
+	for message in session.get_messages():
+		if str(message.get("id", "")) == id:
+			return message
+	return {}

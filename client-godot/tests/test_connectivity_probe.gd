@@ -13,7 +13,7 @@ func _initialize() -> void:
 func run() -> void:
 	_check_stages()
 	_check_verdicts()
-	var probe = Probe.new(null)
+	var probe = Probe.new(preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(probe)
 	await _check_closed_port(probe)
 	await _check_invalid_address(probe)

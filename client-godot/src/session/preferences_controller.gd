@@ -8,7 +8,7 @@ var _session: Dictionary = {}
 var _generation := 0
 var _baseline: Dictionary = {}
 var _state := {"phase":"idle","fields":{},"dirty":false,"can_save":false,"code":""}
-func _init(http: Node,logger: RefCounted = null) -> void:
+func _init(http: Node,logger: RefCounted) -> void:
 	_http = http
 	_logger = logger
 	add_child(http)
@@ -109,9 +109,8 @@ func _fields(preferences: Dictionary) -> Dictionary:
 	return result
 func _notify() -> void:
 	_state.can_save = _state.phase == "ready" and _state.dirty
-	if _logger != null:
-		_logger.record_as("business", "settings_preference",{"phase":_state.phase,"code":_state.code,
-			"level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
+	_logger.record_as("business", "settings_preference",{"phase":_state.phase,"code":_state.code,
+		"level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
 	changed.emit(get_state())
 func _exit_tree() -> void:
 	stop()

@@ -2,7 +2,7 @@ extends SceneTree
 const Transport = preload("res://src/network/websocket_transport.gd")
 const Session = preload("res://src/session/chat_session.gd")
 const VIEW_SCENE := "res://scenes/ui/chat/chat_view.tscn"
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 var expressions: Array[String] = []
 var thinking_seen := false
@@ -24,7 +24,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var directory := "user://chat-log-test-%s" % Time.get_ticks_usec()
 	var logger = Log.new(directory)
-	var session = Session.new(Transport.new(), logger)
+	var session = Session.new(Transport.new(Callable(), logger), logger)
 	root.add_child(session)
 	session.expression_requested.connect(func(command): expressions.append(command))
 	session.state_changed.connect(func(state): thinking_seen = thinking_seen or state.thinking)

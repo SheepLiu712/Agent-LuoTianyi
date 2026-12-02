@@ -4,6 +4,7 @@ var failures: Array[String] = []
 const CONTROLLER := preload("res://src/session/preferences_controller.gd")
 const REQUEST := preload("res://src/network/json_request.gd")
 const PAGE := preload("res://scenes/ui/settings/preferences_page.tscn")
+var _logger = preload("res://tests/support/recording_logger.gd").new()
 
 class StubHttp extends Node:
 	var fixtures: Dictionary = {}
@@ -47,7 +48,7 @@ func _scope(user: String) -> Dictionary:
 
 func _http(fixtures: Dictionary) -> Node:
 	if not OS.get_environment("GODOT_TEST_SERVER").is_empty():
-		return REQUEST.new()
+		return REQUEST.new(15.0, 8 * 1024 * 1024, _logger)
 	return _stub(fixtures)
 
 func _stub(fixtures: Dictionary) -> StubHttp:
@@ -86,7 +87,7 @@ func _run() -> void:
 	quit(0 if failures.is_empty() else 1)
 
 func _check_controller_chain() -> void:
-	var controller = CONTROLLER.new(_http(_chain_fixtures()))
+	var controller = CONTROLLER.new(_http(_chain_fixtures()), _logger)
 	root.add_child(controller)
 	await controller.start(_scope("merge"))
 	var state: Dictionary = controller.get_state()
@@ -124,7 +125,7 @@ func _check_page_custom_values() -> void:
 	var stub := _stub({"page_custom":{"prefs":[
 		{"relationship":"恋人","speaking_style":"元气满满","custom_context":"original","unknown":"keep"},
 	]}})
-	var controller = CONTROLLER.new(stub)
+	var controller = CONTROLLER.new(stub, _logger)
 	var page = PAGE.instantiate()
 	page.setup(controller)
 	root.add_child(page)
@@ -159,7 +160,7 @@ func _check_page_defaults() -> void:
 	var stub := _stub({"page_defaults":{"prefs":[
 		{"relationship":"","speaking_style":"","custom_context":"original","unknown":"keep"},
 	]}})
-	var controller = CONTROLLER.new(stub)
+	var controller = CONTROLLER.new(stub, _logger)
 	var page = PAGE.instantiate()
 	page.setup(controller)
 	root.add_child(page)
@@ -183,7 +184,7 @@ func _check_settings_window() -> void:
 	check(ResourceLoader.exists("res://scenes/ui/windows/settings_window.tscn"),"preference window exposes draft protection")
 	if not ResourceLoader.exists("res://scenes/ui/windows/settings_window.tscn"):
 		return
-	var window_controller = CONTROLLER.new(_http(_chain_fixtures()))
+	var window_controller = CONTROLLER.new(_http(_chain_fixtures()), _logger)
 	var window = load("res://scenes/ui/windows/settings_window.tscn").instantiate()
 	window.setup(window_controller,null)
 	root.add_child(window)

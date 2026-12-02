@@ -1,11 +1,11 @@
 extends VBoxContainer
-signal audio_action(action: String)
+signal audio_action_requested(action: String)
 signal image_opened(texture: Texture2D)
-signal image_action(action: String)
-signal delivery_action(action: String)
+signal image_action_requested(action: String)
+signal delivery_action_requested(action: String)
 const USER_ICON := preload("res://assets/ui/user_icon.png")
-const CHAT_AGENT_ICON := preload("res://assets/ui/chat_agent_icon.png")
-const AudioRow = preload("res://scenes/ui/chat/message_audio.tscn")
+const CHAT_AGENT_ICON := preload("res://assets/ui/tianyi_icon.png")
+const AUDIO_ROW_SCENE = preload("res://scenes/ui/chat/message_audio.tscn")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const IMAGE_PREVIEW_MAX := 250.0
@@ -62,6 +62,13 @@ var _styled_panel: StyleBoxFlat
 var _time_style: StyleBoxFlat
 var _user_avatar: Texture2D
 var _agent_avatar: Texture2D
+var _applied_font_family := ""
+var _applied_font_size := -1
+var _applied_ui_style_name := ""
+var _applied_thumb_max := -1.0
+var _layout_padding := -1.0
+var _layout_font: Font = null
+var _layout_font_size := -1
 
 ## 自定义头像只影响自己的气泡；没有上传时仍回落到占位图。
 func set_user_avatar(texture: Texture2D) -> void:
@@ -91,9 +98,71 @@ func set_ui_style(style: RefCounted) -> void:
 func _apply_ui_style() -> void:
 	if _ui_style != null and _time_style != null:
 		_time_style.bg_color = _ui_style.time_chip_color(_chip_base_color())
-	if _ui_style == null or _styled_panel == null: return
+	if _ui_style == null or _styled_panel == null:
+		return
+	var needs_layout := false
+	var next_style_name := str(_ui_style.ui_style)
+	if next_style_name != _applied_ui_style_name:
+		_applied_ui_style_name = next_style_name
+		needs_layout = true
+	var next_thumb_max := float(_ui_style.get_image_thumb_max()) if _ui_style.has_method("get_image_thumb_max") else IMAGE_PREVIEW_MAX
+	if not is_equal_approx(next_thumb_max, _applied_thumb_max):
+		_applied_thumb_max = next_thumb_max
+		if _is_image or _picture.visible:
+			needs_layout = true
 	_ui_style.apply_bubble_style(_styled_panel)
 	_styled_panel.bg_color = _ui_style.bubble_color(_own, _bubble_base_color())
+	if _apply_personalization_typography():
+		needs_layout = true
+	if needs_layout:
+		_queue_layout()
+
+
+func _apply_personalization_typography() -> bool:
+	if _ui_style == null or not is_node_ready():
+		return false
+	_apply_dark_text_colors(_ui_style.has_method("is_dark") and _ui_style.is_dark())
+	var size_changed := _apply_bubble_font_size()
+	var family_changed := _apply_bubble_font_family()
+	return size_changed or family_changed
+
+
+func _apply_dark_text_colors(dark: bool) -> void:
+	if dark:
+		_text.add_theme_color_override("default_color", Color.WHITE if _own else Color("e3edf3"))
+		_time_text.add_theme_color_override("font_color", Color("9fb2bf"))
+	else:
+		_text.remove_theme_color_override("default_color")
+		_time_text.remove_theme_color_override("font_color")
+
+
+func _apply_bubble_font_size() -> bool:
+	if _is_image or not _ui_style.has_method("get_chat_font_size"):
+		return false
+	var fs := int(_ui_style.get_chat_font_size())
+	if fs == _applied_font_size:
+		return false
+	_applied_font_size = fs
+	if fs == 13 or fs == 16:
+		_text.add_theme_font_size_override("normal_font_size", fs)
+	else:
+		_text.remove_theme_font_size_override("normal_font_size")
+	return true
+
+
+func _apply_bubble_font_family() -> bool:
+	if not _ui_style.has_method("get_font_family"):
+		return false
+	var family := str(_ui_style.get_font_family())
+	if family == _applied_font_family:
+		return false
+	_applied_font_family = family
+	var font := preload("res://src/ui/appearance_preview.gd")._font_for_family(family)
+	if font != null:
+		_text.add_theme_font_override("normal_font", font)
+	else:
+		_text.remove_theme_font_override("normal_font")
+	return true
 
 ## 扁平模式的底色来自共享主题，脚本只负责清透模式的替换。
 func _bubble_base_color() -> Color:
@@ -108,18 +177,18 @@ func _ready() -> void:
 	_time_style = _time_panel.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
 	_time_panel.add_theme_stylebox_override("panel", _time_style)
 	_other_style = _bubble.get_theme_stylebox("panel") as StyleBoxFlat
-	_image_button.pressed.connect(func(): image_action.emit("retry" if _image_status == "error" else "preview"))
+	_image_button.pressed.connect(func(): image_action_requested.emit("retry" if _image_status == "error" else "preview"))
 	# 两个图片入口都用同一套激活信号：鼠标点击与键盘 Enter/Space 行为一致。
-	_history_picture.activated.connect(func(): image_action.emit("preview"))
+	_history_picture.activated.connect(func(): image_action_requested.emit("preview"))
 	_picture.activated.connect(func():
 		if _picture.texture != null: image_opened.emit(_picture.texture))
-	_retry_button.pressed.connect(func(): delivery_action.emit("retry"))
-	_delete_button.pressed.connect(func(): delivery_action.emit("delete"))
+	_retry_button.pressed.connect(func(): delivery_action_requested.emit("retry"))
+	_delete_button.pressed.connect(func(): delivery_action_requested.emit("delete"))
 	_user_audio_play.pressed.connect(_user_audio_pressed)
 	UiMotion.bind_interactive_cursors(self)
 	resized.connect(_queue_layout)
-	_text.theme_changed.connect(_queue_layout)
-	_bubble.theme_changed.connect(_queue_layout)
+	_text.theme_changed.connect(_on_theme_changed)
+	_bubble.theme_changed.connect(_on_theme_changed)
 	_column.minimum_size_changed.connect(_sync_height)
 	_queue_layout()
 
@@ -158,6 +227,16 @@ func configure(message: Dictionary, image_texture: Texture2D = null) -> void:
 	_sync_user_audio_media(message)
 	update_message(message)
 
+func _on_theme_changed() -> void:
+	if _system_message or not is_node_ready():
+		return
+	var padding := _bubble.get_theme_stylebox("panel").get_minimum_size().x
+	var font := _text.get_theme_font("normal_font")
+	var font_size := _text.get_theme_font_size("normal_font_size")
+	if not is_equal_approx(padding, _layout_padding) or font != _layout_font or font_size != _layout_font_size:
+		_queue_layout()
+
+
 func _resize_bubble() -> void:
 	_layout_pending = false
 	if _system_message: return
@@ -165,6 +244,9 @@ func _resize_bubble() -> void:
 	var padding := _bubble.get_theme_stylebox("panel").get_minimum_size().x
 	var font := _text.get_theme_font("normal_font")
 	var font_size := _text.get_theme_font_size("normal_font_size")
+	_layout_padding = padding
+	_layout_font = font
+	_layout_font_size = font_size
 	var natural := font.get_multiline_string_size(_text.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 	var has_picture := _is_image or _picture.visible
 	var width := minf(maximum, ceilf(natural + padding))
@@ -181,13 +263,16 @@ func _resize_bubble() -> void:
 	_bubble.custom_minimum_size.x = width
 	_sync_height()
 
-## 缩略图尺寸只由原图决定：严格限制在 250×250 内，小图保持原像素且永不放大。
+## 缩略图尺寸只由原图决定：严格限制在配置的上限（默认 250×250）内，小图保持原像素且永不放大。
 func _fixed_preview_size() -> Vector2:
 	if _original_size.x <= 0 or _original_size.y <= 0:
 		return Vector2.ZERO
+	var max_edge := IMAGE_PREVIEW_MAX
+	if _ui_style != null and _ui_style.has_method("get_image_thumb_max"):
+		max_edge = maxf(64.0, float(_ui_style.get_image_thumb_max()))
 	var scale := minf(1.0, minf(
-		IMAGE_PREVIEW_MAX / float(_original_size.x),
-		IMAGE_PREVIEW_MAX / float(_original_size.y)))
+		max_edge / float(_original_size.x),
+		max_edge / float(_original_size.y)))
 	return Vector2(_original_size) * scale
 
 func _apply_preview_size(value: Vector2) -> void:
@@ -244,10 +329,10 @@ func set_audio_state(state: Dictionary) -> void:
 	if _system_message:
 		return
 	if _audio == null and (state.available or not state.code.is_empty()):
-		_audio = AudioRow.instantiate()
+		_audio = AUDIO_ROW_SCENE.instantiate()
 		if _ui_style != null: _audio.set_ui_style(_ui_style)
 		_column.add_child(_audio)
-		_audio.action.connect(func(value): audio_action.emit(value))
+		_audio.action.connect(func(value): audio_action_requested.emit(value))
 	if _audio != null:
 		_audio.update_state(state)
 
@@ -343,11 +428,11 @@ func _user_audio_pressed() -> void:
 	if status == "loading":
 		return
 	if status == "playing":
-		audio_action.emit("user_stop")
+		audio_action_requested.emit("user_stop")
 		return
 	var code := str(_user_audio_state.get("code", ""))
 	var available := bool(_user_audio_state.get("available", _user_audio_media.get("available", true)))
-	audio_action.emit("user_retry" if code != "" or not available else "user_play")
+	audio_action_requested.emit("user_retry" if code != "" or not available else "user_play")
 
 func set_image_state(state: Dictionary) -> void:
 	if not _is_image:

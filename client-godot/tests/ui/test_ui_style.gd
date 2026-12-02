@@ -107,7 +107,7 @@ func run() -> void:
 	await _check_style_combinations(style, notifications, own, other, chat, scroll, path)
 	_check_scene_stylebox_asset_is_not_mutated(source)
 	check(store.get_value("layout", "ratio") == .45, "unrelated settings survive")
-	check(other.get_node("%Avatar").texture.resource_path.ends_with("chat_agent_icon.png"),
+	check(other.get_node("%Avatar").texture.resource_path.ends_with("tianyi_icon.png"),
 		"chat agent default avatar retained")
 	check(style.save_preferences("invalid", "svg") == ERR_INVALID_PARAMETER, "invalid input rejected")
 	var original_count := style._icon_registry.size()

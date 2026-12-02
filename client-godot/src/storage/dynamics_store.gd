@@ -9,6 +9,11 @@ const COMMENT_LIMIT := 1000
 const RETENTION_DAYS := 90
 
 var _access: RefCounted
+var _retention_days := RETENTION_DAYS
+
+func set_retention_days(days: int) -> void:
+	if days in [30, 90, 365]:
+		_retention_days = days
 
 
 func _init(access: RefCounted) -> void:
@@ -18,6 +23,10 @@ func _init(access: RefCounted) -> void:
 ## post_id 为空：返回 feed + 全局状态 + 未读汇总；
 ## post_id 非空：返回该动态的评论缓存与评论游标。
 func load(payload: Dictionary) -> Dictionary:
+	set_retention_days(int(payload.get("retention_days", _retention_days)))
+	var retained := _prune_expired_posts()
+	if not retained.ok:
+		return retained
 	var post_id := str(payload.get("post_id", ""))
 	if not post_id.is_empty():
 		return _load_comments(post_id, int(payload.get("limit", COMMENT_LIMIT)))
@@ -43,6 +52,7 @@ func save_posts(payload: Dictionary) -> Dictionary:
 
 
 func _save_posts_in_transaction(payload: Dictionary) -> Dictionary:
+	set_retention_days(int(payload.get("retention_days", _retention_days)))
 	var items: Array = payload.get("rows", [])
 	var read_state: Dictionary = _access.query(Schema.READ_DYNAMICS_STATE)
 	if not read_state.ok:
@@ -60,6 +70,9 @@ func _save_posts_in_transaction(payload: Dictionary) -> Dictionary:
 		var pruned := _prune_refresh(items)
 		if not pruned.ok:
 			return pruned
+	var retained := _prune_expired_posts()
+	if not retained.ok:
+		return retained
 	return _summary()
 
 
@@ -102,8 +115,19 @@ func _post_activity(item: Dictionary, server_read_at: String) -> Dictionary:
 ## 首屏刷新：本页最旧时间之后、却不在本页里的缓存视为服务端已撤下。
 ## 更早缓存保留；同秒条目可能被下一页重新带回，下一次 load_more 会补齐。
 func _prune_refresh(items: Array) -> Dictionary:
-	if items.is_empty():
-		return _success()
+	if not items.is_empty():
+		var deleted := _prune_missing_posts(items)
+		if not deleted.ok:
+			return deleted
+	var evicted: Dictionary = _access.execute(Schema.EVICT_POSTS, [POST_LIMIT])
+	if not evicted.ok:
+		return evicted
+	return _success()
+
+func _prune_expired_posts() -> Dictionary:
+	return _access.execute(Schema.EVICT_OLD_POSTS, [_days_ago(_retention_days)])
+
+func _prune_missing_posts(items: Array) -> Dictionary:
 	var ids: Array = []
 	var earliest := str(items[0].created_at)
 	for item in items:
@@ -112,13 +136,7 @@ func _prune_refresh(items: Array) -> Dictionary:
 		if created < earliest:
 			earliest = created
 	var sql: String = Schema.DELETE_POSTS_SINCE % Schema.placeholders(ids.size())
-	var deleted: Dictionary = _access.execute(sql, [earliest] + ids)
-	if not deleted.ok:
-		return deleted
-	var evicted: Dictionary = _access.execute(Schema.EVICT_POSTS, [POST_LIMIT])
-	if not evicted.ok:
-		return evicted
-	return _access.execute(Schema.EVICT_OLD_POSTS, [_days_ago(RETENTION_DAYS)])
+	return _access.execute(sql, [earliest] + ids)
 
 
 func save_comments(payload: Dictionary) -> Dictionary:

@@ -30,3 +30,8 @@ func write_layout(key: String, rect: Rect2i, maximized: bool) -> Error:
 	config.set_value(key,"maximized",maximized)
 	var error := DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	return config.save(path) if error == OK else error
+
+func reset_all() -> Error:
+	if not FileAccess.file_exists(path):
+		return OK
+	return DirAccess.remove_absolute(path)

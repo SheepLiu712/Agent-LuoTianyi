@@ -122,8 +122,8 @@ func _check_authored_controls(page: Control) -> void:
 			"CancelExport", "ExportProgress", "ExportStatus", "DownloadExportBackup",
 			"ExportFileDialog", "ExportDirectoryDialog", "BackupFileDialog"]:
 		check(page.get_node_or_null("%" + name) != null, "export control exists: " + name)
-	check(page.get_node("%ExportScope").item_count == 3, "export scope offers all/chat/memory")
-	check(page.get_node("%ExportFormat").item_count == 4, "export format offers zip/directory/markdown/txt")
+	check(page.get_node("%ExportScope").get_items().size() == 3, "export scope offers all/chat/memory")
+	check(page.get_node("%ExportFormat").get_items().size() == 4, "export format offers zip/directory/markdown/txt")
 	check(page.get_node("%ExportFileDialog").file_mode == FileDialog.FILE_MODE_SAVE_FILE,
 		"file export uses a save dialog")
 	check(page.get_node("%ExportDirectoryDialog").file_mode == FileDialog.FILE_MODE_OPEN_DIR,
@@ -216,11 +216,10 @@ func _check_backup(page: Control, controller: FakeController) -> void:
 		"backup button downloads the exposed backup id")
 
 
-func _select_metadata(option: OptionButton, value: String) -> void:
-	for index in option.item_count:
-		if str(option.get_item_metadata(index)) == value:
-			option.select(index)
-			return
+func _select_metadata(option: Control, value: String) -> void:
+	if option != null and option.has_method("set_selected_id"):
+		option.set_selected_id(value)
+		option.activated.emit(value)
 
 
 func _ok(data: Dictionary) -> Dictionary:

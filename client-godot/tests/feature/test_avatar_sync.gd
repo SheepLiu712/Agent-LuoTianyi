@@ -6,17 +6,12 @@ const AvatarStore = preload("res://src/storage/avatar_store.gd")
 const BubbleScene = preload("res://scenes/ui/chat/message_bubble.tscn")
 const VirtualListScene = preload("res://scenes/ui/chat/virtual_message_list.tscn")
 const DynamicDetail = preload("res://src/ui/dynamic_detail.gd")
+const RecordingLogger = preload("res://tests/support/recording_logger.gd")
 const RED := Color(1, 0, 0, 1)
 const GREEN := Color(0, 1, 0, 1)
 const BLUE := Color(0, 0, 1, 1)
 var failures: Array[String] = []
 var _root := ""
-
-class RecordingLogger extends RefCounted:
-	var entries: Array[Dictionary] = []
-	func record_as(category: String, event: String, fields: Dictionary = {}) -> Error:
-		entries.append({"category": category, "event": event, "fields": fields.duplicate(true)})
-		return OK
 
 class HttpFixture:
 	extends Node
@@ -383,7 +378,7 @@ func _check_put_and_reset(fixture: HttpFixture) -> void:
 
 func _check_auth_and_redirect(fixture: HttpFixture) -> void:
 	fixture.requests.clear()
-	var api = AvatarApi.new(2.0)
+	var api = AvatarApi.new(2.0, RecordingLogger.new())
 	root.add_child(api)
 	var session := {"server": fixture.url(), "username": "alice", "message_token": "message-token"}
 	fixture.rejected_tokens = ["sync-token", "message-token"]
@@ -443,7 +438,8 @@ func _check_rejected_upload(fixture: HttpFixture) -> void:
 	fixture.hold_count = 0
 	fixture.reject_put = true
 	var logger := RecordingLogger.new()
-	var profile = AvatarProfile.new(AvatarStore.new(_root.path_join("rejected")), logger, AvatarApi.new(2.0))
+	var dep_logger := RecordingLogger.new()
+	var profile = AvatarProfile.new(AvatarStore.new(_root.path_join("rejected"), dep_logger), logger, AvatarApi.new(2.0, dep_logger))
 	root.add_child(profile)
 	profile.retry_delays_ms = [30, 30, 30]
 	var rejected: Array[String] = []
@@ -576,8 +572,9 @@ func _check_null_migration(first: HttpFixture, second: HttpFixture) -> void:
 	await _stop_profile(profile)
 
 func _profile(fixture: HttpFixture) -> Variant:
-	var store = AvatarStore.new(_root)
-	var profile = AvatarProfile.new(store, null, AvatarApi.new(2.0))
+	var logger := RecordingLogger.new()
+	var store = AvatarStore.new(_root, logger)
+	var profile = AvatarProfile.new(store, logger, AvatarApi.new(2.0, logger))
 	root.add_child(profile)
 	return profile
 

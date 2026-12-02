@@ -8,7 +8,8 @@ func check(ok: bool,label: String) -> void:
 func _initialize() -> void:
 	_run.call_deferred()
 func _run() -> void:
-	var controller = load("res://src/session/dynamics_controller.gd").new()
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var controller = load("res://src/session/dynamics_controller.gd").new(logger)
 	root.add_child(controller)
 	await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"visual","message_token":"fixture-token"})
 	await controller.refresh()

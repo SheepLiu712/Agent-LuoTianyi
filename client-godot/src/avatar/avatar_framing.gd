@@ -1,4 +1,5 @@
 extends RefCounted
+signal changed
 var _settings: Resource
 func _init(settings: Resource = null) -> void:
 	_settings = settings if settings != null else preload("res://src/storage/settings_store.gd").new()
@@ -13,17 +14,29 @@ var _offset := DEFAULT_OFFSET
 func zoom_by(factor: float) -> void:
 	if is_finite(factor) and factor > 0:
 		_zoom = clampf(_zoom * factor, 0.6, 2.4)
+		changed.emit()
 
 
 func pan_by(delta: Vector2, panel_size: Vector2) -> void:
 	if panel_size.x <= 0 or panel_size.y <= 0 or not delta.is_finite():
 		return
 	_offset = (_offset + delta / panel_size).clamp(Vector2(-0.4, -0.4), Vector2(0.4, 0.4))
+	changed.emit()
 
 
 func reset() -> void:
 	_zoom = DEFAULT_ZOOM
 	_offset = DEFAULT_OFFSET
+	changed.emit()
+
+func get_zoom() -> float:
+	return _zoom
+
+func get_offset() -> Vector2:
+	return _offset
+
+func get_state() -> Dictionary:
+	return {"zoom": _zoom, "offset": _offset}
 
 
 func get_transform(panel: Vector2, canvas: Vector2) -> Transform2D:
@@ -53,4 +66,5 @@ func load_settings() -> Error:
 		return ERR_INVALID_DATA
 	_zoom = clampf(float(zoom), 0.6, 2.4)
 	_offset = offset.clamp(Vector2(-0.4, -0.4), Vector2(0.4, 0.4))
+	changed.emit()
 	return OK

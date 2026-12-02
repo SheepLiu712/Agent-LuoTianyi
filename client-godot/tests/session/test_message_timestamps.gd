@@ -28,7 +28,8 @@ func reply_event(id: String, timestamp: Variant, text: String, final: bool = fal
 	return {"type":"agent_message", "ts":timestamp, "payload":{"uuid":id, "text":text, "audio":"", "is_final_package":final}}
 
 func run() -> void:
-	var session := Session.new(Transport.new(), null, QuietMedia.new())
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	var session := Session.new(Transport.new(Callable(), logger), logger, QuietMedia.new())
 	root.add_child(session)
 	session._connection_changed({"phase":"connecting", "code":""})
 	session._waiting_history = true

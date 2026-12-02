@@ -5,7 +5,7 @@ extends RefCounted
 ## 上层因此可以只依赖 `{ok, code, data}` 这一种返回形态。
 
 const Schema = preload("res://src/storage/history_schema.gd")
-const LogSchema = preload("res://src/storage/log_schema.gd")
+const LogSchema = preload("res://src/logging/log_schema.gd")
 
 var _db: Object
 

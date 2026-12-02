@@ -1,5 +1,5 @@
 extends Resource
-## 预留设备边界：协议、权限与连接均未实现。
+## 预留扩展边界（尚未实现，当前主要由契约测试覆盖；start/stop 有生产调用需保留）。
 signal state_changed(state: Dictionary)
 signal event_received(event: Dictionary)
 signal completed(request_id: String, result: Dictionary)

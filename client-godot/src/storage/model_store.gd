@@ -1,14 +1,14 @@
 extends RefCounted
 const ServerAddress = preload("res://src/domain/server_address.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const AtomicFile = preload("res://src/storage/atomic_file.gd")
 var _security: Object
 var _root: String
 var _scope := ""
 var _directory := ""
 var _logger: RefCounted
-func _init(security: Object,root: String = "user://models",logger: RefCounted = null) -> void:
+func _init(security: Object,root: String,logger: RefCounted) -> void:
 	_security = security
 	_root = root
 	_logger = logger

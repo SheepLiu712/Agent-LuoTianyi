@@ -6,6 +6,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_comment.svg" id="comment_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_copy.svg" id="copy_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_more_horiz.svg" id="more_icon"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="unified_dropdown"]
 [ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_avatar"]
@@ -205,19 +206,23 @@ layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
 
-[node name="ActionMore" type="Button" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar"]
+[node name="ActionMore" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar" instance=ExtResource("unified_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(32, 32)
 layout_mode = 2
 tooltip_text = "更多操作"
+theme_type_variation = &""
 theme_override_colors/icon_normal_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_colors/icon_hover_color = Color(0.121569, 0.2, 0.25098, 1)
 theme_override_constants/icon_max_width = 16
 theme_override_styles/normal = SubResource("ActionGhostNormal")
 theme_override_styles/hover = SubResource("ActionGhostHover")
 theme_override_styles/pressed = SubResource("ActionGhostHover")
+theme_override_styles/disabled = SubResource("ActionGhostNormal")
+text = ""
 icon = ExtResource("more_icon")
 icon_alignment = 1
+show_selected_label = false
 
 [node name="BottomSep" type="HSeparator" parent="DetailScroll/Margin/Column/ActionWrap"]
 layout_mode = 2
@@ -313,11 +318,3 @@ theme_type_variation = &"PrimaryButton"
 theme_override_colors/font_color = Color(0.054902, 0.164706, 0.231373, 1)
 theme_override_font_sizes/font_size = 14
 text = "发送"
-
-[node name="MoreMenu" type="PopupMenu" parent="."]
-unique_name_in_owner = true
-item_count = 2
-item_0/text = "刷新评论"
-item_0/id = 0
-item_1/text = "复制动态正文"
-item_1/id = 1

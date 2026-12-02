@@ -81,7 +81,7 @@ func _check_keys_match_the_mouse(source: Window, bubble: Control, texture: Textu
 	check(opened.size() == 3, "Space opens the picture")
 	var history: TextureRect = bubble.get_node("%HistoryPicture")
 	var actions: Array[String] = []
-	bubble.image_action.connect(func(value): actions.append(value))
+	bubble.image_action_requested.connect(func(value): actions.append(value))
 	history.show()
 	history.grab_focus()
 	await settle()

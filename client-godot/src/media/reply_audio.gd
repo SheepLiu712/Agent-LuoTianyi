@@ -43,10 +43,12 @@ var _capacity := 0
 var _pushed := 0
 var _drain_at := 0
 var _volume := 1.0
+var _auto_play := true
+var _playback_speed := 1.0
 var _skips := 0
 var _invalid_base64 := RegEx.new()
 
-func _init(logger: RefCounted = null, clock: Callable = Callable(), cache: RefCounted = null, decoder_factory: Resource = null) -> void:
+func _init(logger: RefCounted, clock: Callable = Callable(), cache: RefCounted = null, decoder_factory: Resource = null) -> void:
 	_decoder_factory = decoder_factory if decoder_factory != null else preload("res://src/media/decoder_factory.gd").new()
 	_cache = cache
 	add_child(_replay)
@@ -116,6 +118,37 @@ func set_volume(value: float) -> void:
 	_replay.set_volume(_volume)
 	state_changed.emit(get_state())
 
+func set_auto_play(enabled: bool) -> void:
+	_auto_play = enabled
+	if not enabled:
+		stop_current()
+		_silence_queued_streams()
+
+func _silence_queued_streams() -> void:
+	for item in _streams.values():
+		item.stopped = true
+		if item.decoder != null:
+			item.decoder.read_frames(item.decoder.get_status().queued_frames)
+
+func get_auto_play() -> bool:
+	return _auto_play
+
+func set_playback_speed(speed: float) -> void:
+	if speed not in [0.8, 1.0, 1.25, 1.5]:
+		return
+	_playback_speed = speed
+	_player.pitch_scale = speed
+	_replay.set_playback_speed(speed)
+
+func get_playback_speed() -> float:
+	return _playback_speed
+
+func pause_active_audio() -> void:
+	if _player.playing or not _active.is_empty():
+		stop_current()
+	if _replay.status == "playing":
+		pause_replay()
+
 func stop_current() -> void:
 	if _streams.has(_active):
 		var item: Dictionary = _streams[_active]
@@ -139,8 +172,6 @@ func reset() -> void:
 	set_process(false)
 
 func _log(event: String, id: String, fields: Dictionary = {}) -> void:
-	if _logger == null:
-		return
 	var mapped: Array = EVENT_MAP.get(event, ["business", event, "INFO", "unknown"])
 	var scoped := _log_fields(event, id, fields, mapped)
 	_logger.record_as(mapped[0], mapped[1], scoped)
@@ -220,7 +251,7 @@ func _expire_streams(now: int) -> void:
 			_fail(id, "AUDIO_TIMEOUT", "no audio received for 60 seconds")
 
 func _pump_active(item: Dictionary, now: int) -> void:
-	if item.decoder == null or item.stopped:
+	if item.decoder == null or item.stopped or not _auto_play:
 		if item.final:
 			_complete()
 		return
@@ -354,7 +385,7 @@ func _ensure_stream(id: String) -> bool:
 			receive_finished.emit(id, "BUFFER_LIMIT")
 			playback_finished.emit(id, "BUFFER_LIMIT")
 			return false
-		_streams[id] = {"decoder":null, "final":false, "code":"", "stopped":false,
+		_streams[id] = {"decoder":null, "final":false, "code":"", "stopped":not _auto_play,
 			"updated":_clock.call(), "format_logged":false, "cache_started":false, "cache_suppressed":false}
 	return true
 
@@ -378,7 +409,7 @@ func _append_encoded(id: String, item: Dictionary, encoded: String) -> bool:
 		_log("audio_format", id, status)
 		item.format_logged = true
 	_log("audio_decoded", id, {"frames":status.decoded_frames, "queued":status.queued_frames})
-	if item.stopped:
+	if item.stopped or not _auto_play:
 		item.decoder.read_frames(status.queued_frames)
 	return _check_queued_frames(id)
 func _append_cache(id: String, item: Dictionary, bytes: PackedByteArray) -> void:
@@ -446,7 +477,7 @@ func _start_playback(item: Dictionary, status: Dictionary) -> bool:
 func _pump_playback(item: Dictionary, status: Dictionary, now: int) -> void:
 	var available := _playback.get_frames_available()
 	var buffered := _capacity - available
-	var heard := _pushed - buffered - int(AudioServer.get_output_latency() * status.sample_rate)
+	var heard := _pushed - buffered - int(AudioServer.get_output_latency() * status.sample_rate * _playback_speed)
 	mouth_changed.emit(clampf(item.decoder.get_amplitude(heard) * 3.0, 0, 1))
 	var skips := _playback.get_skips()
 	if skips > _skips and not item.final:

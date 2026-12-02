@@ -7,7 +7,7 @@ func check(ok: bool, label: String) -> void:
 		print("FAIL: ", label)
 func run() -> void:
 	for username in ["detail", "fail-write", "uncertain-write"]:
-		var controller = load("res://src/session/dynamics_controller.gd").new()
+		var controller = load("res://src/session/dynamics_controller.gd").new(load("res://tests/support/recording_logger.gd").new())
 		root.add_child(controller)
 		await controller.start({"server":OS.get_environment("GODOT_TEST_SERVER"),"username":username,"message_token":"fixture-token"})
 		await controller.refresh()

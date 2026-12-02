@@ -1,13 +1,16 @@
 extends Window
-const Schema = preload("res://src/storage/log_schema.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
 const LogRow = preload("res://src/ui/log_entry_row.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
+const DECISION_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
 const MAX_RENDER_ENTRIES := 500
 @export var files: Resource = preload("res://src/platform/file_interaction.gd").new()
 @export var input_service: Resource = preload("res://src/platform/input_service.gd").new()
 var _logger: RefCounted
+var _runtime: Resource
 var _incomplete_announced := false
 @onready var _runs = %RunsDropdown
 @onready var _category = %CategoryDropdown
@@ -33,22 +36,32 @@ var _level_counts := {"INFO": 0, "WARN": 0, "ERROR": 0, "DEBUG": 0}
 var _level_enabled := {"INFO": true, "WARN": true, "ERROR": true, "DEBUG": true}
 var _visible_entries: Array[Dictionary] = []
 var _mono_font: SystemFont
+var _debug_toggle: ToggleSwitch
+var _clear_history_btn: Button
+var _clear_history_dialog: Window
 
 
-func setup(logger: RefCounted) -> void:
+func setup(logger: RefCounted, runtime: Resource = null) -> void:
 	_logger = logger
+	_runtime = runtime
 	if is_node_ready():
+		_apply_window_title()
 		_initialize()
 
 
 func _ready() -> void:
-	title = "客户端日志 · " + preload("res://src/storage/release_info.gd").title()
+	_apply_window_title()
 	_mono_font = SystemFont.new()
 	_mono_font.font_names = PackedStringArray(["Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace"])
 	UiMotion.bind_interactive_cursors(self)
 	if _logger == null:
 		return
 	_initialize()
+
+
+func _apply_window_title() -> void:
+	var release_title := str(_runtime.release_title()) if _runtime != null else ""
+	title = "客户端日志" if release_title.is_empty() else "客户端日志 · " + release_title
 
 
 func _initialize() -> void:
@@ -61,6 +74,7 @@ func _initialize() -> void:
 	_populate_dropdowns()
 	_bind_level_chips()
 	_bind_search_and_actions()
+	_bind_diagnostic_controls()
 	close_requested.connect(hide)
 	_logger.entry_added.connect(_on_entry_added)
 	_logger.write_failed.connect(func(_error):
@@ -154,6 +168,64 @@ func _on_export_selected(target: Variant) -> void:
 		ErrorDialog.present(self, "导出失败：目标文件已存在或不可写，请换一个路径。")
 
 
+func _bind_diagnostic_controls() -> void:
+	var title_row := get_node_or_null("Panel/Column/TitleRow") as HBoxContainer
+	if title_row == null or _debug_toggle != null:
+		return
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_child(spacer)
+	var dbg_lbl := Label.new()
+	dbg_lbl.text = "调试日志"
+	dbg_lbl.add_theme_font_size_override("font_size", 12)
+	title_row.add_child(dbg_lbl)
+	_debug_toggle = ToggleSwitch.new()
+	_debug_toggle.tooltip_text = "运行时开关调试级别日志"
+	_debug_toggle.toggled.connect(_on_debug_toggled)
+	title_row.add_child(_debug_toggle)
+	_clear_history_btn = Button.new()
+	_clear_history_btn.text = "清理历史日志"
+	_clear_history_btn.custom_minimum_size = Vector2(96, 30)
+	_clear_history_btn.theme_type_variation = &"SettingsButton"
+	_clear_history_btn.add_theme_font_size_override("font_size", 12)
+	_clear_history_btn.pressed.connect(func(): _clear_history_dialog.popup_centered())
+	title_row.add_child(_clear_history_btn)
+	_clear_history_dialog = DECISION_SCENE.instantiate()
+	_clear_history_dialog.title = "确认清理历史归档"
+	_clear_history_dialog.dialog_text = "清理过去启动的历史日志文件？本次运行的日志会保留。"
+	_clear_history_dialog.ok_button_text = "清理"
+	_clear_history_dialog.cancel_button_text = "取消"
+	_clear_history_dialog.destructive_action = true
+	_clear_history_dialog.confirmed.connect(_on_clear_history_confirmed)
+	add_child(_clear_history_dialog)
+	_sync_debug_toggle()
+
+
+func _sync_debug_toggle() -> void:
+	if _debug_toggle == null or _logger == null:
+		return
+	if _logger.has_method("is_debug_enabled"):
+		_debug_toggle.set_pressed_no_signal(bool(_logger.is_debug_enabled()))
+
+
+func _on_debug_toggled(enabled: bool) -> void:
+	if _logger != null and _logger.has_method("set_debug_enabled"):
+		_logger.set_debug_enabled(enabled)
+		ToastOverlay.present_in(self, "已开启调试日志。" if enabled else "已关闭调试日志。", "info", 2.0)
+
+
+func _on_clear_history_confirmed() -> void:
+	if _logger == null or not _logger.has_method("clear_history_runs"):
+		return
+	var outcome: Dictionary = _logger.clear_history_runs()
+	if bool(outcome.get("ok", false)):
+		ToastOverlay.present_in(self, "已清理 %d 次历史日志。" % int(outcome.get("removed_runs", 0)), "success", 2.5)
+		open()
+	else:
+		ErrorDialog.present(self, "部分历史日志清理失败，请稍后重试。")
+
+
 func open() -> void:
 	_logger.drain()
 	var options: Array = []
@@ -166,6 +238,7 @@ func open() -> void:
 	_runs.set_items(options)
 	_runs.set_selected_id(_selected)
 	_selected = _runs.get_selected_id()
+	_sync_debug_toggle()
 	_refresh()
 	%Chrome.open_window()
 
@@ -266,17 +339,22 @@ func _update_summary() -> void:
 	var dropped := _drop_counts()
 	var d_limit := int(dropped.get("limit", 0))
 	var d_pending := int(dropped.get("pending", 0))
-	var d_total := d_limit + d_pending + int(dropped.get("debug", 0))
-	_dropped.text = "丢弃 %d（容量 %d / 队列 %d）" % [d_total, d_limit, d_pending]
+	var d_fallback := int(dropped.get("fallback", 0))
+	var d_total := d_limit + d_pending + d_fallback + int(dropped.get("debug", 0))
+	_dropped.text = "有 %d 条日志未能保留" % d_total
+	_dropped.tooltip_text = "容量限制 %d / 后台队列 %d / 磁盘回退 %d / 调试级别 %d" % [
+		d_limit, d_pending, d_fallback, int(dropped.get("debug", 0))]
 
 
 func _drop_counts() -> Dictionary:
 	if _selected == _logger.get_run_id():
 		var stats: Dictionary = _logger.get_stats()
-		return {"limit": stats.get("dropped_limit", 0), "pending": stats.get("dropped_pending", 0), "debug": stats.get("dropped_debug", 0)}
+		return {"limit": stats.get("dropped_limit", 0), "pending": stats.get("dropped_pending", 0),
+			"debug": stats.get("dropped_debug", 0), "fallback":stats.get("dropped_fallback", 0)}
 	for run in _logger.list_runs():
 		if run.id == _selected:
-			return {"limit": run.get("dropped_limit", 0), "pending": run.get("dropped_pending", 0), "debug": run.get("dropped_debug", 0)}
+			return {"limit": run.get("dropped_limit", 0), "pending": run.get("dropped_pending", 0),
+				"debug": run.get("dropped_debug", 0), "fallback":run.get("dropped_fallback", 0)}
 	return {}
 
 

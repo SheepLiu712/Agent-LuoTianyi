@@ -54,15 +54,7 @@ func _apply_action_hierarchy() -> void:
 
 func _refine_modal_height() -> void:
 	var token := _refine_nonce
-	for _pass in 4:
-		await get_tree().process_frame
-		if not visible or token != _refine_nonce:
-			return
-		var expected_width := float(size.x - ModalWindowLayout.DIALOG_GUTTER * 2)
-		if absf(%Panel.size.x - expected_width) <= 2.0 and %Message.size.x > 1.0:
-			break
-	if visible and token == _refine_nonce:
-		ModalWindowLayout.refine_height(self, %Panel, %Message)
+	await ModalWindowLayout.refine_after_layout(self, %Panel, %Message, func(): return token == _refine_nonce)
 
 
 func _cancel() -> void:
@@ -79,6 +71,4 @@ func get_cancel_button() -> Button:
 
 
 func _input(event: InputEvent) -> void:
-	if visible and event.is_action_pressed("ui_cancel"):
-		get_viewport().set_input_as_handled()
-		_cancel()
+	ModalWindowLayout.handle_cancel(self, event, _cancel)

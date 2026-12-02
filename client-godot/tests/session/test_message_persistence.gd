@@ -17,6 +17,7 @@ func _initialize() -> void:
 func run() -> void:
 	_root = "user://test-persistence-%d" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_root))
+	await _case_storage_unavailable()
 	await _case_roundtrip()
 	await _case_page_and_before()
 	await _case_scope_switch()
@@ -36,7 +37,7 @@ func _scope(tag: String) -> String:
 
 
 func _boot() -> Dictionary:
-	var worker := Worker.new(func() -> RefCounted: return Database.new())
+	var worker := Worker.new(func() -> RefCounted: return Database.new(), preload("res://tests/support/recording_logger.gd").new())
 	root.add_child(worker)
 	worker.start()
 	var session := ScopeSession.new(worker)
@@ -157,3 +158,27 @@ func _case_scope_switch() -> void:
 	}).wait()
 	check(not stale.ok and stale.code == "STALE_SCOPE", "old scope is rejected after the switch")
 	await _stop(context)
+
+
+class EmptyFetcher extends Node:
+	func fetch() -> Dictionary:
+		return {}
+	func cancel() -> void:
+		pass
+
+
+func _case_storage_unavailable() -> void:
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var sync = preload("res://src/session/history_sync.gd").new(EmptyFetcher.new(), null, logger)
+	var saved: Dictionary = await sync._persist({}, "initial")
+	check(not saved.ok and saved.code == "STORAGE_UNAVAILABLE", "closed history store explicitly fails persistence")
+	check(saved.persisted == false, "closed history store never claims persisted")
+	check(sync._can_display(saved), "online history remains displayable in degraded mode")
+	sync._session = {"history_epoch":"epoch", "latest_index":0}
+	var committed: Dictionary = await sync.apply_committed({"history_epoch":"epoch", "item":{"index":1}})
+	check(not committed.ok and not committed.persisted, "online committed row exposes unpersisted status")
+	check(sync._through_index == 1, "degraded online cursor still advances")
+	var persistence := Persistence.new()
+	var unavailable: Dictionary = await persistence.flush()
+	check(not unavailable.ok and unavailable.code == "STORAGE_UNAVAILABLE", "unopened outgoing persistence cannot flush successfully")
+	sync.free()

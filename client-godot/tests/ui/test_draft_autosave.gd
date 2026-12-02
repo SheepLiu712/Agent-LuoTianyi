@@ -16,7 +16,7 @@ func check(ok: bool, label: String) -> void:
 
 func run() -> void:
 	var root_path := "user://draft-autosave-test-%s" % Time.get_ticks_usec()
-	var store = load("res://src/storage/draft_store.gd").new(root_path)
+	var store = load("res://src/storage/draft_store.gd").new(root_path, load("res://tests/support/recording_logger.gd").new())
 	var editor := TextEdit.new()
 	root.add_child(editor)
 	var autosave = load("res://src/ui/draft_autosave.gd").new()

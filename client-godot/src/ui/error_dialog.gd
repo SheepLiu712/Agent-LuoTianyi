@@ -145,15 +145,7 @@ func _retry_show_next() -> void:
 
 func _refine_modal_height() -> void:
 	var token := _refine_nonce
-	for _pass in 4:
-		await get_tree().process_frame
-		if not visible or token != _refine_nonce:
-			return
-		var expected_width := float(size.x - ModalWindowLayout.DIALOG_GUTTER * 2)
-		if absf(_panel.size.x - expected_width) <= 2.0 and _text_label.size.x > 1.0:
-			break
-	if visible and token == _refine_nonce:
-		ModalWindowLayout.refine_height(self, _panel, _text_label, COMPACT_MIN_HEIGHT)
+	await ModalWindowLayout.refine_after_layout(self, _panel, _text_label, func(): return token == _refine_nonce, COMPACT_MIN_HEIGHT)
 
 
 func _dismiss() -> void:
@@ -167,9 +159,7 @@ func _dismiss() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if visible and event.is_action_pressed("ui_cancel"):
-		get_viewport().set_input_as_handled()
-		_dismiss()
+	ModalWindowLayout.handle_cancel(self, event, _dismiss)
 
 
 func _restore_focus() -> void:

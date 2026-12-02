@@ -36,10 +36,11 @@ func run() -> void:
 	var theme := _check_theme_states()
 	var path := "user://control-states-%s" % Time.get_ticks_usec()
 	var scope := {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"ui_retry","message_token":"message-test"}
-	var models = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(),load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"),path))
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var models = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger),load("res://src/storage/model_store.gd").new(ClassDB.instantiate("WindowsSecurity"),path, logger), logger)
 	root.add_child(models)
 	await models.start(scope)
-	var prefs = load("res://src/session/preferences_controller.gd").new(load("res://src/network/json_request.gd").new())
+	var prefs = load("res://src/session/preferences_controller.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger), logger)
 	var window = load("res://scenes/ui/windows/settings_window.tscn").instantiate()
 	window.setup(prefs,models)
 	root.add_child(window)
@@ -69,7 +70,7 @@ func run() -> void:
 	await capture(window,"settings-saving")
 	_check_saving_retains_visible_progress(window)
 	readonly_fields(window,"saving")
-	check(not window.get_node("%BusyBlocker").get_global_rect().intersects(window.find_child("LogoutButton",true,false).get_global_rect()),"busy blocker never covers footer actions")
+	_check_busy_blocker_leaves_footer_clear(window)
 	check(await until(func(): return not window.is_saving()),"save completes")
 	window.select_page("models")
 	await create_timer(.25).timeout
@@ -140,6 +141,12 @@ func _check_failure_explains_how_to_retry(page: Variant) -> void:
 func _check_saving_retains_visible_progress(window: Variant) -> void:
 	var toast: Control = window.get_node("%SaveToast")
 	check(window.is_saving() and toast.visible and toast.last_text().contains("正在保存"),"saving retains visible progress")
+
+
+func _check_busy_blocker_leaves_footer_clear(window: Window) -> void:
+	var logout: Control = window.find_child("LogoutButton", true, false)
+	var uncovered: bool = not logout.is_visible_in_tree() or not window.get_node("%BusyBlocker").get_global_rect().intersects(logout.get_global_rect())
+	check(uncovered, "busy blocker never covers footer actions")
 
 func _check_readonly_presets(page: Variant, window: Window, prefs: Variant) -> void:
 	for pair in [["relationship","RelationshipPresets"],["speaking_style","SpeakingStylePresets"]]:

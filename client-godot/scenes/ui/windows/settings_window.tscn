@@ -118,10 +118,10 @@ corner_radius_bottom_left = 6
 
 [node name="SettingsWindow" type="Window"]
 title = "设置"
-size = Vector2i(880, 760)
+size = Vector2i(960, 780)
 visible = false
-transient = true
-min_size = Vector2i(880, 760)
+transient = false
+min_size = Vector2i(720, 620)
 force_native = true
 theme = ExtResource("theme")
 script = ExtResource("script")
@@ -181,7 +181,7 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(32, 32)
 layout_mode = 2
 size_flags_vertical = 4
-tooltip_text = "切换详细/略缩"
+tooltip_text = "收起/展开侧边栏"
 theme_override_colors/icon_normal_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_colors/icon_hover_color = Color(0.121569, 0.2, 0.25098, 1)
 theme_override_colors/icon_pressed_color = Color(0.121569, 0.2, 0.25098, 1)
@@ -568,7 +568,7 @@ unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 11
-text = "AgentLuo v0.2.0.2"
+text = "AgentLuo"
 
 [node name="PagesArea" type="Control" parent="Body/Pages"]
 layout_mode = 2
@@ -698,11 +698,15 @@ theme_override_constants/margin_bottom = 14
 
 [node name="Row" type="HBoxContainer" parent="Body/Pages/PagesArea/RightColumn/CloseBar"]
 layout_mode = 2
+theme_override_constants/separation = 10
 
-[node name="Spacer" type="Control" parent="Body/Pages/PagesArea/RightColumn/CloseBar/Row"]
+[node name="CleanStatus" type="Label" parent="Body/Pages/PagesArea/RightColumn/CloseBar/Row"]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-mouse_filter = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 13
+text = "所有修改已保存"
 
 [node name="UserAgreement" type="Button" parent="Body/Pages/PagesArea/RightColumn/CloseBar/Row"]
 unique_name_in_owner = true

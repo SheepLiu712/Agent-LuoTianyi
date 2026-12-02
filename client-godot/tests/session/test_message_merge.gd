@@ -80,7 +80,7 @@ func check(ok: bool, label: String) -> void:
 func _session() -> Dictionary:
 	var transport := FakeTransport.new()
 	var persistence := FakePersistence.new()
-	var session = Session.new(transport, null, QuietMedia.new(), null, null, null, null, persistence)
+	var session = Session.new(transport, preload("res://tests/support/recording_logger.gd").new(), QuietMedia.new(), null, null, null, null, persistence)
 	root.add_child(session)
 	session._connection_changed({"phase": "ready", "code": ""})
 	return {"session": session, "transport": transport, "persistence": persistence}

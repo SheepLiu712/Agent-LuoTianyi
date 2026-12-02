@@ -10,22 +10,32 @@ const Tokens = preload("res://src/ui/design_tokens.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 @export var settings: Resource = preload("res://src/storage/settings_store.gd").new()
 const Ripple := preload("res://src/avatar/touch_ripple.gd")
+const DEFAULT_AVATAR_BG := preload("res://assets/ui/bg2.jpg")
 @onready var avatar: Driver = %Driver
 @onready var _error_label: Label = %Error
 @onready var _reset_button: Button = %Reset
 var framing: RefCounted
 var _dragging := false
 var _ui_style: RefCounted
+var _prefs: RefCounted
+var _local_assets: RefCounted
+var _window_focused := true
 var _heading_style: StyleBoxFlat
 var _reset_styles: Array[StyleBoxFlat] = []
 var _dynamic_post: Dictionary = {}
 var _dynamic_opening := false
 var _card_tween: Tween
+var _log: RefCounted
+
+
+func set_logger(logger: RefCounted) -> void:
+	_log = logger.for_module("app")
 
 func set_unread_dynamic(post: Dictionary) -> void:
 	_cancel_card_tween()
 	_dynamic_post = post.duplicate(true) if not post.is_empty() else {}
-	%Heading.visible = not post.is_empty()
+	var allow_card := _prefs == null or bool(_prefs.get_value("avatar_show_unread_card"))
+	%Heading.visible = allow_card and not post.is_empty()
 	if post.is_empty():
 		get_node("Heading/Identity/Companion").text = ""
 		%Heading.tooltip_text = ""
@@ -33,6 +43,59 @@ func set_unread_dynamic(post: Dictionary) -> void:
 	get_node("Heading/Identity/Name").text = "%s · 未读动态" % post.get("author_name", "洛天依")
 	get_node("Heading/Identity/Companion").text = post.get("content", "")
 	%Heading.tooltip_text = post.get("content", "")
+
+
+func set_personalization(prefs: RefCounted, local_assets: RefCounted = null) -> void:
+	if _prefs != null and _prefs.changed.is_connected(_on_prefs_changed):
+		_prefs.changed.disconnect(_on_prefs_changed)
+	_prefs = prefs
+	_local_assets = local_assets
+	if _prefs != null:
+		_prefs.changed.connect(_on_prefs_changed)
+	if is_node_ready():
+		_apply_personalization()
+
+
+func _on_prefs_changed(_keys: Array) -> void:
+	_apply_personalization()
+
+
+func _apply_personalization() -> void:
+	if _prefs == null or not is_node_ready():
+		return
+	if not bool(_prefs.get_value("avatar_eye_follow")) and is_instance_valid(avatar):
+		avatar.set_gaze(Vector2.ZERO)
+	%Heading.visible = bool(_prefs.get_value("avatar_show_unread_card")) and not _dynamic_post.is_empty()
+	_apply_avatar_background()
+	_apply_avatar_fps()
+
+
+func _apply_avatar_background() -> void:
+	var bg := get_node_or_null("Stage/Background") as TextureRect
+	if bg == null:
+		return
+	var bg_path := str(_prefs.get_value("avatar_bg_path"))
+	var custom_tex: Texture2D = _local_assets.load_texture(bg_path) if (_local_assets != null and not bg_path.is_empty()) else null
+	bg.texture = custom_tex if custom_tex != null else DEFAULT_AVATAR_BG
+
+
+func _apply_avatar_fps() -> void:
+	if is_instance_valid(avatar) and avatar.has_method("set_target_fps"):
+		avatar.set_target_fps(int(_prefs.get_value("avatar_fps")))
+
+
+func get_framing_state() -> Dictionary:
+	if framing != null and framing.has_method("get_state"):
+		return framing.get_state()
+	return {"zoom": 1.2, "offset": Vector2.ZERO}
+
+
+func reset_framing() -> void:
+	if framing == null:
+		return
+	framing.reset()
+	_layout_avatar()
+	_save()
 
 func set_ui_style(style: RefCounted) -> void:
 	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
@@ -99,8 +162,8 @@ func _ready() -> void:
 		ErrorDialog.present(self, "角色资源缺失，请重新解压完整程序。")
 		return
 	var restored: Error = framing.load_settings()
-	if restored != OK and restored != ERR_FILE_NOT_FOUND:
-		push_warning("Avatar framing restore failed: %s" % restored)
+	if restored != OK and restored != ERR_FILE_NOT_FOUND and _log != null:
+		_log.warn("avatar_applied", {"code": "INVALID_CONFIG", "phase": "failed", "detail": "avatar framing restore failed: %s" % error_string(restored)})
 	resized.connect(_layout_avatar)
 	_layout_avatar()
 	gui_input.connect(_handle_pointer)
@@ -178,22 +241,29 @@ func _reset_heading_visuals() -> void:
 		%Heading.modulate = Color.WHITE
 
 func _save() -> void:
-	if framing.save_settings() != OK:
-		push_warning("Avatar framing save failed")
+	var error: Error = framing.save_settings()
+	if error != OK and _log != null:
+		_log.warn("avatar_applied", {"code": "SAVE_FAILED", "phase": "failed", "detail": "avatar framing save failed: %s" % error_string(error)})
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and is_instance_valid(avatar):
-		avatar.set_gaze(Vector2.ZERO)
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and _dragging:
-		_dragging = false
-		_save()
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_window_focused = true
+	elif what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_window_focused = false
+		if is_instance_valid(avatar):
+			avatar.set_gaze(Vector2.ZERO)
+		if _dragging:
+			_dragging = false
+			_save()
 
 
 func _process(_delta: float) -> void:
 	var minimized: bool = window_system.minimized(get_window())
+	var pause_inactive := _prefs != null and bool(_prefs.get_value("avatar_pause_on_inactive"))
+	var paused := minimized or (pause_inactive and not _window_focused)
 	avatar.visible = not minimized
-	avatar.process_mode = Node.PROCESS_MODE_DISABLED if minimized else Node.PROCESS_MODE_INHERIT
+	avatar.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
 
 func _handle_button(event: InputEventMouseButton) -> void:
 	if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
@@ -221,7 +291,8 @@ func _handle_touch(event: InputEventMouseButton) -> void:
 	accept_event()
 
 func _handle_motion(event: InputEventMouseMotion) -> void:
-	if %Stage.size.x > 0 and %Stage.size.y > 0:
+	var eye_follow := _prefs == null or bool(_prefs.get_value("avatar_eye_follow"))
+	if eye_follow and %Stage.size.x > 0 and %Stage.size.y > 0:
 		avatar.set_gaze(Vector2(event.position.x / %Stage.size.x * 2 - 1, 1 - event.position.y / %Stage.size.y * 2))
 	if _dragging:
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):

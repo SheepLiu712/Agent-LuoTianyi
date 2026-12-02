@@ -1,23 +1,23 @@
 extends Node
+const Transport = preload("res://src/network/http_transport.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const Response = preload("res://src/network/account_response.gd")
-signal _http_finished(response: Dictionary)
 const FIELDS := {
 	"login":["username", "password"], "register":["username", "password", "invite_code"],
 	"reset":["invite_code", "new_username", "new_password"], "auto_login":["username", "token"]}
 var _security: Object
-var _timeout: float
 var _busy := false
 var _generation := 0
-var _http: HTTPRequest
+var _transport: Node
 var _logger: RefCounted
 
-func _init(security: Object, timeout: float = 15.0, logger: RefCounted = null) -> void:
+func _init(security: Object, timeout: float, logger: RefCounted) -> void:
 	_security = security
-	_timeout = maxf(timeout, 0.05)
 	_logger = logger
+	_transport = Transport.new(timeout, Defaults.ACCOUNT_MAX_BODY_BYTES, logger)
+	add_child(_transport)
 
 func request(operation: String, server: String, fields: Dictionary) -> Dictionary:
 	if _busy:
@@ -125,41 +125,16 @@ func _accept(base: String, version: String, kind: String, payload: Dictionary, g
 	return response
 
 func _exchange(url: String, method: int, payload: Dictionary = {}) -> Dictionary:
-	var started := Time.get_ticks_usec()
-	var trace_id := Schema.new_trace_id("req")
-	var route := Schema.route_for(url)
-	var target := Schema.origin_for(url)
-	var method_name := Events.method_name(method)
-	var http := HTTPRequest.new()
-	_http = http
-	http.timeout = _timeout
-	http.max_redirects = 0
-	http.body_size_limit = 65536
-	add_child(http)
-	http.request_completed.connect(func(result, status, _headers, body):
-		if _http != http:
-			return
-		var response := Response.decode(result, status, body)
-		if result != HTTPRequest.RESULT_SUCCESS:
-			response.detail = Events.http_result_name(result)
-		Events.http(_logger, response, status, body.size(), started, trace_id, route, method_name, target)
-		response.trace_id = trace_id
-		response.duration_ms = int((Time.get_ticks_usec() - started) / 1000)
-		response.bytes = body.size()
-		_http_finished.emit(response))
-	var error := http.request(url, PackedStringArray(["Content-Type: application/json"]), method,
-		JSON.stringify(payload) if method == HTTPClient.METHOD_POST else "")
-	var response: Dictionary
-	if error != OK:
-		response = _failure("NETWORK_ERROR", 0, Events.request_error_detail(error))
-		Events.http(_logger, response, 0, 0, started, trace_id, route, method_name, target)
-	else:
-		response = await _http_finished
-	response.request_sent = method == HTTPClient.METHOD_POST and error == OK
-	response.trace_id = trace_id
-	response.duration_ms = int((Time.get_ticks_usec() - started) / 1000)
-	_http = null
-	http.queue_free()
+	var response: Dictionary = await _transport.send(url, method,
+		PackedStringArray(["Content-Type: application/json"]),
+		JSON.stringify(payload) if method == HTTPClient.METHOD_POST else "", _decode)
+	response.request_sent = method == HTTPClient.METHOD_POST and response.get("request_sent", false)
+	return response
+
+func _decode(result: int, status: int, _headers: PackedStringArray, body: PackedByteArray) -> Dictionary:
+	var response := Response.decode(result, status, body)
+	if result != HTTPRequest.RESULT_SUCCESS:
+		response.detail = Events.http_result_name(result)
 	return response
 
 static func _failure(code: String, status: int = 0, detail: String = "") -> Dictionary:
@@ -167,9 +142,7 @@ static func _failure(code: String, status: int = 0, detail: String = "") -> Dict
 
 func cancel() -> void:
 	_generation += 1
-	if is_instance_valid(_http):
-		_http.cancel_request()
-		_http_finished.emit(_failure("CANCELLED"))
+	_transport.cancel()
 
 func _exit_tree() -> void:
 	cancel()
@@ -204,4 +177,5 @@ func _validated_response(operation: String, response: Dictionary) -> Dictionary:
 			return invalid
 		data[field] = response.data[field]
 	return {"ok":true, "code":"OK", "status":response.status, "data":data,
+		"request_sent":response.get("request_sent", false),
 		"trace_id":response.get("trace_id", ""), "duration_ms":response.get("duration_ms", 0)}

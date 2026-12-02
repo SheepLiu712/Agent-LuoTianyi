@@ -28,10 +28,12 @@ func check_icon(view: Node, name: String, resource: String, emoji: bool, size: i
 
 func make_app(directory: String) -> Control:
 	var security = ClassDB.instantiate("WindowsSecurity")
+	var logger = load("res://tests/support/recording_logger.gd").new()
 	var account = load("res://src/session/account_session.gd").new(
-		load("res://src/network/account_api.gd").new(security),
+		load("res://src/network/account_api.gd").new(security, 15.0, logger),
 		load("res://src/storage/godot_storage_service.gd").new(directory + "/account.cfg",
-		load("res://src/storage/credential_store.gd").new(security, directory + "/tokens")))
+		load("res://src/storage/credential_store.gd").new(security, directory + "/tokens", logger)),
+		logger)
 	var app = load("res://scenes/main.tscn").instantiate()
 	app.setup(account, directory + "/window.cfg")
 	root.add_child(app)
@@ -185,11 +187,12 @@ func _check_style_combinations(app: Variant, workspace: Variant, settings: Varia
 		var label: String = pair[0] + "-" + pair[1]
 		var form_scroll: ScrollContainer = settings.get_node("%Content")
 		await create_timer(.2).timeout
-		form_scroll.ensure_control_visible(page.get_node("%UiStylePresets"))
+		var style_control: Control = page.find_child("StyleSegmented", true, false)
+		form_scroll.ensure_control_visible(style_control)
 		await process_frame
 		await process_frame
-		check(form_scroll.get_global_rect().encloses(page.get_node("%UiStylePresets").get_global_rect()), "style selector remains reachable")
-		check(not page.get_node("%IconStylePresets").visible, "icon style selector entry remains hidden")
+		check(form_scroll.get_global_rect().encloses(style_control.get_global_rect()), "style selector remains reachable")
+		check(not page.get_node("%IconStylePresets").visible, "legacy icon style dropdown entry remains hidden")
 		await capture(settings, "settings-" + label)
 		settings.hide()
 		await capture(root, "chat-" + label)

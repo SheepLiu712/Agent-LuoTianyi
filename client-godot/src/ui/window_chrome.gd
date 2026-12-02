@@ -4,6 +4,7 @@ const DEFAULT_HOST := preload("res://resources/platform/window_host.tres")
 
 @export var login_mode := false
 @export var host: Resource
+var _log: RefCounted
 
 
 func _init() -> void:
@@ -12,6 +13,17 @@ func _init() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	if host == null:
 		host = DEFAULT_HOST.duplicate()
+
+
+func set_logger(logger: RefCounted) -> void:
+	_log = logger.for_module("app")
+	if host != null and host.has_signal("save_failed") and not host.save_failed.is_connected(_on_host_save_failed):
+		host.save_failed.connect(_on_host_save_failed)
+
+
+func _on_host_save_failed(error: Error) -> void:
+	if _log != null:
+		_log.warn("window_state_changed", {"phase": "close", "code": "SAVE_FAILED", "detail": error_string(error)})
 
 
 func _enter_tree() -> void:

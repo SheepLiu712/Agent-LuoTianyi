@@ -1,7 +1,9 @@
 extends Node
+const Character = preload("res://src/domain/character.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
-const Schema = preload("res://src/storage/log_schema.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const Events = preload("res://src/logging/log_events.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
 signal state_changed(state: Dictionary)
 signal delivery_changed(id: String, state: String, code: String)
 signal receipt_received(id: String, receipt: Dictionary)
@@ -35,7 +37,7 @@ var _audio_started := -1
 var _connection_generation: int = 0
 var _interaction_id: String = ""
 
-func _init(clock: Callable = Callable(), logger: RefCounted = null) -> void:
+func _init(clock: Callable, logger: RefCounted) -> void:
 	_clock = clock if clock.is_valid() else Time.get_ticks_msec
 	_logger = logger
 	_outbox.delivery_changed.connect(func(id, state, code): delivery_changed.emit(id, state, code))
@@ -49,26 +51,24 @@ func start(session: Dictionary) -> Error:
 	if base.is_empty() or not is_inside_tree():
 		return ERR_INVALID_PARAMETER
 	if not ServerAddress.allows_insecure(base):
-		if _logger != null:
-			_logger.record_as("network", "network_ws_auth", {"action":"connect", "outcome":"denied",
-				"reason_code":"INSECURE_SERVER", "code":"INSECURE_SERVER",
-				"subject":Schema.hash_subject(base, str(session.username)), "channel":"ws",
-				"route":"/chat_ws", "duration_ms":0})
+		_logger.record_as("network", "network_ws_auth", {"action":"connect", "outcome":"denied",
+			"reason_code":"INSECURE_SERVER", "code":"INSECURE_SERVER",
+			"subject":Schema.hash_subject(base, str(session.username)), "channel":"ws",
+			"route":"/chat_ws", "duration_ms":0})
 		return ERR_INVALID_PARAMETER
 	var fingerprint := JSON.stringify([base, session.username, session.message_token]).sha256_text()
 	stop()
 	if fingerprint == _rejected:
-		if _logger != null:
-			_logger.record_as("network", "network_ws_auth", {"action":"auth", "outcome":"denied",
-				"reason_code":_rejected_code, "code":_rejected_code,
-				"subject":Schema.hash_subject(base, str(session.username)), "channel":"ws",
-				"route":"/chat_ws", "duration_ms":0, "trace_id":Schema.new_trace_id("ws")})
+		_logger.record_as("network", "network_ws_auth", {"action":"auth", "outcome":"denied",
+			"reason_code":_rejected_code, "code":_rejected_code,
+			"subject":Schema.hash_subject(base, str(session.username)), "channel":"ws",
+			"route":"/chat_ws", "duration_ms":0, "trace_id":Schema.new_trace_id("ws")})
 		_set_state("auth_rejected", _rejected_code)
 		return ERR_UNAUTHORIZED
 	_rejected = ""
 	_rejected_code = ""
 	_session = {"server":base, "username":session.username, "message_token":session.message_token,
-		"character_id":session.get("character_id", "luotianyi")}
+		"character_id":session.get("character_id", Character.DEFAULT_ID)}
 	_fingerprint = fingerprint
 	_reconnect_attempt = 0
 	_connect_started = Time.get_ticks_usec()
@@ -154,18 +154,18 @@ func _tick_deadline(now: int) -> void:
 			detail = "WebSocket auth deadline exceeded"
 		elif _state.phase == "initializing":
 			code = "CHAT_READY_TIMEOUT"
-			detail = "chat.ready was not received within 15 seconds"
+			detail = "chat.ready deadline exceeded"
 		_disconnect(now, code, detail)
 
 func _tick_heartbeat(now: int) -> void:
 	if _state.phase != "ready":
 		return
 	# TCP 半开时 WebSocketPeer 仍会报 OPEN；只发不收会让连接永远停在 ready。
-	if _ping_sent_at >= 0 and now - _ping_sent_at >= 15000:
-		_disconnect(now, "HEARTBEAT_TIMEOUT", "heartbeat response not received within 15 seconds")
+	if _ping_sent_at >= 0 and now - _ping_sent_at >= Defaults.effective_timeout_ms(15000):
+		_disconnect(now, "HEARTBEAT_TIMEOUT", "heartbeat response deadline exceeded")
 		return
-	if now - _last_rx >= 35000:
-		_disconnect(now, "HEARTBEAT_TIMEOUT", "no socket traffic for 35 seconds")
+	if now - _last_rx >= Defaults.effective_timeout_ms(35000):
+		_disconnect(now, "HEARTBEAT_TIMEOUT", "socket traffic deadline exceeded")
 		return
 	if now >= _next_heartbeat:
 		_ping_id += 1
@@ -184,7 +184,7 @@ func _connect_socket(now: int) -> void:
 	_peer.max_queued_packets = 64
 	var base: String = _session.server
 	var url := ("wss://" + base.substr(8) if base.begins_with("https://") else "ws://" + base.substr(7)) + "/chat_ws"
-	_deadline = now + 8000
+	_deadline = now + Defaults.effective_timeout_ms(8000)
 	_ping_id = 0
 	_ping_sent_at = -1
 	_last_rx = now
@@ -231,7 +231,7 @@ func _handle_auth_ok(now: int) -> void:
 	if _state.phase != "authenticating":
 		return
 	_last_rx = now
-	_deadline = now + 15000
+	_deadline = now + Defaults.effective_timeout_ms(15000)
 	_set_state("initializing", "")
 	_log_ws("connect", "auth_ok", "success", int((Time.get_ticks_usec() - _connect_started) / 1000), 0)
 
@@ -250,7 +250,7 @@ func _valid_chat_ready(payload: Dictionary) -> bool:
 	var version: Variant = payload.get("schema_version")
 	if typeof(version) not in [TYPE_INT, TYPE_FLOAT] or version != 1:
 		return false
-	if payload.get("character_id") != _session.get("character_id", "luotianyi"):
+	if payload.get("character_id") != _session.get("character_id", Character.DEFAULT_ID):
 		return false
 	var interaction: Variant = payload.get("interaction_id")
 	return interaction is String and not interaction.strip_edges().is_empty()
@@ -308,18 +308,16 @@ func _protocol_error(now: int) -> void:
 func _set_state(phase: String, code: String) -> void:
 	_state = {"phase":phase, "code":code}
 	state_changed.emit(get_state())
-	if _logger != null:
-		_logger.record_as("system", "state_snapshot", {"level":"DEBUG",
-			"data":{"phase":phase, "code":code, "reconnect":_reconnect_attempt}})
+	_logger.record_as("system", "state_snapshot", {"level":"DEBUG",
+		"data":{"phase":phase, "code":code, "reconnect":_reconnect_attempt}})
 
 func _reject_auth(code: String, detail: String = "") -> void:
-	if _logger != null:
-		_logger.record_as("network", "network_ws_auth", {"action":"auth", "outcome":"denied",
-			"reason_code":code, "code":code,
-			"subject":Schema.hash_subject(str(_session.get("server", "")), str(_session.get("username", ""))),
-			"channel":"ws", "route":"/chat_ws", "duration_ms":0,
-			"trace_id":_connect_trace if Schema.is_trace_id(_connect_trace) else Schema.new_trace_id("ws"),
-			"detail":detail})
+	_logger.record_as("network", "network_ws_auth", {"action":"auth", "outcome":"denied",
+		"reason_code":code, "code":code,
+		"subject":Schema.hash_subject(str(_session.get("server", "")), str(_session.get("username", ""))),
+		"channel":"ws", "route":"/chat_ws", "duration_ms":0,
+		"trace_id":_connect_trace if Schema.is_trace_id(_connect_trace) else Schema.new_trace_id("ws"),
+		"detail":detail})
 	_rejected = _fingerprint
 	_rejected_code = code
 	_close_socket()
@@ -333,8 +331,6 @@ static func _error_code(payload: Dictionary, fallback: String) -> String:
 	return payload.code if payload.get("code") is String and not payload.code.is_empty() else fallback
 
 func _log_auth(code: String, detail: String = "") -> void:
-	if _logger == null:
-		return
 	_logger.record_as("network", "network_ws_auth", {"action":"auth", "outcome":"denied",
 		"reason_code":code, "code":code,
 		"subject":Schema.hash_subject(str(_session.get("server", "")), str(_session.get("username", ""))),
@@ -352,7 +348,7 @@ func _poll_socket(now: int) -> void:
 	var ready := _peer.get_ready_state()
 	if ready == WebSocketPeer.STATE_OPEN:
 		if _state.phase == "connecting":
-			_deadline = now + 5000
+			_deadline = now + Defaults.effective_timeout_ms(5000)
 			_set_state("authenticating", "")
 			_send_control("user_auth", {"username":_session.username, "token":_session.message_token,
 				"capabilities":["negative_ack_v1"]}, now)
@@ -454,9 +450,8 @@ func _payload_detail(payload: Dictionary) -> String:
 func _flush_audio_access() -> void:
 	if _audio_frames <= 0:
 		return
-	if _logger != null:
-		var now: int = _clock.call()
-		Events.ws_audio(_logger, _connect_trace, _audio_frames, _audio_bytes, now - _audio_started)
+	var now: int = _clock.call()
+	Events.ws_audio(_logger, _connect_trace, _audio_frames, _audio_bytes, now - _audio_started)
 	_audio_frames = 0
 	_audio_bytes = 0
 	_audio_started = -1

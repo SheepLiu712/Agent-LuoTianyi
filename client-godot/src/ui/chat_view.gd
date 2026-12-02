@@ -12,7 +12,9 @@ const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
-const DecisionDialog = preload("res://scenes/ui/components/decision_dialog.tscn")
+const WALLPAPER_SHADER := preload("res://assets/ui/wallpaper_blur.gdshader")
+const DEFAULT_CHAT_AVATAR := preload("res://assets/ui/tianyi_icon.png")
+const DECISION_DIALOG_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
 const MIN_COMPOSER_HEIGHT := 44.0
 const MAX_COMPOSER_HEIGHT := 320.0
 const AUTO_MAX_HEIGHT := 128.0
@@ -64,6 +66,15 @@ var _refresh_queued := false
 var _volume_trigger: RefCounted
 var _connection_retry: Button
 var _connection_cancel: Button
+var _prefs: RefCounted
+var _local_assets: RefCounted
+var _wallpaper_rect: TextureRect
+var _wallpaper_mat: ShaderMaterial
+var _composer_prompt_btn: Button
+var _composer_prompt_menu: PopupMenu
+var _server_agent_avatar: Texture2D
+var _loaded_wallpaper_path := ""
+var _loaded_wallpaper_tex: Texture2D = null
 
 func set_ui_style(style: RefCounted) -> void:
 	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
@@ -83,8 +94,193 @@ func _apply_ui_style() -> void:
 	_ui_style.apply_composer_style(_composer_style)
 	_ui_style.apply_composer_box_style(_composer_box_style)
 	_send_button.add_theme_constant_override("icon_max_width", 16)
+	_apply_dark_and_wallpaper_style()
 	_sync_composer_focus_border()
 	_sync_history_banner(_last_history_phase)
+
+
+func set_personalization(prefs: RefCounted, local_assets: RefCounted = null) -> void:
+	if _prefs != null and _prefs.changed.is_connected(_on_prefs_changed):
+		_prefs.changed.disconnect(_on_prefs_changed)
+	_prefs = prefs
+	_local_assets = local_assets
+	if _prefs != null:
+		_prefs.changed.connect(_on_prefs_changed)
+	if is_node_ready():
+		_scroll.set_preferences(_prefs)
+		_apply_personalization()
+
+
+func _on_prefs_changed(keys: Array) -> void:
+	if _prefs == null or not is_node_ready():
+		return
+	if keys.is_empty():
+		_apply_personalization()
+		return
+	if keys.has("send_shortcut"):
+		_input.set_send_shortcut(str(_prefs.get_value("send_shortcut")))
+		_update_density()
+	if keys.has("local_chat_title") or keys.has("local_agent_avatar_path"):
+		_sync_local_identity()
+	if keys.has("quick_prompts") or keys.has("show_quick_prompts_empty") or keys.has("show_quick_prompts_composer"):
+		_sync_quick_prompts()
+	if keys.has("chat_wallpaper_enabled") or keys.has("chat_wallpaper_path") or keys.has("chat_wallpaper_blur") or keys.has("chat_wallpaper_mask"):
+		_apply_dark_and_wallpaper_style()
+
+
+func _apply_personalization() -> void:
+	if _prefs == null or not is_node_ready():
+		return
+	_input.set_send_shortcut(str(_prefs.get_value("send_shortcut")))
+	_update_density()
+	_sync_local_identity()
+	_sync_quick_prompts()
+	_apply_dark_and_wallpaper_style()
+
+
+func _ensure_wallpaper_node() -> void:
+	if _wallpaper_rect != null:
+		return
+	var bg := get_node("Background") as Panel
+	bg.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	_wallpaper_mat = ShaderMaterial.new()
+	_wallpaper_mat.shader = WALLPAPER_SHADER
+	_wallpaper_rect = TextureRect.new()
+	_wallpaper_rect.name = "ChatWallpaper"
+	_wallpaper_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_wallpaper_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_wallpaper_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_wallpaper_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_wallpaper_rect.material = _wallpaper_mat
+	_wallpaper_rect.visible = false
+	bg.add_child(_wallpaper_rect)
+
+
+func _apply_dark_and_wallpaper_style() -> void:
+	if _ui_style == null or not is_node_ready():
+		return
+	var dark: bool = _ui_style.has_method("is_dark") and _ui_style.is_dark()
+	_apply_header_colors(dark)
+	_apply_wallpaper_visual(dark)
+
+
+func _apply_header_colors(dark: bool) -> void:
+	var title_lbl := get_node_or_null("Margin/Column/HeaderMargin/Heading/Identity/Title") as Label
+	if title_lbl != null:
+		title_lbl.add_theme_color_override("font_color", Color("e3edf3") if dark else Color("1f3340"))
+	_status.add_theme_color_override("font_color", Color("9fb2bf") if dark else Color("3f5563"))
+
+
+func _apply_wallpaper_visual(dark: bool) -> void:
+	if _wallpaper_rect == null:
+		_ensure_wallpaper_node()
+	var wp: Dictionary = _ui_style.get_wallpaper_config() if _ui_style.has_method("get_wallpaper_config") else {}
+	var wp_enabled := bool(wp.get("enabled", false))
+	var wp_path := str(wp.get("path", ""))
+	var tex: Texture2D = _load_wallpaper_texture(wp_enabled, wp_path)
+	_wallpaper_rect.visible = tex != null
+	if tex == null:
+		return
+	_wallpaper_rect.texture = tex
+	var blur := clampf(float(wp.get("blur", 6)), 0.0, 20.0)
+	var mask_v := clampi(int(wp.get("mask", 35)), -60, 60)
+	var mask_c := Color(1, 1, 1, float(mask_v) / 100.0) if mask_v >= 0 else Color(0, 0, 0, float(-mask_v) / 100.0)
+	_wallpaper_mat.set_shader_parameter("blur_radius", blur)
+	_wallpaper_mat.set_shader_parameter("mask_color", mask_c)
+	_wallpaper_mat.set_shader_parameter("brightness", 0.55 if dark else 1.0)
+
+
+func _load_wallpaper_texture(enabled: bool, path: String) -> Texture2D:
+	if not enabled or _local_assets == null or path.is_empty():
+		_loaded_wallpaper_path = ""
+		_loaded_wallpaper_tex = null
+		return null
+	if path == _loaded_wallpaper_path and _loaded_wallpaper_tex != null:
+		return _loaded_wallpaper_tex
+	_loaded_wallpaper_path = path
+	_loaded_wallpaper_tex = _local_assets.load_texture(path)
+	return _loaded_wallpaper_tex
+
+
+func _sync_local_identity() -> void:
+	var title_lbl := get_node_or_null("Margin/Column/HeaderMargin/Heading/Identity/Title") as Label
+	if title_lbl != null and _prefs != null:
+		var custom_title := str(_prefs.get_value("local_chat_title")).strip_edges()
+		title_lbl.text = custom_title if not custom_title.is_empty() else "和天依聊聊"
+	var resolved_avatar := _resolved_agent_avatar()
+	var head_av := get_node_or_null("Margin/Column/HeaderMargin/Heading/Avatar") as TextureRect
+	if head_av != null:
+		head_av.texture = resolved_avatar if resolved_avatar != null else DEFAULT_CHAT_AVATAR
+	_scroll.set_agent_avatar(resolved_avatar)
+
+
+func _resolved_agent_avatar() -> Texture2D:
+	if _prefs != null and _local_assets != null:
+		var path := str(_prefs.get_value("local_agent_avatar_path"))
+		if not path.is_empty():
+			var local_tex: Texture2D = _local_assets.load_texture(path)
+			if local_tex != null:
+				return local_tex
+	return _server_agent_avatar
+
+
+func _sync_quick_prompts() -> void:
+	if _prefs == null:
+		return
+	var prompts: Array = _prefs.get_value("quick_prompts") if _prefs.get_value("quick_prompts") is Array else []
+	var show_empty := bool(_prefs.get_value("show_quick_prompts_empty"))
+	%QuickPrompts.visible = show_empty and not prompts.is_empty()
+	for child in %QuickPrompts.get_children():
+		child.queue_free()
+	for text in prompts:
+		var btn := Button.new()
+		btn.text = str(text)
+		btn.custom_minimum_size = Vector2(0, 32)
+		btn.theme_type_variation = &"ChatPillButton"
+		btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		UiMotion.bind_tactile_press(btn, func(): return _ui_style)
+		var captured := str(text)
+		btn.pressed.connect(func(): _fill_quick_prompt(captured))
+		%QuickPrompts.add_child(btn)
+	_sync_composer_prompt_button(prompts, bool(_prefs.get_value("show_quick_prompts_composer")))
+
+
+func _sync_composer_prompt_button(prompts: Array, enabled: bool) -> void:
+	if _composer_prompt_btn == null:
+		var toolbar := %ImageButton.get_parent() as HBoxContainer
+		if toolbar == null:
+			return
+		_composer_prompt_btn = Button.new()
+		_composer_prompt_btn.name = "QuickPromptTool"
+		_composer_prompt_btn.text = "快捷语"
+		_composer_prompt_btn.tooltip_text = "插入常用快捷语"
+		_composer_prompt_btn.custom_minimum_size = Vector2(0, 32)
+		_composer_prompt_btn.theme_type_variation = &"SettingsButton"
+		_composer_prompt_btn.pressed.connect(_open_composer_prompt_menu)
+		toolbar.add_child(_composer_prompt_btn)
+		toolbar.move_child(_composer_prompt_btn, %VolumeButton.get_index() + 1)
+		_composer_prompt_menu = PopupMenu.new()
+		_composer_prompt_menu.id_pressed.connect(_on_composer_prompt_picked)
+		add_child(_composer_prompt_menu)
+	_composer_prompt_btn.visible = enabled and not prompts.is_empty()
+	_composer_prompt_menu.clear()
+	for index in prompts.size():
+		_composer_prompt_menu.add_item(str(prompts[index]), index)
+
+
+func _open_composer_prompt_menu() -> void:
+	if _composer_prompt_menu == null or _composer_prompt_menu.item_count == 0:
+		return
+	var pos := _composer_prompt_btn.get_global_rect().position if get_viewport().gui_embed_subwindows else _composer_prompt_btn.get_screen_position()
+	_composer_prompt_menu.popup(Rect2i(Vector2i(pos) - Vector2i(0, 120), Vector2i(220, 0)))
+
+
+func _on_composer_prompt_picked(id: int) -> void:
+	if _composer_prompt_menu == null:
+		return
+	var index := _composer_prompt_menu.get_item_index(id)
+	if index >= 0:
+		_fill_quick_prompt(_composer_prompt_menu.get_item_text(index))
 
 func setup(session: Node, drafts: RefCounted = null, scope: String = "") -> void:
 	_session = session
@@ -135,10 +331,10 @@ func _initialize() -> void:
 	_history_retry.pressed.connect(_session.retry_history)
 	_history_skip.pressed.connect(_session.skip_history)
 	_history_reset.pressed.connect(_confirm_reset_history)
-	_scroll.audio_action.connect(_audio_action)
-	_scroll.image_action.connect(_image_action)
-	_scroll.delivery_action.connect(_delivery_action)
-	_scroll.visible_messages.connect(_visible_audio)
+	_scroll.audio_action_requested.connect(_audio_action)
+	_scroll.image_action_requested.connect(_image_action)
+	_scroll.delivery_action_requested.connect(_delivery_action)
+	_scroll.visible_messages_changed.connect(_visible_audio)
 	_scroll.at_latest_changed.connect(_on_at_latest_changed)
 	_scroll.interacted.connect(_on_scroll_interacted)
 	if _session.has_method("load_older_history"):
@@ -146,15 +342,13 @@ func _initialize() -> void:
 	if _session.has_method("set_avatar"):
 		_session.user_avatar_changed.connect(_scroll.set_user_avatar)
 		if _session.has_signal("agent_avatar_changed"):
-			_session.agent_avatar_changed.connect(_scroll.set_agent_avatar)
-			_scroll.set_agent_avatar(_session.get_agent_avatar())
+			_session.agent_avatar_changed.connect(_on_server_agent_avatar_changed)
+			_on_server_agent_avatar_changed(_session.get_agent_avatar())
 		_scroll.set_user_avatar(_session.get_user_avatar())
 	_latest.pressed.connect(_to_latest)
 	_unread.pressed.connect(_request_unread)
 	_input.send_requested.connect(_send)
-	_input.image_pasted.connect(func(image):
-		_session.set_image_selecting(true)
-		_attach(Attachment.from_image(image)))
+	_input.image_pasted.connect(_on_image_pasted)
 	%ImageButton.pressed.connect(func():
 		_session.set_image_selecting(true)
 		files.select_image())
@@ -209,7 +403,8 @@ func _show_volume() -> void:
 
 func _send() -> void:
 	_session.note_read_interaction()
-	_session.set_typing(false)
+	# 正在输入仅作输入态提示，失败不影响消息发送。
+	var _typing_err: Variant = _session.set_typing(false)
 	var has_text := not _input.text.strip_edges().is_empty()
 	var has_attachment := not _attachment.is_empty()
 	if not has_text and not has_attachment:
@@ -228,8 +423,34 @@ func _send() -> void:
 
 ## 文本自动增高只决定下限：手动拖过的高度不会被一段短文本压回去。
 func _on_input_text_changed() -> void:
-	_session.set_typing(not _input.text.is_empty(), _input.text.length())
+	# 正在输入状态仅作弱提示，失败时无需打断编辑。
+	var _typing_err: Variant = _session.set_typing(not _input.text.is_empty(), _input.text.length())
+	if not _input.text.is_empty() and _prefs != null and bool(_prefs.get_value("voice_pause_on_typing")):
+		if _session != null and _session.has_method("pause_voice"):
+			_session.pause_voice()
 	_update_auto_height()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and _prefs != null and bool(_prefs.get_value("voice_pause_on_blur")):
+		if _session != null and _session.has_method("pause_voice"):
+			_session.pause_voice()
+
+
+func _on_server_agent_avatar_changed(texture: Texture2D) -> void:
+	_server_agent_avatar = texture
+	_sync_local_identity()
+
+
+func _on_image_pasted(image: Image) -> void:
+	_session.set_image_selecting(true)
+	var result: Dictionary = Attachment.from_image(image)
+	_attach(result)
+	if not bool(result.get("ok", false)):
+		return
+	var direct_send := _prefs != null and str(_prefs.get_value("paste_image_action")) == "send"
+	if direct_send and not _should_default_preview_image():
+		_confirm_attachment(null)
 
 func _update_auto_height() -> void:
 	var lines: int = _input.get_line_count()
@@ -308,7 +529,8 @@ func _clear_attachment(canceled: bool) -> void:
 	%ImageStatus.hide()
 	_attachment_save_failed = false
 	if _drafts != null and not _scope.is_empty():
-		_drafts.clear_attachment(_scope, "chat.image")
+		# 草稿清理失败已由 DraftStore._save 内部记录。
+		var _clear_err: Error = _drafts.clear_attachment(_scope, "chat.image")
 	if canceled: _session.set_image_selecting(false)
 	attachment_cleared.emit()
 
@@ -402,7 +624,7 @@ func _state_changed(state: Dictionary) -> void:
 	if phase == "auth_rejected":
 		if not _auth_announced:
 			_auth_announced = true
-			ErrorDialog.present(self, "聊天凭据已失效，请重新登录。")
+			ErrorDialog.present(self, "登录状态已失效，请重新登录。")
 	else:
 		_auth_announced = false
 	_announce_chat_code(str(state.code))
@@ -534,7 +756,8 @@ func _restore_drafts() -> void:
 	if stored.is_empty():
 		return
 	if not bool(stored.get("ok", false)):
-		_drafts.clear_attachment(_scope, "chat.image")
+		# 草稿清理失败已由 DraftStore._save 内部记录。
+		var _clear_err: Error = _drafts.clear_attachment(_scope, "chat.image")
 		_show_image_restore_error()
 		return
 	var bytes: PackedByteArray = stored.get("bytes", PackedByteArray())
@@ -542,7 +765,8 @@ func _restore_drafts() -> void:
 	if bool(result.get("ok", false)):
 		_apply_attachment(result)
 	else:
-		_drafts.clear_attachment(_scope, "chat.image")
+		# 草稿清理失败已由 DraftStore._save 内部记录。
+		var _invalid_clear_err: Error = _drafts.clear_attachment(_scope, "chat.image")
 		_show_image_restore_error()
 
 
@@ -573,7 +797,11 @@ func _update_density() -> void:
 	_unread.text = "未读" if compact else "定位未读"
 	_unread.tooltip_text = "定位未读消息"
 	if is_instance_valid(%Hint):
-		%Hint.text = "Enter 发送" if compact else "Enter 发送 · Shift+Enter 换行"
+		var ctrl_mode := _prefs != null and str(_prefs.get_value("send_shortcut")) == "ctrl_enter"
+		if ctrl_mode:
+			%Hint.text = "Ctrl+Enter 发送" if compact else "Ctrl+Enter 发送 · Enter 换行"
+		else:
+			%Hint.text = "Enter 发送" if compact else "Enter 发送 · Shift+Enter 换行"
 
 func _update_history_status(state: Dictionary) -> void:
 	var history: Dictionary = state.get("history",{"phase":"idle","count":0})
@@ -630,7 +858,7 @@ func _sync_history_banner(phase: String) -> void:
 
 
 func _confirm_reset_history() -> void:
-	var dialog = DecisionDialog.instantiate()
+	var dialog = DECISION_DIALOG_SCENE.instantiate()
 	dialog.title = "重建本地历史"
 	dialog.dialog_text = "将备份当前本地库并重新同步服务端历史。未发送消息不会自动重发，可在 recovery 备份中恢复。"
 	dialog.ok_button_text = "重建"

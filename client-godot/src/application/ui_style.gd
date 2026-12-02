@@ -1,8 +1,11 @@
 extends RefCounted
 ## Central theme & appearance state engine backed by DesignTokens.
 signal style_changed
+signal before_dark_mode_changed(to_dark: bool, origin_viewport: Viewport, origin_pos: Vector2)
+signal before_theme_transition(expand_new: bool, origin_viewport: Viewport, origin_pos: Vector2)
 
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const Preferences = preload("res://src/application/client_preferences.gd")
 const SECTION := "ui"
 const THEME_PATH := "res://theme/app_theme.tres"
 
@@ -25,20 +28,31 @@ var icon_style := "svg"
 var reduced_motion := false
 var default_preview_image := true
 var _store: Resource
+var _logger: RefCounted
 var _icon_registry: Array[Dictionary] = []
 var _theme: Theme = preload(THEME_PATH)
+static var _original_theme: Theme = preload(THEME_PATH).duplicate(true)
+var _preferences: RefCounted
+var _window_system: Resource
+var _extended_values: Dictionary = Preferences.defaults()
+var _pending_origin_vp: WeakRef = null
+var _pending_origin_pos := Vector2(-1.0, -1.0)
+var _has_pending_origin := false
+var _applied_font_family := ""
+var _applied_chat_font_size := -1
+static var _system_font_cache: Dictionary = {}
+
+
+func set_logger(logger: RefCounted) -> void:
+	_logger = logger
 
 
 func configure(store: Resource) -> void:
 	_store = store
-	if _store != null:
-		_store.load_settings()
-		var style: String = str(_store.get_value(SECTION, "style", "flat"))
-		var icons: String = str(_store.get_value(SECTION, "icons", "svg"))
-		ui_style = style if style in ["flat", "crystal"] else "flat"
-		icon_style = icons if icons in ["svg", "emoji"] else "svg"
-		reduced_motion = bool(_store.get_value(SECTION, "reduced_motion", false))
-		default_preview_image = bool(_store.get_value(SECTION, "default_preview_image", true))
+	var prefs := Preferences.new()
+	prefs.set_logger(_logger)
+	prefs.configure(store)
+	_read_preferences(prefs)
 	_apply_theme()
 
 
@@ -49,12 +63,16 @@ func save_preferences(style: String, icons: String, reduce_motion: Variant = nul
 	var next_preview: bool = default_preview_image if preview_image == null else bool(preview_image)
 	if _preferences_unchanged(style, icons, next_reduced, next_preview):
 		return OK
+	if _preferences != null:
+		return _preferences.save_values({"ui_style": style, "icon_style": icons,
+			"reduced_motion": next_reduced, "default_preview_image": next_preview})
 	if _store == null:
 		return ERR_UNCONFIGURED
 	var motion_changed := next_reduced != reduced_motion
 	var preview_changed := next_preview != default_preview_image
 	var snapshot := _snapshot_store(motion_changed, preview_changed)
 	var theme_changed := ui_style != style
+	var icons_changed := icon_style != icons
 	_write_store_preferences(style, icons, next_reduced, motion_changed, next_preview, preview_changed)
 	var error: Error = _store.save_settings()
 	if error != OK:
@@ -66,7 +84,8 @@ func save_preferences(style: String, icons: String, reduce_motion: Variant = nul
 	default_preview_image = next_preview
 	if theme_changed:
 		_apply_theme()
-	_refresh_icons()
+	if icons_changed:
+		_refresh_icons()
 	style_changed.emit()
 	return OK
 
@@ -115,6 +134,136 @@ func prefers_reduced_motion() -> bool:
 
 func should_default_preview_image() -> bool:
 	return default_preview_image
+
+
+func set_transition_origin(origin_viewport: Viewport, origin_pos: Vector2) -> void:
+	_pending_origin_vp = weakref(origin_viewport) if origin_viewport != null else null
+	_pending_origin_pos = origin_pos
+	_has_pending_origin = true
+
+
+func _consume_transition_origin() -> Dictionary:
+	var vp: Viewport = null
+	if _pending_origin_vp != null:
+		var candidate: Variant = _pending_origin_vp.get_ref()
+		if candidate is Viewport and is_instance_valid(candidate):
+			vp = candidate as Viewport
+	var pos := _pending_origin_pos if _has_pending_origin else Vector2(-1.0, -1.0)
+	_pending_origin_vp = null
+	_pending_origin_pos = Vector2(-1.0, -1.0)
+	_has_pending_origin = false
+	return {"viewport": vp, "pos": pos}
+
+
+func _notify_before_theme_transition(prev_dark: bool) -> void:
+	var next_dark := is_dark()
+	var origin := _consume_transition_origin()
+	if next_dark != prev_dark:
+		before_dark_mode_changed.emit(next_dark, origin.viewport, origin.pos)
+		before_theme_transition.emit(next_dark, origin.viewport, origin.pos)
+
+
+func set_window_system(ws: Resource) -> void:
+	var prev_dark := is_dark()
+	_window_system = ws
+	_notify_before_theme_transition(prev_dark)
+	_apply_theme()
+	style_changed.emit()
+
+
+func set_preferences(prefs: RefCounted) -> void:
+	if _preferences != null and _preferences.changed.is_connected(_on_preferences_changed):
+		_preferences.changed.disconnect(_on_preferences_changed)
+	_preferences = prefs
+	if _preferences != null:
+		_preferences.changed.connect(_on_preferences_changed)
+		sync_from_preferences(_preferences)
+
+
+func sync_from_preferences(prefs: RefCounted) -> void:
+	if prefs == null:
+		return
+	var prev_dark := is_dark()
+	var prev_icon_style := icon_style
+	_read_preferences(prefs)
+	_notify_before_theme_transition(prev_dark)
+	_apply_theme()
+	if icon_style != prev_icon_style:
+		_refresh_icons()
+	style_changed.emit()
+
+
+func _read_preferences(prefs: RefCounted) -> void:
+	_extended_values = prefs.get_all()
+	ui_style = str(prefs.get_value("ui_style"))
+	icon_style = str(prefs.get_value("icon_style"))
+	reduced_motion = bool(prefs.get_value("reduced_motion"))
+	default_preview_image = bool(prefs.get_value("default_preview_image"))
+
+
+func _on_preferences_changed(_keys: Array[String]) -> void:
+	sync_from_preferences(_preferences)
+
+
+func is_dark() -> bool:
+	if get_theme_mode() == "system":
+		return _window_system != null and _window_system.is_dark_mode()
+	return get_theme_mode() == "dark"
+
+
+func get_theme_mode() -> String:
+	return str(_extended_values.get("theme_mode", "light"))
+
+
+func get_crystal_alpha() -> float:
+	return float(_extended_values.get("crystal_alpha", 0.72))
+
+
+func get_accent_preset() -> String:
+	return str(_extended_values.get("accent_preset", "tianyi"))
+
+
+func accent_palette() -> Dictionary:
+	return Preferences.accent_palette(get_accent_preset())
+
+
+func get_bubble_me_color() -> Color:
+	return Color(str(_extended_values.get("bubble_me_color", "#cbe9ff")))
+
+
+func get_bubble_role_color() -> Color:
+	return Color(str(_extended_values.get("bubble_role_color", "#f2f7fb")))
+
+
+func get_font_family() -> String:
+	return str(_extended_values.get("font_family", "default"))
+
+
+func get_chat_font_size() -> int:
+	return int(_extended_values.get("chat_font_size", 14))
+
+
+func get_chat_density() -> String:
+	return str(_extended_values.get("chat_density", "standard"))
+
+
+func get_chat_spacing() -> int:
+	return int({"compact": 6, "standard": 12, "spacious": 20}.get(get_chat_density(), 12))
+
+
+func get_image_thumb_max() -> float:
+	return float(_extended_values.get("image_thumb_max", 250))
+
+
+func get_wallpaper_config() -> Dictionary:
+	return {"enabled": _extended_values.get("chat_wallpaper_enabled", false),
+		"path": _extended_values.get("chat_wallpaper_path", ""),
+		"blur": _extended_values.get("chat_wallpaper_blur", 6),
+		"mask": _extended_values.get("chat_wallpaper_mask", 35)}
+
+
+func _crystal_opacity(legacy: float) -> float:
+	return legacy if _preferences == null else get_crystal_alpha()
 
 
 func apply_view(view: Node, icons: Dictionary = {}) -> void:
@@ -172,13 +321,24 @@ static func apply_banner_box(stylebox: StyleBoxFlat, kind: String, crystal: bool
 
 
 func bubble_color(own: bool, base: Color) -> Color:
-	if not is_crystal():
-		return base
-	return Tokens.BUBBLE_OWN_CRYSTAL if own else Tokens.BUBBLE_OTHER_CRYSTAL
+	var color := base
+	var key := "bubble_me_color" if own else "bubble_role_color"
+	if _extended_values.get(key) != Preferences.defaults()[key]:
+		color = get_bubble_me_color() if own else get_bubble_role_color()
+	elif is_crystal():
+		color = Tokens.BUBBLE_OWN_CRYSTAL if own else Tokens.BUBBLE_OTHER_CRYSTAL
+	color = _appearance_color(color, false)
+	if is_crystal():
+		color.a = _crystal_opacity(color.a)
+	return color
 
 
 func time_chip_color(base: Color) -> Color:
-	return Tokens.TIME_CHIP_CRYSTAL if is_crystal() else base
+	var color: Color = Tokens.TIME_CHIP_CRYSTAL if is_crystal() else base
+	color = _appearance_color(color, false)
+	if is_crystal():
+		color.a = _crystal_opacity(color.a)
+	return color
 
 
 func apply_bubble_style(stylebox: StyleBoxFlat) -> void:
@@ -186,7 +346,7 @@ func apply_bubble_style(stylebox: StyleBoxFlat) -> void:
 	stylebox.set_border_width_all(1)
 	stylebox.border_color = Tokens.BORDER_CRYSTAL_SOFT if is_crystal() else Tokens.BORDER_FLAT
 	var color := stylebox.bg_color
-	color.a = minf(color.a, 0.94) if is_crystal() else 1.0
+	color.a = minf(color.a, _crystal_opacity(0.94)) if is_crystal() else 1.0
 	stylebox.bg_color = color
 	if is_crystal():
 		stylebox.shadow_color = Tokens.SHADOW_BUBBLE
@@ -201,8 +361,8 @@ func apply_surface_style(stylebox: StyleBoxFlat) -> void:
 	stylebox.set_border_width_all(1)
 	stylebox.border_color = Tokens.BORDER_CRYSTAL if is_crystal() else Tokens.BORDER_FLAT
 	var color := stylebox.bg_color
-	color.a = 0.92 if is_crystal() else 1.0
-	stylebox.bg_color = color
+	color.a = _crystal_opacity(0.92) if is_crystal() else 1.0
+	stylebox.bg_color = _appearance_color(color, false)
 	_apply_shadow(stylebox)
 
 
@@ -221,8 +381,8 @@ func apply_input_style(stylebox: StyleBoxFlat) -> void:
 	stylebox.set_border_width_all(1)
 	stylebox.border_color = Tokens.BORDER_CRYSTAL_INPUT if is_crystal() else Tokens.BORDER_FLAT
 	var color := stylebox.bg_color
-	color.a = 0.90 if is_crystal() else 1.0
-	stylebox.bg_color = color
+	color.a = _crystal_opacity(0.90) if is_crystal() else 1.0
+	stylebox.bg_color = _appearance_color(color, false)
 	stylebox.shadow_color = Tokens.SHADOW_CARD if is_crystal() else Tokens.SHADOW_CLEAR
 	stylebox.shadow_size = 3 if is_crystal() else 0
 	stylebox.shadow_offset = Vector2(0, 1) if is_crystal() else Vector2.ZERO
@@ -238,7 +398,7 @@ func apply_toast_style(stylebox: StyleBoxFlat, kind: String) -> void:
 	stylebox.content_margin_bottom = SPACE_SM
 	var palette: Dictionary = Tokens.TOAST_COLORS.get(kind, Tokens.TOAST_COLORS.info)
 	var background: Color = palette.get("bg", Color.WHITE)
-	background.a = 0.94 if is_crystal() else 1.0
+	background.a = _crystal_opacity(0.94) if is_crystal() else 1.0
 	stylebox.bg_color = background
 	stylebox.border_color = palette.get("border", Tokens.ACCENT_DEEP)
 	stylebox.set_border_width_all(1)
@@ -248,7 +408,7 @@ func apply_action_style(stylebox: StyleBoxFlat, state: String) -> void:
 	stylebox.set_corner_radius_all(Tokens.surface_radius(is_crystal()))
 	if state != "focus":
 		var color := stylebox.bg_color
-		color.a = minf(color.a, 0.94) if is_crystal() else 1.0
+		color.a = minf(color.a, _crystal_opacity(0.94)) if is_crystal() else 1.0
 		stylebox.bg_color = color
 	if is_crystal() and state in ["normal", "hover", "pressed"]:
 		stylebox.shadow_color = Tokens.SHADOW_ACTION
@@ -262,10 +422,13 @@ func apply_navigation_rail_style(stylebox: StyleBoxFlat) -> void:
 	if stylebox == null:
 		return
 	stylebox.bg_color = Tokens.NAV_RAIL_BG_CRYSTAL if is_crystal() else Tokens.NAV_RAIL_BG_FLAT
+	stylebox.bg_color = _surface_color(stylebox.bg_color)
 	stylebox.border_color = Tokens.NAV_RAIL_BORDER_CRYSTAL if is_crystal() else Tokens.NAV_RAIL_BORDER_FLAT
 
 
 func backdrop_gradient_colors() -> PackedColorArray:
+	if is_dark():
+		return PackedColorArray([Color("17212b"), Color("1d2b38")])
 	if is_crystal():
 		return PackedColorArray([Tokens.BACKDROP_START_CRYSTAL, Tokens.BACKDROP_END_CRYSTAL])
 	return PackedColorArray([Tokens.BACKDROP_START_FLAT, Tokens.BACKDROP_END_FLAT])
@@ -276,6 +439,7 @@ func apply_chat_card_style(stylebox: StyleBoxFlat) -> void:
 		return
 	apply_surface_style(stylebox)
 	stylebox.bg_color = Tokens.CHAT_SURFACE_CRYSTAL if is_crystal() else Tokens.SURFACE_WHITE
+	stylebox.bg_color = _surface_color(stylebox.bg_color)
 	if not is_crystal():
 		_clear_shadow(stylebox)
 
@@ -291,6 +455,7 @@ func apply_composer_box_style(stylebox: StyleBoxFlat) -> void:
 	if stylebox == null:
 		return
 	stylebox.bg_color = Tokens.CHAT_COMPOSER_CRYSTAL if is_crystal() else Color("f7fbfe")
+	stylebox.bg_color = _surface_color(stylebox.bg_color)
 	stylebox.set_border_width_all(1)
 	stylebox.border_color = Tokens.BORDER_CRYSTAL_INPUT if is_crystal() else Tokens.BORDER_FLAT
 	stylebox.set_corner_radius_all(Tokens.surface_radius(is_crystal()))
@@ -299,14 +464,91 @@ func apply_composer_box_style(stylebox: StyleBoxFlat) -> void:
 
 func _apply_theme() -> void:
 	_theme.set_block_signals(true)
+	_restore_theme_colors()
 	_apply_navigation_styles()
 	_apply_panel_themes()
 	_apply_nested_input_styles()
 	_apply_dropdown_styles()
 	_apply_action_styles()
 	_apply_chat_icon_styles()
+	_apply_extended_theme()
 	_theme.set_block_signals(false)
 	_theme.emit_changed()
+
+
+func _restore_theme_colors() -> void:
+	for kind in _original_theme.get_type_list():
+		for name in _original_theme.get_color_list(kind):
+			_theme.set_color(name, kind, _original_theme.get_color(name, kind))
+		for name in _original_theme.get_stylebox_list(kind):
+			var original := _original_theme.get_stylebox(name, kind) as StyleBoxFlat
+			var current := _stylebox_or_null(name, kind)
+			if original != null and current != null:
+				current.bg_color = original.bg_color
+				current.border_color = original.border_color
+
+
+func _apply_extended_theme() -> void:
+	var visited: Array[int] = []
+	for kind in _theme.get_type_list():
+		for name in _theme.get_color_list(kind):
+			_theme.set_color(name, kind, _appearance_color(_theme.get_color(name, kind), true))
+		for name in _theme.get_stylebox_list(kind):
+			var box := _stylebox_or_null(name, kind)
+			if box == null or visited.has(box.get_instance_id()):
+				continue
+			visited.append(box.get_instance_id())
+			box.bg_color = _surface_color(box.bg_color)
+			box.border_color = _appearance_color(box.border_color, false)
+	_apply_font_preferences()
+
+
+func _surface_color(color: Color) -> Color:
+	color = _appearance_color(color, false)
+	if is_crystal() and color.a > 0.0:
+		color.a = _crystal_opacity(color.a)
+	return color
+
+
+func _appearance_color(color: Color, text: bool) -> Color:
+	var result := color
+	if get_accent_preset() != "tianyi" and color.h > 0.48 and color.h < 0.65:
+		result = Color.from_hsv(accent_palette().accent.h, color.s, color.v, color.a)
+	if is_dark():
+		result = _dark_color(result, text)
+	return result
+
+
+func _dark_color(color: Color, text: bool) -> Color:
+	if text and color.get_luminance() < 0.5:
+		return Color(0.84, 0.89, 0.93, color.a)
+	if not text and color.get_luminance() > 0.5:
+		var shade := Color("202e3b").lerp(Color("334a5d"), 1.0 - color.get_luminance())
+		shade.a = color.a
+		return shade
+	return color
+
+
+func _apply_font_preferences() -> void:
+	var family := get_font_family()
+	if family != _applied_font_family:
+		_applied_font_family = family
+		var font: Font = _original_theme.default_font
+		var families := {"yahei": "Microsoft YaHei", "simhei": "SimHei", "kaiti": "KaiTi",
+			"fangsong": "FangSong", "consolas": "Consolas"}
+		if families.has(family):
+			if not _system_font_cache.has(family):
+				var system_font := SystemFont.new()
+				system_font.font_names = PackedStringArray([families[family]])
+				_system_font_cache[family] = system_font
+			font = _system_font_cache[family]
+		_theme.default_font = font
+	var font_size := get_chat_font_size()
+	if font_size != _applied_chat_font_size:
+		_applied_chat_font_size = font_size
+		for kind in ["ChatMessageText", "MessageText"]:
+			_theme.set_font_size("normal_font_size", kind, font_size)
+			_theme.set_font_size("font_size", kind, font_size)
 
 
 func _apply_navigation_styles() -> void:

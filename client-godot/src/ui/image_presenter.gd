@@ -1,5 +1,5 @@
 extends Node
-const ImageScene = preload("res://scenes/ui/windows/image_window.tscn")
+const IMAGE_SCENE = preload("res://scenes/ui/windows/image_window.tscn")
 var _window: Window
 var _geometry: Resource
 var _window_system: Resource
@@ -17,7 +17,7 @@ func _init(geometry: Resource = null, window_system: Resource = null) -> void:
 	_window_system = window_system if window_system != null else preload("res://src/platform/window_system.gd").new()
 func open_image(source: Window, provider: Callable, confirm: Callable = Callable()) -> Window:
 	if not is_instance_valid(_window):
-		_window = ImageScene.instantiate()
+		_window = IMAGE_SCENE.instantiate()
 		_style_window()
 		source.add_child(_window)
 		_window.get_node("%Chrome").configure(_geometry,"image")

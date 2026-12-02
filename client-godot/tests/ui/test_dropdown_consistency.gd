@@ -7,6 +7,7 @@ const SELECTOR_SCENES := [
 	"res://scenes/ui/settings/preferences_page.tscn",
 	"res://scenes/ui/settings/style_page.tscn",
 	"res://scenes/ui/settings/model_purpose_card.tscn",
+	"res://scenes/ui/settings/transfer_page.tscn",
 	"res://scenes/preview/chat_preview.tscn",
 ]
 var failures: Array[String] = []
@@ -31,9 +32,7 @@ func _check_selector_scenes_use_the_shared_control() -> void:
 	for path in SELECTOR_SCENES:
 		var source := FileAccess.get_file_as_string(path)
 		check(not source.contains('type="OptionButton"'), "no native selector remains: " + path)
-	for path in ["res://scenes/ui/windows/log_window.tscn", "res://scenes/ui/settings/preferences_page.tscn",
-			"res://scenes/ui/settings/style_page.tscn", "res://scenes/ui/settings/model_purpose_card.tscn",
-			"res://scenes/preview/chat_preview.tscn"]:
+	for path in SELECTOR_SCENES:
 		check(FileAccess.get_file_as_string(path).contains(DROPDOWN_SCENE), "selector scene reuses the shared dropdown: " + path)
 	var account := FileAccess.get_file_as_string("res://scenes/ui/pages/account_view.tscn")
 	check(account.count('theme_type_variation = &"DropdownPopup"') >= 2, "account action and history popups reuse the dropdown surface")

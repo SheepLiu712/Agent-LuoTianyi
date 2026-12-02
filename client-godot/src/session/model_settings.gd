@@ -11,7 +11,7 @@ var _configs: Dictionary = {}
 var _state := {"phase":"idle","code":"","count":0}
 var _generation := 0
 var _scope: Dictionary = {}
-func _init(http: Node,store: RefCounted,logger: RefCounted = null) -> void:
+func _init(http: Node,store: RefCounted,logger: RefCounted) -> void:
 	_http = http
 	_store = store
 	_logger = logger
@@ -97,9 +97,8 @@ func stop() -> void:
 func _default(type: Dictionary) -> Dictionary:
 	return {"enabled":false,"provider":"OpenAI 兼容","base_url":"","api_key":"","model":"","model_kind":type.model_kind,"model_capabilities":{"can_use_json":false,"can_enable_thinking":false},"params":{}}
 func _notify() -> void:
-	if _logger != null:
-		_logger.record_as("business", "settings_models",{"phase":_state.phase,"code":_state.code,
-			"count":_state.count,"level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
+	_logger.record_as("business", "settings_models",{"phase":_state.phase,"code":_state.code,
+		"count":_state.count,"level":"WARN" if _state.code not in ["", "OK"] else "INFO"})
 	changed.emit(get_state())
 func _exit_tree() -> void:
 	stop()

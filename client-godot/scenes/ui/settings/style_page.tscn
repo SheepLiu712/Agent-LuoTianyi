@@ -76,4 +76,4 @@ layout_mode = 2
 button_pressed = true
 tooltip_text = "开启时选择或粘贴图片会自动弹出大图确认；关闭后直接放入待发送栏，点击「查看」仍可手动预览"
 theme_type_variation = &"SettingsCheckBox"
-text = "是否默认阅览图片"
+text = "发送图片前先大图预览"

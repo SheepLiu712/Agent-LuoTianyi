@@ -79,7 +79,7 @@ static func _valid_state(state: Dictionary) -> bool:
 	for key in ["user_id", "character_id", "history_epoch"]:
 		if not state.get(key) is String or str(state[key]).strip_edges().is_empty():
 			return false
-	return JsonNumber.as_index(state.get("latest_index")) >= 0
+	return JsonNumber.parse_index(state.get("latest_index")) >= 0
 
 
 static func _failure(code: String) -> Dictionary:

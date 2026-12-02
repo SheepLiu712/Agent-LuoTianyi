@@ -19,7 +19,7 @@ func prepare(server: String, fields: Dictionary) -> Dictionary:
 	var address := ServerAddress.normalize(server)
 	if address.is_empty() or not _valid_fields(fields): return _result("INVALID_INPUT")
 	fields = {"username":fields.username, "password":fields.password, "invite_code":fields.invite_code}
-	var scope := Scope.key(address, fields.username)
+	var scope := Scope.compute_key(address, fields.username)
 	if _changed_inputs(scope, fields):
 		return _result("REGISTRATION_INPUT_CHANGED")
 	var pending: Dictionary = _storage.read_registration(address, fields.username)
@@ -67,7 +67,7 @@ func submit(version: String) -> Dictionary:
 	var stored: Error = _storage.save_registration(record.server, record.username, record)
 	if stored != OK: return _result("STORAGE_ERROR", true)
 	var fields: Dictionary = _context.fields.duplicate(true)
-	var scope := Scope.key(record.server, record.username)
+	var scope := Scope.compute_key(record.server, record.username)
 	_unresolved[scope] = _context.fields.duplicate(true)
 	if record.mode != "legacy":
 		fields.merge({"registration_request_id":record.registration_request_id,
@@ -141,7 +141,7 @@ func _clear_record() -> Error:
 	var record: Dictionary = _context.record
 	var error: Error = _storage.clear_registration(record.server, record.username)
 	if error == OK:
-		_unresolved.erase(Scope.key(record.server, record.username))
+		_unresolved.erase(Scope.compute_key(record.server, record.username))
 	return error
 
 func discard_conflict(request_id: String) -> Dictionary:
@@ -159,7 +159,7 @@ func settle_login(server: String, username: String) -> Error:
 	if pending.data.is_empty(): return OK
 	var error: Error = _storage.clear_registration(server, username)
 	if error == OK:
-		_unresolved.erase(Scope.key(server, username))
+		_unresolved.erase(Scope.compute_key(server, username))
 	return error
 
 func public_context() -> Dictionary:

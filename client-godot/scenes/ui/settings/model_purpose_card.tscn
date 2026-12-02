@@ -115,7 +115,7 @@ theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 12
 text = "接口地址"
 
-[node name="base_url" type="LineEdit" parent="Column/Fields/EndpointRow/BaseUrlCol"]
+[node name="BaseUrlInput" type="LineEdit" parent="Column/Fields/EndpointRow/BaseUrlCol"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
@@ -159,7 +159,7 @@ text = "API Key"
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="api_key" type="LineEdit" parent="Column/Fields/ApiKeyCol/ApiKeyRow"]
+[node name="ApiKeyInput" type="LineEdit" parent="Column/Fields/ApiKeyCol/ApiKeyRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
@@ -194,7 +194,7 @@ theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 12
 text = "服务商名称"
 
-[node name="provider" type="LineEdit" parent="Column/Fields/IdentityAndCapsRow/ProviderCol"]
+[node name="ProviderInput" type="LineEdit" parent="Column/Fields/IdentityAndCapsRow/ProviderCol"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
@@ -211,7 +211,7 @@ theme_override_constants/separation = 4
 layout_mode = 2
 theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 12
-text = "能力声明"
+text = "模型能力"
 
 [node name="CapabilityRow" type="HBoxContainer" parent="Column/Fields/IdentityAndCapsRow/CapCol"]
 custom_minimum_size = Vector2(0, 36)
@@ -254,13 +254,13 @@ layout_mode = 2
 size_flags_vertical = 4
 theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 13
-text = "Thinking"
+text = "思考模式"
 
 [node name="ParamsLabel" type="Label" parent="Column/Fields"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 12
-text = "高级 JSON 参数（非流式）"
+text = "高级参数（JSON）"
 
 [node name="Params" type="TextEdit" parent="Column/Fields"]
 unique_name_in_owner = true

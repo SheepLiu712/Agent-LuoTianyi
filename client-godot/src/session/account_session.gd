@@ -1,14 +1,15 @@
 extends Node
+const Defaults = preload("res://src/network/network_defaults.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
-const Events = preload("res://src/storage/log_events.gd")
+const Events = preload("res://src/logging/log_events.gd")
 const ConnectivityProbe = preload("res://src/network/connectivity_probe.gd")
 const AgreementApi = preload("res://src/network/agreement_api.gd")
 const RegistrationFlow = preload("res://src/session/registration_flow.gd")
 signal changed(state: Dictionary)
 signal interaction_requested(kind: String, context: Dictionary)
 const StorageService = preload("res://src/storage/storage_service.gd")
-const DEFAULT_SERVER := "https://www-api.u3493359.nyat.app:11664"
+const DEFAULT_SERVER := Defaults.DEFAULT_SERVER
 var _api: Node
 var _storage: StorageService
 var _profile := {"version":2,"server":DEFAULT_SERVER,"username":"","accounts":[]}
@@ -23,12 +24,12 @@ var _agreements: Node
 var _registration: RefCounted
 var _agreement_context: Dictionary = {}
 
-func _init(api: Node, storage: StorageService, logger: RefCounted = null, agreements: Node = null) -> void:
+func _init(api: Node, storage: StorageService, logger: RefCounted, agreements: Node = null) -> void:
 	_api = api
 	_storage = storage
 	_logger = logger
 	add_child(api)
-	_agreements = agreements if agreements != null else AgreementApi.new(15.0, logger)
+	_agreements = agreements if agreements != null else AgreementApi.new(Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, logger)
 	add_child(_agreements)
 	_registration = RegistrationFlow.new(api, _agreements, storage)
 	_probe = ConnectivityProbe.new(logger)
@@ -217,6 +218,8 @@ func resume_registration() -> Dictionary:
 		_accept_account("register", context.server, context.fields, false, false, response)
 		_agreement_context.clear()
 	_emit(response.code, response.storage_error, str(response.get("detail", "")))
+	_log_security("register", "success" if response.ok else "failure", response.code, context.server,
+		str(context.fields.get("username", "")), str(response.get("detail", "")))
 	_present_interaction(response)
 	return response
 
@@ -242,6 +245,8 @@ func complete_agreement(version: String) -> Dictionary:
 			response.storage_error = _forget_options(context.server, context.fields.username) != OK
 		_agreement_context.clear()
 	_emit(response.code, response.storage_error, str(response.get("detail", "")))
+	_log_security(context.operation, "success" if response.ok else "failure", response.code, context.server,
+		str(context.fields.get("username", "")), str(response.get("detail", "")))
 	return response
 
 func _sign_and_login(context: Dictionary, version: String) -> Dictionary:
@@ -389,7 +394,7 @@ func _profile_accounts(entries: Array) -> Array:
 			_storage_ready = false
 			break
 		var address := ServerAddress.normalize(entry.server)
-		var key := AccountScope.key(address, entry.username)
+		var key := AccountScope.compute_key(address, entry.username)
 		if address.is_empty() or entry.username.is_empty() or keys.has(key) or not is_finite(float(entry.last_used)):
 			_storage_ready = false
 			break
@@ -412,7 +417,11 @@ func _accept_account(operation: String, server: String, fields: Dictionary, reme
 		_accept_login(profile, address, username, remember, auto_login, response)
 	if _persist(profile) != OK: response.storage_error = true
 	if response.storage_error and operation in ["login", "auto_login"]:
-		_storage.forget_login_token(address, username)
+		var forget_err := _storage.forget_login_token(address, username)
+		if forget_err != OK:
+			_logger.record_as("business", "account_state", {
+				"phase": "cleanup", "code": "STORAGE_ERROR",
+				"detail": "forget_login_token failed: %s" % error_string(forget_err), "level": "WARN"})
 		_disable_memory(address, username)
 
 func _accept_login(profile: Dictionary, address: String, username: String, remember: bool, auto_login: bool, response: Dictionary) -> void:

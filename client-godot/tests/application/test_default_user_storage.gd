@@ -11,7 +11,7 @@ func run() -> void:
 	var app = load("res://scenes/main.tscn").instantiate()
 	root.add_child(app)
 	await process_frame
-	app._sample_performance()
+	app._diagnostics.sample()
 	await process_frame
 	app.queue_free()
 	await process_frame

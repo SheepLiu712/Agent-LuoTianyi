@@ -1,5 +1,11 @@
 extends RefCounted
-const Events = preload("res://src/storage/log_events.gd")
+const LOGIN_LAYOUT := {"size": Vector2i(480, 690), "minimum": Vector2i(360, 480)}
+const EXPANDED_LAYOUT := {"size": Vector2i(1280, 800), "minimum": Vector2i(960, 640)}
+const PREVIEW_LAYOUT := {"size": Vector2i(1200, 800), "minimum": Vector2i(960, 640)}
+const SETTINGS_LAYOUT := {"size": Vector2i(960, 780), "minimum": Vector2i(720, 620)}
+const DYNAMICS_LAYOUT := {"size": Vector2i(1000, 780), "minimum": Vector2i(900, 640)}
+const LOGS_LAYOUT := {"size": Vector2i(960, 620), "minimum": Vector2i(760, 480)}
+const Events = preload("res://src/logging/log_events.gd")
 signal exit_requested
 signal logout_requested
 var _host: Control
@@ -18,8 +24,66 @@ var _started: Dictionary = {}
 var _action := ""
 var _waiting_save := false
 var _disposed := false
+var _preferences: RefCounted
+var _window_system: Resource
+var _system_tray: Resource
+var _tray_attached := false
+var _tray_icon: Texture2D
+var _window_defaults: Dictionary = {}
 
-func _init(host: Control, dialog: Window, images: Node, geometry: Resource, settings_factory: Callable, dynamics_factory: Callable, chat_dirty: Callable, logger: RefCounted = null, chat_flush: Callable = Callable(), chat_losses: Callable = Callable()) -> void:
+func set_personalization(preferences: RefCounted, window_system: Resource,
+		system_tray: Resource, icon: Texture2D) -> void:
+	_preferences = preferences
+	_window_system = window_system
+	_system_tray = system_tray
+	_tray_icon = icon
+	_system_tray.restore_requested.connect(restore_main_window)
+	_system_tray.quit_requested.connect(_quit_from_tray)
+	update_tray()
+
+func update_tray() -> void:
+	if _system_tray == null:
+		return
+	var enabled := str(_preferences.get_value("close_action")) == "tray"
+	if enabled and not _tray_attached:
+		_tray_attached = _system_tray.attach(_host, _tray_icon, "AgentLuo")
+	_system_tray.set_active(enabled and _tray_attached)
+	if not enabled and (not _host.get_window().visible or _host.get_window().mode == Window.MODE_MINIMIZED):
+		restore_main_window()
+
+func try_hide_to_tray() -> bool:
+	if _system_tray == null or not _tray_attached:
+		return false
+	if str(_preferences.get_value("close_action")) != "tray" or not _system_tray.is_supported():
+		return false
+	_host.get_window().mode = Window.MODE_MINIMIZED
+	return true
+
+func restore_main_window() -> void:
+	_host.get_node("%Chrome").open_window()
+	if _window_system != null:
+		_window_system.focus(_host.get_window())
+
+func _quit_from_tray() -> void:
+	restore_main_window()
+	request_close("exit")
+
+func reset_window_layouts() -> void:
+	for key in _windows:
+		var window: Window = _windows[key]
+		if not is_instance_valid(window):
+			continue
+		var defaults: Dictionary = _window_defaults.get(key, {})
+		if defaults.is_empty():
+			continue
+		window.get_node("%Chrome").host.reset_layout(defaults.size, defaults.minimum)
+		if window.has_method("reset_layout_visuals"):
+			window.reset_layout_visuals()
+		elif key == "dynamics" and window.has_method("_resize_split"):
+			window.set("_ratio", 0.35)
+			window.call_deferred("_resize_split")
+
+func _init(host: Control, dialog: Window, images: Node, geometry: Resource, settings_factory: Callable, dynamics_factory: Callable, chat_dirty: Callable, logger: RefCounted, chat_flush: Callable = Callable(), chat_losses: Callable = Callable()) -> void:
 	_host = host
 	_dialog = dialog
 	_images = images
@@ -55,15 +119,22 @@ func prewarm(kind: String) -> void:
 	_ensure_window(kind)
 	_start_window(kind)
 
+func manages_window(window: Window) -> bool:
+	return window in _windows.values()
+
+
 func _ensure_window(kind: String) -> Window:
 	var existing = _windows.get(kind)
 	if is_instance_valid(existing): return existing
 	var built: Dictionary = (_settings_factory if kind == "settings" else _dynamics_factory).call()
 	var window: Window = built.window
+	_window_defaults[kind] = SETTINGS_LAYOUT.duplicate() if kind == "settings" else DYNAMICS_LAYOUT.duplicate()
 	_windows[kind] = window
 	_starters[kind] = built.get("start", Callable())
 	if kind == "settings": window.logout_requested.connect(func(): request_close("logout"))
 	_host.add_child(window)
+	if _window_system != null:
+		_window_system.set_ui_scale(window, float(_preferences.get_value("ui_scale")))
 	window.get_node("%Chrome").configure(_geometry,kind)
 	window.tree_exited.connect(func():
 		if _windows.get(kind) == window:
@@ -141,6 +212,7 @@ func close_all() -> void:
 	_windows.clear()
 	_starters.clear()
 	_started.clear()
+	_window_defaults.clear()
 
 func _return_dialog() -> void:
 	_dialog.hide()
@@ -157,6 +229,10 @@ func dispose() -> void:
 	_chat_dirty = Callable()
 	_chat_flush = Callable()
 	_chat_losses = Callable()
+	if _system_tray != null:
+		_system_tray.restore_requested.disconnect(restore_main_window)
+		_system_tray.quit_requested.disconnect(_quit_from_tray)
+		_system_tray.detach()
 
 func _flush_drafts() -> void:
 	if _chat_flush.is_valid():
@@ -210,8 +286,6 @@ func _show_close_dialog(action: String, settings: Variant, drafts: Array[String]
 	_dialog.get_cancel_button().grab_focus()
 
 func _log(kind: String, route: String, action: String, outcome: String, duration_ms: int, reason: String = "") -> void:
-	if _logger == null:
-		return
 	if kind == "access":
 		Events.ui(_logger, route, action, duration_ms, outcome, action.to_upper())
 	else:

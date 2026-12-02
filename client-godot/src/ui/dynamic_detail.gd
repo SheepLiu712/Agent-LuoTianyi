@@ -1,6 +1,6 @@
 extends VBoxContainer
-const CommentRow = preload("res://scenes/ui/dynamics/dynamic_comment_row.tscn")
-const CHAT_AGENT_ICON := preload("res://assets/ui/chat_agent_icon.png")
+const COMMENT_ROW_SCENE = preload("res://scenes/ui/dynamics/dynamic_comment_row.tscn")
+const CHAT_AGENT_ICON := preload("res://assets/ui/tianyi_icon.png")
 const USER_ICON := preload("res://assets/ui/user_icon.png")
 const DraftAutosave = preload("res://src/ui/draft_autosave.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
@@ -18,7 +18,6 @@ const PostRow = preload("res://src/ui/dynamics_post_row.gd")
 @onready var _action_comments: Button = %ActionComments
 @onready var _action_copy: Button = %ActionCopy
 @onready var _action_more: Button = %ActionMore
-@onready var _more_menu: PopupMenu = %MoreMenu
 @onready var _comments_heading: Label = %CommentsHeading
 @onready var _notice: Label = %Notice
 @onready var _composer_bar: PanelContainer = %ComposerBar
@@ -105,8 +104,13 @@ func _initialize() -> void:
 	_cancel.pressed.connect(_clear_reply_target)
 	_action_comments.pressed.connect(func(): _draft.grab_focus())
 	_action_copy.pressed.connect(_copy_post_body)
-	_action_more.pressed.connect(_open_more_menu)
-	_more_menu.id_pressed.connect(_on_more_item)
+	_action_more.action_menu = true
+	_action_more.custom_minimum_size = Vector2(32, 32)
+	_action_more.set_items([
+		{"id": "refresh", "label": "刷新评论"},
+		{"id": "copy", "label": "复制动态正文"},
+	])
+	_action_more.activated.connect(_on_more_item)
 	_draft.text_changed.connect(_sync_draft_height)
 	_scroll.get_v_scroll_bar().value_changed.connect(func(_value): _at_bottom())
 	_scroll.get_v_scroll_bar().gui_input.connect(_scroll_input)
@@ -125,15 +129,10 @@ func _copy_post_body() -> void:
 		ErrorDialog.present(self, "复制失败，请检查系统剪贴板。")
 
 
-func _open_more_menu() -> void:
-	var rect := _action_more.get_global_rect()
-	_more_menu.popup(Rect2i(Vector2i(int(rect.end.x - 130), int(rect.end.y + 4)), Vector2i(130, 0)))
-
-
-func _on_more_item(id: int) -> void:
-	if id == 0:
+func _on_more_item(id: String) -> void:
+	if id == "refresh":
 		refresh_comments()
-	elif id == 1:
+	elif id == "copy":
 		_copy_post_body()
 
 
@@ -244,7 +243,7 @@ func _sync_row(item: Dictionary, index: int, names: Dictionary) -> void:
 	var reply_to_name := "" if target.is_empty() else str(names.get(target, "较早评论"))
 	var is_author := str(item.get("author_type", "")) == str(_post.get("author_type", "")) and str(item.get("author_name", "")) == str(_post.get("author_name", ""))
 	if not _rows.has(item.id):
-		var row = CommentRow.instantiate()
+		var row = COMMENT_ROW_SCENE.instantiate()
 		row.setup(_avatar_for(item), item.author_name, item.content, relative_time(item.created_at), item.created_at, _post.allow_comment, _reply_to(item), is_author, reply_to_name)
 		_comments.add_child(row)
 		_rows[item.id] = row

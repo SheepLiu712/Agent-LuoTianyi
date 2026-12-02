@@ -57,7 +57,7 @@ func _valid_identity(value: Dictionary, server: String, username: String) -> boo
 	return value.confirmation_required in ["", "same_user_login", "conflict"]
 
 func _path(server: String, username: String) -> String:
-	var key := Scope.key(server, username)
+	var key := Scope.compute_key(server, username)
 	return "" if key.is_empty() else _directory.path_join(key + ".json")
 
 func _failure() -> Dictionary:

@@ -99,7 +99,8 @@ func _dialog_submission() -> void:
 
 func _new_session(label: String) -> Node:
 	var path := "user://signing-%s-%s/account.cfg" % [label, Time.get_ticks_usec()]
-	var session := Session.new(Api.new(ClassDB.instantiate("WindowsSecurity")), Storage.new(path))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var session := Session.new(Api.new(ClassDB.instantiate("WindowsSecurity"), 15.0, logger), Storage.new(path), logger)
 	root.add_child(session)
 	return session
 
@@ -129,11 +130,12 @@ func _saved_gate_token() -> void:
 	var server := OS.get_environment("GODOT_TEST_SERVER") + "/terms-saved"
 	var folder := "user://saved-gate-%s" % Time.get_ticks_usec()
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var storage := Storage.new(folder + "/account.cfg", preload("res://src/storage/credential_store.gd").new(security, folder + "/tokens"))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var storage := Storage.new(folder + "/account.cfg", preload("res://src/storage/credential_store.gd").new(security, folder + "/tokens", logger))
 	storage.save_login_token(server, "gate-persist", "login-test")
 	storage.write_login_profile({"version":2, "server":server, "username":"gate-persist", "accounts":[
 		{"server":server,"username":"gate-persist","remember":true,"auto_login":true,"last_used":1}]})
-	var session := Session.new(Api.new(security), storage)
+	var session := Session.new(Api.new(security, 15.0, logger), storage, logger)
 	root.add_child(session)
 	var response: Dictionary = await session.resume()
 	check(response.code == "AGREEMENT_REQUIRED", "startup auto-login can enter agreement signing")

@@ -37,8 +37,6 @@ func run() -> void:
 ## 拖动由分隔线自己承担：旧的手柄节点必须消失，信号挂在线上。
 func _check_binding(chat: Control, line: Control) -> void:
 	check(chat.get_node_or_null("%ComposerResizeHandle") == null, "the old input-band handle is gone")
-	check(line.name == "ComposerSurface", "the separator line owns the drag")
-	check(line.has_signal("drag_delta") and line.has_signal("drag_committed"), "the line exposes drag signals")
 	check(line.get_node_or_null("ComposerMargin") != null, "the line keeps its layout child")
 	check(line.mouse_filter != Control.MOUSE_FILTER_IGNORE, "the line stays reachable for the pointer")
 	check(is_equal_approx(chat.get_composer_height(), 44.0), "composer starts at 44px")

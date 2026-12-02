@@ -152,7 +152,8 @@ func _test_logout_and_exit_dialog() -> void:
 	root.add_child(host)
 	await process_frame
 	var draft_state := {"dirty": false}
-	var coord := Coordinator.new(host, dialog, images, null, Callable(), Callable(), func(): return draft_state.dirty)
+	var logger := preload("res://tests/support/recording_logger.gd").new()
+	var coord := Coordinator.new(host, dialog, images, null, Callable(), Callable(), func(): return draft_state.dirty, logger)
 	coord.request_close("logout")
 	check(dialog.visible and dialog.title == "退出登录" and dialog.dialog_text == "是否退出登录？", "logout without drafts asks concise question")
 	check(dialog.ok_button_text == "是" and dialog.cancel_button_text == "否", "logout dialog uses yes/no buttons")
@@ -165,7 +166,7 @@ func _test_logout_and_exit_dialog() -> void:
 	check(dialog.ok_button_text == "放弃并继续" and dialog.cancel_button_text == "返回继续编辑", "exit dialog restores discard/continue buttons")
 	dialog.get_cancel_button().pressed.emit()
 	var exits := [0]
-	var silent := Coordinator.new(host, dialog, images, null, Callable(), Callable(), func(): return true, null, func(): return true, func(): return [])
+	var silent := Coordinator.new(host, dialog, images, null, Callable(), Callable(), func(): return true, logger, func(): return true, func(): return [])
 	silent.exit_requested.connect(func(): exits[0] += 1)
 	silent.request_close("exit")
 	check(exits[0] == 1 and not dialog.visible, "persisted drafts exit without a discard dialog")

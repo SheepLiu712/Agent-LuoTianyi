@@ -1,5 +1,5 @@
 extends Resource
-## 预留双向世界边界：payload 不定义世界格式。
+## 预留扩展边界（尚未实现，当前主要由契约测试覆盖；start/stop 有生产调用需保留）。
 signal interaction_received(event: Dictionary)
 signal completed(request_id: String, result: Dictionary)
 func get_capabilities() -> Dictionary:

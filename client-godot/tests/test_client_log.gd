@@ -1,5 +1,5 @@
 extends SceneTree
-const Log = preload("res://src/storage/client_log.gd")
+const Log = preload("res://src/logging/client_log.gd")
 var failures: Array[String] = []
 
 func check(value: bool, description: String) -> void:
@@ -9,7 +9,7 @@ func check(value: bool, description: String) -> void:
 
 func _initialize() -> void:
 	var directory := "user://log-test-%s" % Time.get_ticks_usec()
-	var log = Log.new(directory, 64 * 1024, null, 256)
+	var log = Log.new(directory, 128 * 1024, null, 256)
 	log.record_as("business", "app_started", {"phase":"starting"})
 	check(log.has_method("read_entries"), "startup records remain queryable from launch")
 	if not log.has_method("read_entries"):
@@ -79,9 +79,12 @@ func _initialize() -> void:
 	check(capped.get_stats().dropped_limit >= 1, "byte cap is reported as a limit drop")
 	check(capped_failures[0] <= 1, "capped write failure is notified once")
 	_check_capacity_and_recovery()
+	_check_batch_2a()
+	bad.finish()
+	capped.finish()
 	for file in DirAccess.get_files_at(directory):
 		DirAccess.remove_absolute(directory.path_join(file))
-		DirAccess.remove_absolute(directory)
+	DirAccess.remove_absolute(directory)
 	_check_categories()
 	print("Client startup diagnostics: ", "PASS" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
@@ -94,11 +97,8 @@ func _check_capacity_and_recovery() -> void:
 	check(limited.record_as("system", "state_snapshot", {"count":2}) == OK, "limited log accepts final count")
 	check(limited.record_as("system", "state_snapshot", {"count":3}) != OK, "limited log rejects entries beyond count")
 	var limited_entries: Array = limited.read_entries()
-	check(limited_entries.size() == 4 and limited_entries[-1].event == "log_limit_reached", "limit diagnostic is written once")
+	check(limited_entries.size() == 3, "count rejection preserves accepted entries")
 	check(limited.get_stats().dropped_limit == 1, "limit drop is counted")
-	var limited_meta: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
-		limited_directory.path_join(limited.get_run_id() + ".json")))
-	check(int(limited_meta.get("dropped_limit", 0)) == 1, "limit drop is persisted in metadata")
 	var limited_file := limited_directory.path_join(limited.get_run_id() + ".jsonl")
 	check(FileAccess.get_file_as_bytes(limited_file).size() > 0, "capacity diagnostic keeps archive readable")
 	check(limited.record_as("system", "state_snapshot", {"count":4}) != OK, "later entries remain dropped")
@@ -109,9 +109,14 @@ func _check_capacity_and_recovery() -> void:
 	check(byte_limited.record_as("system", "state_snapshot", {"detail":"error detail ".repeat(100)}) != OK, "byte-limited log rejects oversized run")
 	var byte_file := byte_directory.path_join(byte_limited.get_run_id() + ".jsonl")
 	var byte_entries: Array = byte_limited.read_entries()
-	check(byte_entries.size() == 2 and byte_entries[-1].event == "log_limit_reached", "byte limit writes one diagnostic")
+	check(byte_entries.size() == 1, "oversized entry preserves complete first entry")
 	var byte_lines: Array = Array(FileAccess.get_file_as_string(byte_file).strip_edges().split("\n"))
-	check(byte_lines.size() == 2 and byte_lines.all(func(line): return JSON.parse_string(line) is Dictionary), "byte limit never leaves a partial JSON line")
+	check(byte_lines.size() == 1 and byte_lines.all(func(line): return JSON.parse_string(line) is Dictionary), "byte limit never leaves a partial JSON line")
+	limited.finish()
+	var limited_meta: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		limited_directory.path_join(limited.get_run_id() + ".json")))
+	check(int(limited_meta.get("dropped_limit", 0)) >= 2, "limit drops persisted on close")
+	byte_limited.finish()
 	var stale_metadata := limited_directory.path_join(limited.get_run_id() + ".json.tmp")
 	var stale_file := FileAccess.open(stale_metadata, FileAccess.WRITE)
 	stale_file.store_string("stale")
@@ -220,3 +225,84 @@ func _cleanup_category_dirs(directory: String) -> void:
 			for file in DirAccess.get_files_at(path):
 				DirAccess.remove_absolute(path.path_join(file))
 			DirAccess.remove_absolute(path)
+
+func _check_batch_2a() -> void:
+	var directory := "user://log-batch2a-%s" % Time.get_ticks_usec()
+	_check_rotation_and_trace(directory)
+	_check_legacy_archive(directory)
+	_check_unwritable_export(directory)
+	_check_tiny_capacity(directory)
+	_remove_batch_directory(directory)
+
+func _check_rotation_and_trace(directory: String) -> void:
+	var log = Log.new(directory, 4096, null, 2)
+	var trace := "trace_abcdef123456"
+	check(log.record_as("business", "message_queued", {"phase":"queued", "trace_id":trace}) == OK, "non-network trace writes")
+	check(log.read_entries()[0].get("trace_id") == trace, "non-network trace survives archive read")
+	for index in range(24):
+		check(log.record_as("business", "message_error", {"phase":"error", "level":"ERROR", "code":"TIMEOUT", "count":index}) == OK, "ERROR writes through capacity and rotation")
+	var entries: Array[Dictionary] = log.read_entries()
+	check(not entries.is_empty() and int(entries[-1].get("count", -1)) == 23, "latest ERROR remains readable")
+	check(FileAccess.file_exists(directory.path_join(log.get_run_id() + ".1.jsonl")), "archive rotates segments")
+	var total := 0
+	for name in DirAccess.get_files_at(directory):
+		if name.ends_with(".jsonl"):
+			total += FileAccess.get_file_as_bytes(directory.path_join(name)).size()
+	check(total <= 4096, "all archive segments obey total byte cap")
+	var destination := directory.path_join("rotation.zip")
+	check(log.export_run(log.get_run_id(), destination) == OK, "rotated run exports")
+	var zip := ZIPReader.new()
+	check(zip.open(destination) == OK, "rotation export opens")
+	check(zip.read_file("events.jsonl").get_string_from_utf8().contains('"count":23'), "latest ERROR survives export")
+	zip.close()
+	log.finish()
+
+func _check_legacy_archive(directory: String) -> void:
+	var id := "00000000000000000001_1_abcdef123456"
+	var file := FileAccess.open(directory.path_join(id + ".jsonl"), FileAccess.WRITE)
+	file.store_line(JSON.stringify({"time":"2026-01-01T00:00:00Z", "event":"app_started", "level":"INFO", "module":"app", "phase":"starting"}))
+	file.close()
+	var observer = Log.new(directory)
+	var entries: Array[Dictionary] = observer.read_entries(id)
+	check(entries.size() == 1 and entries[0].event == "app_started", "legacy single-file archive remains readable")
+
+func _check_unwritable_export(directory: String) -> void:
+	var blocker := directory.path_join("blocker")
+	var file := FileAccess.open(blocker, FileAccess.WRITE)
+	file.store_string("not a directory")
+	file.close()
+	var log = Log.new(blocker.path_join("logs"), 4096, null, 4)
+	var notifications := [0]
+	log.write_failed.connect(func(_error): notifications[0] += 1)
+	for index in range(12):
+		log.record_threadsafe("business", "message_error", {"level":"ERROR", "phase":"error", "code":"TIMEOUT", "count":index})
+	check(log.drain() == 12 and log.drain() == 0, "unwritable queue drains once without recursion")
+	var entries: Array[Dictionary] = log.read_entries()
+	check(not entries.is_empty() and entries.size() <= 4, "unwritable log retains bounded memory fallback")
+	check(int(entries[-1].get("count", -1)) == 11, "fallback retains latest ERROR")
+	check(notifications[0] <= 1, "unwritable notification is bounded")
+	var destination := directory.path_join("fallback.zip")
+	check(log.export_run(log.get_run_id(), destination) == OK, "memory fallback exports outside blocked directory")
+	var zip := ZIPReader.new()
+	check(zip.open(destination) == OK, "fallback ZIP opens")
+	var summary: Dictionary = JSON.parse_string(zip.read_file("environment.json").get_string_from_utf8())
+	check(not summary.complete, "fallback export marks incomplete")
+	zip.close()
+	log.finish()
+
+func _check_tiny_capacity(directory: String) -> void:
+	for capacity in [0, 1, 128]:
+		var log = Log.new(directory.path_join(str(capacity)), capacity, null, 1)
+		for index in range(8):
+			log.record_threadsafe("business", "message_error", {"level":"ERROR", "phase":"error", "count":index})
+		check(log.drain() == 8 and log.drain() == 0, "tiny capacity drains a finite batch")
+		check(log.read_entries().is_empty(), "entry larger than total budget is rejected whole")
+		log.finish()
+		_remove_batch_directory(directory.path_join(str(capacity)))
+
+func _remove_batch_directory(directory: String) -> void:
+	if not DirAccess.dir_exists_absolute(directory):
+		return
+	for name in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)

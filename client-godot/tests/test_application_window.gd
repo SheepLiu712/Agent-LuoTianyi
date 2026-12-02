@@ -54,8 +54,9 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(folder)
 	var settings_path := folder + "/account.cfg"
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var store = Store.new(security, folder + "/tokens")
-	var session = Session.new(Api.new(security), load("res://src/storage/godot_storage_service.gd").new(settings_path, store))
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var store = Store.new(security, folder + "/tokens", logger)
+	var session = Session.new(Api.new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(settings_path, store), logger)
 	check(session.get_login_defaults().server == DEFAULT_SERVER, "fresh account uses legacy release server")
 	var layout := ConfigFile.new()
 	layout.set_value("audio", "volume", -1.0)
@@ -87,7 +88,7 @@ func _run() -> void:
 	_check_expanded_window_shows_chat(composers)
 	check(app.find_children("Driver", "", true, false).size() == 1, "expanded window renders avatar panel from scene")
 	check(not field(app, "服务器地址").is_visible_in_tree(), "expanded window hides account form")
-	var volumes: Array = app.find_children("*", "HSlider", true, false)
+	var volumes: Array = app.get_workspace().find_children("*", "HSlider", true, false)
 	_check_invalid_saved_volume_uses_automatic_playback_default(volumes)
 	if volumes.size() == 1:
 		volumes[0].value = .35
@@ -113,7 +114,7 @@ func _run() -> void:
 	await until(func(): return session.get_session().is_empty())
 	app.queue_free()
 	await process_frame
-	var restored = Session.new(Api.new(security), load("res://src/storage/godot_storage_service.gd").new(settings_path, store))
+	var restored = Session.new(Api.new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(settings_path, store), logger)
 	check(restored.get_login_defaults().server == endpoint, "saved custom server takes precedence")
 	var restored_app = load(APP_SCENE).instantiate()
 	restored_app.setup(restored, folder + "/layout.cfg")
@@ -122,7 +123,7 @@ func _run() -> void:
 	field(restored_app, "密码").text = "synthetic-password"
 	button(restored_app, "登录")
 	check(await until(func(): return not restored.get_session().is_empty()), "restarted application login succeeds")
-	volumes = restored_app.find_children("*", "HSlider", true, false)
+	volumes = restored_app.get_workspace().find_children("*", "HSlider", true, false)
 	check(volumes.size() == 1 and is_equal_approx(volumes[0].value,.35), "restarted application restores saved volume")
 	button(restored_app, "退出登录")
 	await until(func(): return restored.get_session().is_empty())
@@ -131,7 +132,7 @@ func _run() -> void:
 	var file := FileAccess.open(settings_path, FileAccess.WRITE)
 	file.store_string(JSON.stringify({"server":"", "username":"test", "remember":true}))
 	file.close()
-	var empty_config = Session.new(Api.new(security), load("res://src/storage/godot_storage_service.gd").new(settings_path, store))
+	var empty_config = Session.new(Api.new(security, 15.0, logger), load("res://src/storage/godot_storage_service.gd").new(settings_path, store), logger)
 	check(empty_config.get_login_defaults().server == DEFAULT_SERVER and not empty_config.get_login_defaults().remember, "empty saved server falls back without auto login")
 	empty_config.free()
 	DirAccess.remove_absolute(settings_path)

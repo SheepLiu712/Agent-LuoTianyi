@@ -13,10 +13,10 @@ var failures: Array[String] = []
 class FakeHistory:
 	extends Node
 	signal page_received(messages: Array[Dictionary])
-	signal older_page(messages: Array[Dictionary])
-	signal restore_page(messages: Array[Dictionary])
+	signal older_page_received(messages: Array[Dictionary])
+	signal local_history_loaded(messages: Array[Dictionary])
 	signal reconciled(messages: Array[Dictionary], position: String)
-	signal boundary_ready
+	signal send_boundary_released
 	signal state_changed(state: Dictionary)
 
 	func get_state() -> Dictionary:
@@ -64,11 +64,12 @@ func check(ok: bool, label: String) -> void:
 
 
 func run() -> void:
+	var logger := preload("res://tests/support/recording_logger.gd").new()
 	var history := FakeHistory.new()
-	var session = Session.new(Transport.new(), null, null, history)
+	var session = Session.new(Transport.new(Callable(), logger), logger, null, history)
 	root.add_child(session)
 	var migration := FakeMigration.new()
-	session.set_audio_migration(migration)
+	session.set_media_migration(migration)
 	var page: Array[Dictionary] = [
 		{"id": "agent-1", "role": "assistant", "text": "一", "type": "text", "timestamp": 1.0},
 		{"id": "user-1", "role": "user", "text": "二", "type": "text", "timestamp": 2.0},
@@ -77,10 +78,10 @@ func run() -> void:
 	history.page_received.emit(page)
 	check(migration.requested == ["agent-1", "agent-2"], "first page forwards assistant ids only")
 	migration.requested.clear()
-	history.older_page.emit(page)
+	history.older_page_received.emit(page)
 	check(migration.requested == ["agent-1", "agent-2"], "scrolling up forwards the older page")
 	migration.requested.clear()
-	history.restore_page.emit(page)
+	history.local_history_loaded.emit(page)
 	check(migration.requested == ["agent-1", "agent-2"], "restored window also asks for its audio")
 	session.stop()
 	check(migration.stops == 1, "logging out stops the migrator before the scope changes")

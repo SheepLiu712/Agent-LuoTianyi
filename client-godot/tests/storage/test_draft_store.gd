@@ -17,7 +17,8 @@ func check(ok: bool, label: String) -> void:
 func run() -> void:
 	var root := "user://draft-store-test-%s" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(root)
-	var store = load("res://src/storage/draft_store.gd").new(root)
+	var logger = preload("res://tests/support/recording_logger.gd").new()
+	var store = load("res://src/storage/draft_store.gd").new(root, logger)
 	var scope_a := "scope-a"
 	var scope_b := "scope-b"
 
@@ -27,7 +28,7 @@ func run() -> void:
 	check(store.read_text(scope_a, "chat.text") == "你好\n第二行", "scopes are isolated")
 	check(store.read_text(scope_b, "chat.text") == "another account", "second scope reads itself")
 
-	var reloaded = load("res://src/storage/draft_store.gd").new(root)
+	var reloaded = load("res://src/storage/draft_store.gd").new(root, logger)
 	check(reloaded.read_text(scope_a, "chat.text") == "你好\n第二行", "text survives store recreation")
 	check(reloaded.write_text(scope_a, "chat.text", "   ") == OK, "empty text clears")
 	check(reloaded.read_text(scope_a, "chat.text").is_empty(), "cleared text reads empty")
@@ -52,7 +53,7 @@ func run() -> void:
 	var file := FileAccess.open(document_path, FileAccess.WRITE)
 	file.store_string("{not valid json")
 	file.close()
-	var corrupt = load("res://src/storage/draft_store.gd").new(root)
+	var corrupt = load("res://src/storage/draft_store.gd").new(root, logger)
 	check(corrupt.read_text(scope_b, "broken").is_empty(), "corrupt document is ignored")
 	check(corrupt.write_text(scope_b, "broken", "recovered") == OK, "corrupt document can be replaced")
 	check(corrupt.read_text(scope_b, "broken") == "recovered", "replacement text reads back")
@@ -61,7 +62,7 @@ func run() -> void:
 	var blocker := FileAccess.open(blocked, FileAccess.WRITE)
 	blocker.store_string("not a directory")
 	blocker.close()
-	var failing = load("res://src/storage/draft_store.gd").new(blocked)
+	var failing = load("res://src/storage/draft_store.gd").new(blocked, logger)
 	check(failing.write_text(scope_a, "chat.text", "cannot save") != OK, "write failure is reported")
 
 	remove_folder(root)

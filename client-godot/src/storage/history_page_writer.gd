@@ -46,7 +46,7 @@ func _insert_local(message_id: String, row: Dictionary) -> Dictionary:
 		int(row.sent_ts_ms), str(row.state), str(row.error_code),
 		1 if row.stream_complete else 0, str(row.payload_json), 0,
 		str(row.server_uuid), int(row.server_index), str(row.history_epoch),
-		MessageTime.now_ms(), MessageTime.now_ms(),
+		MessageTime.get_now_ms(), MessageTime.get_now_ms(),
 	])
 	if not inserted.ok:
 		return inserted
@@ -58,7 +58,7 @@ func _update_local_row(message_id: String, row: Dictionary, local_seq: int) -> D
 		str(row.role), str(row.kind), str(row.content), int(row.sent_ts_ms),
 		str(row.state), str(row.error_code), 1 if row.stream_complete else 0,
 		str(row.payload_json), int(row.attempts), str(row.server_uuid),
-		int(row.server_index), str(row.history_epoch), MessageTime.now_ms(), message_id,
+		int(row.server_index), str(row.history_epoch), MessageTime.get_now_ms(), message_id,
 	])
 	if not updated.ok:
 		return updated
@@ -95,7 +95,7 @@ func update_local(message_id: String, patch: Dictionary) -> Dictionary:
 		merged.role, merged.kind, merged.content, merged.sent_ts_ms,
 		merged.state, merged.error_code, 1 if merged.stream_complete else 0,
 		merged.payload_json, merged.attempts, merged.server_uuid,
-		merged.server_index, merged.history_epoch, MessageTime.now_ms(), message_id,
+		merged.server_index, merged.history_epoch, MessageTime.get_now_ms(), message_id,
 	])
 	if not updated.ok:
 		return updated
@@ -127,7 +127,7 @@ func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
 			return _failure("HISTORY_INVALID")
 		var written: Dictionary = _access.execute(Schema.INSERT_SERVER, [
 			entry.id, entry.server_index, entry.role, entry.kind,
-			entry.content, entry.sent_ts_ms, MessageTime.now_ms(),
+			entry.content, entry.sent_ts_ms, MessageTime.get_now_ms(),
 		])
 		if not written.ok:
 			return written
@@ -246,7 +246,7 @@ func _local_row(message: Dictionary, existing: Dictionary, payload_json: String)
 		"role": _role_of(message),
 		"kind": _kind_of(message),
 		"content": "" if _kind_of(message) == "image" else str(message.get("text", message.get("content", ""))),
-		"sent_ts_ms": MessageTime.to_display_ms(message.get("timestamp")),
+		"sent_ts_ms": MessageTime.convert_to_display_ms(message.get("timestamp")),
 		"state": str(message.get("status", existing.get("state", "pending"))),
 		"error_code": str(message.get("code", existing.get("error_code", ""))),
 		"stream_complete": bool(message.get("stream_complete", int(existing.get("stream_complete", 1)) == 1)),
@@ -271,7 +271,7 @@ func _server_entry(row: Dictionary, server_index: int) -> Dictionary:
 		"role": role,
 		"kind": kind,
 		"content": "" if kind == "image" else str(row.get("content", "")),
-		"sent_ts_ms": MessageTime.to_display_ms(row.get("timestamp")),
+		"sent_ts_ms": MessageTime.convert_to_display_ms(row.get("timestamp")),
 		"server_uuid": str(row.uuid),
 		"client_request_id": str(row.get("client_request_id", "")),
 	}
@@ -299,7 +299,7 @@ func _valid_rows(rows: Array) -> Dictionary:
 
 
 static func _valid_start(raw: Variant) -> Dictionary:
-	var start := JsonNumber.as_index(raw)
+	var start := JsonNumber.parse_index(raw)
 	if start < 0:
 		return _failure("HISTORY_INVALID")
 	return _success({"start": start})

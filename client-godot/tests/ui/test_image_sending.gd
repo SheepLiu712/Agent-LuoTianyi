@@ -12,9 +12,10 @@ func until(predicate: Callable) -> bool:
 func run() -> void:
 	root.size = Vector2i(1000,800)
 	var directory := "user://image-send-%s" % Time.get_ticks_usec()
-	var history = load("res://src/session/history_sync.gd").new(load("res://src/network/history_api.gd").new())
-	var images = load("res://src/storage/history_images.gd").new(directory)
-	var chat = load("res://src/session/chat_session.gd").new(load("res://src/network/websocket_transport.gd").new(),null,null,history,null,images)
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var history = load("res://src/session/history_sync.gd").new(load("res://src/network/history_api.gd").new(15.0, logger), null, logger)
+	var images = load("res://src/storage/history_images.gd").new(directory, logger)
+	var chat = load("res://src/session/chat_session.gd").new(load("res://src/network/websocket_transport.gd").new(Callable(), logger),logger,null,history,null,images)
 	root.add_child(chat)
 	var view = load("res://scenes/ui/chat/chat_view.tscn").instantiate()
 	view.setup(chat)

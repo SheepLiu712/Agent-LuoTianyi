@@ -16,7 +16,7 @@ func start(server: String, username: String) -> void:
 	var base := ServerAddress.normalize(server)
 	if base.is_empty() or username.is_empty():
 		return
-	_path = _root.path_join(AccountScope.key(server, username)+".json")
+	_path = _root.path_join(AccountScope.compute_key(server, username)+".json")
 	if FileAccess.file_exists(_path):
 		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(_path))
 		if data is Dictionary and data.get("uuid") is String:

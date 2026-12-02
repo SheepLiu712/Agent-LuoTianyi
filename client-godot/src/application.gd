@@ -11,15 +11,22 @@ extends Control
 @export var runtime: Resource = preload("res://src/platform/runtime_environment.gd").new()
 @export var ca_bundle_reader: Resource = preload("res://src/platform/godot_ca_bundle_reader.gd").new()
 
+const WindowCoordinator = preload("res://src/application/window_coordinator.gd")
 const Services = preload("res://src/composition/application_services.gd")
-const LogSchema = preload("res://src/storage/log_schema.gd")
-const LogEvents = preload("res://src/storage/log_events.gd")
+const LogSchema = preload("res://src/logging/log_schema.gd")
+const LogEvents = preload("res://src/logging/log_events.gd")
+const LogProblemTracker = preload("res://src/logging/log_problem_tracker.gd")
+const EngineLogSink = preload("res://src/logging/engine_log_sink.gd")
 const TlsTrust = preload("res://src/network/tls_trust.gd")
 const TlsDiagnostics = preload("res://src/network/tls_diagnostics.gd")
 const StorageService = preload("res://src/storage/godot_storage_service.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
-const LoginPage = preload("res://scenes/ui/pages/account_view.tscn")
-const Workspace = preload("res://scenes/ui/pages/chat_workspace.tscn")
+const LOGIN_PAGE_SCENE = preload("res://scenes/ui/pages/account_view.tscn")
+const WORKSPACE_SCENE = preload("res://scenes/ui/pages/chat_workspace.tscn")
+const ACCOUNT_INFO_CODES := [
+	"", "OK", "PENDING", "CHECKING_SERVER", "SERVER_CHANGED",
+	"ACCOUNT_SELECTED", "OPTIONS_CHANGED", "ACCOUNT_REMOVED", "LOGGED_OUT",
+]
 
 var _services: RefCounted
 var _lifecycle: RefCounted
@@ -36,23 +43,23 @@ var _closing := false
 var _geometry: Resource
 var _layout_path := "user://window_layout.cfg"
 var _expanded := false
-var _expanded_size := Vector2i(1280, 800)
+var _expanded_size: Vector2i = WindowCoordinator.EXPANDED_LAYOUT.size
 
 var _log: RefCounted
+var _log_problem_tracker: RefCounted
 var _log_window: Window
 var _engine_log: Logger
 var _started_usec := Time.get_ticks_usec()
 var _started_msec := Time.get_ticks_msec()
-var _perf_timer: Timer
-var _last_summary_seq := 0
+var _diagnostics: Node
 
-@onready var _log_problem: Label = %LogProblem
 @onready var _exit_dialog: Window = %ExitDialog
 
 var _models: Node
 var _images_presenter: Node
 var _dynamics: Node
 var _external_links: RefCounted
+var _window_layout_defaults: Dictionary = {}
 
 
 ## 注入外部依赖：账户会话、布局保存路径、外部链接服务。
@@ -73,7 +80,9 @@ func get_workspace() -> Control:
 
 ## 应用壳初始化入口：装配服务与页面宿主。
 func _ready() -> void:
-	get_window().title = preload("res://src/storage/release_info.gd").title()
+	var release_title: String = runtime.release_title()
+	if not release_title.is_empty():
+		get_window().title = release_title
 	var diagnose := TlsDiagnostics.parse_arguments(runtime.arguments())
 	if bool(diagnose.get("requested", false)):
 		var exit_code: int = await _run_tls_diagnostics(diagnose)
@@ -86,7 +95,7 @@ func _ready() -> void:
 		_enter_preview_mode()
 		return
 
-	_resize_window(Vector2i(480, 690), Vector2i(360, 480))
+	_resize_window(WindowCoordinator.LOGIN_LAYOUT.size, WindowCoordinator.LOGIN_LAYOUT.minimum)
 	_init_services_and_logging()
 	_init_window_coordinator()
 	_mount_login_page()
@@ -129,9 +138,8 @@ func _saved_login_server() -> String:
 
 
 func _enter_preview_mode() -> void:
-	_log_problem.queue_free()
 	_exit_dialog.queue_free()
-	_resize_window(Vector2i(1200, 800), Vector2i(960, 640))
+	_resize_window(WindowCoordinator.PREVIEW_LAYOUT.size, WindowCoordinator.PREVIEW_LAYOUT.minimum)
 	var preview = load("res://scenes/preview/chat_preview.tscn").instantiate()
 	_page_slot.add_child(preview)
 	preview.offset_top = 0
@@ -143,24 +151,42 @@ func _init_services_and_logging() -> void:
 	add_child(_images_presenter)
 
 	_services = Services.new(_layout_path, runtime)
+	_services.ui_style.set_window_system(window_system)
+	_services.set_host_callbacks({"open_logs": func(): _log_ui("logs", _log_window.open),
+		"reset_window_layout": reset_window_layout, "get_avatar_framing": get_avatar_framing,
+		"reset_avatar_framing": reset_avatar_framing})
 	_images_presenter.set_ui_style(_services.ui_style)
 	_log = _services.log
+	_diagnostics = preload("res://src/logging/log_diagnostics.gd").new(_log, _diagnostic_facts, _started_msec)
+	add_child(_diagnostics)
+	_chrome.set_logger(_log)
+	_log_problem_tracker = LogProblemTracker.new()
+	_log.entry_added.connect(_log_problem_tracker.record)
+	_log_problem_tracker.problem_state_changed.connect(_sync_log_problem)
 	ErrorDialog.set_logger(_log)
+	# 日志系统自身写盘失败只能回落到引擎通道，避免递归写日志。
 	_log.write_failed.connect(func(error): push_warning("Client log write failed: %s" % error))
-	_log.ensure_ready()
+	# 目录就绪失败会由 ClientLog 内部或首次写入触发 write_failed 上报。
+	var _ready_error: Error = _log.ensure_ready()
 	_log.record_as("business", "app_started", {"phase":"starting", "reason":"normal", "uptime_ms":0, "pid":runtime.process_id()})
 	_log.record_as("system", "system_tls_trust", TlsTrust.event_fields(ca_bundle_reader))
 	_log_previous_incomplete()
 	_record_startup_phase("services_ready")
 
-	_engine_log = preload("res://src/storage/engine_log_sink.gd").new(_log)
+	_engine_log = EngineLogSink.new(_log)
 	runtime.register_logger(_engine_log)
 
 	_log_window = preload("res://scenes/ui/windows/log_window.tscn").instantiate() as Window
-	_log_window.setup(_log)
+	_remember_window_defaults(_log_window)
+	_window_layout_defaults[_log_window] = WindowCoordinator.LOGS_LAYOUT.duplicate()
+	_log_window.setup(_log, runtime)
+	_log_window.visibility_changed.connect(func():
+		if not _log_window.visible:
+			_log_problem_tracker.set_suppressed(false))
 	_services.ui_style.apply_view(_log_window, {"CopyButton":"action_copy", "ExportButton":"action_export"})
 	add_child(_log_window)
 	_log_window.get_node("%Chrome").configure(_geometry, "logs")
+	_log_window.get_node("%Chrome").set_logger(_log)
 	_record_startup_phase("log_window_ready")
 
 
@@ -184,7 +210,7 @@ func _init_window_coordinator() -> void:
 
 
 func _mount_login_page() -> void:
-	_login_page = LoginPage.instantiate() as Control
+	_login_page = LOGIN_PAGE_SCENE.instantiate() as Control
 	_page_slot.add_child(_login_page)
 	if _login_page.has_signal("exit_requested"):
 		_login_page.exit_requested.connect(func(): _request_close("exit"))
@@ -206,14 +232,17 @@ func _handle_security_unavailable() -> void:
 
 func _mount_account_session() -> void:
 	_services.mount(self, _session, _layout_path, password_encryption, secret_protection, decoder_factory)
+	_init_personalization()
 	_record_startup_phase("account_mounted")
 	_session = _services.account
 	_models = _services.models
 	_dynamics = _services.dynamics
 	_chat = _services.chat
-	_lifecycle = preload("res://src/application/account_lifecycle.gd").new(_chat, _models, _dynamics, appearance, world, devices, _services.avatar, _log)
+	_lifecycle = preload("res://src/application/account_lifecycle.gd").new(_chat, _models, _dynamics, _log, appearance, world, devices, _services.avatar)
 
+	_login_page.set_logger(_log)
 	_login_page.setup(_session, _services.ui_style)
+	_sync_log_problem()
 	_session.changed.connect(_account_changed)
 	var settings: Resource = _services.settings
 	_restore_settings(settings)
@@ -240,7 +269,7 @@ func _account_changed(state: Dictionary) -> void:
 		"code":"STORAGE_ERROR" if state.storage_error else state.code,
 		"detail":str(state.get("detail", "")),
 		"reason":"account",
-		"level":"WARN" if state.code not in ["", "OK"] or state.storage_error else "INFO",
+		"level":"WARN" if state.code not in ACCOUNT_INFO_CODES or state.storage_error else "INFO",
 		"uptime_ms":Time.get_ticks_msec() - _started_msec,
 		"pid":runtime.process_id()})
 	# 本地登录状态写入失败时保留页内警告；下一个没有 storage_error 的状态再收起。
@@ -259,7 +288,7 @@ func _show_signed_in() -> void:
 
 	if not _expanded:
 		_expanded = true
-		_resize_window(_expanded_size, Vector2i(960, 640))
+		_resize_window(_expanded_size, WindowCoordinator.EXPANDED_LAYOUT.minimum)
 
 	var lifecycle_result: Error = _lifecycle.start(_session.get_session())
 	if lifecycle_result != OK:
@@ -277,9 +306,11 @@ func _mount_workspace() -> void:
 	if is_instance_valid(_workspace):
 		_workspace.show()
 		return
-	_workspace = Workspace.instantiate() as Control
+	_workspace = WORKSPACE_SCENE.instantiate() as Control
 	_page_slot.add_child(_workspace)
 	_workspace.setup(_chat, _dynamics, _services.settings, _session.get_session(), _services.ui_style, _log, _services.drafts)
+	if _workspace.has_method("set_personalization"):
+		_workspace.set_personalization(_services.client_preferences, _services.local_assets)
 	_workspace.chat_requested.connect(func(): _log_ui("chat", func(): _chrome.open_window()))
 	_workspace.dynamics_requested.connect(func(): _open_settings("dynamics"))
 	_workspace.settings_requested.connect(func(): _open_settings("settings"))
@@ -288,6 +319,7 @@ func _mount_workspace() -> void:
 	_workspace.image_requested.connect(func(provider): _images_presenter.open_image(get_window(), provider))
 	_workspace.attachment_requested.connect(func(provider, confirm): _images_presenter.open_image(get_window(), provider, confirm))
 	_workspace.attachment_cleared.connect(func(): _images_presenter.close_confirmation(get_window()))
+	_sync_log_problem()
 
 
 ## 根据登录/展开状态切换窗口尺寸与 Chrome 布局。
@@ -299,15 +331,16 @@ func _resize_window(target: Vector2i, minimum: Vector2i) -> void:
 
 ## 节点退出时释放协调器、账户生命周期、日志注册与日志资源。
 func _exit_tree() -> void:
-	if _perf_timer != null:
-		_perf_timer.stop()
 	if _coordinator != null: _coordinator.dispose()
 	if _lifecycle != null: _lifecycle.stop()
+	_stop_log_producers()
 	if _engine_log != null:
 		runtime.unregister_logger(_engine_log)
 		_engine_log.stop()
 	if _log != null:
 		_log.drain()
+		if is_instance_valid(_diagnostics):
+			_diagnostics.stop()
 		_log.finish()
 
 
@@ -335,17 +368,99 @@ func _open_dynamic_post(post: Dictionary) -> void:
 
 ## 将关闭请求转交给窗口协调器统一处理。
 func _request_close(action: String) -> void:
+	if action == "exit" and _coordinator != null and _coordinator.try_hide_to_tray():
+		return
 	if _log != null:
 		_log.record_as("business", "window_state_changed", {
 			"phase":"close", "reason":action, "action":"close", "route":"main",
 			"uptime_ms":Time.get_ticks_msec() - _started_msec, "pid":runtime.process_id()})
 	if _coordinator != null: _coordinator.request_close(action)
 
+func _init_personalization() -> void:
+	_coordinator.set_personalization(_services.client_preferences, window_system,
+		_services.system_tray, preload("res://assets/ui/app_icon.svg"))
+	_services.client_preferences.changed.connect(_window_preferences_changed)
+	get_tree().node_added.connect(_personalization_node_added)
+	_window_preferences_changed(["always_on_top", "ui_scale", "close_action"])
 
-## 退出或登出前先把本地记录收口：写不进去就静默忽略，不提示、不拦截、不改变退出流程。
+func _window_preferences_changed(keys: Array[String]) -> void:
+	if "always_on_top" in keys:
+		window_system.set_always_on_top(get_window(), bool(_services.client_preferences.get_value("always_on_top")))
+	if "ui_scale" in keys:
+		var scale := float(_services.client_preferences.get_value("ui_scale"))
+		window_system.set_ui_scale(get_window(), scale)
+		_scale_child_windows(self, scale)
+	if "close_action" in keys:
+		_coordinator.update_tray()
+
+func _scale_child_windows(parent: Node, scale: float) -> void:
+	for child in parent.get_children():
+		if child is Window:
+			window_system.set_ui_scale(child, scale)
+		_scale_child_windows(child, scale)
+
+func _personalization_node_added(node: Node) -> void:
+	if node is Window and is_ancestor_of(node):
+		_remember_window_defaults(node)
+		window_system.set_ui_scale(node, float(_services.client_preferences.get_value("ui_scale")))
+
+func _remember_window_defaults(window: Window) -> void:
+	_window_layout_defaults[window] = {"size": window.size, "minimum": window.min_size}
+	window.tree_exited.connect(func(): _window_layout_defaults.erase(window), CONNECT_ONE_SHOT)
+
+func _reset_auxiliary_window_layouts() -> void:
+	for window in _window_layout_defaults:
+		if not is_instance_valid(window):
+			continue
+		if _coordinator != null and _coordinator.manages_window(window):
+			continue
+		var chrome := window.get_node_or_null("%Chrome") as Control
+		if chrome == null:
+			continue
+		var layout: Dictionary = _window_layout_defaults[window]
+		chrome.host.reset_layout(layout.size, layout.minimum)
+
+func get_avatar_framing() -> Dictionary:
+	var panel := _avatar_panel()
+	if panel != null and panel.has_method("get_framing_state"):
+		return panel.get_framing_state()
+	return preload("res://src/avatar/avatar_framing.gd").new().get_state()
+
+func reset_avatar_framing() -> void:
+	var panel := _avatar_panel()
+	if panel != null and panel.has_method("reset_framing"):
+		panel.reset_framing()
+
+func _avatar_panel() -> Control:
+	if is_instance_valid(_workspace) and _workspace.has_method("get_avatar_panel"):
+		return _workspace.get_avatar_panel()
+	return null
+
+func reset_window_layout() -> void:
+	_report_layout_reset(_geometry.reset_all())
+	_report_layout_reset(_services.settings.reset_layout_values())
+	_report_layout_reset(_services.dynamics_settings.clear_section("window"))
+	_expanded_size = WindowCoordinator.EXPANDED_LAYOUT.size
+	if is_instance_valid(_workspace) and _workspace.has_method("reset_layout_visuals"):
+		_workspace.reset_layout_visuals()
+	_coordinator.reset_window_layouts()
+	_reset_auxiliary_window_layouts()
+	var layout: Dictionary = WindowCoordinator.EXPANDED_LAYOUT if _expanded else WindowCoordinator.LOGIN_LAYOUT
+	_chrome.host.reset_layout(layout.size, layout.minimum)
+
+func _report_layout_reset(error: Error) -> void:
+	if error != OK:
+		_log.record_as("business", "settings_save_failed", {"code": "SETTINGS_SAVE_FAILED",
+			"phase": "failed", "level": "WARN", "detail": "Window layout reset failed: " + error_string(error)})
+
+
+## 退出或登出前先把本地记录收口：写不进去只记 WARN 日志，不提示、不拦截、不改变退出流程。
 func _flush_workspace_drafts() -> void:
-	if is_instance_valid(_workspace):
-		_workspace.flush_drafts()
+	if is_instance_valid(_workspace) and not _workspace.flush_drafts() and _log != null:
+		_log.record_as("business", "settings_save_failed", {
+			"module": "app", "code": "SAVE_FAILED", "phase": "failed",
+			"level": "WARN", "detail": "workspace draft flush failed before close",
+		})
 
 
 func _workspace_losses() -> Array[String]:
@@ -358,14 +473,19 @@ func _workspace_losses() -> Array[String]:
 
 
 func _request_persisted_close(action: String) -> void:
-	if _closing or not is_instance_valid(_chat):
+	if _closing:
+		return
+	if not is_instance_valid(_chat):
 		_finish_close(action)
 		return
 	_closing = true
 	if is_instance_valid(_workspace):
 		_workspace.flush_drafts()
 	_chat.prepare_close()
-	await _chat.close_persistence()
+	if _lifecycle != null:
+		_lifecycle.stop()
+	var result: Dictionary = await _chat.close_persistence()
+	_record_close_persistence(action, result, _chat.unsaved_count())
 	_closing = false
 	_finish_close(action)
 
@@ -418,67 +538,61 @@ func _log_previous_incomplete() -> void:
 func _log_ui(route: String, action: Callable) -> void:
 	var started := Time.get_ticks_usec()
 	action.call()
+	if route == "logs" and _log_problem_tracker != null:
+		_log_problem_tracker.set_suppressed(true)
 	LogEvents.ui(_log, route, "open", int((Time.get_ticks_usec() - started) / 1000))
 
 
+func _sync_log_problem(active: bool = false) -> void:
+	var shown: bool = _log_problem_tracker.is_active() if _log_problem_tracker != null else active
+	if is_instance_valid(_login_page):
+		_login_page.set_log_problem(shown)
+	if is_instance_valid(_workspace):
+		_workspace.set_log_problem(shown)
+
+
 func _start_performance_sampling() -> void:
-	if runtime.is_headless() or _perf_timer != null:
-		return
-	_perf_timer = Timer.new()
-	_perf_timer.wait_time = 30.0
-	_perf_timer.one_shot = false
-	_perf_timer.timeout.connect(_sample_performance)
-	add_child(_perf_timer)
-	_perf_timer.start()
+	if not runtime.is_headless() and is_instance_valid(_diagnostics):
+		_diagnostics.start_sampling()
 
 
-func _sample_performance() -> void:
+func _diagnostic_facts() -> Dictionary:
+	var facts := {"queue_depth":0, "unsaved":0}
+	if _services == null:
+		return facts
+	if is_instance_valid(_services.storage_worker):
+		facts.queue_depth = _services.storage_worker.pending_jobs()
+	if _services.persistence != null:
+		facts.unsaved = _services.persistence.unsaved_count()
+	return facts
+
+
+func _record_close_persistence(action: String, result: Dictionary, unsaved: int) -> void:
 	if _log == null:
 		return
-	var uptime := Time.get_ticks_msec() - _started_msec
-	_log.record_as("system", "system_resource_sample", {
-		"operation":"resource_sample", "outcome":"success", "duration_ms":0,
-		"memory_bytes":int(Performance.get_monitor(Performance.MEMORY_STATIC)),
-		"objects":int(Performance.get_monitor(Performance.OBJECT_COUNT)),
-		"draw_calls":int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
-		"fps":int(Performance.get_monitor(Performance.TIME_FPS)), "uptime_ms":uptime})
-	var queue_depth := 0
-	if _services != null and is_instance_valid(_services.storage_worker):
-		queue_depth = _services.storage_worker.pending_jobs()
-	var unsaved := 0
-	if _services != null and _services.persistence != null and _services.persistence.has_method("unsaved_count"):
-		unsaved = int(_services.persistence.unsaved_count())
-	_log.record_as("system", "system_queue_depth", {
-		"operation":"queue_depth", "outcome":"success", "duration_ms":0,
-		"queue_depth":queue_depth, "count":unsaved, "uptime_ms":uptime})
-	_sample_http_summary()
+	var dropped := int(result.get("data", {}).get("dropped", 0))
+	var remaining := maxi(unsaved, int(result.get("unsaved", 0))) + dropped
+	var saved := bool(result.get("ok", false)) and remaining == 0
+	_log.record_as("business", "app_close_persistence", {
+		"phase":"complete" if saved else "failed", "action":action,
+		"outcome":"success" if saved else "failure", "level":"INFO" if saved else "ERROR",
+		"code":"OK" if saved else str(result.get("code", "SAVE_FAILED")) if not result.get("ok", false) else "SAVE_FAILED",
+		"detail":str(result.get("detail", "")) if saved else "Persistence incomplete: %s; unsaved=%d; dropped=%d" % [str(result.get("detail", result.get("code", ""))), remaining, dropped],
+		"count":remaining, "data":{"persisted":saved, "unsaved":remaining, "dropped":dropped}})
 
 
-func _sample_http_summary() -> void:
-	var count := 0
-	var total := 0
-	var maximum := 0
-	var bytes := 0
-	var failures := 0
-	for entry in _log.read_entries():
-		if int(entry.get("seq", 0)) <= _last_summary_seq:
-			continue
-		_last_summary_seq = maxi(_last_summary_seq, int(entry.get("seq", 0)))
-		if entry.get("category") != "network" or entry.get("event") != "network_http":
-			continue
-		count += 1
-		var duration := int(entry.get("duration_ms", 0))
-		total += duration
-		maximum = maxi(maximum, duration)
-		bytes += int(entry.get("bytes", 0))
-		if entry.get("outcome") == "failure":
-			failures += 1
-	if count > 0:
-		_log.record_as("network", "network_http_summary", {
-			"operation":"http_summary", "outcome":"success",
-			"duration_ms":maximum, "count":count, "avg_ms":int(total / count), "max_ms":maximum,
-			"bytes":bytes, "failures":failures, "window_ms":30000,
-			"channel":"http", "route":"/aggregate", "code":"OK"})
+func _stop_log_producers() -> void:
+	if is_instance_valid(_diagnostics):
+		_diagnostics.pause()
+	if is_instance_valid(_session):
+		_session.cancel()
+	if _services == null:
+		return
+	if _services.data_transfer != null:
+		_services.data_transfer.set_session("", "")
+	if is_instance_valid(_services.storage_worker):
+		_services.storage_worker.begin_shutdown()
+		_services.storage_worker.wait_to_finish()
 
 
 func _capture_or_resume() -> void:
@@ -514,4 +628,4 @@ func _show_signed_out() -> void:
 		if window_system.windowed(get_window()):
 			_expanded_size = window_system.geometry(get_window()).size
 		_expanded = false
-		_resize_window(Vector2i(480, 690), Vector2i(360, 480))
+		_resize_window(WindowCoordinator.LOGIN_LAYOUT.size, WindowCoordinator.LOGIN_LAYOUT.minimum)

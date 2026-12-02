@@ -10,7 +10,7 @@ func settle() -> void:
 	for frame in 10: await process_frame
 func run() -> void:
 	var path := "user://image-layout-%s" % Time.get_ticks_usec()
-	var images = load("res://src/storage/history_images.gd").new(path)
+	var images = load("res://src/storage/history_images.gd").new(path, load("res://tests/support/recording_logger.gd").new())
 	root.add_child(images)
 	images.start({"server":"https://image-layout.test","username":"alice","message_token":"synthetic"})
 	for dimensions in [Vector2i(24,12),Vector2i(1600,900),Vector2i(100,2400)]:

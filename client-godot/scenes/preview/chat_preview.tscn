@@ -70,9 +70,10 @@ theme_override_font_sizes/font_size = 25
 text = "洛天依"
 
 [node name="Subtitle" type="Label" parent="Split/AvatarPanel/Header"]
+visible = false
 theme_override_colors/font_color = Color(0.3215686, 0.4196078, 0.4901961, 1)
 theme_override_font_sizes/font_size = 13
-text = "把平凡的日子，慢慢说给我听。"
+text = ""
 
 [node name="Expressions" parent="Split/AvatarPanel/Header" instance=ExtResource("5_dropdown")]
 unique_name_in_owner = true
@@ -155,7 +156,7 @@ text = "▷ 模拟口型 / 停止"
 [node name="Input" type="TextEdit" parent="Split/ChatCard/Margin/Column"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 92)
-placeholder_text = "想说些什么？"
+placeholder_text = "输入消息…"
 wrap_mode = 1
 script = ExtResource("4_composer")
 input_service = ExtResource("isolation_input_service")

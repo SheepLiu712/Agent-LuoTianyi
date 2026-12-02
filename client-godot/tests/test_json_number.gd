@@ -26,18 +26,18 @@ func _check(condition: bool, label: String) -> void:
 func _case_parsed_numbers() -> void:
 	var parsed: Variant = JSON.parse_string('{"index": 5, "zero": 0, "large": 9007199254740991}')
 	_check(parsed is Dictionary and parsed.index is float, "JSON.parse_string yields float numbers")
-	_check(JsonNumber.as_index(parsed.index) == 5, "parsed whole number is an index")
-	_check(JsonNumber.as_index(parsed.zero) == 0, "parsed zero is an index")
-	_check(JsonNumber.as_index(parsed.large) == 9007199254740991, "largest exact float integer is an index")
-	_check(JsonNumber.as_index(7) == 7, "int literal is an index")
+	_check(JsonNumber.parse_index(parsed.index) == 5, "parsed whole number is an index")
+	_check(JsonNumber.parse_index(parsed.zero) == 0, "parsed zero is an index")
+	_check(JsonNumber.parse_index(parsed.large) == 9007199254740991, "largest exact float integer is an index")
+	_check(JsonNumber.parse_index(7) == 7, "int literal is an index")
 
 
 func _case_rejected_values() -> void:
 	var parsed: Variant = JSON.parse_string('{"fraction": 5.5, "negative": -1, "text": "5", "flag": true, "nothing": null}')
 	for key in ["fraction", "negative", "text", "flag", "nothing"]:
-		_check(JsonNumber.as_index(parsed[key]) == -1, "parsed %s is rejected" % key)
-	_check(JsonNumber.as_index(-3) == -1, "negative int is rejected")
-	_check(JsonNumber.as_index(INF) == -1, "infinity is rejected")
-	_check(JsonNumber.as_index(NAN) == -1, "NaN is rejected")
-	_check(JsonNumber.as_index(9007199254740992.0) == -1, "float beyond exact integer range is rejected")
-	_check(JsonNumber.as_index({}) == -1, "non-number is rejected")
+		_check(JsonNumber.parse_index(parsed[key]) == -1, "parsed %s is rejected" % key)
+	_check(JsonNumber.parse_index(-3) == -1, "negative int is rejected")
+	_check(JsonNumber.parse_index(INF) == -1, "infinity is rejected")
+	_check(JsonNumber.parse_index(NAN) == -1, "NaN is rejected")
+	_check(JsonNumber.parse_index(9007199254740992.0) == -1, "float beyond exact integer range is rejected")
+	_check(JsonNumber.parse_index({}) == -1, "non-number is rejected")

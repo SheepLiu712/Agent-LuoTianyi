@@ -17,8 +17,9 @@ func _run() -> void:
 	var directory := "user://model-settings-test-%s"%Time.get_ticks_usec()
 	var store_script = load("res://src/storage/model_store.gd")
 	var security = ClassDB.instantiate("WindowsSecurity")
-	var store = store_script.new(security,directory)
-	var settings = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(),store)
+	var logger = load("res://tests/support/recording_logger.gd").new()
+	var store = store_script.new(security,directory, logger)
+	var settings = load("res://src/session/model_settings.gd").new(load("res://src/network/json_request.gd").new(15.0, 8*1024*1024, logger),store, logger)
 	root.add_child(settings)
 	var scope := {"server":OS.get_environment("GODOT_TEST_SERVER"),"username":"models","message_token":"message-test"}
 	await settings.start(scope)
@@ -34,7 +35,7 @@ func _run() -> void:
 	_check_audio_kind_accepted(settings)
 	copy.params = {"stream":true}
 	check(not settings.validate("vision-purpose",copy).ok,"streaming conflict rejected")
-	var recovered = store_script.new(security,directory)
+	var recovered = store_script.new(security,directory, logger)
 	recovered.set_scope(scope.server,scope.username)
 	check(recovered.read("text-purpose").config.api_key == "SYNTHETIC_KEY","DPAPI key restores across instances")
 	for folder in DirAccess.get_directories_at(directory):
@@ -42,7 +43,7 @@ func _run() -> void:
 			check(not FileAccess.get_file_as_string(directory.path_join(folder).path_join(file)).contains("SYNTHETIC_KEY"),"key not stored in plaintext")
 	recovered.set_scope(scope.server,"other")
 	check(not recovered.read("text-purpose").ok,"other account cannot read key")
-	var broken = store_script.new(BrokenSecurity.new(),directory)
+	var broken = store_script.new(BrokenSecurity.new(),directory, logger)
 	broken.set_scope(scope.server,"broken")
 	check(broken.save("text-purpose",config).code == "PLAINTEXT_CONFIRMATION_REQUIRED","protection failure requires explicit plaintext choice")
 	check(not broken.read("text-purpose").ok,"default cancellation does not save key")

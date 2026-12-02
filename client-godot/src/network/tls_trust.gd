@@ -1,12 +1,13 @@
 extends RefCounted
+const Defaults = preload("res://src/network/network_defaults.gd")
 ## TLS 信任源快照：记录引擎实际会使用的 CA 配置，不修改或绕过信任链。
 
-const Schema = preload("res://src/storage/log_schema.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
 
 const OVERRIDE_SETTING := "network/tls/certificate_bundle_override"
 const PEM_MARKER := "-----BEGIN CERTIFICATE-----"
 const R46_LABEL := "Sectigo Public Server Authentication Root R46"
-const MAX_BUNDLE_BYTES := 2 * 1024 * 1024
+const MAX_BUNDLE_BYTES := Defaults.TLS_MAX_BUNDLE_BYTES
 
 
 static func snapshot(reader: Resource) -> Dictionary:

@@ -1,13 +1,13 @@
 extends RefCounted
 ## 统一的临时文件 -> flush -> rename 写入；失败时清理临时文件。
 
-static func write_bytes(path: String, bytes: PackedByteArray) -> Error:
+static func write_bytes(path: String, bytes: PackedByteArray, temporary_suffix: String = ".tmp") -> Error:
 	var directory := path.get_base_dir()
 	if not directory.is_empty():
 		var made := DirAccess.make_dir_recursive_absolute(directory)
 		if made != OK:
 			return made
-	var temporary := path + ".tmp"
+	var temporary := path + temporary_suffix
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
 	if file == null:
 		return FileAccess.get_open_error()

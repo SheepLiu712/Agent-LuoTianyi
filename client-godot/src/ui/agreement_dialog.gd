@@ -2,8 +2,9 @@ extends Window
 const Document = preload("res://src/domain/agreement_document.gd")
 const SigningGate = preload("res://src/domain/signing_gate.gd")
 const Renderer = preload("res://src/ui/agreement_renderer.gd")
-const ModalLayout = preload("res://src/ui/modal_window_layout.gd")
 const ModalStack = preload("res://src/ui/modal_stack.gd")
+const DEFAULT_WINDOW_SIZE := Vector2i(720, 620)
+const MIN_WINDOW_SIZE := Vector2i(520, 440)
 signal submit_requested(version: String)
 signal closed(accepted: bool)
 var gate := SigningGate.new()
@@ -17,10 +18,22 @@ var _layout_pending := false
 var _notice := ""
 var reject_text := "不同意，返回"
 var user_closed := false
+var _ui_style: RefCounted
+
+func set_ui_style(style: RefCounted) -> void:
+	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
+		_ui_style.style_changed.disconnect(_apply_ui_style)
+	_ui_style = style
+	if _ui_style != null and not _ui_style.style_changed.is_connected(_apply_ui_style):
+		_ui_style.style_changed.connect(_apply_ui_style)
+	if is_node_ready():
+		_apply_ui_style()
 
 func setup(loader: Callable, require_signature: bool = false) -> void:
 	_loader = loader
 	signing = require_signature
+	transient = signing
+	exclusive = signing
 
 func set_reject_text(text: String) -> void:
 	reject_text = text
@@ -36,15 +49,78 @@ func _ready() -> void:
 		if not visible: gate.pause())
 	%Body.get_v_scroll_bar().value_changed.connect(func(_value): _observe_scroll())
 	%Body.resized.connect(_queue_layout)
+	_apply_ui_style()
 	_refresh()
 
+func _exit_tree() -> void:
+	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_ui_style):
+		_ui_style.style_changed.disconnect(_apply_ui_style)
+
+func _apply_ui_style() -> void:
+	if not is_node_ready():
+		return
+	var dark: bool = _ui_style != null and _ui_style.has_method("is_dark") and _ui_style.is_dark()
+	var panel_box := %Panel.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	if panel_box != null:
+		panel_box.bg_color = Color("131d25") if dark else Color("f2f8fc")
+		%Panel.add_theme_stylebox_override("panel", panel_box)
+	%AgreementTitle.add_theme_color_override("font_color", Color("e6eef5") if dark else Color("1f3340"))
+	%Version.add_theme_color_override("font_color", Color("9fb2bf") if dark else Color("526470"))
+	%Body.add_theme_color_override("default_color", Color("dde8f0") if dark else Color("1f3340"))
+	%Hint.add_theme_color_override("font_color", Color("9fb2bf") if dark else Color("526470"))
+	%Notice.add_theme_color_override("font_color", Color("ff8f85") if dark else Color(0.65, 0.16, 0.12, 1))
+
 func open() -> void:
-	ModalLayout.present(self, %Panel, null, 320, Vector2i(620, 560))
-	ModalStack.activate(self)
+	transient = signing
+	exclusive = signing
+	%Panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if DisplayServer.get_name() != "headless":
+		borderless = false
+		unresizable = false
+		transparent_bg = false
+		transparent = false
+	if mode == Window.MODE_MINIMIZED:
+		mode = Window.MODE_WINDOWED
+	_apply_window_geometry()
+	_apply_ui_style()
+	show()
+	grab_focus()
+	if signing:
+		ModalStack.activate(self)
 	reload_document()
 
+func _apply_window_geometry() -> void:
+	var target_min := MIN_WINDOW_SIZE
+	var target_size := DEFAULT_WINDOW_SIZE
+	var usable := Rect2i()
+	if DisplayServer.get_name() != "headless" and DisplayServer.get_screen_count() > 0:
+		var screen_idx := clampi(current_screen, 0, DisplayServer.get_screen_count() - 1)
+		usable = DisplayServer.screen_get_usable_rect(screen_idx)
+		if usable.size.x > 0 and usable.size.y > 0:
+			target_min = Vector2i(mini(MIN_WINDOW_SIZE.x, usable.size.x), mini(MIN_WINDOW_SIZE.y, usable.size.y))
+			target_size = Vector2i(
+				clampi(DEFAULT_WINDOW_SIZE.x, target_min.x, usable.size.x),
+				clampi(DEFAULT_WINDOW_SIZE.y, target_min.y, usable.size.y),
+			)
+	min_size = target_min
+	size = target_size
+	if DisplayServer.get_name() == "headless":
+		return
+	var anchor_rect := usable
+	var parent_node := get_parent()
+	if parent_node != null:
+		var host := parent_node.get_window()
+		if host != null and host != self and host.mode != Window.MODE_MINIMIZED and host.size.x > 0 and host.size.y > 0:
+			anchor_rect = Rect2i(host.position, host.size)
+	if anchor_rect.size.x > 0 and anchor_rect.size.y > 0:
+		var target_pos := anchor_rect.position + (anchor_rect.size - target_size) / 2
+		if usable.size.x > 0 and usable.size.y > 0:
+			target_pos.x = clampi(target_pos.x, usable.position.x, maxi(usable.position.x, usable.end.x - target_size.x))
+			target_pos.y = clampi(target_pos.y, usable.position.y, maxi(usable.position.y, usable.end.y - target_size.y))
+		position = target_pos
+
 func reload_document(notice: String = "") -> void:
-	if _loading or gate.status == "submitting": return
+	if _loading or gate.status == SigningGate.GateStatus.SUBMITTING: return
 	_generation += 1
 	var generation := _generation
 	_loading = true
@@ -123,13 +199,13 @@ func _notification(what: int) -> void:
 func _refresh() -> void:
 	%Confirm.visible = signing
 	%Confirm.disabled = not gate.can_confirm()
-	%Confirm.text = gate.confirm_text()
-	%Close.disabled = gate.status == "submitting"
+	%Confirm.text = gate.get_confirm_text()
+	%Close.disabled = gate.status == SigningGate.GateStatus.SUBMITTING
 	%Close.text = reject_text if signing else "关闭"
-	%Retry.visible = gate.status == "load_failed"
-	%Retry.disabled = _loading or gate.status == "submitting"
+	%Retry.visible = gate.status == SigningGate.GateStatus.LOAD_FAILED
+	%Retry.disabled = _loading or gate.status == SigningGate.GateStatus.SUBMITTING
 	%Hint.visible = signing
-	%Hint.text = gate.hint_text() if signing else ""
+	%Hint.text = gate.get_hint_text() if signing else ""
 	%Notice.visible = not %Notice.text.is_empty()
 
 func _confirm() -> void:
@@ -148,7 +224,7 @@ func finish_submit(success: bool, message: String = "") -> void:
 	_refresh()
 
 func request_close(user_initiated: bool = false) -> void:
-	if gate.status == "submitting": return
+	if gate.status == SigningGate.GateStatus.SUBMITTING: return
 	user_closed = user_initiated
 	_generation += 1
 	_loading = false

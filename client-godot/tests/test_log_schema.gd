@@ -1,6 +1,6 @@
 extends SceneTree
-const Schema = preload("res://src/storage/log_schema.gd")
-const EngineSink = preload("res://src/storage/engine_log_sink.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
+const EngineSink = preload("res://src/logging/engine_log_sink.gd")
 var failures: Array[String] = []
 
 func check(value: bool, description: String) -> void:
@@ -24,28 +24,29 @@ func _initialize() -> void:
 func _check_catalog() -> void:
 	check(Schema.CATEGORIES == ["business", "network", "storage", "system"], "four domain categories")
 	check(Schema.CATEGORY_LABELS.size() == 4, "category labels")
-	check(Schema.category_for("message_reply_received") == "business", "business event category")
-	check(Schema.category_for("network_http") == "network", "network event category")
-	check(Schema.category_for("storage_sqlite_operation") == "storage", "storage event category")
-	check(Schema.category_for("engine_error") == "system", "system event category")
-	check(Schema.category_for("unknown_event") == "system", "unknown event falls back to system")
-	check(Schema.module_for("storage_sqlite_operation") == "history", "registered module")
-	check(Schema.EVENT_REGISTRY.size() == 73, "event registry stays explicitly enumerated")
-	check(Schema.category_for("network_probe") == "network", "probe event is network")
-	check(Schema.category_for("system_tls_trust") == "system", "TLS trust snapshot is system")
-	check(Schema.module_for("system_tls_trust") == "network", "TLS trust snapshot belongs to network")
-	check(Schema.category_for("log_pending_dropped") == "system", "pending drop diagnostic is system")
-	check(Schema.category_for("log_limit_reached") == "system", "limit diagnostic is system")
+	check(Schema.get_category_for("message_reply_received") == "business", "business event category")
+	check(Schema.get_category_for("network_http") == "network", "network event category")
+	check(Schema.get_category_for("storage_sqlite_operation") == "storage", "storage event category")
+	check(Schema.get_category_for("engine_error") == "system", "system event category")
+	check(Schema.get_category_for("unknown_event") == "system", "unknown event falls back to system")
+	check(Schema.get_module_for("storage_sqlite_operation") == "history", "registered module")
+	check(Schema.EVENT_REGISTRY.size() == 72, "event registry stays explicitly enumerated")
+	check(Schema.get_category_for("app_close_persistence") == "business" and Schema.get_module_for("app_close_persistence") == "app", "close persistence event is registered")
+	check(Schema.get_category_for("network_probe") == "network", "probe event is network")
+	check(Schema.get_category_for("system_tls_trust") == "system", "TLS trust snapshot is system")
+	check(Schema.get_module_for("system_tls_trust") == "network", "TLS trust snapshot belongs to network")
+	check(Schema.get_category_for("log_pending_dropped") == "system", "pending drop diagnostic is system")
+	check(Schema.get_category_for("log_limit_reached") == "system", "limit diagnostic is system")
 	check(Schema.safe_code("TLS_BUNDLE_MISSING") == "TLS_BUNDLE_MISSING", "missing bundle code is registered")
 	check(Schema.safe_code("TLS_BUNDLE_INVALID") == "TLS_BUNDLE_INVALID", "invalid bundle code is registered")
 
 func _check_levels() -> void:
-	check(Schema.default_level("business", {}) == "INFO", "success defaults to info")
-	check(Schema.default_level("network", {"outcome":"failure"}) == "ERROR", "failure escalates to error")
-	check(Schema.default_level("storage", {"outcome":"cancelled"}) == "WARN", "cancelled escalates to warn")
-	check(Schema.default_level("business", {"outcome":"denied"}) == "WARN", "denied escalates to warn")
-	check(Schema.default_level("system", {"phase":"error"}) == "ERROR", "error phase escalates")
-	check(Schema.default_level("business", {"level":"DEBUG"}) == "INFO", "default level does not read explicit level")
+	check(Schema.get_default_level("business", {}) == "INFO", "success defaults to info")
+	check(Schema.get_default_level("network", {"outcome":"failure"}) == "ERROR", "failure escalates to error")
+	check(Schema.get_default_level("storage", {"outcome":"cancelled"}) == "WARN", "cancelled escalates to warn")
+	check(Schema.get_default_level("business", {"outcome":"denied"}) == "WARN", "denied escalates to warn")
+	check(Schema.get_default_level("system", {"phase":"error"}) == "ERROR", "error phase escalates")
+	check(Schema.get_default_level("business", {"level":"DEBUG"}) == "INFO", "default level does not read explicit level")
 
 func _check_defaults() -> void:
 	var entry := {"event":"network_http"}
@@ -67,20 +68,20 @@ func _check_sanitizers() -> void:
 	check(stack.size() == 2 and stack[0].contains("<abs>/a.gd:3"), "stack path normalized")
 
 func _check_routes_and_ids() -> void:
-	check(Schema.route_for("https://example.com:1234/auth/login?username=alice&token=x") == "/auth/login", "route strips host and query")
+	check(Schema.get_route_for("https://example.com:1234/auth/login?username=alice&token=x") == "/auth/login", "route strips host and query")
 	check(Schema.safe_route("history?username=alice") == "/history", "safe route strips query")
 	check(Schema.hash_subject("https://a", "bob") == Schema.hash_subject("https://a", "bob"), "subject hash stable")
 	check(Schema.is_trace_id(Schema.new_trace_id("net")), "trace id format")
 	check(Schema.is_token(Schema.new_transaction_id(), 64), "transaction id format")
 
 func _check_origins_for_logs() -> void:
-	check(Schema.origin_for("https://example.com/auth/login?x=1") == "https://example.com", "origin drops path, query and default port")
-	check(Schema.origin_for("https://www-api.u3493359.nyat.app:11664/auth/auto_login") == "https://www-api.u3493359.nyat.app:11664", "origin keeps custom port")
-	check(Schema.origin_for("http://127.0.0.1:60030/x") == "http://127.0.0.1:60030", "origin keeps loopback port")
-	check(Schema.origin_for("https://user:pass@host.example:443/x") == "https://host.example", "origin strips userinfo and default port")
-	check(Schema.origin_for("https://[::1]:443/x") == "https://[::1]", "origin keeps ipv6 literal")
-	check(Schema.origin_for("host.example/x").is_empty(), "origin requires scheme")
-	check(Schema.origin_for("https://host.example:abc/x").is_empty(), "origin rejects invalid port")
+	check(Schema.get_origin_for("https://example.com/auth/login?x=1") == "https://example.com", "origin drops path, query and default port")
+	check(Schema.get_origin_for("https://www-api.u3493359.nyat.app:11664/auth/auto_login") == "https://www-api.u3493359.nyat.app:11664", "origin keeps custom port")
+	check(Schema.get_origin_for("http://127.0.0.1:60030/x") == "http://127.0.0.1:60030", "origin keeps loopback port")
+	check(Schema.get_origin_for("https://user:pass@host.example:443/x") == "https://host.example", "origin strips userinfo and default port")
+	check(Schema.get_origin_for("https://[::1]:443/x") == "https://[::1]", "origin keeps ipv6 literal")
+	check(Schema.get_origin_for("host.example/x").is_empty(), "origin requires scheme")
+	check(Schema.get_origin_for("https://host.example:abc/x").is_empty(), "origin rejects invalid port")
 
 func _check_tls_annotation() -> void:
 	var annotated := EngineSink.tls_detail("TLS handshake error: -9984")
