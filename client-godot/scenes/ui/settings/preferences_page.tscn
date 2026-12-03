@@ -58,7 +58,6 @@ text = "自定义"
 
 [node name="RelationshipCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/RelationshipHeader"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(34, 20)
 layout_mode = 2
 size_flags_vertical = 4
 tooltip_text = "开启后可自由输入自定义关系"
@@ -98,7 +97,6 @@ text = "自定义"
 
 [node name="SpeakingStyleCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(34, 20)
 layout_mode = 2
 size_flags_vertical = 4
 tooltip_text = "开启后可自由输入自定义表达风格"

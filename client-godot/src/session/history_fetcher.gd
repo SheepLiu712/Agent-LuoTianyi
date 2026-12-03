@@ -1,21 +1,28 @@
 extends Node
-## 单请求历史抓取：一次只在途一个请求，用 generation 让旧结果失效。
-## 只做「发一次、失败最多再试一次」；重试资格由策略决定，
-## 是否继续翻页、要不要落库都属于上层，不在这里堆状态。
+## 单请求历史抓取与一次重试；必须由宿主挂树后调用异步方法。
 
-const Policy = preload("res://src/session/history_sync_policy.gd")
-
+const HistoryApi = preload("res://src/network/history_api.gd")
+const HistorySyncPolicy = preload("res://src/session/history_sync_policy.gd")
 const Defaults = preload("res://src/network/network_defaults.gd")
+const CODE_CANCELLED := "CANCELLED"
 const RETRY_DELAY_SECONDS := Defaults.HISTORY_RETRY_DELAY_SECONDS
 
-var _api: Node
+var _api: HistoryApi
 var _generation := 0
 
 
-func _init(api: Node) -> void:
+func _init(api: HistoryApi) -> void:
 	_api = api
 	if api.get_parent() == null:
 		add_child(api)
+
+
+func _exit_tree() -> void:
+	cancel()
+
+
+static func _cancelled() -> Dictionary:
+	return {"ok": false, "code": CODE_CANCELLED, "status": 0, "data": {}}
 
 
 func cancel() -> void:
@@ -23,32 +30,39 @@ func cancel() -> void:
 	_api.cancel()
 
 
-func fetch(session: Dictionary, after_index: int, through_index: int, count: int = -1, direction: String = "desc") -> Dictionary:
-	count = Policy.get_page_size() if count < 0 else count
+func fetch_async(
+	session: Dictionary, after_index: int, through_index: int, count: int = -1, direction: String = "desc"
+) -> Dictionary:
+	if not is_inside_tree():
+		return _cancelled()
+	count = HistorySyncPolicy.get_page_size() if count < 0 else count
 	_generation += 1
 	var generation := _generation
-	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)
-	if generation != _generation:
+	var response := await _fetch_page_once_async(session, after_index, through_index, count, direction, generation)
+	if generation != _generation or not is_inside_tree():
 		return _cancelled()
-	if response.ok or not Policy.retryable(str(response.code), int(response.status)):
+	if (
+		response.get("ok", false)
+		or not HistorySyncPolicy.is_retryable(str(response.get("code", "")), int(response.get("status", 0)))
+	):
 		return response
-	return await _retry(session, after_index, through_index, count, direction, generation)
+	await get_tree().create_timer(RETRY_DELAY_SECONDS).timeout
+	if generation != _generation or not is_inside_tree():
+		return _cancelled()
+	return await _fetch_page_once_async(session, after_index, through_index, count, direction, generation)
 
 
-func fetch_state(session: Dictionary) -> Dictionary:
+func fetch_state_async(session: Dictionary) -> Dictionary:
+	if not is_inside_tree():
+		return _cancelled()
 	_generation += 1
 	var generation := _generation
-	var response: Dictionary = await _api.fetch_state(session)
-	return _cancelled() if generation != _generation else response
+	var response: Dictionary = await _api.fetch_state_async(session)
+	return _cancelled() if generation != _generation or not is_inside_tree() else response
 
 
-func _retry(session: Dictionary, after_index: int, through_index: int, count: int, direction: String, generation: int) -> Dictionary:
-	await get_tree().create_timer(RETRY_DELAY_SECONDS).timeout
-	if generation != _generation:
-		return _cancelled()
-	var response: Dictionary = await _api.fetch_page(session, after_index, through_index, count, direction)
-	return _cancelled() if generation != _generation else response
-
-
-static func _cancelled() -> Dictionary:
-	return {"ok": false, "code": "CANCELLED", "status": 0, "data": {}}
+func _fetch_page_once_async(
+	session: Dictionary, after_index: int, through_index: int, count: int, direction: String, generation: int
+) -> Dictionary:
+	var response: Dictionary = await _api.fetch_page_async(session, after_index, through_index, count, direction)
+	return _cancelled() if generation != _generation or not is_inside_tree() else response

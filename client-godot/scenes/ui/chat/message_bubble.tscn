@@ -4,7 +4,7 @@
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
 [ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="3_shader"]
 [ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="4_avatar"]
-[ext_resource type="Script" path="res://src/ui/image_thumb_button.gd" id="5_image_entry"]
+[ext_resource type="Script" path="res://src/ui/image_entry.gd" id="5_image_entry"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_avatar"]
 shader = ExtResource("3_shader")
@@ -45,7 +45,6 @@ unique_name_in_owner = true
 visible = false
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_colors/font_color = Color(0.321569, 0.403922, 0.458824, 1)
 theme_override_font_sizes/font_size = 12
 horizontal_alignment = 1
 
@@ -86,7 +85,6 @@ theme_override_constants/separation = 8
 [node name="Text" type="RichTextLabel" parent="Row/Body/MessageColumn/Bubble/Content"]
 unique_name_in_owner = true
 layout_mode = 2
-theme_override_font_sizes/normal_font_size = 16
 fit_content = true
 scroll_active = false
 autowrap_mode = 3
@@ -108,7 +106,6 @@ visible = false
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
-text = "加载图片…"
 
 [node name="Picture" type="TextureRect" parent="Row/Body/MessageColumn/Bubble/Content"]
 unique_name_in_owner = true

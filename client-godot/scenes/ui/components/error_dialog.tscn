@@ -5,7 +5,6 @@
 
 [node name="ErrorDialog" type="Window"]
 title = "提示"
-size = Vector2i(500, 220)
 visible = false
 wrap_controls = false
 transient = true
@@ -22,10 +21,6 @@ unique_name_in_owner = true
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 24.0
-offset_top = 24.0
-offset_right = -24.0
-offset_bottom = -24.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_type_variation = &"SettingsDialogSurface"
@@ -53,8 +48,7 @@ horizontal_scroll_mode = 0
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-theme_override_font_sizes/font_size = 15
+theme_type_variation = &"SettingsDialogBody"
 autowrap_mode = 3
 
 [node name="Actions" type="HFlowContainer" parent="Panel/Column"]

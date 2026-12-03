@@ -7,7 +7,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_copy.svg" id="copy_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_more_horiz.svg" id="more_icon"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="unified_dropdown"]
-[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
+[ext_resource type="Resource" path="res://resources/platform/platform_input_service.tres" id="isolation_input_service"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_avatar"]
 shader = ExtResource("3_shader")
@@ -147,6 +147,12 @@ layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
 
+[node name="Source" type="Label" parent="DetailScroll/Margin/Column/Header/Identity"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 12
+
 [node name="Body" type="RichTextLabel" parent="DetailScroll/Margin/Column"]
 unique_name_in_owner = true
 layout_mode = 2
@@ -157,18 +163,18 @@ fit_content = true
 scroll_active = false
 selection_enabled = true
 
-[node name="ActionWrap" type="VBoxContainer" parent="DetailScroll/Margin/Column"]
+[node name="Actions" type="VBoxContainer" parent="DetailScroll/Margin/Column"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="TopSep" type="HSeparator" parent="DetailScroll/Margin/Column/ActionWrap"]
+[node name="TopSep" type="HSeparator" parent="DetailScroll/Margin/Column/Actions"]
 layout_mode = 2
 
-[node name="ActionBar" type="HBoxContainer" parent="DetailScroll/Margin/Column/ActionWrap"]
+[node name="ActionBar" type="HBoxContainer" parent="DetailScroll/Margin/Column/Actions"]
 layout_mode = 2
 theme_override_constants/separation = 4
 
-[node name="ActionComments" type="Button" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar"]
+[node name="ActionComments" type="Button" parent="DetailScroll/Margin/Column/Actions/ActionBar"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
@@ -187,7 +193,7 @@ theme_override_styles/pressed = SubResource("ActionGhostHover")
 text = "评论 0"
 icon = ExtResource("comment_icon")
 
-[node name="ActionCopy" type="Button" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar"]
+[node name="ActionCopy" type="Button" parent="DetailScroll/Margin/Column/Actions/ActionBar"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
@@ -201,17 +207,17 @@ theme_override_styles/pressed = SubResource("ActionGhostHover")
 text = "复制"
 icon = ExtResource("copy_icon")
 
-[node name="ActionSpacer" type="Control" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar"]
+[node name="ActionSpacer" type="Control" parent="DetailScroll/Margin/Column/Actions/ActionBar"]
 layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
 
-[node name="ActionMore" parent="DetailScroll/Margin/Column/ActionWrap/ActionBar" instance=ExtResource("unified_dropdown")]
+[node name="ActionMore" parent="DetailScroll/Margin/Column/Actions/ActionBar" instance=ExtResource("unified_dropdown")]
 unique_name_in_owner = true
+is_action_menu = true
 custom_minimum_size = Vector2(32, 32)
 layout_mode = 2
 tooltip_text = "更多操作"
-theme_type_variation = &""
 theme_override_colors/icon_normal_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_colors/icon_hover_color = Color(0.121569, 0.2, 0.25098, 1)
 theme_override_constants/icon_max_width = 16
@@ -222,9 +228,9 @@ theme_override_styles/disabled = SubResource("ActionGhostNormal")
 text = ""
 icon = ExtResource("more_icon")
 icon_alignment = 1
-show_selected_label = false
+should_show_selected_label = false
 
-[node name="BottomSep" type="HSeparator" parent="DetailScroll/Margin/Column/ActionWrap"]
+[node name="BottomSep" type="HSeparator" parent="DetailScroll/Margin/Column/Actions"]
 layout_mode = 2
 
 [node name="CommentsHeading" type="Label" parent="DetailScroll/Margin/Column"]
@@ -245,12 +251,6 @@ text = "此动态不可评论。"
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 2
-
-[node name="Status" type="Label" parent="DetailScroll/Margin/Column"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-autowrap_mode = 3
 
 [node name="ComposerBar" type="PanelContainer" parent="."]
 unique_name_in_owner = true

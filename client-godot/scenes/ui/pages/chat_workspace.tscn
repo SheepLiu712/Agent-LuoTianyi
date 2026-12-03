@@ -143,7 +143,7 @@ offset_top = 4.0
 offset_right = -4.0
 offset_bottom = 22.0
 mouse_filter = 2
-theme_type_variation = &"NavigationUnreadDot"
+theme_type_variation = &"NavigationUnreadBadge"
 
 [node name="DynamicsUnreadCount" type="Label" parent="Navigation/Items/NavDynamics/DynamicsUnread"]
 unique_name_in_owner = true
@@ -209,7 +209,7 @@ offset_right = -4.0
 offset_bottom = 14.0
 grow_horizontal = 0
 mouse_filter = 2
-theme_type_variation = &"NavigationUnreadDot"
+theme_type_variation = &"NavigationUnreadBadge"
 
 [node name="NavAvatarWrap" type="CenterContainer" parent="Navigation/Items"]
 layout_mode = 2

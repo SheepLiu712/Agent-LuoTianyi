@@ -1,14 +1,18 @@
 extends Button
-## 共享下拉的一行：基础样式与最小高度在 _init() 声明，setup() 只注入数据。
+## 共享下拉行；尺寸与默认主题变体由本脚本统一提供。
+
+const ROW_HEIGHT := 36.0
+const DEFAULT_VARIATION := &"DropdownItem"
 
 
 func _init() -> void:
-	custom_minimum_size = Vector2(0, 36)
+	custom_minimum_size = Vector2(0, ROW_HEIGHT)
 	alignment = HORIZONTAL_ALIGNMENT_LEFT
-	theme_type_variation = &"DropdownItem"
+	theme_type_variation = DEFAULT_VARIATION
 
 
-func setup(item: Dictionary) -> void:
-	text = item.label
-	set_meta("id", item.id)
-	disabled = item.get("disabled", false)
+## item 必需键为 String 类型的 id / label，可选 disabled: bool。
+func setup(item: Dictionary[String, Variant]) -> void:
+	text = str(item.get("label", ""))
+	set_meta("id", str(item.get("id", "")))
+	disabled = bool(item.get("disabled", false))

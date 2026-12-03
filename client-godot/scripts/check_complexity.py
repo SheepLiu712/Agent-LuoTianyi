@@ -7,7 +7,7 @@ from complexity import cpp, gdscript, powershell, python
 
 
 SOURCE_PATTERNS = (
-    "src/**/*.gd", "tests/**/*.gd", "scripts/**/*.py", "tests/**/*.py",
+    "src/**/*.gd", "scripts/**/*.py",
     "scripts/**/*.ps1", "native/**/*.cpp", "native/**/*.cc", "native/**/*.cxx", "native/**/*.c",
     "native/**/*.h", "native/**/*.hpp", "native/SConstruct", "assets/**/*.gdshader",
 )

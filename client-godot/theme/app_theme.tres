@@ -12,9 +12,6 @@ font_names = PackedStringArray("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sa
 [sub_resource type="SystemFont" id="SystemFontMono"]
 font_names = PackedStringArray("Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace")
 
-[sub_resource type="SystemFont" id="LoginRegularFont"]
-font_names = PackedStringArray("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif")
-
 [sub_resource type="StyleBoxEmpty" id="LoginNoFocus"]
 
 [sub_resource type="StyleBoxLine" id="Divider"]
@@ -293,10 +290,10 @@ content_margin_top = 8.0
 content_margin_right = 8.0
 content_margin_bottom = 8.0
 bg_color = Color(0.8745098, 0.9529412, 1, 1)
-corner_radius_top_left = 6
-corner_radius_top_right = 6
-corner_radius_bottom_right = 6
-corner_radius_bottom_left = 6
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
 
 [sub_resource type="StyleBoxFlat" id="DropdownPopupPanel"]
 content_margin_left = 8.0
@@ -826,9 +823,9 @@ corner_radius_bottom_left = 6
 
 [sub_resource type="StyleBoxFlat" id="DynamicsPostFocus"]
 content_margin_left = 12.0
-content_margin_top = 12.0
+content_margin_top = 10.0
 content_margin_right = 12.0
-content_margin_bottom = 12.0
+content_margin_bottom = 10.0
 bg_color = Color(1, 1, 1, 0)
 draw_center = false
 border_width_left = 2
@@ -836,40 +833,10 @@ border_width_top = 2
 border_width_right = 2
 border_width_bottom = 2
 border_color = Color(0.4, 0.8, 1, 1)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="DynamicsUnreadBadge"]
-bg_color = Color(0.259, 0.725, 0.929, 1)
-corner_radius_top_left = 4
-corner_radius_top_right = 4
-corner_radius_bottom_right = 4
-corner_radius_bottom_left = 4
-
-[sub_resource type="StyleBoxFlat" id="DynamicInputSurface"]
-content_margin_left = 12.0
-content_margin_top = 12.0
-content_margin_right = 12.0
-content_margin_bottom = 12.0
-bg_color = Color(0.968, 0.982, 0.994, 1)
-border_width_left = 1
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.84, 0.9, 0.95, 0.9)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="TerminalPanel"]
-content_margin_left = 16.0
-content_margin_top = 16.0
-content_margin_right = 16.0
-content_margin_bottom = 16.0
-bg_color = Color(0.06666667, 0.09803922, 0.13725491, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
 
 [sub_resource type="StyleBoxFlat" id="TerminalSurface"]
 content_margin_left = 16.0
@@ -1236,68 +1203,6 @@ corner_radius_top_right = 8
 corner_radius_bottom_right = 8
 corner_radius_bottom_left = 8
 
-[sub_resource type="StyleBoxFlat" id="NavItemNormal"]
-content_margin_left = 12.0
-content_margin_top = 8.0
-content_margin_right = 12.0
-content_margin_bottom = 8.0
-bg_color = Color(1, 1, 1, 0)
-corner_radius_top_left = 6
-corner_radius_top_right = 6
-corner_radius_bottom_right = 6
-corner_radius_bottom_left = 6
-
-[sub_resource type="StyleBoxFlat" id="NavItemHover"]
-content_margin_left = 12.0
-content_margin_top = 8.0
-content_margin_right = 12.0
-content_margin_bottom = 8.0
-bg_color = Color(0.953, 0.988, 1, 0.9)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="NavItemPressed"]
-content_margin_left = 12.0
-content_margin_top = 8.0
-content_margin_right = 12.0
-content_margin_bottom = 8.0
-bg_color = Color(0.8901961, 0.9607843, 1, 1)
-border_width_left = 3
-border_color = Color(0.4, 0.8, 1, 1)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="NavItemHoverPressed"]
-content_margin_left = 12.0
-content_margin_top = 8.0
-content_margin_right = 12.0
-content_margin_bottom = 8.0
-bg_color = Color(0.91764706, 0.96862745, 1, 1)
-border_width_left = 3
-border_color = Color(0.4, 0.8, 1, 1)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="NavItemDisabled"]
-content_margin_left = 12.0
-content_margin_top = 8.0
-content_margin_right = 12.0
-content_margin_bottom = 8.0
-bg_color = Color(1, 1, 1, 0)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
-
-[sub_resource type="StyleBoxFlat" id="NavGuideRail"]
-bg_color = Color(0.85, 0.9, 0.94, 1)
-
 [sub_resource type="StyleBoxFlat" id="StorageSwatchClient"]
 bg_color = Color(0.4, 0.8, 1, 1)
 corner_radius_top_left = 3
@@ -1634,8 +1539,6 @@ DropdownTrigger/styles/focus = SubResource("DropdownTriggerFocus")
 DropdownTrigger/styles/hover = SubResource("DropdownTriggerHover")
 DropdownTrigger/styles/normal = SubResource("DropdownTriggerNormal")
 DropdownTrigger/styles/pressed = SubResource("DropdownTriggerPressed")
-DynamicInput/base_type = &"TextEdit"
-DynamicInput/styles/normal = SubResource("DynamicInputSurface")
 DynamicsDetailSurface/base_type = &"PanelContainer"
 DynamicsDetailSurface/styles/panel = SubResource("DynamicsDetailSurface")
 DynamicsPost/base_type = &"Button"
@@ -1646,8 +1549,6 @@ DynamicsPost/styles/pressed = SubResource("DynamicsPostPressed")
 DynamicsPost/styles/selected = SubResource("DynamicsPostSelected")
 DynamicsSurface/base_type = &"PanelContainer"
 DynamicsSurface/styles/panel = SubResource("DynamicsSurface")
-DynamicsUnreadBadge/base_type = &"Panel"
-DynamicsUnreadBadge/styles/panel = SubResource("DynamicsUnreadBadge")
 HSeparator/styles/separator = SubResource("Divider")
 HScrollBar/styles/grabber = SubResource("ScrollGrabber")
 HScrollBar/styles/grabber_highlight = SubResource("ScrollGrabberHover")
@@ -1659,7 +1560,6 @@ HSlider/icons/grabber_disabled = ExtResource("2_b6qua")
 HSlider/icons/grabber_highlight = ExtResource("3_dhbrt")
 HSlider/styles/focus = SubResource("ControlFocus")
 HSlider/styles/grabber_area = SubResource("SliderGrabberArea")
-HSlider/styles/grabber_area_highlight = SubResource("SliderGrabberArea")
 HSlider/styles/slider = SubResource("SliderTrack")
 ImageEntry/base_type = &"TextureRect"
 ImageEntry/styles/focus = SubResource("ControlFocus")
@@ -1685,17 +1585,13 @@ LineEdit/colors/selection_color = Color(0, 0.47058824, 0.84313726, 1)
 LineEdit/styles/focus = SubResource("ControlFocus")
 LineEdit/styles/normal = SubResource("InputSurface")
 LineEdit/styles/read_only = SubResource("ReadOnlyInput")
-LogEntry/colors/DEBUG = Color(0.59607846, 0.65882355, 0.7137255, 1)
-LogEntry/colors/ERROR = Color(1, 0.54901963, 0.54901963, 1)
-LogEntry/colors/INFO = Color(0.8392157, 0.8980392, 0.93333334, 1)
-LogEntry/colors/WARN = Color(1, 0.8352941, 0.5411765, 1)
 LoginAccountField/base_type = &"LineEdit"
 LoginAccountField/colors/caret_color = Color(0.121569, 0.2, 0.25098, 1)
 LoginAccountField/colors/font_color = Color(0.121569, 0.2, 0.25098, 1)
 LoginAccountField/colors/font_placeholder_color = Color(0.321569, 0.392157, 0.439216, 1)
 LoginAccountField/colors/font_uneditable_color = Color(0.121569, 0.2, 0.25098, 1)
 LoginAccountField/font_sizes/font_size = 15
-LoginAccountField/fonts/font = SubResource("LoginRegularFont")
+LoginAccountField/fonts/font = SubResource("SystemFontRegular")
 LoginAccountField/styles/focus = SubResource("LoginNoFocus")
 LoginAccountField/styles/normal = SubResource("LoginTransparent")
 LoginAccountField/styles/read_only = SubResource("LoginTransparent")
@@ -1713,7 +1609,7 @@ LoginCheck/colors/font_pressed_color = Color(0.247059, 0.333333, 0.388235, 1)
 LoginCheck/colors/icon_disabled_color = Color(1, 1, 1, 1)
 LoginCheck/constants/h_separation = 6
 LoginCheck/font_sizes/font_size = 13
-LoginCheck/fonts/font = SubResource("LoginRegularFont")
+LoginCheck/fonts/font = SubResource("SystemFontRegular")
 LoginCheck/icons/checked = ExtResource("login_on")
 LoginCheck/icons/checked_disabled = ExtResource("login_on")
 LoginCheck/icons/unchecked = ExtResource("login_off")
@@ -1729,20 +1625,8 @@ LoginCompactMargin/constants/margin_left = 20
 LoginCompactMargin/constants/margin_right = 20
 LoginDialog/base_type = &"PanelContainer"
 LoginDialog/styles/panel = SubResource("LoginDialog")
-LoginField/base_type = &"LineEdit"
-LoginField/colors/font_color = Color(0.121569, 0.2, 0.25098, 1)
-LoginField/colors/font_placeholder_color = Color(0.321569, 0.392157, 0.439216, 1)
-LoginField/colors/font_uneditable_color = Color(0.121569, 0.2, 0.25098, 1)
-LoginField/font_sizes/font_size = 15
-LoginField/fonts/font = SubResource("LoginRegularFont")
-LoginField/styles/focus = SubResource("LoginFocus")
-LoginField/styles/normal = SubResource("LoginField")
-LoginField/styles/read_only = SubResource("LoginField")
 LoginFieldPanel/base_type = &"PanelContainer"
 LoginFieldPanel/styles/panel = SubResource("LoginAccountPanel")
-LoginFooterLink/base_type = &"LoginLink"
-LoginFooterLink/font_sizes/font_size = 13
-LoginFooterLink/fonts/font = SubResource("LoginRegularFont")
 LoginFormMargin/base_type = &"MarginContainer"
 LoginFormMargin/constants/margin_left = 48
 LoginFormMargin/constants/margin_right = 48
@@ -1782,7 +1666,7 @@ LoginPrimary/colors/font_hover_color = Color(0.054902, 0.164706, 0.231373, 1)
 LoginPrimary/colors/font_hover_pressed_color = Color(0.054902, 0.164706, 0.231373, 1)
 LoginPrimary/colors/font_pressed_color = Color(0.054902, 0.164706, 0.231373, 1)
 LoginPrimary/font_sizes/font_size = 16
-LoginPrimary/fonts/font = SubResource("LoginRegularFont")
+LoginPrimary/fonts/font = SubResource("SystemFontRegular")
 LoginPrimary/styles/disabled = SubResource("LoginPrimaryDisabled")
 LoginPrimary/styles/focus = SubResource("LoginFocus")
 LoginPrimary/styles/hover = SubResource("LoginPrimaryHover")
@@ -1835,6 +1719,8 @@ NavigationButton/styles/normal = SubResource("NavigationNormal")
 NavigationButton/styles/pressed = SubResource("NavigationPressed")
 NavigationRail/base_type = &"PanelContainer"
 NavigationRail/styles/panel = SubResource("NavigationRail")
+NavigationUnreadBadge/base_type = &"PanelContainer"
+NavigationUnreadBadge/styles/panel = SubResource("NavigationUnreadDot")
 NavigationUnreadDot/base_type = &"Panel"
 NavigationUnreadDot/styles/panel = SubResource("NavigationUnreadDot")
 OptionButton/colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
@@ -1854,16 +1740,6 @@ PopupMenu/constants/v_separation = 12
 PopupMenu/styles/hover = SubResource("PopupMenuHover")
 PopupMenu/styles/panel = SubResource("PopupMenuPanel")
 PopupPanel/styles/panel = SubResource("LoginPopup")
-PreferenceButton/base_type = &"Button"
-PreferenceButton/colors/font_disabled_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-PreferenceButton/colors/icon_disabled_color = Color(1, 1, 1, 1)
-PreferenceButton/styles/disabled = SubResource("ControlNormal")
-PreferenceLineEdit/base_type = &"LineEdit"
-PreferenceLineEdit/colors/font_uneditable_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-PreferenceLineEdit/styles/read_only = SubResource("InputSurface")
-PreferenceTextEdit/base_type = &"TextEdit"
-PreferenceTextEdit/colors/font_readonly_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-PreferenceTextEdit/styles/read_only = SubResource("InputSurface")
 PrimaryButton/base_type = &"Button"
 PrimaryButton/colors/font_disabled_color = Color(0.372549, 0.458824, 0.513725, 1)
 PrimaryButton/colors/font_hover_pressed_color = Color(0.117647, 0.188235, 0.231373, 1)
@@ -1921,6 +1797,9 @@ SettingsDangerButton/styles/normal = SubResource("SettingsDangerNormal")
 SettingsDangerButton/styles/pressed = SubResource("SettingsDangerPressed")
 SettingsDialogSurface/base_type = &"PanelContainer"
 SettingsDialogSurface/styles/panel = SubResource("SettingsDialogSurface")
+SettingsDialogBody/base_type = &"Label"
+SettingsDialogBody/colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
+SettingsDialogBody/font_sizes/font_size = 15
 SettingsDialogTitle/base_type = &"Label"
 SettingsDialogTitle/colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
 SettingsDialogTitle/font_sizes/font_size = 18
@@ -1940,24 +1819,6 @@ SettingsLineEdit/colors/selection_color = Color(0, 0.47058824, 0.84313726, 1)
 SettingsLineEdit/styles/focus = SubResource("SettingsFocus")
 SettingsLineEdit/styles/normal = SubResource("SettingsInputSurface")
 SettingsLineEdit/styles/read_only = SubResource("SettingsReadOnlyInput")
-SettingsNavHeading/base_type = &"Label"
-SettingsNavHeading/colors/font_color = Color(0.321569, 0.403922, 0.458824, 1)
-SettingsNavHeading/font_sizes/font_size = 12
-SettingsNavItem/base_type = &"Button"
-SettingsNavItem/colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-SettingsNavItem/colors/font_disabled_color = Color(0.6039216, 0.68235296, 0.72156864, 1)
-SettingsNavItem/colors/font_hover_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
-SettingsNavItem/colors/font_hover_pressed_color = Color(0.08627451, 0.42352942, 0.6, 1)
-SettingsNavItem/colors/font_pressed_color = Color(0.08627451, 0.42352942, 0.6, 1)
-SettingsNavItem/font_sizes/font_size = 13
-SettingsNavItem/styles/disabled = SubResource("NavItemDisabled")
-SettingsNavItem/styles/focus = SubResource("SettingsFocus")
-SettingsNavItem/styles/hover = SubResource("NavItemHover")
-SettingsNavItem/styles/hover_pressed = SubResource("NavItemHoverPressed")
-SettingsNavItem/styles/normal = SubResource("NavItemNormal")
-SettingsNavItem/styles/pressed = SubResource("NavItemPressed")
-SettingsNavRail/base_type = &"Panel"
-SettingsNavRail/styles/panel = SubResource("NavGuideRail")
 SettingsPageTitle/base_type = &"Label"
 SettingsPageTitle/colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
 SettingsPageTitle/font_sizes/font_size = 22
@@ -1993,8 +1854,6 @@ StorageSwatchFree/base_type = &"Panel"
 StorageSwatchFree/styles/panel = SubResource("StorageSwatchFree")
 StorageSwatchOther/base_type = &"Panel"
 StorageSwatchOther/styles/panel = SubResource("StorageSwatchOther")
-TerminalPanel/base_type = &"PanelContainer"
-TerminalPanel/styles/panel = SubResource("TerminalPanel")
 TerminalSurface/base_type = &"RichTextLabel"
 TerminalSurface/styles/normal = SubResource("TerminalSurface")
 TextEdit/colors/caret_color = Color(0.1882353, 0.27058825, 0.3254902, 1)

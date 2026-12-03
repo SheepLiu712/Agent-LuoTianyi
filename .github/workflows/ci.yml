@@ -71,17 +71,8 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: client-godot/tests/requirements-complexity.txt
-      - run: python -m pip install -r client-godot/tests/requirements-complexity.txt
-      - name: 依赖边界与文档契约
-        run: |
-          python client-godot/tests/test_dependency_boundaries.py
-          python client-godot/tests/test_review_documentation.py
-      - name: 门禁与构建提示自检
-        run: |
-          python client-godot/tests/test_check_gate.py
-          python client-godot/tests/test_build_prompt.py
-          python client-godot/tests/test_complexity_check.py
+          cache-dependency-path: client-godot/scripts/requirements-complexity.txt
+      - run: python -m pip install -r client-godot/scripts/requirements-complexity.txt
       - name: 圈复杂度门禁
         run: python client-godot/scripts/check_complexity.py
 

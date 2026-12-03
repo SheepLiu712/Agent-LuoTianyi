@@ -1,17 +1,25 @@
 extends "res://src/storage/python_media_migration_port.gd"
-## Python 媒体导入：用户选定 exe/目录后，只读扫描并把 UUID 对齐的
+## Python 媒体导入：用户选定 exe / 目录后，只读扫描并把 UUID 对齐的
 ## 语音与历史图片复制进当前账号缓存。文本历史仍由服务端提供。
 
 const Locator = preload("res://src/storage/python_client_locator.gd")
-const AudioImport = preload("res://src/storage/audio_import.gd")
-const ImageImport = preload("res://src/storage/image_import.gd")
+const AudioImport = preload("res://src/storage/python_audio_importer.gd")
+const ImageImport = preload("res://src/storage/python_image_importer.gd")
+const MediaImportStatus = preload("res://src/storage/media_import_status.gd")
 const Schema = preload("res://src/logging/log_schema.gd")
-const Events = preload("res://src/logging/log_events.gd")
+const LogEvents = preload("res://src/logging/log_events.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 
 const SETTINGS_SECTION := "migration"
 const SETTINGS_KEY := "python_client_path"
 const REPORT_MS := 150
+const JOB_KIND_AUDIO := "audio"
+const JOB_KIND_IMAGE := "image"
+const LOG_SCOPE_FILE := "file"
+const LOG_CATEGORY_STORAGE := "storage"
+const LOG_CATEGORY_BUSINESS := "business"
+const LOG_LEVEL_INFO := "INFO"
+const LOG_LEVEL_WARN := "WARN"
 
 var _audio_directory := Callable()
 var _images_directory := Callable()
@@ -30,14 +38,15 @@ var _image_entries: Dictionary = {}
 var _source_hash := ""
 var _mismatch := false
 
-var _jobs: Array = []
-var _results: Array = []
+var _jobs: Array[Dictionary] = []
+var _results: Array[Dictionary] = []
 var _mutex := Mutex.new()
 var _semaphore := Semaphore.new()
 var _thread: Thread
-var _running := false
+## 工作线程已启动并挂在信号量上；批量结束后仍为 true，`is_busy()` 只看队列进度。
+var _worker_alive := false
 
-var _mode := "idle"
+var _mode := RunMode.IDLE
 var _code := ""
 var _total := 0
 var _done := 0
@@ -49,10 +58,21 @@ var _audio_done := 0
 var _image_total := 0
 var _image_done := 0
 var _seen: Dictionary = {}
-var _bulk_done := false
-var _marker_checked := false
 var _last_report := 0
 var _last_done := 0
+
+
+func _process(_delta: float) -> void:
+	if not _worker_alive:
+		return
+	_drain()
+	if _mode == RunMode.BULK and _total > 0 and _done >= _total and _jobs.is_empty():
+		_complete_bulk()
+	_report_if_moved()
+
+
+func _exit_tree() -> void:
+	stop()
 
 
 func set_settings(store: Resource) -> void:
@@ -76,16 +96,12 @@ func set_logger(logger: RefCounted) -> void:
 func set_target(path: String) -> Dictionary:
 	_target_path = path.strip_edges()
 	_loaded = true
-	_scan_result = Locator.inspect(_target_path, _current_session())
-	if _scan_result.get("ok", false):
+	_scan_result = Locator.inspect_target(_target_path, _current_session())
+	if bool(_scan_result.get("ok", false)):
 		_apply_scan(_scan_result)
 		_save_path(_target_path)
 	else:
-		_audio_dir = ""
-		_images_dir = ""
-		_audio_entries.clear()
-		_image_entries.clear()
-		_source_hash = ""
+		_reset_scan_state()
 		_mark_no_import_state(_scan_result)
 		_log_scan("failure")
 	return _scan_result
@@ -96,17 +112,13 @@ func scan() -> Dictionary:
 	if _target_path.is_empty():
 		_scan_result = _empty_import_scan()
 		return _scan_result
-	_scan_result = Locator.inspect(_target_path, _current_session())
-	if _scan_result.get("ok", false):
+	_scan_result = Locator.inspect_target(_target_path, _current_session())
+	if bool(_scan_result.get("ok", false)):
 		_apply_scan(_scan_result)
 	else:
-		_audio_dir = ""
-		_images_dir = ""
-		_audio_entries.clear()
-		_image_entries.clear()
-		_source_hash = ""
+		_reset_scan_state()
 		_mark_no_import_state(_scan_result)
-	_log_scan("success" if _scan_result.get("ok", false) else "failure")
+	_log_scan("success" if bool(_scan_result.get("ok", false)) else "failure")
 	return _scan_result
 
 
@@ -115,75 +127,86 @@ func get_target_path() -> String:
 	return _target_path
 
 
-func get_audio_directory() -> String:
-	_ensure_dirs()
-	return _audio_dir if not _audio_dir.is_empty() and DirAccess.dir_exists_absolute(_audio_dir) else ""
-
-
 func get_images_directory() -> String:
 	_ensure_dirs()
-	return _images_dir if not _images_dir.is_empty() and DirAccess.dir_exists_absolute(_images_dir) else ""
+	return (
+		_images_dir
+		if not _images_dir.is_empty() and DirAccess.dir_exists_absolute(_images_dir)
+		else ""
+	)
 
 
 func request_import() -> void:
 	if is_busy():
 		return
 	_ensure_dirs()
-	if not _scan_result.get("ok", false):
-		_finish("unavailable", str(_scan_result.get("code", "TARGET_MISSING")))
+	if not bool(_scan_result.get("ok", false)):
+		_finish(RunMode.UNAVAILABLE, str(_scan_result.get("code", "TARGET_MISSING")))
 		return
-	if bool(_scan_result.get("cache", false)) and bool(_scan_result.get("cache_scope_mismatch", false)):
-		_finish("unavailable", "ACCOUNT_MISMATCH")
+	if (
+		bool(_scan_result.get("cache", false))
+		and bool(_scan_result.get("cache_scope_mismatch", false))
+	):
+		_finish(RunMode.UNAVAILABLE, "ACCOUNT_MISMATCH")
 		return
 	if _cache_audio().is_empty() and _cache_images().is_empty():
-		_finish("unavailable", "STORAGE_UNAVAILABLE")
+		_finish(RunMode.UNAVAILABLE, "STORAGE_UNAVAILABLE")
 		return
-	_reset_run("bulk")
+	_reset_run(RunMode.BULK)
 	_seen.clear()
-	_marker_checked = true
 	_queue_audio()
 	_queue_images()
 	if _total == 0:
-		_finish("done", "SOURCE_EMPTY")
+		_finish(RunMode.DONE, "SOURCE_EMPTY")
 		return
 	_start_worker()
 	_report()
 
 
-## 只处理刚进入视野的语音 id；图片在 history_images 中按需兜底。
-func request_ids(ids: Array) -> void:
+## 只处理刚进入视野的语音 id；图片在 history_image_cache 中按需兜底。
+func request_ids(ids: Array[String]) -> void:
 	if ids.is_empty() or is_busy():
 		return
 	_ensure_dirs()
-	if not _scan_result.get("ok", false) or _audio_dir.is_empty():
+	if not bool(_scan_result.get("ok", false)) or _audio_dir.is_empty():
 		return
-	if not _marker_allows_incremental(_cache_audio()):
+	if not _allows_incremental(_cache_audio()):
 		return
 	var queued := _queue_requested(ids)
 	if queued == 0:
 		return
 	_audio_total += queued
-	_mode = "incremental"
+	_mode = RunMode.INCREMENTAL
 	_start_worker()
 	_report()
 
 
 func get_state() -> Dictionary:
 	return {
-		"mode":_mode, "busy":is_busy(), "total":_total, "done":_done,
-		"imported":_imported, "skipped":_skipped, "failed":_failed,
-		"code":_code, "audio_total":_audio_total, "audio_done":_audio_done,
-		"image_total":_image_total, "image_done":_image_done,
-		"target":_target_path, "mismatch":_mismatch, "scan":_scan_result,
+		"mode": mode_text(_mode),
+		"busy": is_busy(),
+		"total": _total,
+		"done": _done,
+		"imported": _imported,
+		"skipped": _skipped,
+		"failed": _failed,
+		"code": _code,
+		"audio_total": _audio_total,
+		"audio_done": _audio_done,
+		"image_total": _image_total,
+		"image_done": _image_done,
+		"target": _target_path,
+		"mismatch": _mismatch,
+		"scan": _scan_result.duplicate(true),
 	}
 
 
 func is_busy() -> bool:
-	return _mode in ["bulk", "incremental"] and _done < _total
+	return _mode in [RunMode.BULK, RunMode.INCREMENTAL] and _done < _total
 
 
 func stop() -> void:
-	var was_running := _running
+	var was_running := _worker_alive
 	if was_running:
 		_mutex.lock()
 		_jobs.clear()
@@ -192,30 +215,15 @@ func stop() -> void:
 		if _thread != null:
 			_thread.wait_to_finish()
 			_thread = null
-		_running = false
+		_worker_alive = false
 		_mutex.lock()
 		_jobs.clear()
 		_results.clear()
 		_mutex.unlock()
 	_seen.clear()
-	_bulk_done = false
-	_marker_checked = false
-	_reset_run("idle")
+	_reset_run(RunMode.IDLE)
 	if was_running:
 		_report()
-
-
-func _process(_delta: float) -> void:
-	if not _running:
-		return
-	_drain()
-	if _mode == "bulk" and _total > 0 and _done >= _total and _jobs.is_empty():
-		_complete_bulk()
-	_report_if_moved()
-
-
-func _exit_tree() -> void:
-	stop()
 
 
 func _ensure_loaded() -> void:
@@ -235,39 +243,46 @@ func _ensure_dirs() -> void:
 	_dirs_checked = true
 	if _target_path.is_empty():
 		return
-	var result := Locator.inspect(_target_path, _current_session())
-	if result.get("ok", false):
-		_scan_result = result
+	var result := Locator.inspect_target(_target_path, _current_session())
+	_scan_result = result
+	if bool(result.get("ok", false)):
 		_apply_scan(result)
 	else:
-		_scan_result = result
-		_audio_dir = ""
-		_images_dir = ""
-		_audio_entries.clear()
-		_image_entries.clear()
+		_reset_scan_state()
 		_mark_no_import_state(_scan_result)
+
+
+func _reset_scan_state() -> void:
+	_audio_dir = ""
+	_images_dir = ""
+	_audio_entries.clear()
+	_image_entries.clear()
+	_source_hash = ""
+	_mismatch = false
+	_seen.clear()
 
 
 func _apply_scan(result: Dictionary) -> void:
 	var next_hash := str(result.get("root", "")).to_lower().sha256_text()
 	if next_hash != _source_hash:
 		_seen.clear()
-		_bulk_done = false
-		_marker_checked = false
 	_audio_dir = str(result.get("audio_dir", ""))
 	_images_dir = str(result.get("images_dir", ""))
-	var audio_entries: Variant = result.get("audio_index", null)
-	var image_entries: Variant = result.get("image_index", null)
+	var audio_entries: Variant = result.get("audio_index")
+	var image_entries: Variant = result.get("image_index")
 	if audio_entries is Dictionary:
 		_audio_entries = audio_entries.duplicate()
 	else:
-		_audio_entries = Locator.audio_index(_audio_dir)
+		_audio_entries = Locator.build_audio_index(_audio_dir)
 	if image_entries is Dictionary:
 		_image_entries = image_entries.duplicate()
 	else:
-		_image_entries = Locator.image_index(_images_dir)
+		_image_entries = Locator.build_image_index(_images_dir)
 	_source_hash = next_hash
-	_mismatch = bool(result.get("cache_scope_mismatch", false)) or _accounts_differ(result.get("account", {}))
+	_mismatch = (
+		bool(result.get("cache_scope_mismatch", false))
+		or _accounts_differ(result.get("account", {}))
+	)
 	result.merge(_import_state(result), true)
 
 
@@ -279,10 +294,10 @@ func _import_state(result: Dictionary) -> Dictionary:
 	var pending_images := 0 if scoped_out else _pending_image_count()
 	var total := int(result.get("audio_count", 0)) + int(result.get("image_count", 0))
 	return {
-		"has_previous_import":has_previous,
-		"pending_audio_count":pending_audio,
-		"pending_image_count":pending_images,
-		"already_imported":has_previous and pending_audio + pending_images == 0 and total > 0,
+		"has_previous_import": has_previous,
+		"pending_audio_count": pending_audio,
+		"pending_image_count": pending_images,
+		"already_imported": has_previous and pending_audio + pending_images == 0 and total > 0,
 	}
 
 
@@ -322,8 +337,12 @@ func _mark_no_import_state(result: Dictionary) -> void:
 
 func _empty_import_scan() -> Dictionary:
 	return {
-		"ok":false, "code":"TARGET_MISSING", "has_previous_import":false,
-		"pending_audio_count":0, "pending_image_count":0, "already_imported":false,
+		"ok": false,
+		"code": "TARGET_MISSING",
+		"has_previous_import": false,
+		"pending_audio_count": 0,
+		"pending_image_count": 0,
+		"already_imported": false,
 	}
 
 
@@ -335,7 +354,7 @@ func _current_session() -> Dictionary:
 
 
 func _accounts_differ(account: Variant) -> bool:
-	if not account is Dictionary or not account.get("available", false):
+	if not account is Dictionary or not bool(account.get("available", false)):
 		return false
 	if not _scope.is_valid():
 		return false
@@ -355,14 +374,14 @@ func _queue_audio() -> void:
 	var cache := _cache_audio()
 	if cache.is_empty() or _audio_entries.is_empty():
 		return
-	var entries := {}
+	var entries: Dictionary = {}
 	for id in _audio_entries:
 		if str(_audio_entries[id]).get_extension().to_lower() == "wav":
 			entries[id] = _audio_entries[id]
 	_audio_total = entries.size()
 	for id in entries:
 		_seen["audio:" + str(id)] = true
-		_enqueue("audio", str(id), str(entries[id]), cache)
+		_enqueue(JOB_KIND_AUDIO, str(id), str(entries[id]), cache)
 
 
 func _queue_images() -> void:
@@ -373,10 +392,10 @@ func _queue_images() -> void:
 	_image_total = entries.size()
 	for id in entries:
 		_seen["image:" + str(id)] = true
-		_enqueue("image", str(id), str(entries[id]), cache)
+		_enqueue(JOB_KIND_IMAGE, str(id), str(entries[id]), cache)
 
 
-func _queue_requested(ids: Array) -> int:
+func _queue_requested(ids: Array[String]) -> int:
 	var cache := _cache_audio()
 	var queued := 0
 	for value in ids:
@@ -389,13 +408,13 @@ func _queue_requested(ids: Array) -> int:
 		if source.is_empty() or source.get_extension().to_lower() != "wav":
 			continue
 		_seen["audio:" + id] = true
-		_enqueue("audio", id, source, cache)
+		_enqueue(JOB_KIND_AUDIO, id, source, cache)
 		queued += 1
 	return queued
 
 
 func _start_worker() -> void:
-	if _running:
+	if _worker_alive:
 		return
 	_thread = Thread.new()
 	if _thread.start(_run) != OK:
@@ -403,16 +422,16 @@ func _start_worker() -> void:
 		_mutex.lock()
 		_jobs.clear()
 		_mutex.unlock()
-		_finish("unavailable", "STORAGE_UNAVAILABLE")
+		_finish(RunMode.UNAVAILABLE, "STORAGE_UNAVAILABLE")
 		return
-	_running = true
+	_worker_alive = true
 
 
 func _enqueue(kind: String, id: String, source: String, cache: String) -> void:
 	if cache.is_empty():
 		return
 	_mutex.lock()
-	_jobs.append({"kind":kind, "id":id, "source":source, "cache":cache})
+	_jobs.append({"kind": kind, "id": id, "source": source, "cache": cache})
 	_mutex.unlock()
 	_semaphore.post()
 	_total += 1
@@ -426,7 +445,7 @@ func _run() -> void:
 			break
 		var started := Time.get_ticks_usec()
 		var result := _import(job)
-		result["kind"] = str(job.get("kind", "audio"))
+		result["kind"] = str(job.get("kind", JOB_KIND_AUDIO))
 		result["id"] = str(job.get("id", ""))
 		result["duration_ms"] = int((Time.get_ticks_usec() - started) / 1000)
 		_mutex.lock()
@@ -435,9 +454,13 @@ func _run() -> void:
 
 
 func _import(job: Dictionary) -> Dictionary:
-	if str(job.get("kind", "audio")) == "image":
-		return ImageImport.import_file(str(job.cache), str(job.id), str(job.source))
-	return AudioImport.import_file(str(job.cache), str(job.id), str(job.source))
+	var kind := str(job.get("kind", JOB_KIND_AUDIO))
+	var cache := str(job.get("cache", ""))
+	var id := str(job.get("id", ""))
+	var source := str(job.get("source", ""))
+	if kind == JOB_KIND_IMAGE:
+		return ImageImport.import_file(cache, id, source)
+	return AudioImport.import_file(cache, id, source)
 
 
 func _take() -> Variant:
@@ -454,61 +477,67 @@ func _drain() -> void:
 	_mutex.unlock()
 	if entries.is_empty():
 		return
-	var landed := {"audio":[], "image":[]}
-	for entry in entries:
+	var audio_ids: Array[String] = []
+	var image_ids: Array[String] = []
+	for entry: Dictionary in entries:
 		_done += 1
 		_count(entry)
 		_log_import(entry)
-		if str(entry.get("status", "failed")) == "imported":
-			landed[str(entry.get("kind", "audio"))].append(str(entry.get("id", "")))
-	_emit_landed(landed)
+		if MediaImportStatus.is_imported(str(entry.get("status", MediaImportStatus.FAILED))):
+			var id := str(entry.get("id", ""))
+			if str(entry.get("kind", JOB_KIND_AUDIO)) == JOB_KIND_IMAGE:
+				image_ids.append(id)
+			else:
+				audio_ids.append(id)
+	_emit_landed(JOB_KIND_AUDIO, audio_ids)
+	_emit_landed(JOB_KIND_IMAGE, image_ids)
 
 
 func _count(entry: Dictionary) -> void:
-	var kind := str(entry.get("kind", "audio"))
-	if kind == "image":
+	var kind := str(entry.get("kind", JOB_KIND_AUDIO))
+	if kind == JOB_KIND_IMAGE:
 		_image_done += 1
 	else:
 		_audio_done += 1
-	match str(entry.get("status", "failed")):
-		"imported":
-			_imported += 1
-		"skipped":
-			_skipped += 1
-		_:
-			_failed += 1
+	var status := str(entry.get("status", MediaImportStatus.FAILED))
+	if MediaImportStatus.is_imported(status):
+		_imported += 1
+	elif status == MediaImportStatus.SKIPPED:
+		_skipped += 1
+	else:
+		_failed += 1
 
 
-func _emit_landed(landed: Dictionary) -> void:
-	for kind in ["audio", "image"]:
-		var ids: Array = landed[kind]
-		if not ids.is_empty():
-			imported.emit(kind, ids)
+func _emit_landed(kind: String, ids: Array[String]) -> void:
+	if not ids.is_empty():
+		items_imported.emit(kind, ids)
 
 
 func _log_import(entry: Dictionary) -> void:
-	var status := str(entry.get("status", "failed"))
-	var success := status in ["imported", "skipped"]
-	Events.file_transaction(_logger, "cache", "python_media_import", Schema.new_transaction_id(),
+	if _logger == null:
+		return
+	var status := str(entry.get("status", MediaImportStatus.FAILED))
+	var success := MediaImportStatus.is_success(status)
+	var kind := str(entry.get("kind", JOB_KIND_AUDIO))
+	var code := str(entry.get("code", MediaImportStatus.CODE_SOURCE_UNREADABLE))
+	LogEvents.record_file_transaction(
+		_logger, "cache", "python_media_import", Schema.new_transaction_id(),
 		success, Time.get_ticks_usec() - int(entry.get("duration_ms", 0)) * 1000,
-		"OK" if success else str(entry.get("code", "SOURCE_UNREADABLE")),
-		{"detail":str(entry.get("kind", "audio")) + ":" + str(entry.get("code", ""))})
+		"OK" if success else code,
+		{"detail": kind + ":" + code},
+	)
 
 
 func _complete_bulk() -> void:
-	_mode = "done"
+	_mode = RunMode.DONE
 	_code = "" if _failed == 0 else "PARTIAL"
-	_bulk_done = _failed == 0
 	var cache := _cache_audio()
-	if _bulk_done and not cache.is_empty():
-		AudioImport.write_marker(cache, {
-			"audio":_audio_total, "image":_image_total, "imported":_imported,
-			"skipped":_skipped, "failed":_failed,
-		}, _source_hash)
+	if _failed == 0 and not cache.is_empty():
+		AudioImport.write_marker(cache, _source_hash)
 	_report()
 
 
-func _reset_run(mode: String) -> void:
+func _reset_run(mode: int) -> void:
 	_mode = mode
 	_code = ""
 	_total = 0
@@ -523,23 +552,18 @@ func _reset_run(mode: String) -> void:
 	_last_done = 0
 
 
-func _finish(mode: String, code: String) -> void:
-	if mode == "unavailable":
+func _finish(mode: int, code: String) -> void:
+	if mode == RunMode.UNAVAILABLE:
 		_reset_run(mode)
 	_mode = mode
 	_code = code
 	_report()
 
 
-func _marker_allows_incremental(cache: String) -> bool:
-	if cache.is_empty():
-		return false
-	if not _marker_checked:
-		_marker_checked = true
-		var marker := AudioImport.read_marker(cache)
-		_bulk_done = not marker.is_empty() and str(marker.get("source_hash", "")) == _source_hash \
-			and AudioImport.cached_count(cache) > 0
-	return not _bulk_done and _mode != "bulk"
+## 全量导入成功后仍允许后续按需补入新语音：marker 只表示「曾经完成过」，
+## 不能当成「以后永远不再导入」的闸门。
+func _allows_incremental(cache: String) -> bool:
+	return not cache.is_empty() and _mode != RunMode.BULK
 
 
 func _cache_audio() -> String:
@@ -559,21 +583,39 @@ func _save_path(path: String) -> void:
 
 
 func _log_scan(outcome: String) -> void:
+	if _logger == null:
+		return
 	var counts := {
-		"audio":int(_scan_result.get("audio_count", 0)),
-		"images":int(_scan_result.get("image_count", 0)),
-		"unmatched":int(_scan_result.get("unmatched_count", 0)),
+		"audio": int(_scan_result.get("audio_count", 0)),
+		"images": int(_scan_result.get("image_count", 0)),
+		"unmatched": int(_scan_result.get("unmatched_count", 0)),
 	}
-	var event := "storage_media_scan" if outcome == "success" else "storage_media_scan_failed"
-	var fields := {"scope":"file", "operation":"media_scan",
-		"detail":str(_scan_result.get("code", "")), "phase":"complete" if outcome == "success" else "failed",
-		"outcome":outcome, "duration_ms":0, "code":"OK" if outcome == "success" else "UNAVAILABLE",
-		"data":counts, "module":"cache", "level":"INFO" if outcome == "success" else "WARN"}
-	_logger.record_as("storage", event, fields)
+	var success := outcome == "success"
+	var event := "storage_media_scan" if success else "storage_media_scan_failed"
+	var fields := {
+		"scope": LOG_SCOPE_FILE,
+		"operation": "media_scan",
+		"detail": str(_scan_result.get("code", "")),
+		"phase": Schema.PHASE_COMPLETE if success else Schema.PHASE_FAILED,
+		"outcome": outcome,
+		"duration_ms": 0,
+		"code": "OK" if success else "UNAVAILABLE",
+		"data": counts,
+		"module": "cache",
+		"level": LOG_LEVEL_INFO if success else LOG_LEVEL_WARN,
+	}
+	_logger.record_as(LOG_CATEGORY_STORAGE, event, fields)
 
 
 func _log_warning(code: String) -> void:
-	_logger.record_as("business", "settings_save_failed", {"code":code, "detail":"Python 客户端路径保存失败", "phase":"failed", "level":"WARN"})
+	if _logger == null:
+		return
+	_logger.record_as(LOG_CATEGORY_BUSINESS, "settings_save_failed", {
+		"code": code,
+		"detail": "Python 客户端路径保存失败",
+		"phase": Schema.PHASE_FAILED,
+		"level": LOG_LEVEL_WARN,
+	})
 
 
 func _report() -> void:

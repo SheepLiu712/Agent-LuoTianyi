@@ -1,18 +1,26 @@
 extends RefCounted
+## 聊天持久化门面：先提交本地尾部，再放行网络发送。
+## 所有写入都登记到同一队列；flush 等待队列与数据库屏障，并只报告本轮丢弃数。
+
 const Result = preload("res://src/domain/result.gd")
-## 聊天持久化门面：会话层唯一知道「要写库」的地方。
-## 关键写操作（本地尾部、历史页、状态流转）都返回结果，调用方决定失败处理；
-## 流式正文的节流写入可以不等结果，失败只计入 discarded。
-
-const DEFAULT_LIMIT := 30
 const MessageTime = preload("res://src/domain/message_time.gd")
+const ScopeSession = preload("res://src/storage/scope_session.gd")
+const SQLiteWorker = preload("res://src/storage/sqlite_worker.gd")
+const StorageTicket = preload("res://src/storage/sqlite_worker.gd").Ticket
+const DEFAULT_LIMIT := 30
+const CODE_STORAGE_UNAVAILABLE := "STORAGE_UNAVAILABLE"
+const CODE_CACHE_WRITE_FAILED := "CACHE_WRITE_FAILED"
+const CODE_LOCAL_MESSAGE_MISSING := "LOCAL_MESSAGE_MISSING"
+const ROLE_USER := "user"
+const ROLE_AGENT := "agent"
+const ROLE_ASSISTANT := "assistant"
 
-var _scope_session: RefCounted
-var _inflight: Array = []
+var _scope_session: ScopeSession
+var _pending_tickets: Array[StorageTicket] = []
 var _discarded := 0
 
 
-func _init(scope_session: RefCounted = null) -> void:
+func _init(scope_session: ScopeSession = null) -> void:
 	_scope_session = scope_session
 
 
@@ -20,228 +28,230 @@ func is_open() -> bool:
 	return _scope_session != null and _scope_session.is_open()
 
 
-func scope() -> String:
-	return "" if _scope_session == null else str(_scope_session.scope())
-
-
-func metadata() -> Dictionary:
-	return {} if _scope_session == null else _scope_session.metadata()
-
-
-func discarded_count() -> int:
-	_harvest()
-	return _discarded
-
-
-func open_scope(root: String, scope: String) -> Dictionary:
+func open_scope_async(root: String, account_scope: String) -> Dictionary:
 	if _scope_session == null:
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _scope_session.ensure_open(root, scope)
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	return await _scope_session.ensure_open_async(root, account_scope)
 
 
-func close_scope() -> Dictionary:
+func reset_scope_async() -> Dictionary:
 	if _scope_session == null:
-		return _success()
-	return await _scope_session.close_scope()
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	return await _scope_session.reset_scope_async()
 
 
-func reset_scope() -> Dictionary:
-	if _scope_session == null:
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _scope_session.reset_scope()
+func read_latest_async(limit: int = DEFAULT_LIMIT) -> Dictionary:
+	return await _read_async(SQLiteWorker.OP_READ_LATEST, {"limit": limit})
 
 
-func read_latest(limit: int = DEFAULT_LIMIT) -> Dictionary:
-	return await _read("read_latest", {"scope": scope(), "limit": limit})
+func read_before_async(anchor_id: String, limit: int = DEFAULT_LIMIT) -> Dictionary:
+	return await _read_async(SQLiteWorker.OP_READ_BEFORE, {"anchor_id": anchor_id, "limit": limit})
 
 
-func read_before(anchor_id: String, limit: int = DEFAULT_LIMIT) -> Dictionary:
-	return await _read("read_before", {"scope": scope(), "anchor_id": anchor_id, "limit": limit})
+func read_sync_state_async() -> Dictionary:
+	return await _read_async(SQLiteWorker.OP_READ_SYNC_STATE, {})
 
 
-func read_sync_state() -> Dictionary:
-	return await _read("read_sync_state", {"scope": scope()})
+func apply_history_state_async(state: Dictionary) -> Dictionary:
+	return await _submit_write_async(SQLiteWorker.OP_APPLY_HISTORY_STATE, {"state": state.duplicate(true)})
 
 
-func apply_history_state(state: Dictionary) -> Dictionary:
-	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _worker().submit("apply_history_state", {"scope": scope(), "state": state.duplicate(true)}).wait()
+## 本地尾部提交成功后，调用方才能放行网络发送。
+func save_local_async(message: Dictionary, entry: Dictionary = {}) -> Dictionary:
+	return await _submit_write_async(
+		SQLiteWorker.OP_SAVE_LOCAL,
+		{
+			"message": message.duplicate(true),
+			"entry": entry.duplicate(true),
+		}
+	)
 
 
-func _read(operation: String, payload: Dictionary) -> Dictionary:
-	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	var result: Dictionary = await _worker().submit(operation, payload).wait()
-	if not result.ok:
-		return result
-	var meta: Dictionary = result.data.duplicate(true)
-	return _success({
-		"messages": _convert(result.data.get("messages", [])),
-		"revision": int(result.data.get("revision", meta.get("revision", 0))),
-		"meta": meta,
-	})
+func update_local_async(message_id: String, patch: Dictionary) -> Dictionary:
+	var result: Dictionary = await _submit_write_async(
+		SQLiteWorker.OP_UPDATE_LOCAL,
+		{
+			"message_id": message_id,
+			"patch": patch.duplicate(true),
+		}
+	)
+	# committed 先落库会删掉本地副本，投递回执随后仍可能补写状态。
+	# 行已不存在说明这次补写已无意义，按幂等成功处理，避免污染 ERROR 与退出丢弃计数。
+	if not bool(result.get("ok", false)) and str(result.get("code", "")) == CODE_LOCAL_MESSAGE_MISSING:
+		return Result.ok({"missing": true})
+	return result
 
 
-## 本地尾部：先落库，成功后才允许网络发送。
-func save_local(message: Dictionary, entry: Dictionary = {}) -> Dictionary:
-	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _worker().submit("save_local", {
-		"scope": scope(), "message": message.duplicate(true), "entry": entry.duplicate(true),
-	}).wait()
-
-
-func update_local(message_id: String, patch: Dictionary) -> Dictionary:
-	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _worker().submit("update_local", {
-		"scope": scope(), "message_id": message_id, "patch": patch.duplicate(true),
-	}).wait()
-
-
-func delete_local(message_id: String) -> Dictionary:
-	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _worker().submit("delete_local", {
-		"scope": scope(), "message_id": message_id,
-	}).wait()
+func delete_local_async(message_id: String) -> Dictionary:
+	return await _submit_write_async(SQLiteWorker.OP_DELETE_LOCAL, {"message_id": message_id})
 
 
 ## 历史页必须等结果：写失败时调用方不得推进游标。
-func save_page(page: Dictionary, context: Dictionary) -> Dictionary:
+func save_page_async(page: Dictionary, context: Dictionary) -> Dictionary:
+	return await _submit_write_async(
+		SQLiteWorker.OP_SAVE_PAGE,
+		{
+			"page": page.duplicate(true),
+			"context": context.duplicate(true),
+		}
+	)
+
+
+func apply_committed_async(item: Dictionary, expected_epoch: String = "") -> Dictionary:
 	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	return await _worker().submit("save_page", {
-		"scope": scope(), "page": page.duplicate(true), "context": context.duplicate(true),
-	}).wait()
+		return Result.ok({"removed": []})
+	return await _submit_write_async(
+		SQLiteWorker.OP_APPLY_COMMITTED,
+		{
+			"item": item.duplicate(true),
+			"history_epoch": expected_epoch,
+		}
+	)
 
 
-func apply_committed(item: Dictionary, expected_epoch: String = "") -> Dictionary:
-	if not is_open():
-		return _success({"removed": []})
-	return await _worker().submit("apply_committed", {
-		"scope": scope(), "item": item.duplicate(true), "history_epoch": expected_epoch,
-	}).wait()
-
-
-## 流式正文用节流写：失败只计数，不打断对话。
+## 流式正文使用节流写；失败由关闭屏障统一报告。
 func save_live(message: Dictionary) -> void:
 	if not is_open():
 		return
-	var ticket = _worker().submit("save_local", {
-		"scope": scope(), "message": message.duplicate(true), "entry": {},
-	})
-	_inflight.append(ticket)
+	_track_ticket(
+		(
+			_scope_session
+			. submit_ticket(
+				SQLiteWorker.OP_SAVE_LOCAL,
+				{
+					"message": message.duplicate(true),
+					"entry": {},
+				}
+			)
+		)
+	)
 
 
-func flush() -> Dictionary:
+func flush_async() -> Dictionary:
 	if not is_open():
-		return _failure("STORAGE_UNAVAILABLE")
-	var flushed: Dictionary = await _worker().submit("flush", {"scope": scope()}).wait()
-	await _drain_inflight()
-	if not flushed.ok:
-		return flushed
-	if _discarded > 0:
-		var failed := Result.fail("CACHE_WRITE_FAILED", "Pending message writes were discarded", {"dropped":_discarded})
-		failed.persisted = false
-		return failed
-	return _success({"dropped": 0})
-
-
-func drain_pending_writes() -> Dictionary:
-	await _drain_inflight()
-	return _success()
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	while true:
+		await _drain_pending_async()
+		var flushed: Dictionary = await _scope_session.submit_async(SQLiteWorker.OP_FLUSH, {})
+		if not bool(flushed.get("ok", false)):
+			return flushed
+		if _pending_tickets.is_empty():
+			break
+	var dropped := _discarded
+	_discarded = 0
+	if dropped > 0:
+		return Result.fail(CODE_CACHE_WRITE_FAILED, "Pending message writes were discarded", {"dropped": dropped})
+	return Result.ok({"dropped": 0})
 
 
 func unsaved_count() -> int:
-	_harvest()
-	return _inflight.size()
+	return _pending_tickets.size()
 
 
-func _drain_inflight() -> void:
-	var queue := _inflight
-	_inflight = []
-	for ticket in queue:
-		var result: Dictionary = await ticket.wait()
-		if not result.get("ok", false):
-			_discarded += 1
+func _submit_write_async(operation: String, payload: Dictionary) -> Dictionary:
+	if not is_open():
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	var ticket: StorageTicket = _scope_session.submit_ticket(operation, payload)
+	_track_ticket(ticket)
+	if ticket == null:
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	return await ticket.wait_async()
 
 
-## 只统计已经结算的失败；在途命令保留到 flush 再决定。
-func _harvest() -> void:
-	var running: Array = []
-	for ticket in _inflight:
-		if ticket == null or not ticket.done:
-			running.append(ticket)
-			continue
-		if not ticket.result.get("ok", false):
-			_discarded += 1
-	_inflight = running
+func _track_ticket(ticket: StorageTicket) -> void:
+	if ticket == null:
+		_discarded += 1
+		return
+	_pending_tickets.append(ticket)
+	if ticket.is_done:
+		_on_ticket_resolved(ticket.result, ticket)
+	else:
+		ticket.resolved.connect(_on_ticket_resolved.bind(ticket), CONNECT_ONE_SHOT)
 
 
-func _convert(rows: Array) -> Array:
-	var messages: Array = []
-	for row in rows:
-		messages.append(_row_to_message(row))
+func _on_ticket_resolved(result: Dictionary, ticket: StorageTicket) -> void:
+	_pending_tickets.erase(ticket)
+	if not bool(result.get("ok", false)):
+		_discarded += 1
+
+
+func _drain_pending_async() -> void:
+	while not _pending_tickets.is_empty():
+		var ticket: StorageTicket = _pending_tickets[0]
+		await ticket.wait_async()
+
+
+func _read_async(operation: String, payload: Dictionary) -> Dictionary:
+	if not is_open():
+		return Result.fail(CODE_STORAGE_UNAVAILABLE)
+	var result: Dictionary = await _scope_session.submit_async(operation, payload)
+	if not bool(result.get("ok", false)):
+		return result
+	var raw: Variant = result.get("data")
+	var data: Dictionary = raw if raw is Dictionary else {}
+	# 同步状态的标量/状态字段完整保留，消息正文只转换一次。
+	var meta := data.duplicate()
+	meta.erase("messages")
+	meta = meta.duplicate(true)
+	return (
+		Result
+		. ok(
+			{
+				"messages": _convert_rows(data.get("messages", [])),
+				"revision": int(meta.get("revision", 0)),
+				"meta": meta,
+			}
+		)
+	)
+
+
+func _convert_rows(rows: Variant) -> Array[Dictionary]:
+	var messages: Array[Dictionary] = []
+	if rows is Array:
+		for row in rows:
+			if row is Dictionary:
+				messages.append(_row_to_message(row))
 	return messages
 
 
 func _row_to_message(row: Dictionary) -> Dictionary:
-	var local := row.has("local_seq")
-	var role := _role(str(row.get("role", "user")))
-	var sent := int(row.get("sent_ts_ms", 0))
-	var message := {
+	var is_local := row.get("local_seq") != null
+	var role := str(row.get("role", ROLE_USER))
+	if role == ROLE_AGENT:
+		role = ROLE_ASSISTANT
+	var message: Dictionary = {
 		"id": str(row.get("id", "")),
-		"id_source": "local" if local else "server",
-		"origin": "local" if local else "history",
+		"id_source": "local" if is_local else "server",
+		"origin": "local" if is_local else "history",
 		"role": role,
 		"type": str(row.get("kind", "text")),
 		"text": str(row.get("content", "")),
-		"timestamp": MessageTime.format_display_text(sent),
-		"status": str(row.get("state", "received")) if local else "received",
+		"timestamp": MessageTime.format_display_text(int(row.get("sent_ts_ms", 0))),
+		"status": str(row.get("state", "received")) if is_local else "received",
 		"code": str(row.get("error_code", "")),
-		"stream_complete": int(row.get("stream_complete", 1)) == 1,
+		"stream_complete": bool(row.get("stream_complete", true)),
 		"restored": true,
+		"server_index": int(row.get("server_index", -1)),
+		"history_epoch": str(row.get("history_epoch", "")),
+		"client_request_id": str(row.get("id" if is_local else "client_request_id", "")),
 	}
-	if local:
-		message.origin = "live" if role == "assistant" else "local"
-		message.payload = _payload(row.get("payload_json"))
-		message.local_seq = int(row.local_seq)
-		message.attempts = int(row.get("attempts", 0))
-		message.server_uuid = str(row.get("server_uuid", ""))
-		message.server_index = int(row.get("server_index", -1))
-		message.history_epoch = str(row.get("history_epoch", ""))
-		message.client_request_id = str(row.get("id", ""))
+	if is_local:
+		message["origin"] = "live" if role == ROLE_ASSISTANT else "local"
+		message["payload"] = _parse_payload(row.get("payload_json"))
+		message["local_seq"] = int(row.get("local_seq", 0))
+		message["attempts"] = int(row.get("attempts", 0))
+		message["server_uuid"] = str(row.get("server_uuid", ""))
 	else:
-		message.index = int(row.server_index)
-		message.user_id = str(row.get("user_id", ""))
-		message.character_id = str(row.get("character_id", ""))
-		message.history_epoch = str(row.get("history_epoch", ""))
-		message.client_request_id = str(row.get("client_request_id", ""))
+		message["index"] = int(row.get("server_index", -1))
+		message["user_id"] = str(row.get("user_id", ""))
+		message["character_id"] = str(row.get("character_id", ""))
 		var media: Variant = JSON.parse_string(str(row.get("media_json", "[]")))
-		message.media = media if media is Array else []
+		message["media"] = media if media is Array else []
 	return message
 
 
-func _payload(raw: Variant) -> Dictionary:
+func _parse_payload(raw: Variant) -> Dictionary:
 	if not raw is String or str(raw).is_empty():
 		return {}
 	var parsed: Variant = JSON.parse_string(raw)
 	return parsed if parsed is Dictionary else {}
-
-
-static func _role(raw: String) -> String:
-	return "assistant" if raw == "agent" else raw
-
-
-func _worker() -> Node:
-	return _scope_session.worker()
-
-
-static func _failure(code: String) -> Dictionary:
-	return Result.fail(code)
-
-
-static func _success(data: Dictionary = {}) -> Dictionary:
-	return Result.ok(data)

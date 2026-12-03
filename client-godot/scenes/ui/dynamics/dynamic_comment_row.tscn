@@ -13,6 +13,17 @@ content_margin_top = 10.0
 content_margin_right = 10.0
 content_margin_bottom = 10.0
 
+[sub_resource type="StyleBoxFlat" id="CommentHighlightStyle"]
+content_margin_left = 10.0
+content_margin_top = 10.0
+content_margin_right = 10.0
+content_margin_bottom = 10.0
+bg_color = Color(0.933333, 0.968627, 0.996078, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
 [sub_resource type="StyleBoxFlat" id="AuthorBadgeStyle"]
 content_margin_left = 6.0
 content_margin_top = 1.0
@@ -28,6 +39,7 @@ corner_radius_bottom_left = 99
 theme = ExtResource("2_theme")
 theme_override_styles/panel = SubResource("CommentNormalStyle")
 script = ExtResource("1_comment")
+highlight_style = SubResource("CommentHighlightStyle")
 
 [node name="Line" type="HBoxContainer" parent="."]
 layout_mode = 2

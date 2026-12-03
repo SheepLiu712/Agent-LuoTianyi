@@ -8,7 +8,7 @@ theme = ExtResource("2_theme")
 theme_override_constants/separation = 4
 script = ExtResource("1_row")
 
-[node name="Choose" type="Button" parent="."]
+[node name="ChooseButton" type="Button" parent="."]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 42)
 layout_mode = 2
@@ -17,7 +17,7 @@ alignment = 0
 clip_text = true
 theme_type_variation = &"LoginMenuItem"
 
-[node name="Remove" type="Button" parent="."]
+[node name="RemoveButton" type="Button" parent="."]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(36, 42)
 layout_mode = 2

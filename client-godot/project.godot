@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="AgentLuo"
-config/version="0.2.0.12"
+; 发布版本由 release.json 统一提供。
 run/main_scene="res://scenes/main.tscn"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="AgentLuo-Godot"
@@ -22,18 +22,15 @@ config/windows_native_icon="res://assets/ui/app_icon.ico"
 [debug]
 
 file_logging/enable_file_logging=true
-settings/gdscript/always_track_call_stacks=true
+file_logging/log_path="user://engine-logs/godot.log"
+settings/gdscript/always_track_call_stacks.debug=true
 
 [display]
 
 window/size/viewport_width=480
 window/size/viewport_height=690
-window/size/resizable=false
-window/size/borderless=true
-window/size/transparent=true
 window/size/window_width_override=480
 window/size/window_height_override=690
-window/per_pixel_transparency/allowed=true
 
 [editor_plugins]
 

@@ -1,0 +1,316 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/storage_settings_page.gd" id="1_storage"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="4_decision"]
+
+[node name="StoragePage" type="MarginContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/margin_left = 0
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+script = ExtResource("1_storage")
+
+[node name="Column" type="VBoxContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+text = "存储与缓存"
+
+[node name="Description" type="Label" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "媒体缓存保存在本机；此页操作立即生效。"
+autowrap_mode = 3
+
+[node name="StorageCard" type="PanelContainer" parent="Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/StorageCard"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Header" type="HBoxContainer" parent="Column/StorageCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/StorageCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "存储占用"
+
+[node name="Spacer" type="Control" parent="Column/StorageCard/Content/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="StorageTotal" type="Label" parent="Column/StorageCard/Content/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "整盘 --"
+
+[node name="RefreshUsage" type="Button" parent="Column/StorageCard/Content/Header"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 40)
+layout_mode = 2
+tooltip_text = "扫描客户端数据与所在磁盘容量。"
+theme_type_variation = &"SettingsButton"
+text = "开始扫描"
+
+[node name="LastScan" type="Label" parent="Column/StorageCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "尚未扫描"
+autowrap_mode = 3
+
+[node name="UsageFlow" type="HFlowContainer" parent="Column/StorageCard/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 24
+theme_override_constants/v_separation = 16
+alignment = 1
+
+[node name="UsageLegend" type="VBoxContainer" parent="Column/StorageCard/Content/UsageFlow"]
+custom_minimum_size = Vector2(280, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 12
+
+[node name="ClientRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ClientSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
+custom_minimum_size = Vector2(12, 12)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"StorageSwatchClient"
+
+[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "客户端数据"
+
+[node name="ClientValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(92, 0)
+layout_mode = 2
+text = "--"
+horizontal_alignment = 2
+
+[node name="AccountNote" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "其中本账号语音缓存：--"
+autowrap_mode = 3
+
+[node name="OtherRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="OtherSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
+custom_minimum_size = Vector2(12, 12)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"StorageSwatchOther"
+
+[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "其他程序已用"
+
+[node name="OtherValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(92, 0)
+layout_mode = 2
+text = "--"
+horizontal_alignment = 2
+
+[node name="FreeRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="FreeSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
+custom_minimum_size = Vector2(12, 12)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"StorageSwatchFree"
+
+[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "磁盘可用"
+
+[node name="FreeValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(92, 0)
+layout_mode = 2
+text = "--"
+horizontal_alignment = 2
+
+[node name="ImportCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/ImportCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="MigrationTitle" type="Label" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "从 Python 客户端导入"
+
+[node name="MigrationDescription" type="Label" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "仅复制能匹配消息的语音与历史图片；聊天文字仍从服务器读取。"
+autowrap_mode = 3
+
+[node name="PythonPathRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="PythonPathLabel" type="Label" parent="Column/ImportCard/Content/PythonPathRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "客户端程序"
+
+[node name="PythonPath" type="LineEdit" parent="Column/ImportCard/Content/PythonPathRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "尚未选择"
+editable = false
+
+[node name="BrowsePython" type="Button" parent="Column/ImportCard/Content/PythonPathRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(88, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "选择…"
+
+[node name="MigrationStatusPanel" type="PanelContainer" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="MigrationStatus" type="Label" parent="Column/ImportCard/Content/MigrationStatusPanel"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 20)
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="MigrationActions" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Spacer" type="Control" parent="Column/ImportCard/Content/MigrationActions"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="MigrateMedia" type="Button" parent="Column/ImportCard/Content/MigrationActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+size_flags_horizontal = 0
+tooltip_text = "只新增不覆盖；Python 客户端源文件保持不变。"
+theme_type_variation = &"SettingsPrimaryButton"
+text = "开始检测"
+
+[node name="CleanupCard" type="PanelContainer" parent="Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/CleanupCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "缓存容量与清理"
+
+[node name="ClearCache" type="Button" parent="Column/CleanupCard/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 40)
+layout_mode = 2
+size_flags_horizontal = 0
+tooltip_text = "按所选范围清理当前账号缓存；角色语音及保留或正在使用的文件会保留。"
+theme_type_variation = &"SettingsButton"
+text = "清理缓存…"
+
+[node name="CleanupHint" type="Label" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "超出上限时按最近使用时间清理非受保护媒体。手动清理按所选范围执行，不删除消息记录、尚未发送的消息、登录信息和设置。"
+autowrap_mode = 3
+
+[node name="CacheStatusPanel" type="PanelContainer" parent="Column/CleanupCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="CacheStatus" type="Label" parent="Column/CleanupCard/Content/CacheStatusPanel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+autowrap_mode = 3
+
+[node name="ClearDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "清理缓存"
+ok_button_text = "清理"
+cancel_button_text = "取消"
+is_destructive = true
+
+[node name="MigrationDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "导入媒体"
+ok_button_text = "开始导入"
+cancel_button_text = "取消"
+
+[node name="PythonPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择 Python 客户端程序"
+size = Vector2i(720, 480)
+ok_button_text = "使用这个程序"
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.exe ; Windows 可执行文件")
+use_native_dialog = true
+
+[node name="MediaDirectoryDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "迁移媒体存储目录"
+ok_button_text = "开始迁移"
+cancel_button_text = "取消"
+
+[node name="MediaDirectoryPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择媒体存储目录"
+file_mode = 2
+access = 2
+use_native_dialog = true

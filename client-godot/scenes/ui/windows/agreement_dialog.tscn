@@ -1,6 +1,7 @@
 [gd_scene format=3]
 
 [ext_resource type="Script" path="res://src/ui/agreement_dialog.gd" id="script"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="window_system"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
 
 [sub_resource type="StyleBoxFlat" id="AgreementShell"]
@@ -20,6 +21,7 @@ min_size = Vector2i(520, 440)
 force_native = true
 theme = ExtResource("theme")
 script = ExtResource("script")
+window_system = ExtResource("window_system")
 
 [node name="Panel" type="PanelContainer" parent="."]
 unique_name_in_owner = true

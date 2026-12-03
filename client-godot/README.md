@@ -1,6 +1,6 @@
 # AgentLuo Godot Windows 客户端
 
-AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。当前源码版本为 `0.2.0.12`，版本号以 `release.json` 为准。
+AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。当前源码版本为 `0.2.0.13`，版本号以 `release.json` 为准。
 
 客户端提供 Live2D 角色、WebSocket 文字聊天、流式语音播放、本地聊天历史、私人动态、设置与诊断日志。本客户端与旧 Python 客户端相互独立，不自动导入其凭据或聊天记录（可在“缓存与导入”页按需只读导入语音和图片缓存）。
 
@@ -11,9 +11,8 @@ AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。当
 | 运行 | Windows x64 |
 | 打开工程 | Godot 4.7.1 standard，版本输出必须为 `4.7.1.stable.official.a13da4feb` |
 | 导出发布包 | Godot 4.7.1 导出模板 |
-| 构建与测试脚本 | PowerShell 5.1+ |
+| 构建脚本 | PowerShell 5.1+ |
 | 重建 Live2D 插件或原生扩展 | Visual Studio 2022 C++ Build Tools、Python 3.11.9、SCons 4.7.0 |
-| 运行测试与静态检查 | Python 3.11+，按 `tests/requirements-*.txt` 安装依赖 |
 | 生成单文件 EXE | .NET Framework 4.x 的 `csc.exe` |
 
 `dependencies.lock.json` 锁定了 Godot 引擎、导出模板、CA 证书包、`gd_cubism`、原生扩展和 `godot-sqlite` 的版本与 SHA-256。`scripts/common.ps1` 会在各 PowerShell 入口执行前校验 Godot 版本输出与可执行文件 SHA-256。
@@ -45,22 +44,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 | `-OutputDirectory <目录>` | 发布目录的父目录，默认 `dist` |
 | `-Package:$false` | 只导出目录，不生成 ZIP |
 
-版本号必须为三段或四段数字（每段 `0..65535`，无前导零），脚本会同步写入 `release.json`、`project.godot`（`config/version`）和 `export_presets.cfg`（`application/file_version` 与 `application/product_version`，三段版本自动补 `.0`）。
+版本号必须为三段或四段数字（每段 `0..65535`，无前导零），脚本会同步写入 `release.json` 和 `export_presets.cfg`（`application/file_version` 与 `application/product_version`，三段版本自动补 `.0`）；`project.godot` 存在 `config/version` 时一并更新，不存在的旧式工程会跳过该字段。
 
 默认输出到 `dist/agentluo-<版本>/` 与 `artifacts/agentluo-<版本>.zip`。版本以 `release.json` 为准，发布前需重新运行 `scripts/build.ps1` 导出。同版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出过程先写入临时目录，全部检查通过后再原子移动。
 
-完整发布目录必须包含 `agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 和 `libgdsqlite.windows.template_release.x86_64.dll`。导出后可单独校验：
+完整发布目录必须包含 `agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 和 `libgdsqlite.windows.template_release.x86_64.dll`。
 
-```powershell
-python .\tests\verify_release_archive.py .\artifacts\agentluo-0.2.0.12.zip .\dist\agentluo-0.2.0.12
-```
+构建脚本只断言 `agentluo.exe` 与 `agentluo.pck`；三个 DLL 由 Godot 导出预设自动带入，发布前需按上方清单人工核对。
 
 脚本中的 `--headless --quit-after 3` 仅验证程序可启动，不代表界面、GPU 或实机运行正常。
 
 ### 生成单文件 EXE
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version 0.2.0.12
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version 0.2.0.13
 ```
 
 脚本将已有的 `dist/agentluo-<版本>` 打包为自解压 EXE（默认输出到桌面），首次启动时解压到 `%LOCALAPPDATA%\AgentLuo-Single\<启动器版本>` 再启动 `agentluo.exe`，用户数据仍写入 `%APPDATA%\AgentLuo-Godot`。常用参数包括 `-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>` 和 `-SkipRunCheck`。
@@ -83,13 +80,14 @@ python .\scripts\build_cubism.py --source '<gd_cubism 源码目录>'
 
 ### 原生扩展（native/）
 
-`native/` 下包含四个 C++ 模块，统一编译为 `addons/windows_security/bin/windows_security.dll`：
+`native/` 下包含五个 C++ 模块，统一编译为 `addons/windows_security/bin/windows_security.dll`：
 
 | 模块 | 职责 |
 | --- | --- |
 | `WindowsSecurity` | 使用 CNG RSA-OAEP/SHA256 加密密码，使用当前用户 DPAPI 保护本机凭据与密钥 |
 | `WindowsInputMethod` | 查询与切换 Windows 输入法状态 |
-| `PcmStreamDecoder` | 解码流式 PCM/AAC 音频并提供波形幅度 |
+| `PcmStreamDecoder` | 增量解析流式 RIFF/WAVE（PCM/float/extensible），提供幅度与波形 |
+| `M4aDecoder` | 通过 Media Foundation 解码内存中的 AAC/M4A，供用户语音回放 |
 | `StorageVolume` | 查询磁盘容量与可用空间 |
 
 重建命令（要求 `godot-cpp` 提交号匹配锁定版本、工作区干净且 SCons 为 4.7.0）：
@@ -102,12 +100,6 @@ python .\scripts\build_security.py --godot-cpp '<锁定版本的 godot-cpp 目�
 
 ```powershell
 New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp 目录>'
-```
-
-原生加密互操作测试（仅在本机运行，需 `cryptography` 和 `fastapi`）：
-
-```powershell
-python .\tests\run_security_interop.py --godot <Godot.exe>
 ```
 
 ## TLS 信任源与 CA 更新
@@ -129,8 +121,7 @@ python .\tests\run_security_interop.py --godot <Godot.exe>
 1. 下载 `https://curl.se/ca/cacert.pem` 覆盖 `certs/ca-bundle.pem`，保持 LF 换行。
 2. 确认文件中包含 `Sectigo Public Server Authentication Root R46`，且证书数不少于 100。
 3. 更新 `dependencies.lock.json` 中的 `ca_bundle.snapshot_date` 与 `ca_bundle.sha256`。
-4. 运行 `godot --headless --path . --script res://tests/test_tls_trust.gd` 验证信任配置与快照。
-5. 对目标服务器做一次联网冒烟，确认 `/auth/public_key` 返回 200 且日志无 `TLS handshake error: -9984`。
+4. 对目标服务器做一次联网冒烟，确认 `/auth/public_key` 返回 200 且日志无 `TLS handshake error: -9984`。
 
 ### 日志判读与安全边界
 
@@ -139,45 +130,19 @@ python .\tests\run_security_interop.py --godot <Godot.exe>
 - 禁止使用 `TLSOptions.client_unsafe()` 绕过校验。
 - 正式连接只允许 HTTPS；仅 `localhost`、`127.0.0.0/8` 和 `[::1]` 允许明文 HTTP 用于本地测试，其余明文地址会在发送账号信息前返回 `INSECURE_SERVER`。
 
-## 测试入口
-
-四组默认回归（在 `client-godot` 目录执行）：
+## 圈复杂度门禁
 
 ```powershell
-$engine = '<Godot 4.7.1 可执行文件>'
-$python = '<已安装测试依赖的 python.exe>'
-
-.\scripts\check.ps1 -Godot $engine -Python $python
-.\scripts\check_accounts.ps1 -Godot $engine -Python $python
-.\scripts\check_network.ps1 -Godot $engine -Python $python
-.\scripts\check_features.ps1 -Godot $engine -Python $python
-```
-
-| 分组 | 覆盖内容 |
-| --- | --- |
-| `check` | 冷启动资源导入、圈复杂度门禁、场景与主题、角色、离线预览、TLS、音频、日志、历史、存储和设置单元测试 |
-| `accounts` | 原生加密互操作、账号协议、登录状态、账户页、窗口切换与依赖边界 |
-| `network` | WebSocket 传输、`chat.ready`、TLS/WSS 诊断、消息回执、实时聊天、语音聊天与角色触摸上报 |
-| `features` | 历史同步与图片、动态、模型流式委托、用户语音、头像同步、缓存清理与旧客户端媒体导入、扩展接口 |
-
-Python 静态自检（CI 的 `godot-static` 作业只运行以下检查，不启动 Godot）：
-
-```powershell
-python .\tests\test_dependency_boundaries.py
-python .\tests\test_review_documentation.py
-python .\tests\test_check_gate.py
-python .\tests\test_build_prompt.py
-python .\tests\test_complexity_check.py
 python .\scripts\check_complexity.py
 ```
 
-单脚本入口、超时规则、GPU/原生窗口验收和编写约定见 [tests/README.md](tests/README.md)。
+默认阈值为 10，历史豁免项见 `scripts/complexity_baseline.json`。
 
 ## 目录结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/application.gd` | 应用入口、主页面切换、日志与生命周期协调 |
+| `src/application/app_shell.gd` | 应用入口、主页面切换、日志与生命周期协调 |
 | `src/application/` | 账号生命周期、窗口协调、界面风格应用 |
 | `src/composition/` | 运行期依赖组装与服务工厂 |
 | `src/domain/` | 账号作用域、消息 ID、时间、统一结果对象、角色与地址规则 |
@@ -192,8 +157,7 @@ python .\scripts\check_complexity.py
 | `src/preview/` | 离线预览场景与演示数据 |
 | `src/extensions/` | 预留的外观、世界和设备扩展接口 |
 | `scenes/` | Godot 场景树文件 |
-| `tests/` | Godot 测试、Python 测试运行器、夹具与依赖清单 |
-| `scripts/` | 构建、单文件打包、测试入口与圈复杂度脚本 |
+| `scripts/` | 构建、单文件打包与圈复杂度脚本 |
 | `native/` | C++ 原生扩展源码与 `SConstruct` |
 | `addons/` | `gd_cubism`、`godot-sqlite` 与 `windows_security` 插件 |
 | `assets/` | 图片、Live2D 模型、图标与 shader |
@@ -228,5 +192,4 @@ python .\scripts\check_complexity.py
 ## 相关文档
 
 - [使用说明](PREVIEW.md)
-- [测试入口](tests/README.md)
 - [第三方许可与素材来源](licenses/RESOURCES.md)

@@ -1,59 +1,102 @@
 extends RefCounted
 ## Client-local preferences. The injected store owns serialization and atomic disk writes.
-signal changed(keys: Array[String])
-signal section_changed(section: String)
+signal values_changed(keys: Array[String])
+
+const AudioDeviceService = preload("res://src/platform/audio_device_service.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
+const HistorySyncPolicy = preload("res://src/session/history_sync_policy.gd")
+const AvatarDriver = preload("res://src/avatar/avatar_driver.gd")
+const SettingsStore = preload("res://src/storage/settings_store.gd")
+const ClientLog = preload("res://src/logging/client_log.gd")
+
+const THEME_LIGHT := "light"
+const THEME_DARK := "dark"
+const THEME_SYSTEM := "system"
+const THEME_NIGHT_ACCENT := "night"
+const NIGHT_ACCENT_SWATCH := Color("1d2a35")
+const WORKSPACE_AVATAR_LEFT := "avatar_left"
+const WORKSPACE_AVATAR_RIGHT := "avatar_right"
+const WORKSPACE_FOCUS_CHAT := "focus_chat"
+const KEY_THEME_MODE := "theme_mode"
+const KEY_WORKSPACE_LAYOUT := "workspace_layout"
+
+const CHAT_DENSITY_COMPACT := "compact"
+const CHAT_DENSITY_STANDARD := "standard"
+const CHAT_DENSITY_SPACIOUS := "spacious"
+const TIMESTAMP_ABSOLUTE := "absolute"
+const TIMESTAMP_RELATIVE := "relative"
+const HISTORY_NEW_REPLY_PROMPT := "prompt"
+const HISTORY_NEW_REPLY_SCROLL := "scroll"
+const KEY_CACHE_LIMIT_MIB := "cache_limit_mib"
+const KEY_MEDIA_ROOT := "media_root"
+const DEFAULT_CHAT_TITLE := "和天依聊聊"
+const MAX_CHAT_TITLE_CHARS := 32
+const MAX_QUICK_PROMPT_COUNT := 12
+const MAX_QUICK_PROMPT_CHARS := 60
+const LEGACY_CACHE_LIMIT_MIB := 2048
+const RESULT_OK := "ok"
+const RESULT_VALUE := "value"
 
 const SECTIONS := {
 	"appearance": {
-		"theme_mode": "light", "ui_style": "flat", "crystal_alpha": 0.72,
-		"icon_style": "svg", "accent_preset": "tianyi",
-		"bubble_me_color": "#cbe9ff", "bubble_role_color": "#f2f7fb",
+		KEY_THEME_MODE: THEME_LIGHT, "ui_style": "flat", "crystal_alpha": 0.72,
+		"accent_preset": "tianyi",
 		"chat_wallpaper_enabled": false, "chat_wallpaper_path": "",
 		"chat_wallpaper_blur": 6, "chat_wallpaper_mask": 35,
-		"font_family": "default", "chat_font_size": 14, "chat_density": "standard",
+		"font_family": "default", "chat_font_size": 14, "chat_density": CHAT_DENSITY_STANDARD,
 		"image_thumb_max": 250, "reduced_motion": false,
 	},
 	"chat": {
 		"send_shortcut": "enter", "paste_image_action": "stage", "default_preview_image": true,
-		"timestamp_format": "absolute", "time_group_minutes": 5, "history_new_reply_behavior": "prompt",
+		"timestamp_format": TIMESTAMP_ABSOLUTE, "time_group_minutes": 5,
+		"history_new_reply_behavior": HISTORY_NEW_REPLY_PROMPT,
 		"quick_prompts": ["今天过得怎么样？", "陪我听首歌吧", "给我讲讲你最近的事", "晚安～"],
 		"show_quick_prompts_empty": true, "show_quick_prompts_composer": false,
 	},
 	"voice": {
-		"voice_auto_play": true, "audio_output_device": "Default", "voice_speed": 1.0,
+		"voice_auto_play": true, "audio_output_device": AudioDeviceService.DEFAULT_OUTPUT_DEVICE, "voice_speed": 1.0,
 		"voice_pause_on_typing": false, "voice_pause_on_blur": true,
 	},
 	"avatar": {
 		"avatar_eye_follow": true, "avatar_report_touch": true, "avatar_show_unread_card": true,
-		"avatar_bg_path": "", "local_chat_title": "和天依聊聊", "local_agent_avatar_path": "",
-		"avatar_fps": 60, "avatar_pause_on_inactive": true,
+		"avatar_bg_path": "", "local_chat_title": DEFAULT_CHAT_TITLE, "local_agent_avatar_path": "",
+		"avatar_fps": AvatarDriver.DEFAULT_TARGET_FPS, "avatar_pause_on_inactive": true,
 	},
-	"window": {"workspace_layout": "avatar_left", "always_on_top": false, "close_action": "exit", "ui_scale": 0.0},
-	"storage": {"cache_limit_mib": 512, "media_root": ""},
+	"window": {
+		KEY_WORKSPACE_LAYOUT: WORKSPACE_AVATAR_LEFT,
+		"always_on_top": false,
+		"close_action": "exit",
+		"ui_scale": 0.0,
+	},
+	"storage": {KEY_CACHE_LIMIT_MIB: 512, KEY_MEDIA_ROOT: ""},
 	"advanced": {
-		"debug_log_enabled": false, "network_timeout_profile": "standard",
-		"history_page_size": 30, "dynamics_retention_days": 90,
+		"debug_log_enabled": false, "network_timeout_profile": Defaults.PROFILE_STANDARD,
+		"history_page_size": HistorySyncPolicy.PAGE_SIZE, "dynamics_retention_days": 90,
+		"avatar_mouse_bounce": false,
 	},
 }
 const OPTIONS := {
-	"theme_mode": ["light", "dark", "system"], "ui_style": ["flat", "crystal"],
-	"icon_style": ["svg", "emoji"], "accent_preset": ["tianyi", "aling", "yanhe", "longya", "moke", "qingxian"],
-	"bubble_me_color": ["#cbe9ff", "#ffe1c2", "#d6f0df", "#f9d9e4"],
-	"bubble_role_color": ["#f2f7fb", "#ffffff", "#f5efe6", "#eef1f3"],
+	KEY_THEME_MODE: [THEME_LIGHT, THEME_DARK, THEME_SYSTEM], "ui_style": ["flat", "crystal"],
+	"accent_preset": ["tianyi", "aling", "yanhe", "longya", "moke", "qingxian"],
 	"font_family": ["default", "yahei", "simhei", "kaiti", "fangsong", "consolas"],
-	"chat_font_size": [13, 14, 16], "chat_density": ["compact", "standard", "spacious"],
+	"chat_font_size": [13, 14, 16],
+	"chat_density": [CHAT_DENSITY_COMPACT, CHAT_DENSITY_STANDARD, CHAT_DENSITY_SPACIOUS],
 	"image_thumb_max": [180, 250, 320], "send_shortcut": ["enter", "ctrl_enter"],
-	"paste_image_action": ["stage", "send"], "timestamp_format": ["absolute", "relative"],
-	"time_group_minutes": [3, 5, 10], "history_new_reply_behavior": ["prompt", "scroll"],
-	"voice_speed": [0.8, 1.0, 1.25, 1.5], "avatar_fps": [30, 60],
-	"workspace_layout": ["avatar_left", "avatar_right", "focus_chat"], "close_action": ["exit", "tray"],
+	"paste_image_action": ["stage", "send"],
+	"timestamp_format": [TIMESTAMP_ABSOLUTE, TIMESTAMP_RELATIVE],
+	"time_group_minutes": [3, 5, 10],
+	"history_new_reply_behavior": [HISTORY_NEW_REPLY_PROMPT, HISTORY_NEW_REPLY_SCROLL],
+	"voice_speed": [0.8, 1.0, 1.25, 1.5], "avatar_fps": AvatarDriver.SUPPORTED_TARGET_FPS,
+	KEY_WORKSPACE_LAYOUT: [WORKSPACE_AVATAR_LEFT, WORKSPACE_AVATAR_RIGHT, WORKSPACE_FOCUS_CHAT],
+	"close_action": ["exit", "tray"],
 	"ui_scale": [0.0, 0.85, 1.0, 1.25, 1.5], "cache_limit_mib": [128, 256, 512, 1024],
-	"network_timeout_profile": ["standard", "weak"], "history_page_size": [30, 50],
+	"network_timeout_profile": [Defaults.PROFILE_STANDARD, Defaults.PROFILE_WEAK],
+	"history_page_size": HistorySyncPolicy.SUPPORTED_PAGE_SIZES,
 	"dynamics_retention_days": [30, 90, 365],
 }
 const RANGES := {"crystal_alpha": [0.40, 0.95], "chat_wallpaper_blur": [0, 20], "chat_wallpaper_mask": [-60, 60]}
 const LEGACY_KEYS := {
-	"ui_style": "style", "icon_style": "icons", "reduced_motion": "reduced_motion",
+	"ui_style": "style", "reduced_motion": "reduced_motion",
 	"default_preview_image": "default_preview_image", "cache_limit_mib": "cache_limit_mib", "media_root": "media_root",
 }
 const PALETTES := {
@@ -63,19 +106,20 @@ const PALETTES := {
 	"longya": ["006666", "005252", "004d4d", "e6f4f4", "cce6e6"],
 	"moke": ["0080ff", "006ee6", "0059b3", "e6f2ff", "cce5ff"],
 	"qingxian": ["ffff00", "e6d900", "8f7a00", "fffde6", "fff9c4"],
+	"night": ["8cd8ff", "a6e2ff", "4fa8c9", "1e3442", "243c4c"],
 }
-var _store: Resource
-var _logger: RefCounted
-var _values: Dictionary = defaults()
+var _store: SettingsStore
+var _logger: ClientLog
+var _values: Dictionary[String, Variant] = {}
 
 
-func set_logger(logger: RefCounted) -> void:
+func set_logger(logger: ClientLog) -> void:
 	_logger = logger
 
 
-func configure(store: Resource) -> void:
+func configure(store: SettingsStore) -> void:
 	_store = store
-	_values = defaults()
+	_values = get_defaults()
 	if _store == null:
 		return
 	var error: Error = _store.load_settings()
@@ -83,9 +127,9 @@ func configure(store: Resource) -> void:
 		_log_load_error(error)
 	for key in _values:
 		var raw: Variant = _read_value(key)
-		var normalized := _normalize(key, raw, true)
-		if normalized.ok:
-			_values[key] = normalized.value
+		var normalized: Dictionary[String, Variant] = normalize_value(key, raw, true)
+		if bool(normalized.get(RESULT_OK, false)):
+			_values[key] = normalized.get(RESULT_VALUE)
 
 
 func _log_load_error(error: Error) -> void:
@@ -99,128 +143,127 @@ func _read_value(key: String) -> Variant:
 	var fallback: Variant = get_default(key)
 	if LEGACY_KEYS.has(key):
 		fallback = _store.get_value("ui", LEGACY_KEYS[key], fallback)
-	return _store.get_value(section_of(key), key, fallback)
+	return _store.get_value(find_section(key), key, fallback)
 
 
 func get_value(key: String) -> Variant:
-	return _copy(_values.get(key))
+	return _copy(_values.get(key, get_default(key)))
 
 
 func get_default(key: String) -> Variant:
-	return _copy(SECTIONS.get(section_of(key), {}).get(key))
+	return _copy(SECTIONS.get(find_section(key), {}).get(key))
 
 
-func get_all() -> Dictionary:
+func get_all() -> Dictionary[String, Variant]:
 	return _values.duplicate(true)
 
 
-func get_section_values(section: String) -> Dictionary:
-	var result := {}
-	for key in SECTIONS.get(section, {}):
-		result[key] = get_value(key)
-	return result
-
-
 func save_values(updates: Dictionary) -> Error:
-	var next := _validated_updates(updates)
-	if not next.ok:
+	var next: Dictionary[String, Variant] = _validated_updates(updates)
+	if not bool(next.get(RESULT_OK, false)):
 		return ERR_INVALID_PARAMETER
 	if _store == null:
 		return ERR_UNCONFIGURED
-	var snapshot := _snapshot(next.values)
-	_write_values(next.values)
+	var values: Dictionary = next.get("values", {})
+	var snapshot: Array[Dictionary] = _snapshot(values)
+	_write_values(values)
 	var error: Error = _store.save_settings()
 	if error != OK:
 		_restore(snapshot)
 		return error
-	_commit(next.values)
+	_commit(values)
 	return OK
 
 
-func _validated_updates(updates: Dictionary) -> Dictionary:
-	var values := {}
+func _validated_updates(updates: Dictionary) -> Dictionary[String, Variant]:
+	var values: Dictionary[String, Variant] = {}
 	for key in updates:
-		if not key is String or section_of(key).is_empty():
-			return {"ok": false}
-		var result := _normalize(key, updates[key])
-		if not result.ok:
-			return {"ok": false}
-		values[key] = result.value
-	return {"ok": true, "values": values}
+		if not key is String or find_section(key).is_empty():
+			return {RESULT_OK: false}
+		var result: Dictionary[String, Variant] = normalize_value(key, updates[key])
+		if not bool(result.get(RESULT_OK, false)):
+			return {RESULT_OK: false}
+		values[key] = result.get(RESULT_VALUE)
+	return {RESULT_OK: true, "values": values}
 
 
 func _snapshot(updates: Dictionary) -> Array[Dictionary]:
 	var snapshot: Array[Dictionary] = []
 	for key in updates:
-		for address in _addresses(key):
-			snapshot.append({"section": address[0], "key": address[1],
-				"value": _copy(_store.get_value(address[0], address[1], null))})
+		for address: Dictionary in _addresses(key):
+			var section := str(address.get("section", ""))
+			var address_key := str(address.get("key", ""))
+			snapshot.append({"section": section, "key": address_key,
+				"value": _copy(_store.get_value(section, address_key, null))})
 	return snapshot
 
 
 func _write_values(updates: Dictionary) -> void:
 	for key in updates:
-		for address in _addresses(key):
-			_store.set_value(address[0], address[1], _copy(updates[key]))
+		for address: Dictionary in _addresses(key):
+			_store.set_value(str(address.get("section", "")), str(address.get("key", "")), _copy(updates[key]))
 
 
 func _restore(snapshot: Array[Dictionary]) -> void:
 	for entry in snapshot:
-		_store.set_value(entry.section, entry.key, entry.value)
+		_store.set_value(str(entry.get("section", "")), str(entry.get("key", "")), entry.get("value"))
 
 
 func _commit(updates: Dictionary) -> void:
 	var keys: Array[String] = []
-	var sections: Array[String] = []
 	for key in updates:
 		if _values[key] == updates[key]:
 			continue
 		_values[key] = _copy(updates[key])
 		keys.append(key)
-		var section := section_of(key)
-		if not sections.has(section):
-			sections.append(section)
 	if keys.is_empty():
 		return
-	changed.emit(keys)
-	for section in sections:
-		section_changed.emit(section)
-
-
-func reset_section(section: String) -> Error:
-	if not SECTIONS.has(section):
-		return ERR_INVALID_PARAMETER
-	return save_values(SECTIONS[section].duplicate(true))
+	values_changed.emit(keys)
 
 
 func reset_all() -> Error:
-	return save_values(defaults())
+	return save_values(get_defaults())
 
 
-static func defaults() -> Dictionary:
-	var result := {}
+static func get_defaults() -> Dictionary[String, Variant]:
+	var result: Dictionary[String, Variant] = {}
 	for section in SECTIONS:
 		result.merge(SECTIONS[section].duplicate(true))
 	return result
 
 
-static func section_of(key: String) -> String:
+static func find_section(key: String) -> String:
 	for section in SECTIONS:
 		if SECTIONS[section].has(key):
 			return section
 	return ""
 
 
-static func accent_palette(preset: String) -> Dictionary:
-	var colors: Array = PALETTES.get(preset, PALETTES.tianyi)
+static func get_accent_palette(preset: String) -> Dictionary[String, Color]:
+	var colors: Array = PALETTES.get(preset, PALETTES["tianyi"])
 	return {"accent": Color(colors[0]), "hover": Color(colors[1]), "deep": Color(colors[2]),
 		"soft": Color(colors[3]), "tint": Color(colors[4])}
 
 
-static func _addresses(key: String) -> Array:
-	var addresses := [[section_of(key), key]]
+static func get_night_accent_palette() -> Dictionary[String, Color]:
+	return get_accent_palette(THEME_NIGHT_ACCENT)
+
+
+static func get_accent_swatch_color(preset: String) -> Color:
+	if preset == THEME_NIGHT_ACCENT:
+		return NIGHT_ACCENT_SWATCH
+	return get_accent_palette(preset).get("accent", Color("66ccff"))
+
+
+static func has_option(key: String, value: Variant) -> bool:
+	var options: Array = OPTIONS.get(key, [])
+	return not options.is_empty() and options.has(value)
+
+
+static func _addresses(key: String) -> Array[Dictionary]:
+	var addresses: Array[Dictionary] = [{"section": find_section(key), "key": key}]
 	if LEGACY_KEYS.has(key):
-		addresses.append(["ui", LEGACY_KEYS[key]])
+		addresses.append({"section": "ui", "key": LEGACY_KEYS[key]})
 	return addresses
 
 
@@ -228,19 +271,19 @@ static func _copy(value: Variant) -> Variant:
 	return value.duplicate(true) if value is Array or value is Dictionary else value
 
 
-func _normalize(key: String, value: Variant, reading: bool = false) -> Dictionary:
+func normalize_value(key: String, value: Variant, reading: bool = false) -> Dictionary[String, Variant]:
 	var fallback: Variant = get_default(key)
 	if not _compatible_type(value, fallback):
-		return {"ok": false}
-	if reading and key == "cache_limit_mib" and value == 2048:
-		return {"ok": true, "value": 2048}
+		return {RESULT_OK: false}
+	if reading and key == KEY_CACHE_LIMIT_MIB and value == LEGACY_CACHE_LIMIT_MIB:
+		return {RESULT_OK: true, RESULT_VALUE: LEGACY_CACHE_LIMIT_MIB}
 	if OPTIONS.has(key) and not OPTIONS[key].has(value):
-		return {"ok": false}
+		return {RESULT_OK: false}
 	if RANGES.has(key):
 		value = clampf(float(value), RANGES[key][0], RANGES[key][1])
 	if fallback is int:
 		value = int(value)
-	return {"ok": true, "value": _normalize_content(key, value)}
+	return {RESULT_OK: true, RESULT_VALUE: _normalize_content(key, value)}
 
 
 static func _compatible_type(value: Variant, fallback: Variant) -> bool:
@@ -251,21 +294,21 @@ static func _compatible_type(value: Variant, fallback: Variant) -> bool:
 
 static func _normalize_content(key: String, value: Variant) -> Variant:
 	if key == "quick_prompts":
-		return _clean_prompts(value)
+		return normalize_quick_prompts(value)
 	if key == "local_chat_title":
-		var title: String = value.strip_edges().left(32)
-		return "和天依聊聊" if title.is_empty() else title
+		var title: String = value.strip_edges().left(MAX_CHAT_TITLE_CHARS)
+		return DEFAULT_CHAT_TITLE if title.is_empty() else title
 	return _copy(value)
 
 
-static func _clean_prompts(items: Array) -> Array[String]:
+static func normalize_quick_prompts(items: Array) -> Array[String]:
 	var prompts: Array[String] = []
-	for item in items:
+	for item: Variant in items:
 		if not item is String:
 			continue
-		var text: String = item.strip_edges().left(60)
-		if not text.is_empty():
+		var text: String = item.strip_edges().left(MAX_QUICK_PROMPT_CHARS)
+		if not text.is_empty() and not prompts.has(text):
 			prompts.append(text)
-		if prompts.size() == 12:
+		if prompts.size() == MAX_QUICK_PROMPT_COUNT:
 			break
 	return prompts

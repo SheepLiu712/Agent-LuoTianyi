@@ -3,7 +3,7 @@ extends RefCounted
 ##
 ## 这样同一个数字既能直接格式化成本地日历串，也能和服务器下发的
 ## 「YYYY-MM-DD HH:MM:SS」无时区字符串做同口径比较（600 秒对账窗口）。
-## 与 src/ui/chat_time.gd 的语义保持一致：数字时间戳会补上系统时区偏置。
+## 与 src/ui/chat_time_formatter.gd 的语义保持一致：数字时间戳会补上系统时区偏置。
 
 const MILLISECONDS_PER_SECOND := 1000.0
 const SERVER_TIMESTAMP_LENGTH := 19

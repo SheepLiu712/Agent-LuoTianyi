@@ -5,6 +5,42 @@ const TIANYI_ICON := preload("res://assets/ui/tianyi_icon.png")
 const USER_ICON := preload("res://assets/ui/user_icon.png")
 const BLUR_SHADER := preload("res://assets/ui/wallpaper_blur.gdshader")
 const ROUND_SHADER := preload("res://assets/ui/round_avatar.gdshader")
+const Tokens = preload("res://src/ui/design_tokens.gd")
+const UiStyleController = preload("res://src/application/ui_style_controller.gd")
+
+const UI_STYLE_CRYSTAL := "crystal"
+const CHAT_DENSITY_COMPACT := "compact"
+const CHAT_DENSITY_SPACIOUS := "spacious"
+const DEFAULT_FONT_FAMILY := "default"
+const CRYSTAL_ALPHA_MIN := 0.4
+const CRYSTAL_ALPHA_MAX := 0.95
+const CRYSTAL_ALPHA_DEFAULT := 0.72
+const HEAD_ALPHA_FLAT := 0.82
+const WALLPAPER_BLUR_MIN := 0.0
+const WALLPAPER_BLUR_MAX := 20.0
+const WALLPAPER_MASK_MIN := -60
+const WALLPAPER_MASK_MAX := 60
+const WALLPAPER_BRIGHTNESS_DARK := 0.52
+const PERCENT_SCALE := 100.0
+const DENSITY_GAP_COMPACT := 6
+const DENSITY_GAP_STANDARD := 10
+const DENSITY_GAP_SPACIOUS := 16
+const FONT_FAMILY_STACKS: Dictionary = {
+	"yahei": ["Microsoft YaHei UI", "Microsoft YaHei", "sans-serif"],
+	"simhei": ["SimHei", "Microsoft YaHei UI", "sans-serif"],
+	"kaiti": ["KaiTi", "STKaiti", "serif"],
+	"fangsong": ["FangSong", "STFangsong", "serif"],
+	"consolas": ["Cascadia Mono", "Consolas", "Microsoft YaHei UI", "monospace"],
+}
+const FRAME_BG_DARK := Color("18232c")
+const ROLE_BG_DARK := Color("25333e")
+const ROLE_BORDER_DARK := Color("33434f")
+const SUCCESS_DOT := Color("228b54")
+const WALLPAPER_GRADIENT_START := Color("dff1ff")
+const WALLPAPER_GRADIENT_MIDDLE := Color("ffeef6")
+const WALLPAPER_GRADIENT_END := Color("d7efff")
+
+static var _font_cache: Dictionary[String, Font] = {}
 
 var _frame_style := StyleBoxFlat.new()
 var _head_style := StyleBoxFlat.new()
@@ -13,9 +49,7 @@ var _me_style := StyleBoxFlat.new()
 var _role_style := StyleBoxFlat.new()
 var _tag_style := StyleBoxFlat.new()
 var _bg_rect: TextureRect
-var _bg_fallback: TextureRect
 var _bg_mat: ShaderMaterial
-var _head_panel: PanelContainer
 var _head_title: Label
 var _head_status: Label
 var _tag_label: Label
@@ -23,8 +57,9 @@ var _body_col: VBoxContainer
 var _time_label: Label
 var _me_label: Label
 var _role_label: Label
-var _custom_texture: Texture2D
 var _default_gradient: GradientTexture2D
+var _user_avatar_texture: Texture2D
+var _user_avatar_rect: TextureRect
 
 
 func _init() -> void:
@@ -105,7 +140,11 @@ func _build_tree() -> void:
 
 func _make_wallpaper_gradient() -> GradientTexture2D:
 	var grad := Gradient.new()
-	grad.colors = PackedColorArray([Color("dff1ff"), Color("ffeef6"), Color("d7efff")])
+	grad.colors = PackedColorArray([
+		WALLPAPER_GRADIENT_START,
+		WALLPAPER_GRADIENT_MIDDLE,
+		WALLPAPER_GRADIENT_END,
+	])
 	grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
 	var tex := GradientTexture2D.new()
 	tex.gradient = grad
@@ -117,12 +156,12 @@ func _make_wallpaper_gradient() -> GradientTexture2D:
 
 
 func _build_header() -> PanelContainer:
-	_head_panel = PanelContainer.new()
-	_head_panel.custom_minimum_size = Vector2(0, 42)
-	_head_panel.add_theme_stylebox_override("panel", _head_style)
+	var head_panel := PanelContainer.new()
+	head_panel.custom_minimum_size = Vector2(0, 42)
+	head_panel.add_theme_stylebox_override("panel", _head_style)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
-	_head_panel.add_child(row)
+	head_panel.add_child(row)
 	row.add_child(_make_avatar(TIANYI_ICON))
 	_head_title = Label.new()
 	_head_title.text = "和天依聊聊"
@@ -132,7 +171,7 @@ func _build_header() -> PanelContainer:
 	dot.custom_minimum_size = Vector2(7, 7)
 	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var dbox := StyleBoxFlat.new()
-	dbox.bg_color = Color("228b54")
+	dbox.bg_color = SUCCESS_DOT
 	dbox.set_corner_radius_all(4)
 	dot.add_theme_stylebox_override("panel", dbox)
 	row.add_child(dot)
@@ -151,7 +190,7 @@ func _build_header() -> PanelContainer:
 	_tag_label.add_theme_font_size_override("font_size", 11)
 	tag.add_child(_tag_label)
 	row.add_child(tag)
-	return _head_panel
+	return head_panel
 
 
 func _build_messages() -> MarginContainer:
@@ -191,7 +230,8 @@ func _make_msg_row(own: bool, text: String) -> HBoxContainer:
 	if own:
 		_me_label = lbl
 		row.add_child(bubble)
-		row.add_child(_make_avatar(USER_ICON))
+		_user_avatar_rect = _make_avatar(_user_avatar_texture if _user_avatar_texture != null else USER_ICON)
+		row.add_child(_user_avatar_rect)
 	else:
 		_role_label = lbl
 		row.add_child(_make_avatar(TIANYI_ICON))
@@ -213,85 +253,111 @@ func _make_avatar(tex: Texture2D) -> TextureRect:
 
 
 func set_wallpaper_texture(tex: Texture2D) -> void:
-	_custom_texture = tex
 	_bg_rect.texture = tex if tex != null else _default_gradient
 
 
-func update_preview(state: Dictionary, palette: Dictionary, dark: bool) -> void:
-	var crystal := str(state.get("ui_style", "flat")) == "crystal"
-	var alpha := clampf(float(state.get("crystal_alpha", 0.72)), 0.4, 0.95)
-	var accent_deep: Color = palette.get("deep", Color("1278ad"))
-	var accent_soft: Color = palette.get("soft", Color("e6f6ff"))
-	_frame_style.bg_color = Color("18232c") if dark else Color.WHITE
-	_frame_style.border_color = Color("314250") if dark else Color("dbe7f0")
-	var head_a := alpha if crystal else 0.82
-	_head_style.bg_color = Color(0.094, 0.137, 0.173, head_a) if dark else Color(1.0, 1.0, 1.0, head_a)
-	_head_style.border_color = Color(1, 1, 1, 0.08) if dark else Color(0, 0, 0, 0.06)
-	_head_title.add_theme_color_override("font_color", Color("e3edf3") if dark else Color("1f3340"))
-	_head_status.add_theme_color_override("font_color", Color("9fb2bf") if dark else Color("526470"))
-	_tag_style.bg_color = Color(accent_deep.r, accent_deep.g, accent_deep.b, 0.25) if dark else accent_soft
-	_tag_label.add_theme_color_override("font_color", Color("a8ddff") if dark else accent_deep)
-	_apply_bubbles(state, accent_deep, dark)
-	_apply_wallpaper(state, dark)
-	_apply_typography(state)
+func set_user_avatar(tex: Texture2D) -> void:
+	_user_avatar_texture = tex
+	if _user_avatar_rect != null:
+		_user_avatar_rect.texture = tex if tex != null else USER_ICON
 
 
-func _apply_bubbles(state: Dictionary, accent_deep: Color, dark: bool) -> void:
-	var me_c := Color(str(state.get("bubble_me_color", "#cbe9ff")))
-	var role_c := Color(str(state.get("bubble_role_color", "#f2f7fb")))
-	_me_style.bg_color = accent_deep if dark else me_c
-	_role_style.bg_color = Color("25333e") if dark else role_c
-	_role_style.border_color = Color("33434f") if dark else Color("e1ebf2")
-	_me_label.add_theme_color_override("font_color", Color.WHITE if dark else Color("1f3340"))
-	_role_label.add_theme_color_override("font_color", Color("e3edf3") if dark else Color("1f3340"))
-	_time_style.bg_color = Color(1, 1, 1, 0.08) if dark else Color(0.925, 0.949, 0.965, 0.9)
-	_time_label.add_theme_color_override("font_color", Color("9fb2bf") if dark else Color("526470"))
+func get_wallpaper_display_texture() -> Texture2D:
+	return _bg_rect.texture
 
 
-func _apply_wallpaper(state: Dictionary, dark: bool) -> void:
-	var enabled := bool(state.get("chat_wallpaper_enabled", false))
-	_bg_rect.visible = enabled
-	if not enabled:
+func update_preview(settings: Dictionary, accent_palette: Dictionary, is_dark: bool) -> void:
+	var is_crystal := str(settings.get("ui_style", "flat")) == UI_STYLE_CRYSTAL
+	var yellow_outline := not is_dark and str(settings.get("accent_preset", "")) == "qingxian"
+	var alpha := clampf(
+		float(settings.get("crystal_alpha", CRYSTAL_ALPHA_DEFAULT)),
+		CRYSTAL_ALPHA_MIN,
+		CRYSTAL_ALPHA_MAX,
+	)
+	var accent_deep: Color = accent_palette.get("deep", Tokens.ACCENT_DEEP)
+	var accent: Color = accent_palette.get("accent", Tokens.ACCENT)
+	var accent_soft: Color = accent_palette.get("soft", Tokens.ACCENT_SOFT)
+	_frame_style.bg_color = Tokens.NIGHT_CHAT if is_dark else Tokens.SURFACE_WHITE
+	_frame_style.border_color = (
+		Color(0, 0, 0, 0) if is_dark else (accent_deep if yellow_outline else Tokens.BORDER_FLAT)
+	)
+	_frame_style.set_border_width_all(0 if is_dark else 1)
+	var head_alpha := alpha if is_crystal else HEAD_ALPHA_FLAT
+	_head_style.bg_color = Color(Tokens.NIGHT_SURFACE.r, Tokens.NIGHT_SURFACE.g, Tokens.NIGHT_SURFACE.b, head_alpha) if is_dark else Color(1.0, 1.0, 1.0, head_alpha)
+	_head_style.border_color = Tokens.NIGHT_DIVIDER if is_dark else Color(0, 0, 0, 0.06)
+	_head_title.add_theme_color_override("font_color", Tokens.SETTINGS_INK_DARK if is_dark else Tokens.SETTINGS_INK)
+	_head_status.add_theme_color_override("font_color", Tokens.SETTINGS_MUTED_DARK if is_dark else Tokens.SETTINGS_MUTED)
+	_tag_style.bg_color = Color(accent_deep.r, accent_deep.g, accent_deep.b, 0.25) if is_dark else accent_soft
+	_tag_label.add_theme_color_override("font_color", Color("a8ddff") if is_dark else accent_deep)
+	_apply_bubbles(accent, accent_deep, is_dark, yellow_outline)
+	_apply_wallpaper(settings, is_dark)
+	_apply_typography(settings)
+
+
+func _apply_bubbles(accent: Color, accent_deep: Color, is_dark: bool, yellow_outline: bool) -> void:
+	var palette := {"accent": accent, "deep": accent_deep}
+	var me := UiStyleController.compute_bubble_visual(true, palette, is_dark, yellow_outline)
+	var role := UiStyleController.compute_bubble_visual(false, palette, is_dark, yellow_outline)
+	_me_style.bg_color = me.get("bg", accent)
+	_me_style.border_color = me.get("border", Color(0, 0, 0, 0))
+	_me_style.set_border_width_all(int(me.get("border_width", 1)))
+	_role_style.bg_color = role.get("bg", Tokens.SURFACE_WHITE)
+	_role_style.border_color = role.get("border", Color(0, 0, 0, 0))
+	_role_style.set_border_width_all(int(role.get("border_width", 1)))
+	_me_label.add_theme_color_override("font_color", Tokens.SURFACE_WHITE if is_dark else Tokens.SETTINGS_INK)
+	_role_label.add_theme_color_override("font_color", Tokens.SETTINGS_INK_DARK if is_dark else Tokens.SETTINGS_INK)
+	_time_style.bg_color = Tokens.NIGHT_TIME_CHIP if is_dark else Color(0.925, 0.949, 0.965, 0.9)
+	_time_label.add_theme_color_override("font_color", Tokens.SETTINGS_MUTED_DARK if is_dark else Tokens.SETTINGS_MUTED)
+
+
+func _apply_wallpaper(settings: Dictionary, is_dark: bool) -> void:
+	var is_wallpaper_enabled := bool(settings.get("chat_wallpaper_enabled", false))
+	_bg_rect.visible = is_wallpaper_enabled
+	if not is_wallpaper_enabled:
 		return
-	var blur := clampf(float(state.get("chat_wallpaper_blur", 6)), 0.0, 20.0)
-	var mask_val := clampi(int(state.get("chat_wallpaper_mask", 35)), -60, 60)
-	var mask_col := Color(1, 1, 1, float(mask_val) / 100.0) if mask_val >= 0 else Color(0, 0, 0, float(-mask_val) / 100.0)
+	var blur := clampf(
+		float(settings.get("chat_wallpaper_blur", 6)),
+		WALLPAPER_BLUR_MIN,
+		WALLPAPER_BLUR_MAX,
+	)
+	var mask_val := clampi(
+		int(settings.get("chat_wallpaper_mask", 35)),
+		WALLPAPER_MASK_MIN,
+		WALLPAPER_MASK_MAX,
+	)
+	var mask_col := Color(1, 1, 1, float(mask_val) / PERCENT_SCALE) if mask_val >= 0 else (
+		Color(0, 0, 0, float(-mask_val) / PERCENT_SCALE)
+	)
 	_bg_mat.set_shader_parameter("blur_radius", blur)
 	_bg_mat.set_shader_parameter("mask_color", mask_col)
-	_bg_mat.set_shader_parameter("brightness", 0.52 if dark else 1.0)
+	_bg_mat.set_shader_parameter("brightness", WALLPAPER_BRIGHTNESS_DARK if is_dark else 1.0)
 
 
-func _apply_typography(state: Dictionary) -> void:
-	var fs := int(state.get("chat_font_size", 14))
-	var density := str(state.get("chat_density", "standard"))
-	var gap := 6 if density == "compact" else (16 if density == "spacious" else 10)
+func _apply_typography(settings: Dictionary) -> void:
+	var font_size := int(settings.get("chat_font_size", 14))
+	var density := str(settings.get("chat_density", "standard"))
+	var gap := DENSITY_GAP_COMPACT if density == CHAT_DENSITY_COMPACT else (
+		DENSITY_GAP_SPACIOUS if density == CHAT_DENSITY_SPACIOUS else DENSITY_GAP_STANDARD
+	)
 	_body_col.add_theme_constant_override("separation", gap)
-	_me_label.add_theme_font_size_override("font_size", fs)
-	_role_label.add_theme_font_size_override("font_size", fs)
-	var font := _font_for_family(str(state.get("font_family", "default")))
-	for lbl in [_head_title, _me_label, _role_label]:
+	_me_label.add_theme_font_size_override("font_size", font_size)
+	_role_label.add_theme_font_size_override("font_size", font_size)
+	var font := font_for_family(str(settings.get("font_family", DEFAULT_FONT_FAMILY)))
+	var labels: Array[Label] = [_head_title, _me_label, _role_label]
+	for label: Label in labels:
 		if font != null:
-			lbl.add_theme_font_override("font", font)
+			label.add_theme_font_override("font", font)
 		else:
-			lbl.remove_theme_font_override("font")
+			label.remove_theme_font_override("font")
 
 
-static var _font_cache: Dictionary = {}
-
-
-static func _font_for_family(family: String) -> Font:
+static func font_for_family(family: String) -> Font:
 	if _font_cache.has(family):
-		return _font_cache[family]
-	var map := {
-		"yahei": PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "sans-serif"]),
-		"simhei": PackedStringArray(["SimHei", "Microsoft YaHei UI", "sans-serif"]),
-		"kaiti": PackedStringArray(["KaiTi", "STKaiti", "serif"]),
-		"fangsong": PackedStringArray(["FangSong", "STFangsong", "serif"]),
-		"consolas": PackedStringArray(["Cascadia Mono", "Consolas", "Microsoft YaHei UI", "monospace"]),
-	}
-	if not map.has(family):
+		return _font_cache.get(family)
+	var font_names := PackedStringArray(FONT_FAMILY_STACKS.get(family, []))
+	if font_names.is_empty():
 		return null
 	var sf := SystemFont.new()
-	sf.font_names = map[family]
+	sf.font_names = font_names
 	_font_cache[family] = sf
 	return sf

@@ -1,93 +1,193 @@
 extends "res://src/platform/window_host.gd"
-var login_mode := false
-var _window: Window
-var _store: RefCounted
-var _key := ""
-var _normal := Rect2i()
-var _maximized := false
-var _last := {}
-var _quiet := 0.0
-var _saved_before_presentation := false
+## 桌面窗口呈现与布局保存；可用区的尺寸约束集中于 _enforce_window_size。
 
-func attach(window: Window, login: bool) -> void:
+const HEADLESS_DISPLAY_SERVER := "headless"
+const SAVE_DEBOUNCE_SECONDS := 0.4
+
+var _window: Window
+var _store: WindowGeometryStore
+var _key: String = ""
+var _is_login_mode: bool = false
+var _restored_rect: Rect2i = Rect2i()
+var _is_maximized: bool = false
+var _last_rect: Rect2i = Rect2i()
+var _last_maximized: bool = false
+var _save_debounce_remaining: float = 0.0
+var _has_saved_before_presentation: bool = false
+
+
+func attach(window: Window, is_login_mode: bool) -> void:
+	if is_instance_valid(_window) and _window != window:
+		detach()
 	_window = window
-	login_mode = login
+	_is_login_mode = is_login_mode
 	_apply_presentation()
 	_window.gui_embed_subwindows = true
-	_window.close_requested.connect(_on_close_requested)
-	_normal = Rect2i(_window.position,_window.size)
+	if not _window.close_requested.is_connected(_on_close_requested):
+		_window.close_requested.connect(_on_close_requested)
+	_restored_rect = Rect2i(_window.position, _window.size)
 
-func set_login_mode(enabled: bool) -> void:
-	if login_mode != enabled:
-		# 切换形态前的布局预保存失败不阻塞界面切换，底层写入失败会在关闭/落盘时记录。
-		var _ignored_error := save()
-		_saved_before_presentation = true
-	login_mode = enabled
+
+func set_login_mode(is_login_mode: bool) -> void:
+	if _is_login_mode != is_login_mode:
+		_save_and_report()
+		_has_saved_before_presentation = true
+	_is_login_mode = is_login_mode
 	_apply_presentation()
 
-func _apply_presentation() -> void:
-	if _window == null: return
-	# 两个形态都交给系统窗框：拖动、最小化、最大化、关闭都由平台处理，
-	# 登录态只额外锁定尺寸，不再自绘圆角或标题栏按钮。
-	_window.borderless = false
-	_window.unresizable = login_mode
-	_window.transparent_bg = false
-	if DisplayServer.get_name() != "headless": _window.transparent = false
-func _expanded_mode() -> bool:
-	return _window.mode in [Window.MODE_MAXIMIZED,Window.MODE_FULLSCREEN,Window.MODE_EXCLUSIVE_FULLSCREEN]
 
-func configure(store: RefCounted, key: String) -> void:
+func configure(store: WindowGeometryStore, key: String) -> void:
+	if not is_instance_valid(_window) or key.is_empty():
+		push_error("WindowHost.configure requires an attached window and a non-empty layout key.")
+		return
 	_store = store
 	_key = key
-	_restore(_window.size,_window.min_size)
+	_restore(_window.size, _window.min_size)
+
 
 func select_layout(key: String, default_size: Vector2i, minimum: Vector2i) -> void:
-	if not _saved_before_presentation:
-		var _ignored_error := save()
-	_saved_before_presentation = false
+	if not is_instance_valid(_window) or key.is_empty():
+		push_error("WindowHost.select_layout requires an attached window and a non-empty layout key.")
+		return
+	# 调用方先 set_login_mode 再 select_layout；形态变化前已保存，避免覆盖旧布局。
+	if not _has_saved_before_presentation:
+		_save_and_report()
+	_has_saved_before_presentation = false
 	_key = key
-	_restore(default_size,minimum)
+	_restore(default_size, minimum)
+
 
 func reset_layout(default_size: Vector2i, minimum: Vector2i) -> void:
-	# Do not save the old geometry back before restoring the reset store.
-	_saved_before_presentation = false
-	_quiet = 0.0
-	var clamped_size := default_size.max(minimum)
-	_restore(clamped_size, minimum, true)
+	# 恢复已重置的存储前，不把旧几何写回。
+	_has_saved_before_presentation = false
+	_save_debounce_remaining = 0.0
+	_restore(default_size.max(minimum), minimum, true)
+
+
+func reset_layout_preserving_position(default_size: Vector2i, minimum: Vector2i) -> void:
+	if not is_instance_valid(_window):
+		return
+	_has_saved_before_presentation = false
+	_save_debounce_remaining = 0.0
+	var screens := _screen_rects()
+	var fallback := Rect2i(_window.position, default_size.max(minimum))
+	var state: Dictionary = {"rect": fallback, "maximized": false}
+	if _store != null and not _key.is_empty():
+		state = _store.read_layout(_key, fallback, minimum, screens)
+	var rect: Rect2i = state.get("rect", fallback)
+	rect.size = default_size.max(minimum)
+	_window.mode = Window.MODE_WINDOWED
+	_enforce_window_size(rect.size, minimum)
+	_window.position = rect.position
+	_restored_rect = Rect2i(_window.position, _window.size)
+	_is_maximized = false
+	_remember_layout()
+	_save_and_report()
+	_clamp_visible_frame.call_deferred()
+
+
+func open_window() -> void:
+	if not is_instance_valid(_window):
+		return
+	if _window.mode == Window.MODE_MINIMIZED:
+		# 只改 mode 会让 HWND 保持隐藏，必须重建原生可见表面。
+		if _window != _window.get_tree().root:
+			_window.hide()
+		_window.mode = Window.MODE_MAXIMIZED if _is_maximized else Window.MODE_WINDOWED
+	_window.show()
+	_window.grab_focus()
+	_clamp_visible_frame.call_deferred()
+
+
+func tick(delta: float) -> void:
+	if not is_instance_valid(_window):
+		return
+	if not _window.visible or _window.mode == Window.MODE_MINIMIZED:
+		return
+	_is_maximized = _is_expanded_mode()
+	if not _is_maximized:
+		_restored_rect = Rect2i(_window.position, _window.size)
+	if _restored_rect != _last_rect or _is_maximized != _last_maximized:
+		_remember_layout()
+		_save_debounce_remaining = SAVE_DEBOUNCE_SECONDS
+	elif _save_debounce_remaining > 0.0:
+		_save_debounce_remaining -= delta
+		if _save_debounce_remaining <= 0.0:
+			_save_and_report()
+
+
+func save() -> Error:
+	if _store == null or _key.is_empty():
+		return ERR_UNCONFIGURED
+	if is_instance_valid(_window) and _window.mode != Window.MODE_MINIMIZED:
+		_is_maximized = _is_expanded_mode()
+	if is_instance_valid(_window) and _window.mode == Window.MODE_WINDOWED and _window.visible:
+		_restored_rect = Rect2i(_window.position, _window.size)
+	if is_instance_valid(_window) and _window.mode != Window.MODE_MINIMIZED:
+		_restored_rect.size = _restored_rect.size.max(_window.min_size)
+	return _store.write_layout(_key, _restored_rect, _is_maximized)
+
+
+func detach() -> void:
+	# 退出销毁时报告保存错误，但不阻塞销毁链路。
+	_save_and_report()
+	if is_instance_valid(_window) and _window.close_requested.is_connected(_on_close_requested):
+		_window.close_requested.disconnect(_on_close_requested)
+	_window = null
+
+
+func _apply_presentation() -> void:
+	if not is_instance_valid(_window):
+		return
+	# 系统窗框负责拖动、最小化、最大化与关闭；登录态额外锁定尺寸。
+	_window.borderless = false
+	_window.unresizable = _is_login_mode
+	_window.transparent_bg = false
+	if DisplayServer.get_name() != HEADLESS_DISPLAY_SERVER:
+		_window.transparent = false
+
+
+func _is_expanded_mode() -> bool:
+	return _window.mode in [Window.MODE_MAXIMIZED, Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+
 
 func _restore(default_size: Vector2i, minimum: Vector2i, center_on_screen: bool = false) -> void:
-	var screens: Array[Rect2i] = []
-	if DisplayServer.get_name() != "headless":
-		for index in DisplayServer.get_screen_count():
-			screens.append(DisplayServer.screen_get_usable_rect(index))
+	if not is_instance_valid(_window):
+		return
+	var screens := _screen_rects()
 	var fallback := Rect2i(_window.position + (_window.size - default_size) / 2, default_size)
 	if center_on_screen and not screens.is_empty():
 		var usable := screens[clampi(_window.current_screen, 0, screens.size() - 1)]
 		fallback = Rect2i(usable.position + (usable.size - default_size) / 2, default_size)
-	var state: Dictionary = _store.read_layout(_key,fallback,minimum,screens) if _store != null else {"rect":fallback,"maximized":false}
-	# OS 缩放后可用区可能小于页面最小尺寸；min_size 若原样下传，会把底栏顶到屏幕外。
-	if not screens.is_empty():
-		var usable := screens[clampi(_window.current_screen,0,screens.size()-1)]
-		minimum = Vector2i(mini(minimum.x,maxi(1,usable.size.x)),mini(minimum.y,maxi(1,usable.size.y)))
-	if login_mode:
-		var extent := default_size
-		if not screens.is_empty():
-			var screen := screens[clampi(_window.current_screen,0,screens.size()-1)]
-			extent = Vector2i(mini(extent.x,screen.size.x),mini(extent.y,screen.size.y))
-		state.rect.size = extent
-		state.maximized = false
-		minimum = extent
+	var state: Dictionary = {"rect": fallback, "maximized": false}
+	if _store != null and not _key.is_empty():
+		state = _store.read_layout(_key, fallback, minimum, screens)
+	var rect: Rect2i = state.get("rect", fallback)
+	var is_maximized: bool = bool(state.get("maximized", false))
+	if _is_login_mode:
+		rect.size = default_size
+		is_maximized = false
+		minimum = default_size
 	_window.mode = Window.MODE_WINDOWED
-	_window.min_size = minimum
-	_window.size = state.rect.size
-	_window.position = state.rect.position
-	_normal = state.rect
-	_maximized = state.maximized
-	if _maximized: _window.mode = Window.MODE_MAXIMIZED
-	_last = {"rect":_normal,"maximized":_maximized}
-	if not _maximized:
-		_enforce_window_size.call_deferred(state.rect.size, minimum)
+	# OS 缩放后可用区可能小于最小尺寸；尺寸夹取只在此处的辅助方法执行。
+	_enforce_window_size(rect.size, minimum)
+	_window.position = rect.position
+	_restored_rect = Rect2i(_window.position, _window.size)
+	_is_maximized = is_maximized
+	if _is_maximized:
+		_window.mode = Window.MODE_MAXIMIZED
+	_remember_layout()
+	if not _is_maximized:
+		_enforce_window_size.call_deferred(rect.size, minimum)
 	_clamp_visible_frame.call_deferred()
+
+
+func _screen_rects() -> Array[Rect2i]:
+	var screens: Array[Rect2i] = []
+	if DisplayServer.get_name() != HEADLESS_DISPLAY_SERVER:
+		for index in DisplayServer.get_screen_count():
+			screens.append(DisplayServer.screen_get_usable_rect(index))
+	return screens
 
 
 func _enforce_window_size(target_size: Vector2i, target_min: Vector2i) -> void:
@@ -95,70 +195,49 @@ func _enforce_window_size(target_size: Vector2i, target_min: Vector2i) -> void:
 		return
 	var expected_min := target_min
 	var expected_size := target_size.max(target_min)
-	if DisplayServer.get_name() != "headless" and DisplayServer.get_screen_count() > 0:
-		var usable := DisplayServer.screen_get_usable_rect(clampi(_window.current_screen, 0, DisplayServer.get_screen_count() - 1))
+	if DisplayServer.get_name() != HEADLESS_DISPLAY_SERVER and DisplayServer.get_screen_count() > 0:
+		var screen_index := clampi(_window.current_screen, 0, DisplayServer.get_screen_count() - 1)
+		var usable := DisplayServer.screen_get_usable_rect(screen_index)
 		if usable.size.x > 0 and usable.size.y > 0:
-			expected_min = Vector2i(mini(target_min.x, maxi(1, usable.size.x)), mini(target_min.y, maxi(1, usable.size.y)))
-			expected_size = Vector2i(clampi(expected_size.x, expected_min.x, usable.size.x), clampi(expected_size.y, expected_min.y, usable.size.y))
+			expected_min = target_min.min(usable.size.max(Vector2i.ONE))
+			expected_size = expected_size.clamp(expected_min, usable.size)
 	if _window.min_size != expected_min:
 		_window.min_size = expected_min
 	if _window.size != expected_size:
 		_window.size = expected_size
-		_normal = Rect2i(_window.position, _window.size)
-		_last = {"rect": _normal, "maximized": _maximized}
+		_restored_rect = Rect2i(_window.position, _window.size)
+		_remember_layout()
 
-func open_window() -> void:
-	if _window.mode == Window.MODE_MINIMIZED:
-		# 只改 mode 会让无边框 HWND 保持隐藏，必须重建原生可见表面。
-		if _window != _window.get_tree().root: _window.hide()
-		_window.mode = Window.MODE_MAXIMIZED if _maximized else Window.MODE_WINDOWED
-	_window.show()
-	_window.grab_focus()
-	_clamp_visible_frame.call_deferred()
 
 func _clamp_visible_frame() -> void:
-	if DisplayServer.get_name() == "headless" or not is_instance_valid(_window) or _window.is_embedded() or not _window.visible or _window.mode != Window.MODE_WINDOWED: return
+	if DisplayServer.get_name() == HEADLESS_DISPLAY_SERVER or not is_instance_valid(_window):
+		return
+	if _window.is_embedded() or not _window.visible or _window.mode != Window.MODE_WINDOWED:
+		return
 	var outer_position := _window.get_position_with_decorations()
 	var outer_size := _window.get_size_with_decorations()
 	var work := DisplayServer.screen_get_usable_rect(_window.current_screen)
-	var visible_position := Vector2i(clampi(outer_position.x, work.position.x, maxi(work.position.x, work.end.x - outer_size.x)), clampi(outer_position.y, work.position.y, maxi(work.position.y, work.end.y - outer_size.y)))
+	var visible_position := Vector2i(
+		clampi(outer_position.x, work.position.x, maxi(work.position.x, work.end.x - outer_size.x)),
+		clampi(outer_position.y, work.position.y, maxi(work.position.y, work.end.y - outer_size.y))
+	)
 	_window.position += visible_position - outer_position
-	_normal = Rect2i(_window.position, _window.size)
+	_restored_rect = Rect2i(_window.position, _window.size)
 
-func tick(delta: float) -> void:
-	if _window == null: return
-	if not _window.visible or _window.mode == Window.MODE_MINIMIZED: return
-	_maximized = _expanded_mode()
-	if not _maximized: _normal = Rect2i(_window.position,_window.size)
-	var current := {"rect":_normal,"maximized":_maximized}
-	if current != _last:
-		_last = current
-		_quiet = .4
-	elif _quiet > 0:
-		_quiet -= delta
-		if _quiet <= 0:
-			var error := save()
-			if error != OK:
-				save_failed.emit(error)
 
-signal save_failed(error: Error)
+func _remember_layout() -> void:
+	_last_rect = _restored_rect
+	_last_maximized = _is_maximized
 
-func save() -> Error:
+
+func _save_and_report() -> void:
+	# 配置前没有可保存的布局；显式 save() 仍返回 ERR_UNCONFIGURED。
 	if _store == null or _key.is_empty():
-		return OK
-	if _window != null and _window.mode != Window.MODE_MINIMIZED: _maximized = _expanded_mode()
-	if _window != null and _window.mode == Window.MODE_WINDOWED and _window.visible:
-		_normal = Rect2i(_window.position,_window.size)
-	return _store.write_layout(_key,_normal,_maximized)
-
-func _on_close_requested() -> void:
+		return
 	var error := save()
 	if error != OK:
 		save_failed.emit(error)
 
-func detach() -> void:
-	# 节点退出销毁时的清理保存：不阻塞销毁链路。
-	var _ignored_error := save()
-	if is_instance_valid(_window) and _window.close_requested.is_connected(_on_close_requested):
-		_window.close_requested.disconnect(_on_close_requested)
-	_window = null
+
+func _on_close_requested() -> void:
+	_save_and_report()

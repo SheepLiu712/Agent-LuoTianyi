@@ -1,10 +1,10 @@
 [gd_scene format=3]
 
-[ext_resource type="Resource" path="res://resources/platform/windows.tres" id="isolation_window_system"]
-[ext_resource type="Resource" path="res://resources/platform/dynamics.tres" id="isolation_settings"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="isolation_window_system"]
+[ext_resource type="Resource" path="res://resources/settings/dynamics_window_settings.tres" id="isolation_settings"]
 [ext_resource type="Script" path="res://src/ui/dynamics_window.gd" id="1_script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
-[ext_resource type="Script" path="res://src/ui/window_chrome.gd" id="window_chrome"]
+[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="Discard"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_check_all.svg" id="check_all_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_refresh.svg" id="refresh_icon"]
@@ -395,8 +395,8 @@ vertical_alignment = 1
 unique_name_in_owner = true
 visible = false
 mouse_filter = 2
-script = ExtResource("window_chrome")
+script = ExtResource("window_host_adapter")
 
 [node name="DiscardDialog" parent="." instance=ExtResource("Discard")]
 unique_name_in_owner = true
-destructive_action = true
+is_destructive = true

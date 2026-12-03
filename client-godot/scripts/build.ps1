@@ -61,12 +61,13 @@ function Update-ReleaseVersions($Version, $releasePath, $ProjectRoot) {
     if ($Version.Split('.').Count -eq 3) { $nativeVersion += '.0' }
     $updates = @(
         @{ Path = $releasePath; Pattern = '("version"\s*:\s*")[^"]*(")'; Value = $Version; Count = 1 },
-        @{ Path = (Join-Path $ProjectRoot 'project.godot'); Pattern = '(?m)^(config/version=")[^"]*(")'; Value = $Version; Count = 1 },
+        @{ Path = (Join-Path $ProjectRoot 'project.godot'); Pattern = '(?m)^(config/version=")[^"]*(")'; Value = $Version; Count = 1; Optional = $true },
         @{ Path = (Join-Path $ProjectRoot 'export_presets.cfg'); Pattern = '(?m)^(application/(?:file_version|product_version)=")[^"]*(")'; Value = $nativeVersion; Count = 2 }
     )
     Prepare-VersionUpdates $updates
     try {
         foreach ($update in $updates) {
+            if ($update.Skip) { continue }
             if ($update.NeedsWrite) {
                 $update.Changed = $true
                 [IO.File]::WriteAllText($update.Path, $update.Content, (New-Object Text.UTF8Encoding($false)))
@@ -85,7 +86,15 @@ function Update-ReleaseVersions($Version, $releasePath, $ProjectRoot) {
 function Prepare-VersionUpdates($updates) {
     foreach ($update in $updates) {
         $original = [IO.File]::ReadAllText($update.Path)
-        if ([regex]::Matches($original, $update.Pattern).Count -ne $update.Count) {
+        $matches = [regex]::Matches($original, $update.Pattern).Count
+        $update.Skip = $false
+        if ($matches -eq 0 -and $update.ContainsKey('Optional') -and $update.Optional) {
+            $update.Skip = $true
+            $update.NeedsWrite = $false
+            $update.Changed = $false
+            continue
+        }
+        if ($matches -ne $update.Count) {
             throw "Missing or ambiguous version fields: $($update.Path)"
         }
         $update.Original = [IO.File]::ReadAllBytes($update.Path)
@@ -122,7 +131,7 @@ function Test-BuildArchive($temporaryZip, $temporaryDirectory, $name, $files) {
 
 $releasePath = Join-Path $ProjectRoot 'release.json'
 $release = Get-Content -LiteralPath $releasePath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($release.product -cne 'agentluo') { throw 'Invalid release product.' }
+if (-not [string]::Equals([string]$release.product, 'agentluo', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid release product.' }
 $Version = Read-BuildVersion $Version $release (-not $PSBoundParameters.ContainsKey('Version'))
 
 $engine = Read-BuildEngine $Godot

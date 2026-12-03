@@ -4,15 +4,15 @@
 [ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="2_toggle"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="3_dropdown"]
-[ext_resource type="Script" path="res://src/ui/window_chrome.gd" id="window_chrome"]
-[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
-[ext_resource type="Resource" path="res://resources/platform/files.tres" id="isolation_files"]
+[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
+[ext_resource type="Resource" path="res://resources/platform/platform_input_service.tres" id="isolation_input_service"]
+[ext_resource type="Resource" path="res://resources/platform/platform_file_picker.tres" id="isolation_files"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_search.svg" id="search_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_copy.svg" id="copy_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_export.svg" id="export_icon"]
 
 [sub_resource type="SystemFont" id="SystemFont_mono"]
-font_names = PackedStringArray("Cascadia Mono", "Consolas", "Microsoft YaHei UI")
+font_names = PackedStringArray("Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace")
 
 [sub_resource type="StyleBoxFlat" id="LogShell"]
 content_margin_left = 16.0
@@ -367,28 +367,28 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="ColTime" type="Label" parent="Panel/Column/TableCard/TableColumn/TableHeader/HeaderRow"]
-custom_minimum_size = Vector2(104, 0)
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
 text = "时间"
 
 [node name="ColLevel" type="Label" parent="Panel/Column/TableCard/TableColumn/TableHeader/HeaderRow"]
-custom_minimum_size = Vector2(64, 0)
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
 text = "级别"
 
 [node name="ColCategory" type="Label" parent="Panel/Column/TableCard/TableColumn/TableHeader/HeaderRow"]
-custom_minimum_size = Vector2(72, 0)
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
 text = "类别"
 
 [node name="ColModule" type="Label" parent="Panel/Column/TableCard/TableColumn/TableHeader/HeaderRow"]
-custom_minimum_size = Vector2(78, 0)
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
 theme_override_font_sizes/font_size = 12
@@ -491,4 +491,4 @@ use_native_dialog = true
 unique_name_in_owner = true
 visible = false
 mouse_filter = 2
-script = ExtResource("window_chrome")
+script = ExtResource("window_host_adapter")

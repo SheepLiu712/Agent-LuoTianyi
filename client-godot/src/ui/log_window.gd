@@ -1,21 +1,60 @@
 extends Window
-const Schema = preload("res://src/logging/log_schema.gd")
-const LogRow = preload("res://src/ui/log_entry_row.gd")
+## 客户端结构化日志检查器：筛选、查看、复制及导出日志运行记录。
+
+const ClientLog = preload("res://src/logging/client_log.gd")
+const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
+const FilePicker = preload("res://src/platform/file_picker.gd")
+const InputService = preload("res://src/platform/input_service.gd")
+const LogExportTarget = preload("res://src/platform/log_export_target.gd")
+const LogRow = preload("res://src/ui/log_entry_row.gd")
+const RuntimeEnvironment = preload("res://src/platform/runtime_environment.gd")
+const Schema = preload("res://src/logging/log_schema.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
-const UiMotion = preload("res://src/ui/ui_motion.gd")
 const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
+const UiStyleController = preload("res://src/application/ui_style_controller.gd")
+const UnifiedDropdown = preload("res://src/ui/unified_dropdown.gd")
+const UiMotion = preload("res://src/ui/ui_motion.gd")
+const DesignTokens = preload("res://src/ui/design_tokens.gd")
+const WindowHostAdapter = preload("res://src/ui/window_host_adapter.gd")
+const WindowGeometryStore = preload("res://src/storage/window_geometry_store.gd")
 const DECISION_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
+
 const MAX_RENDER_ENTRIES := 500
-@export var files: Resource = preload("res://src/platform/file_interaction.gd").new()
-@export var input_service: Resource = preload("res://src/platform/input_service.gd").new()
-var _logger: RefCounted
-var _runtime: Resource
-var _incomplete_announced := false
-@onready var _runs = %RunsDropdown
-@onready var _category = %CategoryDropdown
-@onready var _module = %ModuleDropdown
-@onready var _origin = %OriginDropdown
+const FILTER_ALL := "all"
+const DEFAULT_CATEGORY := "system"
+const DISABLED_CHIP_ALPHA := 0.45
+const SEARCH_DEBOUNCE_SECONDS := 0.2
+const EXPORT_FILE_PREFIX := "agentluo-diagnostics-"
+const CLEAR_HISTORY_BUTTON_SIZE := Vector2(96, 30)
+@export var files: FilePicker = FilePicker.new()
+@export var input_service: InputService = InputService.new()
+
+var _logger: ClientLog
+var _runtime: RuntimeEnvironment
+var _ui_style: UiStyleController
+var _is_dark := false
+var _selected := ""
+var _export_id := ""
+var _is_initialized := false
+var _is_truncated := false
+var _total_count := 0
+var _matched_count := 0
+var _rendered_count := 0
+var _level_counts: Dictionary = {}
+var _level_enabled: Dictionary = {}
+var _visible_entries: Array[Dictionary] = []
+var _incomplete_announced_run_ids: Dictionary = {}
+var _search_timer: Timer
+var _mono_font: SystemFont
+var _debug_toggle: ToggleSwitch
+var _clear_history_btn: Button
+var _clear_history_dialog: DecisionDialog
+
+@onready var _runs: UnifiedDropdown = %RunsDropdown
+@onready var _category: UnifiedDropdown = %CategoryDropdown
+@onready var _module: UnifiedDropdown = %ModuleDropdown
+@onready var _origin: UnifiedDropdown = %OriginDropdown
 @onready var _search: LineEdit = %Search
 @onready var _follow: BaseButton = %Follow
 @onready var _log_scroll: ScrollContainer = %LogScroll
@@ -25,23 +64,28 @@ var _incomplete_announced := false
 @onready var _picker: FileDialog = %Picker
 @onready var _copy: Button = %CopyButton
 @onready var _export: Button = %ExportButton
-var _selected := ""
-var _export_id := ""
-var _initialized := false
-var _search_timer: Timer
-var _truncated := false
-var _total_count := 0
-var _shown_count := 0
-var _level_counts := {"INFO": 0, "WARN": 0, "ERROR": 0, "DEBUG": 0}
-var _level_enabled := {"INFO": true, "WARN": true, "ERROR": true, "DEBUG": true}
-var _visible_entries: Array[Dictionary] = []
-var _mono_font: SystemFont
-var _debug_toggle: ToggleSwitch
-var _clear_history_btn: Button
-var _clear_history_dialog: Window
+@onready var _chrome: WindowHostAdapter = %Chrome
 
 
-func setup(logger: RefCounted, runtime: Resource = null) -> void:
+func _ready() -> void:
+	_mono_font = SystemFont.new()
+	_mono_font.font_names = PackedStringArray(["Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace"])
+	UiMotion.bind_interactive_cursors(self)
+	_configure_table_columns()
+	if _logger == null:
+		return
+	_apply_window_title()
+	_initialize()
+	if _ui_style != null:
+		_apply_log_theme()
+
+
+func _exit_tree() -> void:
+	files.cancel()
+	_disconnect_ui_style()
+
+
+func setup(logger: ClientLog, runtime: RuntimeEnvironment = null) -> void:
 	_logger = logger
 	_runtime = runtime
 	if is_node_ready():
@@ -49,27 +93,87 @@ func setup(logger: RefCounted, runtime: Resource = null) -> void:
 		_initialize()
 
 
-func _ready() -> void:
-	_apply_window_title()
-	_mono_font = SystemFont.new()
-	_mono_font.font_names = PackedStringArray(["Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace"])
-	UiMotion.bind_interactive_cursors(self)
+func set_ui_style(style: UiStyleController) -> void:
+	_disconnect_ui_style()
+	_ui_style = style
+	if _ui_style != null and not _ui_style.style_changed.is_connected(_apply_log_theme):
+		_ui_style.style_changed.connect(_apply_log_theme)
+	if is_node_ready():
+		_apply_log_theme()
+
+
+func _disconnect_ui_style() -> void:
+	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_log_theme):
+		_ui_style.style_changed.disconnect(_apply_log_theme)
+
+
+func set_logger(logger: ClientLog) -> void:
+	_logger = logger
+
+
+func configure_chrome(geometry: WindowGeometryStore, logger: ClientLog) -> void:
+	_chrome.configure(geometry, "logs")
+	_chrome.set_logger(logger)
+
+
+func reset_layout(size: Vector2i, minimum: Vector2i) -> void:
+	_chrome.reset_layout(size, minimum)
+
+
+func reset_layout_preserving_position(size: Vector2i, minimum: Vector2i) -> void:
+	_chrome.reset_layout_preserving_position(size, minimum)
+
+
+func open() -> void:
 	if _logger == null:
 		return
-	_initialize()
+	var _unused_drain_count: int = _logger.drain()
+	var options: Array[Dictionary] = []
+	_selected = _logger.get_run_id() if _selected.is_empty() else _selected
+	var runs: Array[Dictionary] = _logger.list_runs()
+	if not runs.any(func(run: Dictionary) -> bool: return str(run.get("id", "")) == _logger.get_run_id()):
+		runs.push_front({"id": _logger.get_run_id(), "started": "本次启动", "closed": false, "active": true, "complete": false})
+	for run: Dictionary in runs:
+		options.append({"id": str(run.get("id", "")), "label": _format_run_label(run)})
+	var items_error: Error = _runs.set_items(options)
+	if items_error != OK:
+		push_error("无法更新日志运行列表：%s" % error_string(items_error))
+		return
+	if not _runs.set_selected_id(_selected):
+		if options.is_empty():
+			push_error("日志运行列表为空，无法选择当前运行。")
+			return
+		_selected = str(options[0].get("id", ""))
+		if not _runs.set_selected_id(_selected):
+			push_error("无法选择日志运行：%s" % _selected)
+			return
+	_selected = _runs.get_selected_id()
+	_sync_debug_toggle()
+	_refresh()
+	_chrome.open_window()
 
 
 func _apply_window_title() -> void:
-	var release_title := str(_runtime.release_title()) if _runtime != null else ""
+	var release_title := str(_runtime.get_release_title()) if _runtime != null else ""
 	title = "客户端日志" if release_title.is_empty() else "客户端日志 · " + release_title
 
 
+func _configure_table_columns() -> void:
+	%ColTime.custom_minimum_size.x = LogRow.TIME_COLUMN_WIDTH
+	%ColLevel.custom_minimum_size.x = LogRow.LEVEL_COLUMN_WIDTH
+	%ColCategory.custom_minimum_size.x = LogRow.CATEGORY_COLUMN_WIDTH
+	%ColModule.custom_minimum_size.x = LogRow.MODULE_COLUMN_WIDTH
+
+
 func _initialize() -> void:
-	if _initialized:
+	if _is_initialized:
 		return
-	_initialized = true
-	_runs.activated.connect(func(index):
-		_selected = index
+	_is_initialized = true
+	for level in Schema.LEVELS:
+		_level_counts[level] = 0
+		_level_enabled[level] = true
+	_runs.activated.connect(func(id: String) -> void:
+		_selected = id
 		_refresh())
 	_populate_dropdowns()
 	_bind_level_chips()
@@ -77,81 +181,250 @@ func _initialize() -> void:
 	_bind_diagnostic_controls()
 	close_requested.connect(hide)
 	_logger.entry_added.connect(_on_entry_added)
-	_logger.write_failed.connect(func(_error):
-		ToastOverlay.present_in(self, "归档可能不完整，当前窗口仍可查看本次记录。", "warning", 4.0))
+	_logger.write_failed.connect(func(_error: int) -> void:
+		_present_toast("归档可能不完整，当前窗口仍可查看本次记录。", ToastOverlay.KIND_WARNING))
 
 
 func _populate_dropdowns() -> void:
-	var categories: Array = [{"id": "all", "label": "类别：全部"}]
+	var categories: Array[Dictionary] = [{"id": FILTER_ALL, "label": "类别：全部"}]
 	for category in Schema.CATEGORIES:
-		categories.append({"id": category, "label": "类别：%s" % LogRow.CATEGORY_SHORT.get(category, category)})
-	_category.set_items(categories)
-	var modules: Array = [{"id": "all", "label": "模块：全部"}]
+		categories.append({"id": category, "label": "类别：%s" % Schema.CATEGORY_LABELS.get(category, category)})
+	var modules: Array[Dictionary] = [{"id": FILTER_ALL, "label": "模块：全部"}]
 	for module in _logger.MODULES:
 		modules.append({"id": module, "label": "模块：%s" % module})
-	_module.set_items(modules)
-	var origins: Array = [{"id": "all", "label": "归属：全部"}]
+	var origins: Array[Dictionary] = [{"id": FILTER_ALL, "label": "归属：全部"}]
 	for origin in Schema.ORIGINS:
-		origins.append({"id": origin, "label": "归属：%s" % Schema.ORIGIN_LABELS[origin]})
-	_origin.set_items(origins)
-	_category.activated.connect(func(_index): _refresh())
-	_module.activated.connect(func(_index): _refresh())
-	_origin.activated.connect(func(_index): _refresh())
+		origins.append({"id": origin, "label": "归属：%s" % Schema.ORIGIN_LABELS.get(origin, origin)})
+	_set_dropdown_items(_category, categories, "类别")
+	_set_dropdown_items(_module, modules, "模块")
+	_set_dropdown_items(_origin, origins, "归属")
+	_category.activated.connect(func(_id: String) -> void: _refresh())
+	_module.activated.connect(func(_id: String) -> void: _refresh())
+	_origin.activated.connect(func(_id: String) -> void: _refresh())
+
+
+func _set_dropdown_items(dropdown: UnifiedDropdown, items: Array[Dictionary], label: String) -> void:
+	var error: Error = dropdown.set_items(items)
+	if error != OK:
+		push_error("无法更新日志%s筛选：%s" % [label, error_string(error)])
 
 
 func _bind_level_chips() -> void:
-	for pair in [["INFO", %ChipInfo], ["WARN", %ChipWarn], ["ERROR", %ChipError], ["DEBUG", %ChipDebug]]:
-		var level: String = pair[0]
-		var chip: Button = pair[1]
-		chip.set_pressed_no_signal(true)
-		chip.toggled.connect(func(on: bool):
-			_level_enabled[level] = on
-			chip.modulate.a = 1.0 if on else 0.45
-			_refresh())
+	_bind_level_chip("INFO", %ChipInfo)
+	_bind_level_chip("WARN", %ChipWarn)
+	_bind_level_chip("ERROR", %ChipError)
+	_bind_level_chip("DEBUG", %ChipDebug)
+
+
+func _bind_level_chip(level: String, chip: Button) -> void:
+	chip.set_pressed_no_signal(true)
+	chip.toggled.connect(func(is_enabled: bool) -> void:
+		_level_enabled[level] = is_enabled
+		chip.modulate.a = 1.0 if is_enabled else DISABLED_CHIP_ALPHA
+		_refresh())
 
 
 func _bind_search_and_actions() -> void:
 	_search_timer = Timer.new()
-	_search_timer.wait_time = 0.2
+	_search_timer.wait_time = SEARCH_DEBOUNCE_SECONDS
 	_search_timer.one_shot = true
 	_search_timer.timeout.connect(_refresh)
 	add_child(_search_timer)
-	_search.text_changed.connect(func(_value): _search_timer.start())
-	_search.focus_entered.connect(func(): _style_search_frame(true))
-	_search.focus_exited.connect(func(): _style_search_frame(false))
-	_follow.toggled.connect(func(value):
-		if value:
+	_search.text_changed.connect(func(_text: String) -> void: _search_timer.start())
+	_search.focus_entered.connect(func() -> void: _style_search_frame(true))
+	_search.focus_exited.connect(func() -> void: _style_search_frame(false))
+	_follow.toggled.connect(func(is_following: bool) -> void:
+		if is_following:
 			_scroll_to_bottom.call_deferred())
 	_copy.pressed.connect(_copy_visible)
 	files.bind(_picker)
-	_export.pressed.connect(func():
+	_export.pressed.connect(func() -> void:
 		_export_id = _selected
-		files.select_export("agentluo-diagnostics-" + _selected + ".zip"))
+		files.select_export(EXPORT_FILE_PREFIX + _selected + ".zip"))
 	files.export_selected.connect(_on_export_selected)
+	files.export_failed.connect(_on_export_failed)
 
 
-func _style_search_frame(focused: bool) -> void:
+func _style_search_frame(is_focused: bool) -> void:
+	var palette := _accent_palette()
+	var accent: Color = palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
+	var yellow := _ui_style != null and _ui_style.is_yellow_accent()
+	var border: Color = (
+		Color(0, 0, 0, 0) if _is_dark
+		else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else Color("dbe7f0"))
+	)
 	var box := StyleBoxFlat.new()
-	box.bg_color = Color.WHITE
+	box.bg_color = DesignTokens.NIGHT_RAISED if _is_dark else Color.WHITE
 	box.set_corner_radius_all(6)
-	box.set_border_width_all(2 if focused else 1)
-	box.border_color = Color("66ccff") if focused else Color("dbe7f0")
+	box.set_border_width_all(2 if is_focused else (0 if _is_dark else 1))
+	box.border_color = accent if is_focused else border
 	box.content_margin_left = 12.0
 	box.content_margin_right = 12.0
 	%SearchFrame.add_theme_stylebox_override("panel", box)
+	var search_icon := get_node("Panel/Column/Toolbar/SearchFrame/SearchRow/SearchIcon") as TextureRect
+	search_icon.modulate = (
+		accent
+		if is_focused
+		else palette.get(
+			"muted_ink", DesignTokens.SETTINGS_MUTED_DARK if _is_dark else DesignTokens.SETTINGS_MUTED
+		)
+	)
+
+
+func _apply_log_theme() -> void:
+	if _ui_style == null or not is_node_ready():
+		return
+	_is_dark = _ui_style.is_dark()
+	var ink := DesignTokens.SETTINGS_INK_DARK if _is_dark else DesignTokens.SETTINGS_INK
+	var muted := DesignTokens.SETTINGS_MUTED_DARK if _is_dark else DesignTokens.SETTINGS_MUTED
+	var palette := _accent_palette()
+	var accent: Color = palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
+	var yellow := _ui_style.is_yellow_accent()
+	var panel_bg := DesignTokens.NIGHT_SURFACE if _is_dark else DesignTokens.SURFACE_WHITE
+	var sub_bg := DesignTokens.NIGHT_CHAT if _is_dark else Color("f4f9fc")
+	var border: Color = (
+		Color(0, 0, 0, 0) if _is_dark
+		else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else DesignTokens.BORDER_FLAT)
+	)
+	var shell := get_node("Panel").get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	if shell != null:
+		shell.bg_color = DesignTokens.NIGHT_CANVAS if _is_dark else Color("f2f8fc")
+		get_node("Panel").add_theme_stylebox_override("panel", shell)
+	get_node("Panel/Column/TitleRow/Title").add_theme_color_override("font_color", ink)
+	_set_dropdown_theme(%RunsDropdown, ink, panel_bg, border)
+	_apply_chip_theme(%ChipInfo, "INFO", _is_dark)
+	_apply_chip_theme(%ChipWarn, "WARN", _is_dark)
+	_apply_chip_theme(%ChipError, "ERROR", _is_dark)
+	_apply_chip_theme(%ChipDebug, "DEBUG", _is_dark)
+	_style_search_frame(_search.has_focus())
+	var search_icon := get_node("Panel/Column/Toolbar/SearchFrame/SearchRow/SearchIcon") as TextureRect
+	search_icon.modulate = accent if _search.has_focus() else muted
+	search_icon.texture = load(DesignTokens.build_icon_path("ui_search", _is_dark)) as Texture2D
+	_search.add_theme_color_override("font_color", ink)
+	_search.add_theme_color_override("font_placeholder_color", muted)
+	_set_dropdown_theme(%CategoryDropdown, ink, panel_bg, border)
+	_set_dropdown_theme(%ModuleDropdown, ink, panel_bg, border)
+	_set_dropdown_theme(%OriginDropdown, ink, panel_bg, border)
+	_apply_box(get_node("Panel/Column/TableCard"), panel_bg, border)
+	_apply_box(get_node("Panel/Column/TableCard/TableColumn/TableHeader"), sub_bg, border)
+	for label: Label in [
+		%ColTime, %ColLevel, %ColCategory, %ColModule,
+		get_node("Panel/Column/TableCard/TableColumn/TableHeader/HeaderRow/ColEvent") as Label
+	]:
+		label.add_theme_color_override("font_color", muted)
+	%Status.add_theme_color_override("font_color", muted)
+	%Dropped.add_theme_color_override("font_color", muted)
+	get_node("Panel/Column/BottomBar/FollowLabel").add_theme_color_override("font_color", muted)
+	%CopyButton.add_theme_color_override("font_color", ink)
+	%CopyButton.add_theme_color_override("font_hover_color", accent)
+	%CopyButton.add_theme_color_override("font_pressed_color", ink)
+	var primary_ink := UiStyleController.get_contrast_ink(palette.get("accent", DesignTokens.ACCENT))
+	%ExportButton.add_theme_color_override("font_color", primary_ink)
+	%ExportButton.add_theme_color_override("font_hover_color", primary_ink)
+	%ExportButton.add_theme_color_override("font_pressed_color", primary_ink)
+	if _ui_style != null:
+		_ui_style.apply_primary_button(%ExportButton, palette)
+	if _clear_history_btn != null:
+		_clear_history_btn.add_theme_color_override("font_color", ink)
+		_clear_history_btn.add_theme_color_override("font_hover_color", accent)
+		_clear_history_btn.add_theme_color_override("font_pressed_color", ink)
+	var debug_label := get_node_or_null("Panel/Column/TitleRow/DebugLabel") as Label
+	if debug_label != null:
+		debug_label.add_theme_color_override("font_color", muted)
+	for child in _log_rows.get_children():
+		if child.has_method("set_dark"):
+			child.call("set_dark", _is_dark)
+
+
+func _accent_palette() -> Dictionary[String, Color]:
+	if _ui_style != null:
+		return _ui_style.get_accent_palette()
+	return {
+		"accent": DesignTokens.ACCENT,
+		"deep": DesignTokens.ACCENT_DEEP,
+		"soft": DesignTokens.ACCENT_SOFT,
+		"muted_ink": DesignTokens.SETTINGS_MUTED,
+	}
+
+
+func _set_dropdown_theme(dropdown: UnifiedDropdown, ink: Color, background: Color, border: Color) -> void:
+	var palette := _accent_palette()
+	var accent: Color = palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
+	var yellow := _ui_style != null and _ui_style.is_yellow_accent()
+	dropdown.add_theme_color_override("font_color", ink)
+	dropdown.add_theme_color_override("font_hover_color", ink)
+	dropdown.add_theme_color_override("font_pressed_color", ink)
+	var normal := _tinted_box(dropdown.get_theme_stylebox("normal"), background)
+	if normal != null:
+		normal.border_color = border
+		normal.set_border_width_all(0 if _is_dark else 1)
+	dropdown.add_theme_stylebox_override("normal", normal)
+	var hover := _tinted_box(dropdown.get_theme_stylebox("hover"), DesignTokens.NIGHT_RAISED if _is_dark else Color("f0f7fc"))
+	if hover != null:
+		hover.border_color = accent if _is_dark else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else accent)
+		hover.set_border_width_all(2 if _is_dark else 1)
+	dropdown.add_theme_stylebox_override("hover", hover)
+	dropdown.add_theme_stylebox_override("pressed", hover)
+
+
+func _apply_chip_theme(chip: Button, level: String, dark: bool) -> void:
+	var colors := {
+		"INFO": [Color("173647"), Color("8cd8ff")],
+		"WARN": [Color("3b321b"), Color("f0c674")],
+		"ERROR": [Color("3b2326"), Color("ff9a9a")],
+		"DEBUG": [Color("29343b"), Color("b8c6cf")],
+	} if dark else {
+		"INFO": [Color("e3f3fc"), Color("126091")],
+		"WARN": [Color("fff1d9"), Color("8f4f00")],
+		"ERROR": [Color("fde6e6"), Color("b42f2f")],
+		"DEBUG": [Color("eef1f3"), Color("526069")],
+	}
+	var pair: Array = colors.get(level, colors["INFO"])
+	var background: Color = pair[0]
+	var foreground: Color = pair[1]
+	var style := _tinted_box(chip.get_theme_stylebox("normal"), background)
+	for state: String in ["normal", "hover", "pressed", "hover_pressed"]:
+		chip.add_theme_stylebox_override(state, style)
+	for color_name: String in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
+		chip.add_theme_color_override(color_name, foreground)
+
+
+func _apply_box(panel: Control, background: Color, border: Color) -> void:
+	var box := panel.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	if box == null:
+		return
+	box.bg_color = background
+	box.border_color = border
+	box.set_border_width_all(1 if border.a > 0.0 else 0)
+	panel.add_theme_stylebox_override("panel", box)
+
+
+func _tinted_box(source: StyleBox, background: Color) -> StyleBoxFlat:
+	var box: StyleBoxFlat = null
+	if source != null:
+		box = source.duplicate() as StyleBoxFlat
+	if box == null:
+		box = StyleBoxFlat.new()
+	box.bg_color = background
+	return box
 
 
 func _copy_visible() -> void:
 	if input_service.copy_text(_format_copy_text()) == OK:
-		ToastOverlay.present_in(self, "已复制当前显示的日志。", "success")
+		_present_toast("已复制当前显示的日志。", ToastOverlay.KIND_SUCCESS)
 	else:
 		ErrorDialog.present(self, "复制失败，请检查系统剪贴板。")
+
+
+func _present_toast(message: String, kind: String, seconds: float = ToastOverlay.DEFAULT_SECONDS) -> void:
+	var _unused_toast: Control = ToastOverlay.present_in(self, message, kind, seconds, _ui_style)
 
 
 func _format_copy_text() -> String:
 	var lines: Array[String] = []
 	for entry in _visible_entries:
-		var cat := str(Schema.CATEGORY_LABELS.get(entry.get("category", "system"), "系统"))
+		var category := str(entry.get("category", DEFAULT_CATEGORY))
+		var cat := str(Schema.CATEGORY_LABELS.get(category, category))
 		lines.append("%s [%s] [%s] [%s] %s · %s %s" % [
 			entry.get("time", ""), entry.get("level", ""), cat,
 			entry.get("module", ""), entry.get("message", ""), entry.get("event", ""),
@@ -160,12 +433,19 @@ func _format_copy_text() -> String:
 	return "\n".join(lines)
 
 
-func _on_export_selected(target: Variant) -> void:
+func _on_export_selected(target: LogExportTarget) -> void:
+	if target == null:
+		ErrorDialog.present(self, "文件选择器没有返回有效的导出目标。")
+		return
 	var error: Error = target.export_log(_logger, _export_id)
 	if error == OK:
-		ToastOverlay.present_in(self, "完整诊断包已导出。", "success")
+		_present_toast("完整诊断包已导出。", ToastOverlay.KIND_SUCCESS)
 	else:
 		ErrorDialog.present(self, "导出失败：目标文件已存在或不可写，请换一个路径。")
+
+
+func _on_export_failed(_code: String) -> void:
+	ErrorDialog.present(self, "文件选择器暂时不可用，无法选择导出路径。")
 
 
 func _bind_diagnostic_controls() -> void:
@@ -177,6 +457,7 @@ func _bind_diagnostic_controls() -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_row.add_child(spacer)
 	var dbg_lbl := Label.new()
+	dbg_lbl.name = "DebugLabel"
 	dbg_lbl.text = "调试日志"
 	dbg_lbl.add_theme_font_size_override("font_size", 12)
 	title_row.add_child(dbg_lbl)
@@ -186,17 +467,17 @@ func _bind_diagnostic_controls() -> void:
 	title_row.add_child(_debug_toggle)
 	_clear_history_btn = Button.new()
 	_clear_history_btn.text = "清理历史日志"
-	_clear_history_btn.custom_minimum_size = Vector2(96, 30)
+	_clear_history_btn.custom_minimum_size = CLEAR_HISTORY_BUTTON_SIZE
 	_clear_history_btn.theme_type_variation = &"SettingsButton"
 	_clear_history_btn.add_theme_font_size_override("font_size", 12)
-	_clear_history_btn.pressed.connect(func(): _clear_history_dialog.popup_centered())
+	_clear_history_btn.pressed.connect(func() -> void: _clear_history_dialog.popup_centered())
 	title_row.add_child(_clear_history_btn)
-	_clear_history_dialog = DECISION_SCENE.instantiate()
+	_clear_history_dialog = DECISION_SCENE.instantiate() as DecisionDialog
 	_clear_history_dialog.title = "确认清理历史归档"
 	_clear_history_dialog.dialog_text = "清理过去启动的历史日志文件？本次运行的日志会保留。"
 	_clear_history_dialog.ok_button_text = "清理"
 	_clear_history_dialog.cancel_button_text = "取消"
-	_clear_history_dialog.destructive_action = true
+	_clear_history_dialog.is_destructive = true
 	_clear_history_dialog.confirmed.connect(_on_clear_history_confirmed)
 	add_child(_clear_history_dialog)
 	_sync_debug_toggle()
@@ -205,47 +486,36 @@ func _bind_diagnostic_controls() -> void:
 func _sync_debug_toggle() -> void:
 	if _debug_toggle == null or _logger == null:
 		return
-	if _logger.has_method("is_debug_enabled"):
-		_debug_toggle.set_pressed_no_signal(bool(_logger.is_debug_enabled()))
+	_debug_toggle.set_pressed_no_signal(_logger.is_debug_enabled())
 
 
-func _on_debug_toggled(enabled: bool) -> void:
-	if _logger != null and _logger.has_method("set_debug_enabled"):
-		_logger.set_debug_enabled(enabled)
-		ToastOverlay.present_in(self, "已开启调试日志。" if enabled else "已关闭调试日志。", "info", 2.0)
+func _on_debug_toggled(is_enabled: bool) -> void:
+	if _logger == null:
+		return
+	_logger.set_debug_enabled(is_enabled)
+	_present_toast(
+		"已开启调试日志。" if is_enabled else "已关闭调试日志。",
+		ToastOverlay.KIND_INFO,
+	)
 
 
 func _on_clear_history_confirmed() -> void:
-	if _logger == null or not _logger.has_method("clear_history_runs"):
+	if _logger == null:
 		return
 	var outcome: Dictionary = _logger.clear_history_runs()
 	if bool(outcome.get("ok", false)):
-		ToastOverlay.present_in(self, "已清理 %d 次历史日志。" % int(outcome.get("removed_runs", 0)), "success", 2.5)
+		_present_toast(
+			"已清理 %d 次历史日志。" % int(outcome.get("removed_runs", 0)),
+			ToastOverlay.KIND_SUCCESS,
+		)
 		open()
 	else:
 		ErrorDialog.present(self, "部分历史日志清理失败，请稍后重试。")
 
 
-func open() -> void:
-	_logger.drain()
-	var options: Array = []
-	_selected = _logger.get_run_id() if _selected.is_empty() else _selected
-	var runs: Array = _logger.list_runs()
-	if not runs.any(func(run): return run.id == _logger.get_run_id()):
-		runs.push_front({"id": _logger.get_run_id(), "started": "本次启动", "closed": false, "active": true, "complete": false})
-	for run in runs:
-		options.append({"id": run.id, "label": _format_run_label(run)})
-	_runs.set_items(options)
-	_runs.set_selected_id(_selected)
-	_selected = _runs.get_selected_id()
-	_sync_debug_toggle()
-	_refresh()
-	%Chrome.open_window()
-
-
 func _format_run_label(run: Dictionary) -> String:
 	var stamp := str(run.get("started", "")).replace("T", " ").trim_suffix("Z")
-	if run.id == _logger.get_run_id():
+	if str(run.get("id", "")) == _logger.get_run_id():
 		return "本次启动 · " + stamp
 	if not bool(run.get("closed", true)):
 		return ("%s · 运行中" if bool(run.get("active", false)) else "%s · 未正常结束") % stamp
@@ -254,19 +524,21 @@ func _format_run_label(run: Dictionary) -> String:
 
 func _refresh() -> void:
 	_clear_rows()
-	var entries: Array = _logger.read_entries(_selected)
+	var entries: Array[Dictionary] = _logger.read_entries(_selected)
 	_total_count = entries.size()
 	_count_levels(entries)
 	var matching: Array[Dictionary] = []
-	for entry in entries:
+	for entry: Dictionary in entries:
 		if _matches(entry):
 			matching.append(entry)
-	_shown_count = matching.size()
-	_truncated = matching.size() > MAX_RENDER_ENTRIES
-	var slice := matching.slice(matching.size() - MAX_RENDER_ENTRIES) if _truncated else matching
-	_visible_entries = slice
-	for entry in slice:
+	_matched_count = matching.size()
+	_is_truncated = _matched_count > MAX_RENDER_ENTRIES
+	var first_index := _matched_count - MAX_RENDER_ENTRIES if _is_truncated else 0
+	for index in range(first_index, _matched_count):
+		_visible_entries.append(matching[index])
+	for entry: Dictionary in _visible_entries:
 		_add_row(entry)
+	_rendered_count = _log_rows.get_child_count()
 	_update_summary()
 	_announce_incomplete()
 	if _follow.button_pressed:
@@ -280,19 +552,21 @@ func _clear_rows() -> void:
 		child.queue_free()
 
 
-func _count_levels(entries: Array) -> void:
-	_level_counts = {"INFO": 0, "WARN": 0, "ERROR": 0, "DEBUG": 0}
-	for entry in entries:
+func _count_levels(entries: Array[Dictionary]) -> void:
+	_level_counts.clear()
+	for level in Schema.LEVELS:
+		_level_counts[level] = 0
+	for entry: Dictionary in entries:
 		var lvl := str(entry.get("level", "INFO"))
 		_level_counts[lvl] = int(_level_counts.get(lvl, 0)) + 1
 	_sync_level_chips()
 
 
 func _sync_level_chips() -> void:
-	%ChipInfo.text = "INFO %d" % _level_counts.INFO
-	%ChipWarn.text = "WARN %d" % _level_counts.WARN
-	%ChipError.text = "ERROR %d" % _level_counts.ERROR
-	%ChipDebug.text = "DEBUG %d" % _level_counts.DEBUG
+	%ChipInfo.text = "INFO %d" % int(_level_counts.get("INFO", 0))
+	%ChipWarn.text = "WARN %d" % int(_level_counts.get("WARN", 0))
+	%ChipError.text = "ERROR %d" % int(_level_counts.get("ERROR", 0))
+	%ChipDebug.text = "DEBUG %d" % int(_level_counts.get("DEBUG", 0))
 
 
 func _on_entry_added(entry: Dictionary) -> void:
@@ -303,16 +577,18 @@ func _on_entry_added(entry: Dictionary) -> void:
 	_level_counts[lvl] = int(_level_counts.get(lvl, 0)) + 1
 	_sync_level_chips()
 	if _matches(entry):
-		_shown_count += 1
+		_matched_count += 1
 		if _log_rows.get_child_count() >= MAX_RENDER_ENTRIES:
 			var first := _log_rows.get_child(0)
 			_log_rows.remove_child(first)
 			first.queue_free()
 			if not _visible_entries.is_empty():
 				_visible_entries.remove_at(0)
-			_truncated = true
+			_is_truncated = true
 		_visible_entries.append(entry)
 		_add_row(entry)
+		_rendered_count = _log_rows.get_child_count()
+		_is_truncated = _matched_count > MAX_RENDER_ENTRIES
 		if _follow.button_pressed:
 			_scroll_to_bottom.call_deferred()
 	_update_summary()
@@ -320,6 +596,7 @@ func _on_entry_added(entry: Dictionary) -> void:
 
 func _add_row(entry: Dictionary) -> void:
 	var row := LogRow.new()
+	row.set_dark(_is_dark)
 	row.setup(entry, _mono_font)
 	_log_rows.add_child(row)
 
@@ -332,38 +609,43 @@ func _scroll_to_bottom() -> void:
 
 
 func _update_summary() -> void:
-	var text := "共 %d 条 · 显示 %d 条" % [_total_count, _shown_count]
-	if _truncated:
-		text += "（显示最新 %d 条）" % MAX_RENDER_ENTRIES
+	var text := "共 %d 条 · 匹配 %d 条 · 显示 %d 条" % [_total_count, _matched_count, _rendered_count]
+	if _is_truncated:
+		text += "（仅显示最新 %d 条）" % MAX_RENDER_ENTRIES
 	_status.text = text
 	var dropped := _drop_counts()
 	var d_limit := int(dropped.get("limit", 0))
-	var d_pending := int(dropped.get("pending", 0))
 	var d_fallback := int(dropped.get("fallback", 0))
-	var d_total := d_limit + d_pending + d_fallback + int(dropped.get("debug", 0))
+	var d_debug := int(dropped.get("debug", 0))
+	var d_total := d_limit + d_fallback + d_debug
 	_dropped.text = "有 %d 条日志未能保留" % d_total
-	_dropped.tooltip_text = "容量限制 %d / 后台队列 %d / 磁盘回退 %d / 调试级别 %d" % [
-		d_limit, d_pending, d_fallback, int(dropped.get("debug", 0))]
+	_dropped.tooltip_text = "容量限制 %d / 磁盘回退 %d / 调试级别 %d" % [d_limit, d_fallback, d_debug]
 
 
 func _drop_counts() -> Dictionary:
 	if _selected == _logger.get_run_id():
 		var stats: Dictionary = _logger.get_stats()
-		return {"limit": stats.get("dropped_limit", 0), "pending": stats.get("dropped_pending", 0),
-			"debug": stats.get("dropped_debug", 0), "fallback":stats.get("dropped_fallback", 0)}
-	for run in _logger.list_runs():
-		if run.id == _selected:
-			return {"limit": run.get("dropped_limit", 0), "pending": run.get("dropped_pending", 0),
-				"debug": run.get("dropped_debug", 0), "fallback":run.get("dropped_fallback", 0)}
+		return {
+			"limit": int(stats.get("dropped_limit", 0)),
+			"debug": int(stats.get("dropped_debug", 0)),
+			"fallback": int(stats.get("dropped_fallback", 0)),
+		}
+	for run: Dictionary in _logger.list_runs():
+		if str(run.get("id", "")) == _selected:
+			return {
+				"limit": int(run.get("dropped_limit", 0)),
+				"debug": int(run.get("dropped_debug", 0)),
+				"fallback": int(run.get("dropped_fallback", 0)),
+			}
 	return {}
 
 
 func _announce_incomplete() -> void:
-	if _incomplete_announced:
+	if bool(_incomplete_announced_run_ids.get(_selected, false)):
 		return
-	for run in _logger.list_runs():
-		if run.id == _selected and not run.complete:
-			_incomplete_announced = true
+	for run: Dictionary in _logger.list_runs():
+		if str(run.get("id", "")) == _selected and not bool(run.get("complete", true)):
+			_incomplete_announced_run_ids[_selected] = true
 			ErrorDialog.present(self, "归档可能不完整，当前窗口仍可查看本次记录。")
 			return
 
@@ -376,26 +658,25 @@ func _matches(entry: Dictionary) -> bool:
 
 
 func _filters_match(entry: Dictionary) -> bool:
-	return _selected_matches(_category, entry.get("category", "info")) \
+	return _selected_matches(_category, entry.get("category", DEFAULT_CATEGORY)) \
 		and _selected_matches(_module, entry.get("module", "")) \
 		and _selected_matches(_origin, entry.get("origin", "unknown"))
 
 
-func _selected_matches(control: Node, value: Variant) -> bool:
-	var selected: Variant = control.get_selected_id()
-	return selected == "all" or value == selected
+func _selected_matches(control: UnifiedDropdown, value: Variant) -> bool:
+	var selected := control.get_selected_id()
+	return selected == FILTER_ALL or value == selected
 
 
 func _search_matches(entry: Dictionary) -> bool:
 	var needle := _search.text.strip_edges().to_lower()
 	if needle.is_empty():
 		return true
-	var haystack := "%s %s %s %s %s %s %s" % [entry.get("event", ""), entry.get("message", ""), entry.get("detail", ""),
-		entry.get("code", ""), entry.get("module", ""), entry.get("category", ""), entry.get("trace_id", "")]
-	if entry.get("data") is Dictionary:
-		haystack += " " + JSON.stringify(entry.data)
+	var haystack := "%s %s %s %s %s %s %s" % [
+		entry.get("event", ""), entry.get("message", ""), entry.get("detail", ""),
+		entry.get("code", ""), entry.get("module", ""), entry.get("category", ""), entry.get("trace_id", ""),
+	]
+	var data: Variant = entry.get("data", {})
+	if data is Dictionary:
+		haystack += " " + JSON.stringify(data)
 	return haystack.to_lower().contains(needle)
-
-
-func _exit_tree() -> void:
-	files.cancel()

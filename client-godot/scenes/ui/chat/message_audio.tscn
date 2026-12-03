@@ -32,7 +32,6 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(76, 0)
 layout_mode = 2
 theme_type_variation = &"MonoLabel"
-theme_override_colors/font_color = Color(0.1882353, 0.27058825, 0.3254902, 1)
 theme_override_font_sizes/font_size = 12
 horizontal_alignment = 2
 
@@ -42,9 +41,3 @@ custom_minimum_size = Vector2(44, 32)
 layout_mode = 2
 theme_type_variation = &"InlineLinkButton"
 text = "停止"
-
-[node name="Error" type="Label" parent="."]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_font_sizes/font_size = 12
-text = "语音未能保存"

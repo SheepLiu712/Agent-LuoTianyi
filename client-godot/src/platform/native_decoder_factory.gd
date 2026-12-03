@@ -1,57 +1,111 @@
 extends "res://src/media/decoder_factory.gd"
+## GDExtension 音频工厂；未注册或实例化失败返回 null。
+## 原生对象没有 GDScript 类型，动态调用只留在代理边界。
+
+const PCM_DECODER_CLASS := "PcmStreamDecoder"
+const M4A_DECODER_CLASS := "M4aDecoder"
 
 
-## 引擎解码器只有方法协议，没有 GDScript 类型；这里保留一个薄适配层，
-## 让调用方继续依赖稳定的 RefCounted 接口，而不是 ClassDB 实例。
-class Decoder extends RefCounted:
-	var _decoder: RefCounted
+class NativeDecoderProxy extends RefCounted:
+	var _decoder: Object
 
-	func _init(decoder: RefCounted) -> void:
+
+	func _init(decoder: Object) -> void:
 		_decoder = decoder
+
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			if is_instance_valid(_decoder) and not _decoder is RefCounted:
+				_decoder.free()
+			_decoder = null
+
+
+	func get_status() -> Dictionary:
+		var result: Dictionary = _decoder.call(&"get_status")
+		return result
+
+
+	func read_frames(count: int) -> PackedVector2Array:
+		var frames: PackedVector2Array = _decoder.call(&"read_frames", count)
+		return frames
+
+
+	func invoke(method: StringName, arguments: Array = []) -> Variant:
+		return _decoder.callv(method, arguments)
+
+
+class PcmStreamDecoderAdapter extends StreamDecoder:
+	var _proxy: NativeDecoderProxy
+
+
+	func _init(proxy: NativeDecoderProxy) -> void:
+		_proxy = proxy
+
 
 	func append(bytes: PackedByteArray) -> Dictionary:
-		return _decoder.append(bytes)
+		var result: Dictionary = _proxy.invoke(&"append", [bytes])
+		return result
+
 
 	func finish() -> Dictionary:
-		return _decoder.finish()
+		var result: Dictionary = _proxy.invoke(&"finish")
+		return result
+
 
 	func read_frames(count: int) -> PackedVector2Array:
-		return _decoder.read_frames(count)
+		return _proxy.read_frames(count)
+
 
 	func get_status() -> Dictionary:
-		return _decoder.get_status()
+		return _proxy.get_status()
+
 
 	func get_amplitude(index: int) -> float:
-		return _decoder.get_amplitude(index)
-
-	func get_waveform(buckets: int = 24) -> PackedFloat32Array:
-		return _decoder.get_waveform(buckets)
+		return float(_proxy.invoke(&"get_amplitude", [index]))
 
 
-class M4aAdapter extends RefCounted:
-	var _decoder: RefCounted
+	func get_waveform(buckets: int = DEFAULT_WAVEFORM_BUCKETS) -> PackedFloat32Array:
+		var waveform: PackedFloat32Array = _proxy.invoke(&"get_waveform", [buckets])
+		return waveform
 
-	func _init(decoder: RefCounted) -> void:
-		_decoder = decoder
+
+class M4aAdapter extends M4aDecoderPort:
+	var _proxy: NativeDecoderProxy
+
+
+	func _init(proxy: NativeDecoderProxy) -> void:
+		_proxy = proxy
+
 
 	func open(bytes: PackedByteArray) -> bool:
-		return _decoder.open(bytes)
+		return bool(_proxy.invoke(&"open", [bytes]))
+
 
 	func get_status() -> Dictionary:
-		return _decoder.get_status()
+		return _proxy.get_status()
+
 
 	func read_frames(count: int) -> PackedVector2Array:
-		return _decoder.read_frames(count)
+		return _proxy.read_frames(count)
+
 
 	func close() -> void:
-		_decoder.close()
+		_proxy.invoke(&"close")
 
 
-func create_decoder() -> RefCounted:
-	if not ClassDB.class_exists("PcmStreamDecoder"): return null
-	return Decoder.new(ClassDB.instantiate("PcmStreamDecoder"))
+func create_decoder() -> StreamDecoder:
+	var proxy := _create_proxy(PCM_DECODER_CLASS)
+	return PcmStreamDecoderAdapter.new(proxy) if proxy != null else null
 
 
-func create_m4a() -> RefCounted:
-	if not ClassDB.class_exists("M4aDecoder"): return null
-	return M4aAdapter.new(ClassDB.instantiate("M4aDecoder"))
+func create_m4a() -> M4aDecoderPort:
+	var proxy := _create_proxy(M4A_DECODER_CLASS)
+	return M4aAdapter.new(proxy) if proxy != null else null
+
+
+func _create_proxy(native_class: StringName) -> NativeDecoderProxy:
+	if not ClassDB.class_exists(native_class):
+		return null
+	var decoder: Object = ClassDB.instantiate(native_class)
+	return NativeDecoderProxy.new(decoder) if decoder != null else null

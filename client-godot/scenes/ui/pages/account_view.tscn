@@ -4,13 +4,12 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="decision"]
 [ext_resource type="Texture2D" uid="uid://c4k2182iijc01" path="res://assets/ui/login_menu.svg" id="menu_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_arrow_left.svg" id="arrow_left_icon"]
-[ext_resource type="Texture2D" path="res://assets/ui/icons/action_close.svg" id="close_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="portrait"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_user.svg" id="user_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_lock.svg" id="lock_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_eye.svg" id="eye_icon"]
 [ext_resource type="Script" uid="uid://djctuicoo0ekh" path="res://src/ui/account_view.gd" id="script"]
-[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
+[ext_resource type="Resource" path="res://resources/platform/platform_input_service.tres" id="isolation_input_service"]
 [ext_resource type="Theme" uid="uid://dxbfy2n125n1p" path="res://theme/app_theme.tres" id="theme"]
 
 [sub_resource type="InputEventKey" id="EscapeKey"]
@@ -110,14 +109,18 @@ custom_minimum_size = Vector2(116, 116)
 layout_mode = 2
 
 [node name="AvatarFrame" type="PanelContainer" parent="Column/BodyScroll/FormMargin/Body/AvatarBlock/AvatarRing" unique_id=244537096]
+unique_name_in_owner = true
 custom_minimum_size = Vector2(104, 104)
 layout_mode = 2
+mouse_filter = 0
+tooltip_text = "点击随机切换主题色"
 theme_type_variation = &"LoginAvatar"
 
 [node name="Portrait" type="TextureRect" parent="Column/BodyScroll/FormMargin/Body/AvatarBlock/AvatarRing/AvatarFrame" unique_id=2098483961]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(92, 92)
 layout_mode = 2
+mouse_filter = 2
 texture = ExtResource("portrait")
 expand_mode = 1
 stretch_mode = 5
@@ -546,16 +549,6 @@ size_flags_horizontal = 3
 theme_type_variation = &"SettingsDialogTitle"
 text = "设置服务器"
 
-[node name="ServerClose" type="Button" parent="ServerDialog/Panel/ServerColumn/ServerHeader" unique_id=394576522]
-unique_name_in_owner = true
-visible = false
-custom_minimum_size = Vector2(36, 36)
-layout_mode = 2
-tooltip_text = "关闭"
-theme_type_variation = &"LoginIcon"
-icon = ExtResource("close_icon")
-icon_alignment = 1
-
 [node name="Server" type="LineEdit" parent="ServerDialog/Panel/ServerColumn" unique_id=337520709]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 48)
@@ -616,7 +609,7 @@ text = "验证并保存"
 
 [node name="RemoveAccountDialog" parent="." unique_id=1844888665 instance=ExtResource("decision")]
 unique_name_in_owner = true
-destructive_action = true
+is_destructive = true
 title = "移除本机账号记录"
 size = Vector2i(480, 240)
 min_size = Vector2i(320, 220)

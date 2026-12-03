@@ -1,78 +1,92 @@
 extends Window
-## Centralized queued error modal with deterministic sizing, transparent gutter, and focus restoration.
+## 按宿主窗口复用的错误队列；依次呈现、去重、等待同宿主模态结束并恢复焦点。
 
-const SCENE_PATH := "res://scenes/ui/components/error_dialog.tscn"
+const ClientLog = preload("res://src/logging/client_log.gd")
+const LogEvents = preload("res://src/logging/log_events.gd")
 const LoginStyle = preload("res://src/ui/login_style.gd")
-const ModalStack = preload("res://src/ui/modal_stack.gd")
+const ModalExclusivePolicy = preload("res://src/ui/modal_exclusive_policy.gd")
 const ModalWindowLayout = preload("res://src/ui/modal_window_layout.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+
+# 场景以 ext_resource 引用本脚本，故实例化时用 load，避免 preload 循环。
+const SCENE_PATH := "res://scenes/ui/components/error_dialog.tscn"
+const GROUP_NAME := &"error_dialog"
+const DEFAULT_TITLE := "提示"
 const MAX_QUEUE := 8
 const DEDUPE_MS := 3000
 const COMPACT_MIN_HEIGHT := 128
 
-@onready var _panel: PanelContainer = %Panel
-@onready var _title_label: Label = %ErrorTitle
-@onready var _text_label: Label = %ErrorText
-@onready var _confirm_button: Button = %ErrorConfirm
+static var _logger_ref: WeakRef
 
 var _queue: Array[Dictionary] = []
 var _current_text := ""
 var _last_text := ""
 var _last_at := 0
 var _return_focus: WeakRef
+var _blocker: Window
 var _refine_nonce := 0
-static var _logger_ref
+
+@onready var _panel: PanelContainer = %Panel
+@onready var _title_label: Label = %ErrorTitle
+@onready var _text_label: Label = %ErrorText
+@onready var _confirm_button: Button = %ErrorConfirm
 
 
-static func present(source: Node, text: String, dialog_title: String = "提示",
-		login_style: bool = false, crystal: bool = false) -> void:
+func _ready() -> void:
+	add_to_group(GROUP_NAME)
+	_confirm_button.pressed.connect(_on_confirm_pressed)
+	close_requested.connect(_on_window_close_requested)
+	UiMotion.bind_interactive_cursors(self)
+
+
+func _exit_tree() -> void:
+	_refine_nonce += 1
+	_stop_waiting_for_blocker()
+
+
+func _input(event: InputEvent) -> void:
+	ModalWindowLayout.handle_cancel(self, event, _dismiss)
+
+
+static func present(
+	source: Node,
+	text: String,
+	dialog_title: String = DEFAULT_TITLE,
+	is_login_style: bool = false,
+	is_crystal: bool = false
+) -> void:
 	var clean := text.strip_edges()
-	if source == null or clean.is_empty() or not source.is_inside_tree():
+	if not is_instance_valid(source) or clean.is_empty() or not source.is_inside_tree():
 		return
 	var window: Window = source if source is Window else source.get_window()
 	if window == null:
 		return
-	var dialog := _find(window)
+	var dialog := _find_host_dialog(window)
 	if dialog == null:
-		dialog = (load(SCENE_PATH) as PackedScene).instantiate()
+		dialog = (load(SCENE_PATH) as PackedScene).instantiate() as Window
 		window.add_child(dialog)
-	dialog.apply_login_style(login_style, crystal)
-	dialog.show_error(clean, dialog_title)
+	# 自身场景不能静态 preload；发现时校验这两个公共方法构成的软接口。
+	dialog.call("apply_login_style", is_login_style, is_crystal)
+	dialog.call("show_error", clean, dialog_title)
 
 
-static func set_logger(logger: RefCounted) -> void:
-	_logger_ref = weakref(logger)
+static func set_logger(logger: ClientLog) -> void:
+	_logger_ref = weakref(logger) if logger != null else null
 
 
-static func _find(window: Window) -> Node:
-	for child in window.find_children("*", "", true, false):
-		if child.is_in_group("error_dialog") and child.has_method("show_error"):
-			return child
-	return null
-
-
-func _ready() -> void:
-	add_to_group("error_dialog")
-	_confirm_button.pressed.connect(_dismiss)
-	close_requested.connect(_dismiss)
-	UiMotion.bind_interactive_cursors(self)
-
-
-func apply_login_style(enabled: bool, crystal: bool = false) -> void:
-	if enabled:
-		LoginStyle.apply_dialog(_panel, [_confirm_button], crystal)
+func apply_login_style(is_enabled: bool, is_crystal: bool = false) -> void:
+	if is_enabled:
+		LoginStyle.apply_dialog(_panel, [_confirm_button], is_crystal)
 	else:
 		LoginStyle.clear_dialog(_panel, [_confirm_button])
 
 
-func show_error(text: String, dialog_title: String = "提示") -> void:
+func show_error(text: String, dialog_title: String = DEFAULT_TITLE) -> void:
 	var clean := text.strip_edges()
 	if clean.is_empty() or _is_duplicate(clean):
 		return
-	var logger = _logger_ref.get_ref() if _logger_ref != null else null
-	if logger != null:
-		logger.record_as("system", "ui_error_shown", {"code": "UI_ERROR", "detail": clean,
-			"phase": "failed", "level": "WARN"})
+	var logger: ClientLog = _logger_ref.get_ref() as ClientLog if _logger_ref != null else null
+	LogEvents.record_ui_error(logger, clean)
 	_queue.append({"text": clean, "title": dialog_title})
 	if _queue.size() > MAX_QUEUE:
 		_queue.pop_front()
@@ -80,92 +94,116 @@ func show_error(text: String, dialog_title: String = "提示") -> void:
 		_show_next()
 
 
+## 只在当前打开代次内精修高度；等待后的有效性由布局器检查。
+func refine_modal_height_async() -> void:
+	var token := _refine_nonce
+	var is_current: Callable = func() -> bool: return token == _refine_nonce
+	await ModalWindowLayout.refine_after_layout_async(self, _panel, _text_label, is_current, COMPACT_MIN_HEIGHT)
+
+
+static func _find_host_dialog(window: Window) -> Window:
+	for child in window.get_children():
+		if (
+			child is Window
+			and child.is_in_group(GROUP_NAME)
+			and not child.is_queued_for_deletion()
+			and child.has_method("show_error")
+			and child.has_method("apply_login_style")
+		):
+			return child
+	return null
+
+
 func _is_duplicate(text: String) -> bool:
 	if visible and text == _current_text:
 		return true
 	if text == _last_text and Time.get_ticks_msec() - _last_at < DEDUPE_MS:
 		return true
-	return not _queue.is_empty() and str(_queue.back().text) == text
-
-
-func get_current_text() -> String:
-	return _current_text
+	return not _queue.is_empty() and str(_queue.back().get("text", "")) == text
 
 
 func _show_next() -> void:
-	if _queue.is_empty():
+	# 隐藏与离树可在同帧触发；后到的延迟重试不能覆盖正在阅读的错误。
+	if not is_inside_tree() or is_queued_for_deletion() or visible or _queue.is_empty():
 		return
-	var blocker := _blocking_exclusive_window()
+	var host := get_parent().get_window() if get_parent() != null else null
+	var blocker := ModalExclusivePolicy.find_exclusive_child(host, self) if host != null else null
 	if blocker != null:
-		_defer_until_unblocked(blocker)
+		_wait_for_blocker(blocker)
 		return
+	_stop_waiting_for_blocker()
 	var item: Dictionary = _queue.pop_front()
-	_current_text = str(item.text)
+	_current_text = str(item.get("text", ""))
 	_last_text = _current_text
 	_last_at = Time.get_ticks_msec()
-	_title_label.text = str(item.title)
+	_title_label.text = str(item.get("title", DEFAULT_TITLE))
 	_text_label.text = _current_text
-	var owner := get_parent().get_viewport().gui_get_focus_owner() if get_parent() != null else null
-	if owner != null and (_return_focus == null or _return_focus.get_ref() == null):
-		_return_focus = weakref(owner)
+	var focus_owner: Control = host.gui_get_focus_owner() if host != null else null
+	if focus_owner != null and (_return_focus == null or _return_focus.get_ref() == null):
+		_return_focus = weakref(focus_owner)
 	_refine_nonce += 1
 	ModalWindowLayout.present(self, _panel, _text_label, COMPACT_MIN_HEIGHT)
-	ModalStack.activate(self)
-	_confirm_button.grab_focus.call_deferred()
+	ModalExclusivePolicy.activate(self)
+	_focus_confirm.call_deferred()
 
 
-func _blocking_exclusive_window() -> Window:
-	var tree := get_tree()
-	if tree == null or tree.root == null:
-		return null
-	return _find_exclusive_window(tree.root)
+func _wait_for_blocker(blocker: Window) -> void:
+	if _blocker == blocker:
+		return
+	_stop_waiting_for_blocker()
+	_blocker = blocker
+	_blocker.visibility_changed.connect(_on_blocker_visibility_changed)
+	_blocker.tree_exited.connect(_on_blocker_tree_exited)
 
 
-func _find_exclusive_window(node: Node) -> Window:
-	for child in node.get_children():
-		if child is Window and child != self and child.visible and child.exclusive:
-			return child
-		var nested := _find_exclusive_window(child)
-		if nested != null:
-			return nested
-	return null
+func _stop_waiting_for_blocker() -> void:
+	if is_instance_valid(_blocker):
+		if _blocker.visibility_changed.is_connected(_on_blocker_visibility_changed):
+			_blocker.visibility_changed.disconnect(_on_blocker_visibility_changed)
+		if _blocker.tree_exited.is_connected(_on_blocker_tree_exited):
+			_blocker.tree_exited.disconnect(_on_blocker_tree_exited)
+	_blocker = null
 
 
-func _defer_until_unblocked(blocker: Window) -> void:
-	if not blocker.visibility_changed.is_connected(_retry_show_next):
-		blocker.visibility_changed.connect(_retry_show_next, CONNECT_ONE_SHOT)
-	if not blocker.tree_exited.is_connected(_retry_show_next):
-		blocker.tree_exited.connect(_retry_show_next, CONNECT_ONE_SHOT)
+func _on_blocker_visibility_changed() -> void:
+	if is_instance_valid(_blocker) and _blocker.visible:
+		return
+	_stop_waiting_for_blocker()
+	_show_next.call_deferred()
 
 
-func _retry_show_next() -> void:
-	if is_inside_tree() and not visible:
-		_show_next.call_deferred()
+func _on_blocker_tree_exited() -> void:
+	_stop_waiting_for_blocker()
+	_show_next.call_deferred()
 
 
-func _refine_modal_height() -> void:
-	var token := _refine_nonce
-	await ModalWindowLayout.refine_after_layout(self, _panel, _text_label, func(): return token == _refine_nonce, COMPACT_MIN_HEIGHT)
+func _on_confirm_pressed() -> void:
+	_dismiss()
+
+
+func _on_window_close_requested() -> void:
+	_dismiss()
 
 
 func _dismiss() -> void:
-	var has_next := not _queue.is_empty()
 	hide()
+	_refine_nonce += 1
 	_current_text = ""
-	if has_next:
+	if not _queue.is_empty():
 		_show_next.call_deferred()
 	else:
 		_restore_focus.call_deferred()
 
 
-func _input(event: InputEvent) -> void:
-	ModalWindowLayout.handle_cancel(self, event, _dismiss)
+func _focus_confirm() -> void:
+	if is_inside_tree() and visible:
+		_confirm_button.grab_focus()
 
 
 func _restore_focus() -> void:
-	if _return_focus == null:
+	if not is_inside_tree() or visible or not _queue.is_empty() or _return_focus == null:
 		return
-	var target: Variant = _return_focus.get_ref()
+	var target: Object = _return_focus.get_ref()
 	_return_focus = null
-	if target is Control and is_instance_valid(target) and target.is_inside_tree() and target.is_visible_in_tree():
+	if target is Control and target.is_inside_tree() and target.is_visible_in_tree():
 		target.grab_focus()

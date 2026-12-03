@@ -21,4 +21,4 @@ def count_body(body, visitor):
 def require_version(distribution, expected):
     actual = version(distribution)
     if actual != expected:
-        raise RuntimeError(f"{distribution} must be {expected}, found {actual}; install tests/requirements-complexity.txt")
+        raise RuntimeError(f"{distribution} must be {expected}, found {actual}; install the complexity gate dependencies")

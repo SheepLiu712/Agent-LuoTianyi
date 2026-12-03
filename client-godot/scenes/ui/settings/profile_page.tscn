@@ -66,10 +66,9 @@ theme_type_variation = &"SettingsHelpText"
 text = "—"
 
 [node name="Hint" type="Label" parent="Column/ProfileCard/Content/Row/Info"]
-unique_name_in_owner = true
 layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
-text = "仅保存在本机，选择后立即生效（6 MB 以内）。"
+text = "头像保存在本机并同步至服务器，裁剪保存后立即生效（6 MB 以内）。"
 autowrap_mode = 3
 
 [node name="Actions" type="HBoxContainer" parent="Column/ProfileCard/Content/Row/Info"]

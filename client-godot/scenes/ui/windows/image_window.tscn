@@ -1,10 +1,10 @@
 [gd_scene format=3]
 
-[ext_resource type="Resource" path="res://resources/platform/windows.tres" id="isolation_window_system"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="isolation_window_system"]
 [ext_resource type="Script" path="res://src/ui/image_window.gd" id="script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
-[ext_resource type="Script" path="res://src/ui/window_chrome.gd" id="window_chrome"]
-[ext_resource type="Shader" path="res://assets/ui/image_backdrop.gdshader" id="backdrop_shader"]
+[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
+[ext_resource type="Shader" path="res://assets/ui/image_checkerboard.gdshader" id="backdrop_shader"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_backdrop"]
 shader = ExtResource("backdrop_shader")
@@ -63,13 +63,6 @@ size_flags_vertical = 3
 expand_mode = 1
 stretch_mode = 5
 
-[node name="ImageError" type="Label" parent="Body/Column"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-text = "图片暂时无法读取，请重试。"
-horizontal_alignment = 1
-
 [node name="RetryImage" type="Button" parent="Body/Column"]
 unique_name_in_owner = true
 visible = false
@@ -77,12 +70,6 @@ custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
 text = "重试读取图片"
-
-[node name="Feedback" type="Label" parent="Body/Column"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-autowrap_mode = 3
 
 [node name="Toolbar" type="HBoxContainer" parent="Body/Column"]
 layout_mode = 2
@@ -143,4 +130,4 @@ text = "关闭"
 unique_name_in_owner = true
 visible = false
 mouse_filter = 2
-script = ExtResource("window_chrome")
+script = ExtResource("window_host_adapter")

@@ -5,6 +5,11 @@ const PREFERRED_SIZE := Vector2i(580, 240)
 const MINIMUM_SIZE := Vector2i(360, 200)
 const SAFE_MARGIN := 32
 const DIALOG_GUTTER := 24
+const FALLBACK_HOST_SIZE := Vector2i(800, 600)
+const REFINE_FRAME_BUDGET := 4
+const WIDTH_TOLERANCE := 2.0
+const HEIGHT_SAFETY_CUSHION := 2
+const REFINE_METHOD := &"refine_modal_height_async"
 
 
 static func present(
@@ -30,15 +35,12 @@ static func present(
 	_recenter(dialog)
 	if is_instance_valid(content):
 		content.reset_size()
-	if dialog.has_method("_refine_modal_height"):
-		dialog.call_deferred("_refine_modal_height")
+	if dialog.has_method(REFINE_METHOD):
+		dialog.call_deferred(REFINE_METHOD)
 
 
 static func refine_height(
-	dialog: Window,
-	panel: Control,
-	content: Control = null,
-	min_content_height: int = MINIMUM_SIZE.y
+	dialog: Window, panel: Control, content: Control = null, min_content_height: int = MINIMUM_SIZE.y
 ) -> void:
 	if not is_instance_valid(dialog) or not is_instance_valid(panel) or not dialog.visible:
 		return
@@ -53,6 +55,33 @@ static func refine_height(
 		_recenter(dialog)
 
 
+static func refine_after_layout_async(
+	dialog: Window, panel: Control, content: Control, current: Callable, min_height: int = MINIMUM_SIZE.y
+) -> void:
+	if not _can_refine(dialog, panel, content, current):
+		return
+	for _pass in REFINE_FRAME_BUDGET:
+		await dialog.get_tree().process_frame
+		# 释放后的对象不能作为强类型参数传入辅助函数，必须先在当前栈检查。
+		if not is_instance_valid(dialog) or not is_instance_valid(panel):
+			return
+		if content != null and not is_instance_valid(content):
+			return
+		if not _can_refine(dialog, panel, content, current):
+			return
+		var width := float(dialog.size.x - DIALOG_GUTTER * 2)
+		if absf(panel.size.x - width) <= WIDTH_TOLERANCE and (content == null or content.size.x > 1.0):
+			break
+	if _can_refine(dialog, panel, content, current):
+		refine_height(dialog, panel, content, min_height)
+
+
+static func handle_cancel(dialog: Window, event: InputEvent, dismiss: Callable) -> void:
+	if dialog.visible and event.is_action_pressed("ui_cancel"):
+		dialog.get_viewport().set_input_as_handled()
+		dismiss.call()
+
+
 static func _compute_needed_height(panel: Control, content: Control) -> int:
 	var panel_min := ceili(panel.get_combined_minimum_size().y)
 	if not is_instance_valid(content):
@@ -60,8 +89,9 @@ static func _compute_needed_height(panel: Control, content: Control) -> int:
 	var scroll := content.get_parent() as ScrollContainer
 	if scroll != null:
 		scroll.scroll_vertical = 0
-		# ScrollContainer does not include its child content height in minimum size; add a 2px safety cushion so tiny rounding differences never spawn a scrollbar.
-		return panel_min + ceili(content.get_combined_minimum_size().y) + DIALOG_GUTTER * 2 + 2
+		# ScrollContainer omits child content height from its minimum size.
+		# Include the content plus a rounding cushion to avoid a spurious scrollbar.
+		return panel_min + ceili(content.get_combined_minimum_size().y) + DIALOG_GUTTER * 2 + HEIGHT_SAFETY_CUSHION
 	return panel_min + DIALOG_GUTTER * 2
 
 
@@ -72,45 +102,37 @@ static func _inset_panel(panel: Control) -> void:
 	panel.offset_bottom = -DIALOG_GUTTER
 
 
+static func _resolve_host(dialog: Window) -> Window:
+	var parent := dialog.get_parent()
+	if parent == null:
+		return null
+	var host := parent.get_window()
+	return host if host != dialog else null
+
+
 static func _recenter(dialog: Window) -> void:
-	if dialog.get_parent() == null:
-		return
-	var host := dialog.get_parent().get_window()
-	if host == null or host == dialog:
+	var host := _resolve_host(dialog)
+	if host == null:
 		return
 	var origin := Vector2i.ZERO if dialog.is_embedded() else host.position
-	dialog.position = origin + (host.size - dialog.size) / 2
+	# Explicit float division and integer conversion preserve pixel truncation.
+	dialog.position = origin + Vector2i(Vector2(host.size - dialog.size) / 2.0)
 
 
 static func _host_size(dialog: Window) -> Vector2i:
-	if dialog.get_parent() == null:
-		return Vector2i(800, 600)
-	var host := dialog.get_parent().get_window()
-	if host == null or host == dialog:
-		return Vector2i(800, 600)
-	if host.size.x <= 0 or host.size.y <= 0:
-		return Vector2i(800, 600)
+	var host := _resolve_host(dialog)
+	if host == null or host.size.x <= 0 or host.size.y <= 0:
+		return FALLBACK_HOST_SIZE
 	return host.size
 
 
-static func refine_after_layout(dialog: Variant, panel: Variant, content: Variant, current: Callable, min_height: int = MINIMUM_SIZE.y) -> void:
-	if not is_instance_valid(dialog) or not dialog.is_inside_tree():
-		return
-	for _pass in 4:
-		await dialog.get_tree().process_frame
-		if not _can_refine(dialog, panel, content, current):
-			return
-		var width := float(dialog.size.x - DIALOG_GUTTER * 2)
-		if absf(panel.size.x - width) <= 2.0 and content.size.x > 1.0:
-			break
-	if dialog.visible and current.call():
-		refine_height(dialog, panel, content, min_height)
-
-static func _can_refine(dialog: Variant, panel: Variant, content: Variant, current: Callable) -> bool:
-	return is_instance_valid(dialog) and is_instance_valid(panel) and is_instance_valid(content) \
-		and dialog.is_inside_tree() and current.is_valid() and dialog.visible and current.call()
-
-static func handle_cancel(dialog: Window, event: InputEvent, dismiss: Callable) -> void:
-	if dialog.visible and event.is_action_pressed("ui_cancel"):
-		dialog.get_viewport().set_input_as_handled()
-		dismiss.call()
+static func _can_refine(dialog: Window, panel: Control, content: Control, current: Callable) -> bool:
+	return (
+		is_instance_valid(dialog)
+		and is_instance_valid(panel)
+		and (content == null or is_instance_valid(content))
+		and dialog.is_inside_tree()
+		and current.is_valid()
+		and dialog.visible
+		and bool(current.call())
+	)

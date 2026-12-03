@@ -2,93 +2,175 @@ extends Node
 ## 动态控制器：本地缓存优先，网络页只负责增量刷新。
 ## 未读使用每条动态独立的「活动水位 / 已读水位」，不再依赖全局发布时间。
 
-signal changed
+signal dynamics_changed
 signal unread_changed(count: int)
 signal latest_unread_changed(post: Dictionary)
 
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const DynamicsApi = preload("res://src/network/dynamics_api.gd")
+const DynamicsPersistence = preload("res://src/session/dynamics_persistence.gd")
 const Defaults = preload("res://src/network/network_defaults.gd")
+const JsonNumber = preload("res://src/domain/json_number.gd")
+const MessageTime = preload("res://src/domain/message_time.gd")
+const ClientLog = preload("res://src/logging/client_log.gd")
+const ModuleLogger = preload("res://src/logging/module_logger.gd")
+const Result = preload("res://src/domain/result.gd")
 
-const PAGE_SIZE := DynamicsApi.PAGE_SIZE
-const COMMENT_PAGE_SIZE := DynamicsApi.COMMENT_PAGE_SIZE
+const CODE_BUSY := "BUSY"
+const CODE_CANCELLED := "CANCELLED"
+const CODE_AUTH_REJECTED := "AUTH_REJECTED"
+const CODE_COMMENT_NOT_ALLOWED := "COMMENT_NOT_ALLOWED"
+const CODE_INVALID_INPUT := "INVALID_INPUT"
+const CODE_INVALID_REPLY_TARGET := "INVALID_REPLY_TARGET"
+const CODE_INVALID_RESPONSE := "INVALID_RESPONSE"
+const CODE_NOT_READY := "NOT_READY"
+const CODE_OK := "OK"
+const CODE_UNKNOWN := "UNKNOWN"
+const PHASE_READY := "ready"
+const PHASE_FAILED := "failed"
+const PHASE_LOADING := "loading"
+const PHASE_COMPLETE := "complete"
+
 const MAX_REFRESH_PAGES := 20
 const SYNC_CANDIDATES := 5
-const RETENTION_MS := 500
+const POLL_INTERVAL_SECONDS := 30.0
+const SECONDS_PER_DAY := 86400
 
-var _session := {}
-var _logger: RefCounted
-var _persistence: RefCounted
+var _session: Dictionary = {}
+var _logger: ClientLog
+var _persistence: DynamicsPersistence
 var _history_root := ""
-var _api: Node
+var _api: DynamicsApi
 var _generation := 0
 var _timer: Timer
 var _posts: Array[Dictionary] = []
-var _comments := {}
-var _state := {
-	"phase":"idle", "code":"", "unread":0, "unread_code":"", "has_more":false,
-	"busy":false, "last_read":"", "unread_hint":false, "revision":0,
-	"local_unread_comments":0,
-}
-var _unread_busy := false
-var _writing := false
-var _syncing := false
-var _syncing_ids := {}
+var _comments: Dictionary[String, Dictionary] = {}
+var _state: Dictionary = _initial_state()
+var _is_unread_busy := false
+var _is_writing := false
+var _is_syncing := false
+var _syncing_ids: Dictionary[String, bool] = {}
 var _latest_unread: Dictionary = {}
 var _preview_dismissed := ""
 var _server_unread := 0
+var _local_unread := 0
+var _server_total_unread := 0
 var _server_comment_unread := 0
-var _feed_loaded := false
-var _storage_ready := false
-var _retention_days := 90
-
-func set_retention_days(days: int) -> void:
-	if days not in [30, 90, 365]:
-		return
-	_retention_days = days
-	if _persistence != null:
-		_persistence.set_retention_days(days)
-	if _storage_ready:
-		_reload_all.call_deferred()
-	else:
-		_posts.assign(_posts.filter(_within_retention))
+var _has_feed_loaded := false
+var _is_storage_ready := false
+var _auth_paused := false
+var _retention_days := DynamicsPersistence.DEFAULT_RETENTION_DAYS
+var _last_notification: Dictionary = {}
 
 
-func _init(logger: RefCounted, persistence: RefCounted = null, timeout: float = Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, api: Node = null) -> void:
+func _init(
+	logger: ClientLog,
+	persistence: DynamicsPersistence = null,
+	timeout: float = Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS,
+	api: DynamicsApi = null
+) -> void:
 	_logger = logger
 	_persistence = persistence
 	_api = api if api != null else DynamicsApi.new(logger, timeout)
-	add_child(_api)
 
 
 func _ready() -> void:
 	_timer = Timer.new()
-	_timer.wait_time = 30.0
+	_timer.wait_time = POLL_INTERVAL_SECONDS
 	add_child(_timer)
-	_timer.timeout.connect(_poll)
+	if _api.get_parent() == null:
+		add_child(_api)
+	_timer.timeout.connect(_on_timer_timeout_async)
+
+
+func _exit_tree() -> void:
+	stop()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and is_instance_valid(_api) and _api.get_parent() == null:
+		_api.free()
+
+
+static func _typed_posts(rows: Variant) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if rows is Array:
+		for row in rows:
+			if row is Dictionary and not str(row.get("id", "")).is_empty():
+				result.append(row)
+	return result
+
+
+static func _failure(code: String, detail: String = "") -> Dictionary:
+	return Result.fail(code, detail)
+
+
+static func _success() -> Dictionary:
+	return Result.ok()
+
+
+static func _initial_state() -> Dictionary:
+	return {
+		"code": "",
+		"unread": 0,
+		"unread_code": "",
+		"has_more": false,
+		"busy": false,
+		"last_read": "",
+		"unread_hint": false,
+		"revision": 0,
+		"local_unread_comments": 0,
+		"cursor": ""
+	}
+
+
+static func _dictionary(value: Variant) -> Dictionary:
+	return value if value is Dictionary else {}
+
+
+static func _parse_activity_index(value: Variant) -> int:
+	# SQLite DTO 的活动序号是十进制文本；JSON 网络序号仍遵循严格的数字契约。
+	if value is String:
+		return JsonNumber.parse_index(str(value).to_int()) if str(value).is_valid_int() else -1
+	return JsonNumber.parse_index(value)
+
+
+func set_retention_days(days: int) -> void:
+	if days not in DynamicsPersistence.RETENTION_DAYS:
+		return
+	_retention_days = days
+	if _persistence != null:
+		_persistence.set_retention_days(days)
+	if _is_storage_ready:
+		_reload_all_async.call_deferred(_generation)
+	else:
+		_posts.assign(_posts.filter(_within_retention))
+		_recompute_memory_unread()
+		_notify()
 
 
 func set_history_root(path: String) -> void:
 	_history_root = path
 
 
-func start(session: Dictionary) -> void:
+func start_async(session: Dictionary) -> void:
 	stop()
 	_session = session.duplicate(true)
-	_session.server = ServerAddress.normalize(str(session.get("server", "")))
-	_state.phase = "ready"
+	_session["server"] = ServerAddress.normalize(str(session.get("server", "")))
 	if _timer != null:
 		_timer.start()
 	var generation := _generation
-	var opened := await _open_scope()
+	var is_opened := await _open_scope_async()
 	if generation != _generation:
 		return
-	if opened:
-		await _reload_all()
+	if is_opened:
+		await _reload_all_async()
 	if generation != _generation:
 		return
-	await refresh_unread()
+	await refresh_unread_async()
+	if generation != _generation:
+		return
 
 
 func stop() -> void:
@@ -102,26 +184,26 @@ func stop() -> void:
 	_latest_unread.clear()
 	_preview_dismissed = ""
 	_server_unread = 0
+	_local_unread = 0
+	_server_total_unread = 0
 	_server_comment_unread = 0
-	_feed_loaded = false
-	_storage_ready = false
-	_unread_busy = false
-	_writing = false
-	_syncing = false
+	_has_feed_loaded = false
+	_is_storage_ready = false
+	_auth_paused = false
+	_is_unread_busy = false
+	_is_writing = false
+	_is_syncing = false
 	_syncing_ids.clear()
-	_state = {
-		"phase":"idle", "code":"", "unread":0, "unread_code":"", "has_more":false,
-		"busy":false, "last_read":"", "unread_hint":false, "revision":0,
-		"local_unread_comments":0,
-	}
-	changed.emit()
-	unread_changed.emit(0)
-	latest_unread_changed.emit({})
+	if _persistence != null:
+		_persistence.invalidate_session()
+	_state = _initial_state()
+	_last_notification.clear()
+	_notify()
 
 
 func get_state() -> Dictionary:
 	var state := _state.duplicate(true)
-	state.phase = _phase()
+	state["phase"] = _phase()
 	return state
 
 
@@ -138,11 +220,11 @@ func is_unread(post: Dictionary) -> bool:
 		var read := str(post.get("read_activity_at", ""))
 		if activity != read:
 			return activity > read
-		return str(post.get("last_activity_id", "")) > str(post.get("read_activity_id", ""))
+		return _parse_activity_index(post.get("last_activity_id")) > _parse_activity_index(post.get("read_activity_id"))
 	if str(post.get("author_type", "")) == "user":
 		return false
 	var created := str(post.get("created_at", ""))
-	return not created.is_empty() and created > str(_state.last_read)
+	return not created.is_empty() and created > str(_state.get("last_read", ""))
 
 
 func get_latest_unread() -> Dictionary:
@@ -156,415 +238,539 @@ func dismiss_preview(id: String = "") -> void:
 		return
 	_preview_dismissed = str(_latest_unread.get("id", ""))
 	_latest_unread.clear()
-	latest_unread_changed.emit({})
+	_notify()
 
 
 func get_comments(id: String) -> Dictionary:
 	return _ensure_comments(id).duplicate(true)
 
 
-func refresh() -> void:
-	if _session.is_empty() or _state.busy or _writing:
+func refresh_async() -> void:
+	if _session.is_empty() or _state.get("busy", false) or _is_writing:
 		return
 	var generation := _generation
-	_state.busy = true
+	_state["busy"] = true
 	_notify()
-	var result := await _sync_feed("", true, generation)
+	var result := await _sync_feed_async("", true, generation)
 	if generation != _generation:
 		return
-	_feed_loaded = result.ok or _feed_loaded
-	_state.busy = false
-	_state.code = result.code
+	_has_feed_loaded = result.get("ok", false) or _has_feed_loaded
+	_state["busy"] = false
+	_state["code"] = result.get("code", "")
+	if _pause_after_auth_rejected(result):
+		_notify()
+		return
 	_notify()
-	if result.ok:
-		await sync_server_read()
+	if result.get("ok", false):
+		await sync_server_read_async()
 
 
-func load_more() -> void:
-	if _session.is_empty() or _state.busy or _writing or not _state.has_more:
+func load_more_async() -> void:
+	if _session.is_empty() or _state.get("busy", false) or _is_writing or not _state.get("has_more", false):
 		return
 	var generation := _generation
-	_state.busy = true
+	_state["busy"] = true
 	_notify()
-	var result := await _sync_feed(str(_state.get("cursor", "")), false, generation)
+	var result := await _sync_feed_async(str(_state.get("cursor", "")), false, generation)
 	if generation != _generation:
 		return
-	_state.busy = false
-	_state.code = result.code
+	_state["busy"] = false
+	_state["code"] = result.get("code", "")
+	if _pause_after_auth_rejected(result):
+		_notify()
+		return
 	_notify()
 
 
-func _sync_feed(cursor: String, refresh: bool, generation: int) -> Dictionary:
-	var result: Dictionary = await _api.fetch_page(_session, cursor)
-	if generation != _generation:
-		return _failure("CANCELLED")
-	if not result.ok:
-		return result
-	var persisted := await _persist_posts(result.items, refresh)
-	if not persisted.ok:
-		return persisted
-	var page_state := await _write_page_state(result.cursor, result.has_more)
-	return result if page_state.ok else page_state
-
-
-## 角色卡片拿到的预览来自同一动态接口；落库后详情与列表共用同一份数据。
-func accept_post(post: Dictionary) -> void:
+func accept_post_async(post: Dictionary) -> void:
 	if post.is_empty() or str(post.get("id", "")).is_empty():
 		return
-	if _storage_ready:
-		var saved: Dictionary = await _persistence.save_posts([post], {"prune": false})
-		if saved.ok:
-			await _reload_all()
+	var generation := _generation
+	if _is_storage_ready:
+		var saved: Dictionary = await _persistence.save_posts_async([post], {"prune": false})
+		if generation != _generation:
+			return
+		if saved.get("ok", false):
+			await _reload_all_async()
+			if generation != _generation:
+				return
 			return
 	_posts = _merge([post], _posts)
+	_has_feed_loaded = true
+	_recompute_memory_unread()
 	_notify()
 
 
-func load_comments(id: String, more: bool = false) -> void:
+func load_comments_async(id: String, should_load_more: bool = false) -> void:
 	if _comments_blocked(id):
 		return
 	var state := _ensure_comments(id)
-	if state.busy or (more and not state.has_more):
+	var generation := _generation
+	if state.get("busy", false) or (should_load_more and not state.get("has_more", false)):
 		return
-	if not state.loaded and _storage_ready:
-		await _load_cached_comments(id)
+	if not state.get("loaded", false) and _is_storage_ready:
+		await _load_cached_comments_async(id)
+		if generation != _generation:
+			return
 	if _syncing_ids.has(id):
 		return
 	state = _ensure_comments(id)
-	state.busy = true
+	state["busy"] = true
 	_notify()
-	var generation := _generation
-	var cursor: String = state.cursor if more else ""
-	var result := await _fetch_comment_page(id, state, cursor, generation)
+	var cursor := str(state.get("cursor", "")) if should_load_more else ""
+	var result := await _fetch_comment_page_async(id, state, cursor, generation)
 	if generation != _generation:
 		return
 	state = _ensure_comments(id)
-	state.busy = false
-	state.code = result.code
+	state["busy"] = false
+	state["code"] = result.get("code", "")
 	_notify()
 
 
-func _fetch_comment_page(id: String, state: Dictionary, cursor: String, generation: int) -> Dictionary:
-	var result: Dictionary = await _api.fetch_page(_session, cursor, true, id)
-	if generation != _generation:
-		return _failure("CANCELLED")
-	if not result.ok:
-		return result
-	var saved := await _save_comment_page(id, result.items, result.cursor, result.has_more, false, false, state)
-	return result if saved.ok else saved
-
-
-## 增量补齐：从已保存的评论游标继续，直到 has_more=0；不重拉已缓存页。
-func refresh_comments(id: String) -> void:
+func refresh_comments_async(id: String) -> void:
 	if _comments_blocked(id):
 		return
 	var state := _ensure_comments(id)
-	if state.busy or _syncing_ids.has(id):
-		return
-	if not state.loaded and _storage_ready:
-		await _load_cached_comments(id)
-	state = _ensure_comments(id)
-	state.busy = true
-	_notify()
 	var generation := _generation
-	var outcome := await _refresh_comment_pages(id, state, state.cursor, generation)
-	if generation != _generation:
+	if bool(state.get("busy", false)) or _syncing_ids.has(id):
 		return
-	var result: Dictionary = outcome.result
-	if result.ok:
-		var has_more := bool(result.get("has_more", false))
-		var synced := await _save_comment_page(
-			id, [], str(outcome.cursor), has_more, not has_more, false, state)
-		if not synced.ok:
-			result = synced
-		await _reload_all()
-	state = _ensure_comments(id)
-	state.busy = false
-	state.code = result.code
-	_notify()
-
-
-func _refresh_comment_pages(id: String, state: Dictionary, start: String, generation: int) -> Dictionary:
-	var cursor := start
-	var guard := {}
-	var result := {"ok": true, "code": "OK"}
-	for _page_index in MAX_REFRESH_PAGES:
-		guard[cursor] = true
-		result = await _fetch_comment_page(id, state, cursor, generation)
+	if not bool(state.get("loaded", false)) and _is_storage_ready:
+		await _load_cached_comments_async(id, generation)
 		if generation != _generation:
-			return {"result": _failure("CANCELLED"), "cursor": cursor}
-		if not result.ok:
-			break
-		if not result.has_more:
-			break
-		if result.cursor == cursor or guard.has(result.cursor):
-			result = _failure("INVALID_RESPONSE", "comment cursor did not advance")
-			break
-		cursor = result.cursor
-	return {"result": result, "cursor": cursor}
-
-
-func refresh_unread() -> void:
-	if _session.is_empty() or _unread_busy:
-		return
-	_unread_busy = true
-	var generation := _generation
-	var result: Dictionary = await _api.unread(_session)
+			return
+	state = _ensure_comments(id)
+	state["busy"] = true
+	_notify()
+	var result := await _fetch_comment_pages_async(id, state, str(state.get("cursor", "")), generation)
 	if generation != _generation:
 		return
-	if result.ok:
+	if bool(result.get("ok", false)):
+		var page := _dictionary(result.get("data"))
+		var has_more := bool(page.get("has_more", false))
+		result = await _save_comment_page_async(
+			id, [], str(page.get("cursor", "")), has_more, not has_more, false, state
+		)
+		if generation != _generation:
+			return
+		await _reload_all_async()
+		if generation != _generation:
+			return
+	state["busy"] = false
+	state["code"] = str(result.get("code", ""))
+	_notify()
+
+
+func refresh_unread_async() -> void:
+	if _session.is_empty() or _is_unread_busy:
+		return
+	_is_unread_busy = true
+	var generation := _generation
+	var result: Dictionary = await _api.unread_async(_session)
+	if generation != _generation:
+		return
+	if bool(result.get("ok", false)):
 		result = _read_unread_counts(result)
-	if result.ok:
-		await _apply_server_unread(result.data)
-	_unread_busy = false
-	_state.unread_code = result.code
-	unread_changed.emit(_state.unread)
-	latest_unread_changed.emit(get_latest_unread())
-	_log("ready", result.code)
+	if bool(result.get("ok", false)):
+		var applied := await _apply_server_unread_async(_dictionary(result.get("data")))
+		if generation != _generation:
+			return
+		if not bool(applied.get("ok", false)):
+			result = applied
+	_is_unread_busy = false
+	if _pause_after_auth_rejected(result):
+		_notify()
+		return
+	_state["unread_code"] = str(result.get("code", ""))
+	_notify()
+	_log(_phase() if bool(result.get("ok", false)) else PHASE_FAILED, str(result.get("code", "")))
 
 
-## 首屏成功加载后把列表已读水位推给服务端。
-## 只推进服务端基线，不写回本地 server_read_at，也不改任何动态的 read_activity；
-## 失败只记录日志，绝不影响 feed 状态或把本地动态误标为已读。
-func sync_server_read() -> Dictionary:
+func _pause_after_auth_rejected(result: Dictionary) -> bool:
+	if str(result.get("code", "")) != CODE_AUTH_REJECTED:
+		return false
+	if _auth_paused:
+		return true
+	# 令牌失效后继续每 30 秒轮询只会刷 ERROR；暂停并保留已加载缓存，
+	# 等重新登录/start_async 时再恢复。
+	_auth_paused = true
+	if _timer != null:
+		_timer.stop()
+	_state["code"] = CODE_AUTH_REJECTED
+	_state["unread_code"] = CODE_AUTH_REJECTED
+	return true
+
+
+func sync_server_read_async() -> Dictionary:
 	if _session.is_empty():
-		return _failure("NOT_READY")
+		return _failure(CODE_NOT_READY)
 	var generation := _generation
-	var result: Dictionary = await _api.mark_read(_session)
+	var result: Dictionary = await _api.mark_read_async(_session)
 	if generation != _generation:
-		return _failure("CANCELLED")
-	_log("complete", result.code)
+		return _failure(CODE_CANCELLED)
+	_log(PHASE_COMPLETE if bool(result.get("ok", false)) else PHASE_FAILED, str(result.get("code", "")))
 	return result
 
 
 ## 单条已读：只推进该动态的本地 read_activity，并立即落库。
-func mark_post_read(id: String) -> void:
+func mark_post_read_async(id: String) -> void:
 	if id.is_empty():
 		return
-	if _storage_ready:
-		var marked: Dictionary = await _persistence.mark_post_read(id)
-		if not marked.ok:
-			_state.unread_code = marked.code
+	var generation := _generation
+	if _is_storage_ready:
+		var marked: Dictionary = await _persistence.mark_post_read_async(id)
+		if generation != _generation:
+			return
+		if not marked.get("ok", false):
+			_state["unread_code"] = marked.get("code", "")
 			_notify()
 			return
-		await _reload_all()
+		await _reload_all_async()
+		if generation != _generation:
+			return
 		return
 	for index in _posts.size():
-		if str(_posts[index].id) == id:
+		if str(_posts[index].get("id", "")) == id:
+			_posts[index]["last_activity_at"] = str(
+				_posts[index].get("last_activity_at", _posts[index].get("created_at", ""))
+			)
 			_posts[index]["read_activity_at"] = str(_posts[index].get("last_activity_at", ""))
 			_posts[index]["read_activity_id"] = str(_posts[index].get("last_activity_id", ""))
 			break
+	_recompute_memory_unread()
 	_notify()
 
 
 ## 全部已读：本地先行并立即刷新；服务端失败只提示网络异常，不回滚本地圆点。
-func mark_read() -> void:
-	if _storage_ready:
-		await _persistence.mark_all_read()
-		await _reload_all()
+func mark_read_async() -> void:
+	var generation := _generation
+	if _is_storage_ready:
+		var marked: Dictionary = await _persistence.mark_all_read_async()
+		if generation != _generation:
+			return
+		if not bool(marked.get("ok", false)):
+			_state["unread_code"] = str(marked.get("code", ""))
+			_notify()
+			return
+		await _reload_all_async()
+		if generation != _generation:
+			return
 	else:
-		for index in _posts.size():
-			_posts[index]["read_activity_at"] = str(_posts[index].get("last_activity_at", ""))
-			_posts[index]["read_activity_id"] = str(_posts[index].get("last_activity_id", ""))
-		_state.unread = 0
-		_latest_unread.clear()
+		for post in _posts:
+			post["last_activity_at"] = str(post.get("last_activity_at", post.get("created_at", "")))
+			post["read_activity_at"] = str(post.get("last_activity_at", post.get("created_at", "")))
+			post["read_activity_id"] = str(post.get("last_activity_id", ""))
+		_has_feed_loaded = true
+		_recompute_memory_unread()
 		_notify()
 	if _session.is_empty():
 		return
-	var result: Dictionary = await _api.mark_read(_session)
-	if result.ok:
-		await _apply_server_unread(result.data)
-	_state.unread_code = result.code
-	unread_changed.emit(_state.unread)
-	latest_unread_changed.emit(get_latest_unread())
+	var result: Dictionary = await _api.mark_read_async(_session)
+	if generation != _generation:
+		return
+	if bool(result.get("ok", false)):
+		_read_unread_counts(result)
+		result = await _apply_server_unread_async(_dictionary(result.get("data")))
+		if generation != _generation:
+			return
+	_state["unread_code"] = str(result.get("code", ""))
+	_notify()
 
 
-func publish(content: String) -> Dictionary:
-	var result: Dictionary = await _write("", content, "")
+func publish_async(content: String) -> Dictionary:
+	var generation := _generation
+	var result: Dictionary = await _write_async("", content, "")
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
 	_log_write("dynamics_post_publish", result)
 	return result
 
 
-func comment(id: String, content: String, parent_comment_id: String = "") -> Dictionary:
+func comment_async(id: String, content: String, parent_comment_id: String = "") -> Dictionary:
 	var post := _find_post(id)
-	if post.is_empty() or not post.allow_comment:
+	if post.is_empty() or not post.get("allow_comment", false):
 		var detail := "Post not found or comments disabled for post: %s" % id
-		_log_comment_rejected("COMMENT_NOT_ALLOWED", detail)
-		return _failure("COMMENT_NOT_ALLOWED", detail)
+		_log_comment_rejected(CODE_COMMENT_NOT_ALLOWED, detail)
+		return _failure(CODE_COMMENT_NOT_ALLOWED, detail)
 	if not parent_comment_id.is_empty():
-		var found := false
-		for item in get_comments(id).items:
-			found = found or item.id == parent_comment_id
-		if not found:
+		var has_parent := false
+		for item in _ensure_comments(id).get("items", []):
+			has_parent = has_parent or item.get("id", "") == parent_comment_id
+		if not has_parent:
 			var detail := "Parent comment not found: %s" % parent_comment_id
-			_log_comment_rejected("INVALID_REPLY_TARGET", detail)
-			return _failure("INVALID_REPLY_TARGET", detail)
-	var result: Dictionary = await _write(id, content, parent_comment_id)
+			_log_comment_rejected(CODE_INVALID_REPLY_TARGET, detail)
+			return _failure(CODE_INVALID_REPLY_TARGET, detail)
+	var generation := _generation
+	var result: Dictionary = await _write_async(id, content, parent_comment_id)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
 	_log_write("dynamics_comment_created", result)
 	return result
 
 
-func _write(id: String, content: String, parent: String) -> Dictionary:
-	if content.strip_edges().is_empty():
-		return _failure("INVALID_INPUT", "comment content is empty")
-	if _write_blocked(id):
-		return _failure("BUSY", "dynamics write is blocked by another operation")
-	_writing = true
-	var generation := _generation
-	var result: Dictionary = await _api.write(_session, id, content, parent)
-
-	_writing = false
+func _sync_feed_async(cursor: String, should_refresh: bool, generation: int) -> Dictionary:
+	var result: Dictionary = await _api.fetch_page_async(_session, cursor)
 	if generation != _generation:
-		return _failure("CANCELLED", "dynamics write was cancelled")
-	if result.ok:
-		await _accept_written_item(id, result.data.item)
+		return Result.fail(CODE_CANCELLED)
+	result = _validate_page(result)
+	if not bool(result.get("ok", false)):
+		return result
+	var persisted := await _persist_posts_async(_typed_posts(result.get("items", [])), should_refresh)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	if not bool(persisted.get("ok", false)):
+		return persisted
+	_has_feed_loaded = true
+	_state["unread"] = _badge_count(_local_unread)
+	var page_state := await _write_page_state_async(str(result.get("cursor", "")), bool(result.get("has_more", false)))
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	return result if bool(page_state.get("ok", false)) else page_state
+
+
+func _fetch_comment_page_async(id: String, state: Dictionary, cursor: String, generation: int) -> Dictionary:
+	var result: Dictionary = await _api.fetch_page_async(_session, cursor, true, id)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	result = _validate_page(result)
+	if not bool(result.get("ok", false)):
+		return result
+	var saved := await _save_comment_page_async(
+		id,
+		_typed_posts(result.get("items", [])),
+		str(result.get("cursor", "")),
+		bool(result.get("has_more", false)),
+		false,
+		false,
+		state
+	)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	return result if bool(saved.get("ok", false)) else saved
+
+
+func _fetch_comment_pages_async(id: String, state: Dictionary, start_cursor: String, generation: int) -> Dictionary:
+	var cursor := start_cursor
+	var visited: Dictionary[String, bool] = {}
+	for _page_index in MAX_REFRESH_PAGES:
+		if generation != _generation:
+			return Result.fail(CODE_CANCELLED)
+		visited[cursor] = true
+		var result := await _fetch_comment_page_async(id, state, cursor, generation)
+		if generation != _generation:
+			return Result.fail(CODE_CANCELLED)
+		if not bool(result.get("ok", false)):
+			return result
+		var has_more := bool(result.get("has_more", false))
+		var next_cursor := str(result.get("cursor", ""))
+		if not has_more:
+			return Result.ok({"cursor": next_cursor, "has_more": false})
+		if next_cursor.is_empty() or visited.has(next_cursor):
+			return Result.fail(CODE_INVALID_RESPONSE, "comment cursor did not advance")
+		cursor = next_cursor
+	return Result.ok({"cursor": cursor, "has_more": true})
+
+
+func _write_async(id: String, content: String, parent: String) -> Dictionary:
+	if content.strip_edges().is_empty():
+		return Result.fail(CODE_INVALID_INPUT, "comment content is empty")
+	if _write_blocked(id):
+		return Result.fail(CODE_BUSY, "dynamics write is blocked by another operation")
+	_is_writing = true
+	var generation := _generation
+	var result: Dictionary = await _api.write_async(_session, id, content, parent)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	var item: Dictionary = {}
+	if bool(result.get("ok", false)):
+		item = _dictionary(_dictionary(result.get("data")).get("item"))
+		if str(item.get("id", "")).is_empty():
+			result = Result.fail(CODE_INVALID_RESPONSE, "written item is missing its id")
+		else:
+			await _accept_written_item_async(id, item)
+			if generation != _generation:
+				return Result.fail(CODE_CANCELLED)
+	_is_writing = false
 	_notify()
-	return {
-		"ok": result.ok, "code": result.code,
-		"item_id": str(result.data.item.id) if result.ok else "",
-		"detail": str(result.get("detail", "")),
-	}
+	if not bool(result.get("ok", false)):
+		return Result.fail(str(result.get("code", CODE_INVALID_RESPONSE)), str(result.get("detail", "")))
+	return Result.ok({"item_id": str(item.get("id", "")), "item": item.duplicate(true)})
 
 
-func _accept_written_item(id: String, item: Dictionary) -> void:
+func _accept_written_item_async(id: String, item: Dictionary) -> void:
+	var generation := _generation
 	if id.is_empty():
-		await _persist_posts([item], false, false)
+		await _persist_posts_async([item], false, false)
 		return
 	var state := _ensure_comments(id)
-	var saved: Dictionary = await _save_comment_page(
-		id, [item], state.cursor, state.has_more, false, true, state)
-	if saved.ok:
-		await _reload_all()
+	var saved := await _save_comment_page_async(
+		id, [item], str(state.get("cursor", "")), bool(state.get("has_more", false)), false, true, state
+	)
+	if generation != _generation:
+		return
+	if bool(saved.get("ok", false)):
+		await _reload_all_async()
 
 
-func _open_scope() -> bool:
+func _open_scope_async() -> bool:
 	if _persistence == null:
 		return false
 	var scope := AccountScope.compute_key(str(_session.get("server", "")), str(_session.get("username", "")))
 	if scope.is_empty() or _history_root.is_empty():
 		return false
-	var result: Dictionary = await _persistence.open_scope(_history_root, scope)
-	_storage_ready = result.ok
-	return result.ok
+	var generation := _generation
+	var result: Dictionary = await _persistence.open_scope_async(_history_root, scope)
+	if generation == _generation and str(result.get("code", "")) == "STALE_SCOPE":
+		# 聊天历史与动态会并发打开同一作用域；新实现已合并等待，这里再兜底重试一次。
+		result = await _persistence.open_scope_async(_history_root, scope)
+	if generation != _generation:
+		return false
+	_is_storage_ready = result.get("ok", false)
+	if not _is_storage_ready:
+		_state["code"] = str(result.get("code", "STORAGE_UNAVAILABLE"))
+		_notify()
+	return result.get("ok", false)
 
 
-func _reload_all() -> void:
-	if not _storage_ready:
+func _reload_all_async(expected_generation: int = -1) -> void:
+	if expected_generation >= 0 and expected_generation != _generation:
+		return
+	if not _is_storage_ready:
 		return
 	var generation := _generation
-	var result: Dictionary = await _persistence.load_posts()
+	var result: Dictionary = await _persistence.load_posts_async()
 	if generation != _generation:
 		return
-	if not result.ok:
-		_state.code = result.code
+	if not result.get("ok", false):
+		_state["code"] = result.get("code", "")
 		_notify()
 		return
-	_apply_posts(result.data)
-	_state.code = "OK"
+	_apply_posts(_dictionary(result.get("data")))
+	_state["code"] = CODE_OK
 	_notify()
 
 
-func _reload_summary() -> void:
-	if not _storage_ready:
+func _reload_summary_async() -> void:
+	if not _is_storage_ready:
 		_recompute_memory_unread()
 		_notify()
 		return
-	var result: Dictionary = await _persistence.load_summary()
-	if not result.ok:
-		_state.unread_code = result.code
+	var generation := _generation
+	var result: Dictionary = await _persistence.load_summary_async()
+	if generation != _generation:
+		return
+	if not result.get("ok", false):
+		_state["unread_code"] = result.get("code", "")
 		_notify()
 		return
-	_apply_summary(result.data)
+	_apply_summary(_dictionary(result.get("data")))
 	_notify()
 
 
 func _apply_posts(data: Dictionary) -> void:
 	_posts = _typed_posts(data.get("posts", []))
 	if not _posts.is_empty():
-		_feed_loaded = true
-	var state: Dictionary = data.get("state", {})
-	_state.last_read = str(state.get("server_read_at", ""))
-	_state.has_more = bool(state.get("has_more", false))
-	_state.cursor = str(state.get("posts_cursor", ""))
-	_state.revision = int(state.get("revision", 0))
+		_has_feed_loaded = true
+	var state := _dictionary(data.get("state"))
+	_state["last_read"] = str(state.get("server_read_at", ""))
+	_state["has_more"] = bool(state.get("has_more", false))
+	_state["cursor"] = str(state.get("posts_cursor", ""))
+	_state["revision"] = int(state.get("revision", 0))
 	_apply_summary(data)
 
 
-static func _typed_posts(rows: Array) -> Array[Dictionary]:
-	var result: Array[Dictionary] = []
-	for row in rows:
-		if row is Dictionary:
-			result.append(row)
-	return result
-
-
 func _apply_summary(data: Dictionary) -> void:
-	var state: Dictionary = data.get("state", {})
+	var state := _dictionary(data.get("state"))
 	if not state.is_empty():
-		_state.last_read = str(state.get("server_read_at", ""))
-		_state.has_more = bool(state.get("has_more", _state.has_more))
-		_state.cursor = str(state.get("posts_cursor", _state.get("cursor", "")))
-		_state.revision = int(state.get("revision", _state.revision))
+		_state["last_read"] = str(state.get("server_read_at", ""))
+		_state["has_more"] = bool(state.get("has_more", _state.get("has_more", false)))
+		_state["cursor"] = str(state.get("posts_cursor", _state.get("cursor", "")))
+		_state["revision"] = int(state.get("revision", _state.get("revision", 0)))
 	var local_unread := int(data.get("unread_count", 0))
 	var local_comments := int(data.get("local_unread_comments", 0))
-	_state.local_unread_comments = local_comments
-	_state.unread = _badge_count(local_unread)
-	_state.unread_hint = _server_unread > local_unread or _server_comment_unread > local_comments
-	var latest: Dictionary = data.get("latest_unread", {})
-	_latest_unread = {} if not _preview_dismissed.is_empty() else latest
-	unread_changed.emit(_state.unread)
-	latest_unread_changed.emit(get_latest_unread())
+	_local_unread = local_unread
+	_state["local_unread_comments"] = local_comments
+	_state["unread"] = _badge_count(_local_unread)
+	_state["unread_hint"] = _server_unread > local_unread or _server_comment_unread > local_comments
+	var latest := _dictionary(data.get("latest_unread"))
+	_latest_unread = {} if str(latest.get("id", "")) == _preview_dismissed else latest.duplicate(true)
 
 
-## 冷启动尚未拉到 feed 时用服务端总数撑住徽标；缓存存在后完全以本地水位为准。
+# 冷启动尚未拉到 feed 时用服务端总数撑住徽标；缓存存在后完全以本地水位为准。
 func _badge_count(local_unread: int) -> int:
-	if not _feed_loaded and local_unread == 0 and _server_unread > 0:
-		return _server_unread
+	if not _has_feed_loaded and local_unread == 0 and _server_total_unread > 0:
+		return _server_total_unread
 	return local_unread
 
 
-func _write_page_state(cursor: String, has_more: bool) -> Dictionary:
-	if not _storage_ready:
-		_state.cursor = cursor
-		_state.has_more = has_more
+func _write_page_state_async(cursor: String, has_more: bool) -> Dictionary:
+	if not _is_storage_ready:
+		_state["cursor"] = cursor
+		_state["has_more"] = has_more
 		return _success()
-	var result: Dictionary = await _persistence.write_state({
-		"posts_cursor": cursor, "has_more": has_more, "last_sync_ms": _now_ms(),
-	})
-	if not result.ok:
+	var generation := _generation
+	var result: Dictionary = await (
+		_persistence
+		. write_state_async(
+			{
+				"posts_cursor": cursor,
+				"has_more": has_more,
+				"last_sync_ms": MessageTime.get_now_ms(),
+			}
+		)
+	)
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
+	if not result.get("ok", false):
 		return result
-	await _reload_all()
+	await _reload_all_async()
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
 	return _success()
 
 
-func _persist_posts(items: Array, refresh: bool, prune: bool = true) -> Dictionary:
-	if not _storage_ready:
-		_merge_memory(items, refresh)
+func _persist_posts_async(items: Array[Dictionary], should_refresh: bool, should_prune: bool = true) -> Dictionary:
+	if not _is_storage_ready:
+		_merge_memory(items, should_refresh)
 		return _success()
-	var result: Dictionary = await _persistence.save_posts(items, {"prune": refresh and prune})
-	if not result.ok:
+	var generation := _generation
+	var result: Dictionary = await _persistence.save_posts_async(items, {"prune": should_refresh and should_prune})
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
+	if not result.get("ok", false):
 		return result
-	await _reload_all()
+	await _reload_all_async()
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
 	return _success()
 
 
-func _merge_memory(items: Array, refresh: bool) -> void:
-	_posts = _merge([] if refresh else _posts, items)
+func _merge_memory(items: Array[Dictionary], should_refresh: bool) -> void:
+	var existing: Array[Dictionary] = []
+	if not should_refresh:
+		existing = _posts
+	_posts = _merge(existing, items)
 	_posts.assign(_posts.filter(_within_retention))
-	_posts.sort_custom(func(a, b):
-		return (str(a.created_at) > str(b.created_at)
-			or (str(a.created_at) == str(b.created_at) and str(a.id) > str(b.id))))
+	_posts.sort_custom(
+		func(a: Dictionary, b: Dictionary) -> bool:
+			return (
+				str(a.get("created_at", "")) > str(b.get("created_at", ""))
+				or (
+					str(a.get("created_at", "")) == str(b.get("created_at", ""))
+					and str(a.get("id", "")) > str(b.get("id", ""))
+				)
+			)
+	)
 	_recompute_memory_unread()
 
+
 func _within_retention(post: Dictionary) -> bool:
-	var wall := int(Time.get_unix_time_from_system()) + int(Time.get_time_zone_from_system().bias) * 60
-	var cutoff := Time.get_datetime_string_from_unix_time(wall - _retention_days * 86400).replace("T", " ")
-	return str(post.get("created_at", "")).replace("T", " ") >= cutoff
+	var created_ms := MessageTime.convert_to_display_ms(post.get("created_at", ""))
+	var cutoff_ms := MessageTime.get_now_ms() - _retention_days * SECONDS_PER_DAY * MessageTime.MILLISECONDS_PER_SECOND
+	return created_ms >= cutoff_ms
 
 
 func _recompute_memory_unread() -> void:
-	_server_unread = _state.unread
-	_state.local_unread_comments = 0
+	_state["local_unread_comments"] = 0
 	_latest_unread = {}
 	for post in _posts:
 		if is_unread(post):
@@ -574,271 +780,357 @@ func _recompute_memory_unread() -> void:
 	for post in _posts:
 		if is_unread(post):
 			count += 1
-	_state.unread = count
-	_state.unread_hint = false
+	_local_unread = count
+	_state["unread"] = _badge_count(count)
+	_state["unread_hint"] = (
+		_server_unread > count or _server_comment_unread > int(_state.get("local_unread_comments", 0))
+	)
+	if not _latest_unread.is_empty() and str(_latest_unread.get("id", "")) == _preview_dismissed:
+		_latest_unread.clear()
 
 
 func _read_unread_counts(result: Dictionary) -> Dictionary:
-	var count := int(result.data.unread_count)
-	var dynamic_count := int(result.data.get("unread_dynamic_count", 0))
-	var comment_count := int(result.data.get("unread_comment_count", 0))
-	_server_unread = int(dynamic_count)
-	_server_comment_unread = int(comment_count)
-	_state.unread = int(count) if not _feed_loaded else _state.unread
+	var data := _dictionary(result.get("data"))
+	for key in ["unread_count", "unread_dynamic_count", "unread_comment_count"]:
+		if JsonNumber.parse_index(data.get(key, 0)) < 0:
+			return Result.fail(CODE_INVALID_RESPONSE, "invalid unread count: " + key)
+	_server_total_unread = JsonNumber.parse_index(data.get("unread_count", 0))
+	_server_unread = JsonNumber.parse_index(data.get("unread_dynamic_count", _server_total_unread))
+	_server_comment_unread = JsonNumber.parse_index(data.get("unread_comment_count", 0))
 	return result
 
 
-func _apply_server_unread(data: Dictionary) -> void:
-	if not _storage_ready:
+func _apply_server_unread_async(data: Dictionary) -> Dictionary:
+	if not _is_storage_ready:
+		if data.get("last_read_dynamic_at") is String:
+			_state["last_read"] = str(data.get("last_read_dynamic_at", ""))
 		_recompute_memory_unread()
-		return
-	var patch := {"last_sync_ms": _now_ms()}
+		return Result.ok()
+	var patch: Dictionary = {"last_sync_ms": MessageTime.get_now_ms()}
 	if data.get("last_read_dynamic_at") is String:
-		patch["server_read_at"] = data.last_read_dynamic_at
+		patch["server_read_at"] = str(data.get("last_read_dynamic_at", ""))
 	if data.get("last_read_comment_at") is String:
-		patch["server_comment_read_at"] = data.last_read_comment_at
-	var result: Dictionary = await _persistence.write_state(patch)
-	if not result.ok:
-		_state.unread_code = result.code
-		_notify()
+		patch["server_comment_read_at"] = str(data.get("last_read_comment_at", ""))
+	var generation := _generation
+	var result: Dictionary = await _persistence.write_state_async(patch)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	if not bool(result.get("ok", false)):
+		return result
+	await _reload_summary_async()
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	return Result.ok()
+
+
+func _load_cached_comments_async(id: String, expected_generation: int = -1) -> void:
+	if expected_generation >= 0 and expected_generation != _generation:
 		return
-	await _reload_summary()
-
-
-func _load_cached_comments(id: String) -> void:
 	if not _comments.has(id):
 		_comments[id] = _empty_comments()
 	var state: Dictionary = _comments[id]
-	if state.loading or state.loaded or state.cache_attempted or not _storage_ready:
+	if (
+		bool(state.get("loading", false))
+		or bool(state.get("loaded", false))
+		or bool(state.get("cache_attempted", false))
+		or not _is_storage_ready
+	):
 		return
-	state.loading = true
-	state.cache_attempted = true
-	var result: Dictionary = await _persistence.load_comments(id)
-	if not result.ok:
-		state.loading = false
-		state.code = result.code
-		_notify()
+	state["loading"] = true
+	state["cache_attempted"] = true
+	var generation := _generation
+	var result: Dictionary = await _persistence.load_comments_async(id)
+	if generation != _generation or not _comments.has(id):
 		return
-	state.items = result.data.get("comments", [])
-	var meta: Dictionary = result.data.get("comment_state", {})
-	state.cursor = str(meta.get("cursor", ""))
-	state.has_more = bool(meta.get("has_more", false))
-	state.loaded_at_ms = int(meta.get("loaded_at_ms", 0))
-	state.loaded = not state.items.is_empty() or int(state.loaded_at_ms) > 0
-	state.loading = false
+	state["loading"] = false
+	if bool(result.get("ok", false)):
+		_apply_comment_page(state, _dictionary(result.get("data")))
+	else:
+		state["code"] = str(result.get("code", ""))
 	_notify()
 
 
-func _refresh_comments_from_store(id: String) -> void:
-	if not _storage_ready:
-		return
-	var result: Dictionary = await _persistence.load_comments(id)
-	if not result.ok:
-		return
-	if not _comments.has(id):
-		_comments[id] = _empty_comments()
-	var state: Dictionary = _comments[id]
-	state.items = result.data.get("comments", [])
-	var meta: Dictionary = result.data.get("comment_state", {})
-	state.cursor = str(meta.get("cursor", ""))
-	state.has_more = bool(meta.get("has_more", false))
-	state.loaded_at_ms = int(meta.get("loaded_at_ms", 0))
-	state.loaded = true
-	state.loading = false
+func _refresh_comments_from_store_async(id: String) -> Dictionary:
+	if not _is_storage_ready:
+		return Result.fail(CODE_NOT_READY)
+	var generation := _generation
+	var result: Dictionary = await _persistence.load_comments_async(id)
+	if generation != _generation:
+		return Result.fail(CODE_CANCELLED)
+	if bool(result.get("ok", false)):
+		_apply_comment_page(_ensure_comments(id), _dictionary(result.get("data")), true)
+	return result
 
 
-func _save_comment_page(id: String, items: Array, cursor: String, has_more: bool,
-		mark_synced: bool, user_written: bool, state: Dictionary) -> Dictionary:
-	if not _storage_ready:
+func _save_comment_page_async(
+	id: String,
+	items: Array[Dictionary],
+	cursor: String,
+	has_more: bool,
+	should_mark_synced: bool,
+	is_user_written: bool,
+	state: Dictionary
+) -> Dictionary:
+	if not _is_storage_ready:
 		if not items.is_empty():
-			state.items = _merge(state.items, items)
-			_sort_comments(state.items)
-			state.loaded = true
-			state.cursor = cursor
-			state.has_more = has_more
+			state["items"] = _merge(_typed_posts(state.get("items", [])), items)
+			_sort_comments(state.get("items", []))
+		state["loaded"] = true
+		state["cursor"] = cursor
+		state["has_more"] = has_more
 		return _success()
-	var saved: Dictionary = await _persistence.save_comments(id, items, {
-		"cursor": cursor, "has_more": has_more,
-		"mark_synced": mark_synced, "user_written": user_written,
-	})
-	if not saved.ok:
+	var generation := _generation
+	var saved: Dictionary = await (
+		_persistence
+		. save_comments_async(
+			id,
+			items,
+			{
+				"cursor": cursor,
+				"has_more": has_more,
+				"mark_synced": should_mark_synced,
+				"user_written": is_user_written,
+			}
+		)
+	)
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
+	if not saved.get("ok", false):
 		return saved
-	await _refresh_comments_from_store(id)
-	await _reload_summary()
+	var loaded := await _refresh_comments_from_store_async(id)
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
+	if not bool(loaded.get("ok", false)):
+		return loaded
+	await _reload_summary_async()
+	if generation != _generation:
+		return _failure(CODE_CANCELLED)
 	return _success()
 
 
-## 有界发现：只对已缓存且计数增长的动态拉尾部，用户评论过的优先。
-func _schedule_comment_sync() -> void:
-	if _syncing or not _storage_ready or _session.is_empty():
+# 有界发现：只对已缓存且计数增长的动态拉尾部，用户评论过的优先。
+func _schedule_comment_sync_async() -> void:
+	if _is_syncing or not _is_storage_ready or _session.is_empty():
 		return
 	# 服务端评论未读数高于本地聚合时，缓存页里可能藏着未刷新的旧帖回复；
 	# 只对本地前几条做有界尾部探测，找不到就保留通用提示。
 	var probe_all := _server_comment_unread > int(_state.get("local_unread_comments", 0))
-	var candidates: Array = []
+	var candidates: Array[Dictionary] = []
 	for post in _posts:
 		if bool(post.get("needs_comment_sync", false)) or probe_all:
 			candidates.append(post)
-	candidates.sort_custom(func(a, b):
-		if bool(a.get("user_commented", false)) != bool(b.get("user_commented", false)):
-			return bool(a.get("user_commented", false))
-		return str(a.get("last_activity_at", "")) > str(b.get("last_activity_at", "")))
+	candidates.sort_custom(
+		func(a: Dictionary, b: Dictionary) -> bool:
+			if bool(a.get("user_commented", false)) != bool(b.get("user_commented", false)):
+				return bool(a.get("user_commented", false))
+			return str(a.get("last_activity_at", "")) > str(b.get("last_activity_at", ""))
+	)
 	if candidates.size() > SYNC_CANDIDATES:
 		candidates = candidates.slice(0, SYNC_CANDIDATES)
 	if candidates.is_empty():
 		return
-	_sync_candidates(candidates)
+	await _sync_candidates_async(candidates)
 
 
-func _sync_candidates(candidates: Array) -> void:
-	_syncing = true
+func _sync_candidates_async(candidates: Array[Dictionary]) -> void:
+	var generation := _generation
+	_is_syncing = true
 	for post in candidates:
-		var id := str(post.id)
+		if generation != _generation:
+			return
+		if not post is Dictionary:
+			continue
+		var id := str(post.get("id", ""))
+		if id.is_empty():
+			continue
 		_syncing_ids[id] = true
-		await _sync_tail(id)
+		await _sync_tail_async(id)
+		if generation != _generation:
+			return
 		_syncing_ids.erase(id)
-	_syncing = false
+	_is_syncing = false
 
 
-func _sync_tail(id: String) -> void:
+func _sync_tail_async(id: String) -> void:
+	var generation := _generation
 	var state := _ensure_comments(id)
-	if state.busy:
+	if bool(state.get("busy", false)):
 		return
-	if not state.loaded:
-		await _load_cached_comments(id)
+	if not bool(state.get("loaded", false)):
+		await _load_cached_comments_async(id, generation)
+		if generation != _generation:
+			return
 	state = _ensure_comments(id)
-	var outcome: Dictionary = await _sync_tail_pages(id, state, str(state.cursor))
-	if not outcome.ok:
+	var result := await _fetch_comment_pages_async(id, state, str(state.get("cursor", "")), generation)
+	if generation != _generation or not bool(result.get("ok", false)):
 		return
-	var marked := await _save_comment_page(
-		id, [], str(outcome.cursor), bool(outcome.has_more), not bool(outcome.has_more), false, state)
-	if marked.ok:
-		# feed 里的 needs_comment_sync/watermark 必须同步刷新，否则下一轮会重复探测。
-		await _reload_all()
-
-
-func _sync_tail_pages(id: String, state: Dictionary, start_cursor: String) -> Dictionary:
-	var cursor := start_cursor
-	var guard := {}
-	var has_more := false
-	for _page_index in MAX_REFRESH_PAGES:
-		guard[cursor] = true
-		var result: Dictionary = await _api.fetch_page(_session, cursor, true, id)
-		if not result.ok:
-			return {"ok": false}
-		has_more = bool(result.has_more)
-		var saved := await _save_comment_page(id, result.items, result.cursor, result.has_more, false, false, state)
-		if not saved.ok:
-			return {"ok": false}
-		if not has_more:
-			return {"ok": true, "cursor": result.cursor, "has_more": false}
-		if result.cursor == cursor or guard.has(result.cursor):
-			return {"ok": false}
-		cursor = result.cursor
-	return {"ok": true, "cursor": cursor, "has_more": has_more}
-
-
-func _poll() -> void:
-	if _session.is_empty() or _unread_busy:
+	var page := _dictionary(result.get("data"))
+	var has_more := bool(page.get("has_more", false))
+	var marked := await _save_comment_page_async(
+		id, [], str(page.get("cursor", "")), has_more, not has_more, false, state
+	)
+	if generation != _generation:
 		return
-	await refresh_unread()
-	_schedule_comment_sync()
+	if bool(marked.get("ok", false)):
+		await _reload_all_async()
+
+
+func _on_timer_timeout_async() -> void:
+	if _session.is_empty() or _is_unread_busy or _auth_paused:
+		return
+	var generation := _generation
+	await refresh_unread_async()
+	if generation != _generation:
+		return
+	await _schedule_comment_sync_async()
 
 
 func _comments_blocked(id: String) -> bool:
-	return _session.is_empty() or _writing or _find_post(id).is_empty()
+	return _session.is_empty() or _is_writing or _find_post(id).is_empty()
 
 
 func _write_blocked(id: String) -> bool:
-	return _writing or _session.is_empty() or _state.busy \
-		or (not id.is_empty() and get_comments(id).busy)
+	return (
+		_is_writing
+		or _session.is_empty()
+		or bool(_state.get("busy", false))
+		or (not id.is_empty() and bool(_ensure_comments(id).get("busy", false)))
+	)
 
 
 func _ensure_comments(id: String) -> Dictionary:
 	if not _comments.has(id):
 		_comments[id] = _empty_comments()
 	var state: Dictionary = _comments[id]
-	if not state.loaded and not state.loading and not state.cache_attempted and _storage_ready:
-		_load_cached_comments(id)
+	if (
+		not state.get("loaded", false)
+		and not state.get("loading", false)
+		and not state.get("cache_attempted", false)
+		and _is_storage_ready
+	):
+		_load_cached_comments_async.call_deferred(id, _generation)
 	return state
 
 
 func _empty_comments() -> Dictionary:
-	return {"items": [], "has_more": false, "cursor": "", "busy": false,
-		"code": "", "loaded": false, "loading": false, "cache_attempted": false, "loaded_at_ms": 0}
+	var items: Array[Dictionary] = []
+	return {
+		"items": items,
+		"has_more": false,
+		"cursor": "",
+		"busy": false,
+		"code": "",
+		"loaded": false,
+		"loading": false,
+		"cache_attempted": false,
+		"loaded_at_ms": 0
+	}
 
 
-func _merge(existing: Array, incoming: Array) -> Array[Dictionary]:
+func _merge(existing: Array[Dictionary], incoming: Array[Dictionary]) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
-	var ids := {}
+	var ids: Dictionary[String, bool] = {}
 	for item in existing + incoming:
-		if not ids.has(item.id):
+		var id := str(item.get("id", ""))
+		if not id.is_empty() and not ids.has(id):
 			result.append(item.duplicate(true))
-			ids[item.id] = true
+			ids[id] = true
 	return result
 
 
 func _find_post(id: String) -> Dictionary:
 	for item in _posts:
-		if str(item.id) == id:
+		if str(item.get("id", "")) == id:
 			return item
 	return {}
 
 
-func _sort_comments(items: Array) -> void:
-	items.sort_custom(func(a, b):
-		return (str(a.created_at) < str(b.created_at)
-			or (str(a.created_at) == str(b.created_at) and str(a.id) < str(b.id))))
+func _sort_comments(items: Array[Dictionary]) -> void:
+	items.sort_custom(
+		func(a: Dictionary, b: Dictionary) -> bool:
+			return (
+				str(a.get("created_at", "")) < str(b.get("created_at", ""))
+				or (
+					str(a.get("created_at", "")) == str(b.get("created_at", ""))
+					and str(a.get("id", "")) < str(b.get("id", ""))
+				)
+			)
+	)
 
 
 func _phase() -> String:
-	if _state.busy:
-		return "loading"
-	if str(_state.code) not in ["", "OK"] and _posts.is_empty():
-		return "failed"
-	return "ready"
+	if bool(_state.get("busy", false)):
+		return PHASE_LOADING
+	if str(_state.get("code", "")) not in ["", CODE_OK] and _posts.is_empty():
+		return PHASE_FAILED
+	return PHASE_READY
 
 
 func _notify() -> void:
-	_state.phase = _phase()
-	_log("ready", str(_state.code))
-	changed.emit()
-	unread_changed.emit(_state.unread)
+	var snapshot: Dictionary = {"state": get_state(), "posts": _posts, "comments": _comments, "latest": _latest_unread}
+	if snapshot == _last_notification:
+		return
+	_last_notification = snapshot.duplicate(true)
+	_log(_phase(), str(_state.get("code", "")))
+	dynamics_changed.emit()
+	unread_changed.emit(int(_state.get("unread", 0)))
 	latest_unread_changed.emit(get_latest_unread())
 
 
 func _log(phase: String, code: String) -> void:
-	_logger.record_as("business", "dynamics_state", {
-		"phase": phase, "code": code, "reason": "dynamics",
-		"count": _posts.size(), "level": "WARN" if code not in ["", "OK"] else "INFO"})
+	_logger.record_as(
+		"business",
+		"dynamics_state",
+		{
+			"phase": phase,
+			"code": code,
+			"reason": "dynamics",
+			"count": _posts.size(),
+			"level": ModuleLogger.LEVEL_WARN if code not in ["", CODE_OK] else ModuleLogger.LEVEL_INFO
+		}
+	)
 
 
 func _log_write(event: String, result: Dictionary) -> void:
-	var ok: bool = result.get("ok", false)
-	_logger.record_as("business", event, {
-		"phase": "complete" if ok else "failed",
-		"outcome": "success" if ok else "failure",
-		"code": str(result.get("code", "UNKNOWN")),
-		"detail": str(result.get("detail", ""))})
+	var is_ok: bool = result.get("ok", false)
+	_logger.record_as(
+		"business",
+		event,
+		{
+			"phase": PHASE_COMPLETE if is_ok else PHASE_FAILED,
+			"outcome": "success" if is_ok else "failure",
+			"code": str(result.get("code", CODE_UNKNOWN)),
+			"detail": str(result.get("detail", ""))
+		}
+	)
 
 
 func _log_comment_rejected(code: String, detail: String) -> void:
-	_logger.record_as("business", "dynamics_comment_rejected", {
-		"phase": "failed", "code": code, "level": "WARN", "detail": detail})
+	_logger.record_as(
+		"business",
+		"dynamics_comment_rejected",
+		{"phase": PHASE_FAILED, "code": code, "level": ModuleLogger.LEVEL_WARN, "detail": detail}
+	)
 
 
-static func _now_ms() -> int:
-	@warning_ignore("narrowing_conversion")
-	return int(Time.get_unix_time_from_system() * 1000.0)
+func _validate_page(result: Dictionary) -> Dictionary:
+	if not bool(result.get("ok", false)):
+		return result
+	var rows: Variant = result.get("items")
+	if not rows is Array or not result.get("has_more") is bool or not result.get("cursor") is String:
+		return Result.fail(CODE_INVALID_RESPONSE, "invalid dynamics page shape")
+	for row in rows:
+		if not row is Dictionary or str(row.get("id", "")).is_empty():
+			return Result.fail(CODE_INVALID_RESPONSE, "invalid dynamics row")
+	return result
 
 
-static func _failure(code: String, detail: String = "") -> Dictionary:
-	return {"ok": false, "code": code, "detail": detail}
-
-
-static func _success() -> Dictionary:
-	return {"ok": true, "code": "OK", "data": {}}
-
-
-func _exit_tree() -> void:
-	stop()
+func _apply_comment_page(state: Dictionary, data: Dictionary, is_loaded: bool = false) -> void:
+	var items := _typed_posts(data.get("comments", []))
+	var meta := _dictionary(data.get("comment_state"))
+	state["items"] = items
+	state["cursor"] = str(meta.get("cursor", ""))
+	state["has_more"] = bool(meta.get("has_more", false))
+	state["loaded_at_ms"] = int(meta.get("loaded_at_ms", 0))
+	state["loaded"] = is_loaded or not items.is_empty() or int(state.get("loaded_at_ms", 0)) > 0
+	state["loading"] = false

@@ -1,3 +1,4 @@
+// 默认值仅供编辑器预览；运行时由 theme_transition.gd 写入过渡参数。
 shader_type canvas_item;
 
 uniform vec2 origin = vec2(0.0, 0.0);

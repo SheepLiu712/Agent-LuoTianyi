@@ -1,15 +1,15 @@
 [gd_scene format=3]
 
-[ext_resource type="Resource" path="res://resources/platform/geometry.tres" id="isolation_geometry_store"]
-[ext_resource type="Resource" path="res://resources/platform/windows.tres" id="isolation_window_system"]
-[ext_resource type="Resource" path="res://resources/platform/runtime.tres" id="isolation_runtime"]
-[ext_resource type="Resource" path="res://resources/platform/preview.tres" id="isolation_settings"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_geometry.tres" id="isolation_geometry_store"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="isolation_window_system"]
+[ext_resource type="Resource" path="res://resources/platform/platform_runtime_environment.tres" id="isolation_runtime"]
+[ext_resource type="Resource" path="res://resources/settings/chat_preview_settings.tres" id="isolation_settings"]
 [ext_resource type="Script" path="res://src/preview/chat_preview.gd" id="1_script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/avatar/avatar_panel.tscn" id="3_avatar"]
 [ext_resource type="Script" path="res://src/ui/composer_input.gd" id="4_composer"]
-[ext_resource type="Resource" path="res://resources/platform/input.tres" id="isolation_input_service"]
-[ext_resource type="Resource" path="res://resources/platform/files.tres" id="isolation_files"]
+[ext_resource type="Resource" path="res://resources/platform/platform_input_service.tres" id="isolation_input_service"]
+[ext_resource type="Resource" path="res://resources/platform/platform_file_picker.tres" id="isolation_files"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="5_dropdown"]
 
 [node name="ChatPreview" type="Control"]
@@ -180,5 +180,5 @@ text = "发送  ↑"
 unique_name_in_owner = true
 file_mode = 0
 access = 2
-filters = PackedStringArray("*.png, *.jpg, *.jpeg, *.webp ; 图片")
+filters = PackedStringArray("*.png, *.jpg, *.jpeg, *.webp, *.gif ; 图片")
 use_native_dialog = true

@@ -1,5 +1,7 @@
 extends RefCounted
-const PROJECT_URL := "https://github.com/SheepLiu712/Agent-LuoTianyi"
+## 外部链接打开端口；地址由应用层决定，空实现返回 ERR_UNAVAILABLE。
 
-func open_project() -> Error:
+
+## 桌面适配器透传 OS.shell_open 的 Error 结果。
+func open_url(_url: String) -> Error:
 	return ERR_UNAVAILABLE
