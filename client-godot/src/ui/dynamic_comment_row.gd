@@ -3,6 +3,7 @@ extends PanelContainer
 
 const REPLY_MENTION_COLOR := Color("1278ad")
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
+const COMMENT_CORNER_RADIUS := 6
 
 @export var highlight_style: StyleBox
 
@@ -119,9 +120,7 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 		)
 		badge.set_border_width_all(0 if dark else 1)
 		_author_badge.add_theme_stylebox_override("panel", badge)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0, 0, 0, 0)
-	normal.set_corner_radius_all(6)
+	var normal := _build_panel_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0)
 	_normal_style = normal
 	add_theme_stylebox_override("panel", _highlight_for_theme() if _is_highlighted else normal)
 
@@ -134,14 +133,28 @@ func _highlight_for_theme() -> StyleBoxFlat:
 	)
 	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
 	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
-	var box := StyleBoxFlat.new()
-	box.bg_color = Color(accent.r, accent.g, accent.b, 0.10) if _is_dark else soft
-	box.border_color = (
-		Color(0, 0, 0, 0) if _is_dark
-		else (_palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else Color(accent.r, accent.g, accent.b, 0.28))
+	return _build_panel_style(
+		Color(accent.r, accent.g, accent.b, 0.10) if _is_dark else soft,
+		Color(0, 0, 0, 0) if _is_dark else (
+			_palette.get("deep", DesignTokens.ACCENT_DEEP)
+			if yellow
+			else Color(accent.r, accent.g, accent.b, 0.28)
+		),
+		0 if _is_dark else 1
 	)
-	box.set_border_width_all(0 if _is_dark else 1)
-	box.set_corner_radius_all(6)
+
+
+func _build_panel_style(background: Color, border: Color, border_width: int) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = background
+	box.border_color = border
+	box.set_border_width_all(border_width)
+	box.set_corner_radius_all(COMMENT_CORNER_RADIUS)
+	if _normal_style != null:
+		box.content_margin_left = _normal_style.get_content_margin(SIDE_LEFT)
+		box.content_margin_top = _normal_style.get_content_margin(SIDE_TOP)
+		box.content_margin_right = _normal_style.get_content_margin(SIDE_RIGHT)
+		box.content_margin_bottom = _normal_style.get_content_margin(SIDE_BOTTOM)
 	return box
 
 
