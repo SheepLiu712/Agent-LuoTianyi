@@ -14,7 +14,6 @@ const StatusBanner = preload("res://src/ui/status_banner.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const SettingsUiFactory = preload("res://src/ui/settings_ui_factory.gd")
 const UnifiedDropdown = preload("res://src/ui/unified_dropdown.gd")
-const DROPDOWN_SCENE = preload("res://scenes/ui/components/unified_dropdown.tscn")
 const CacheUsageBar = preload("res://src/ui/cache_usage_bar.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
@@ -42,8 +41,10 @@ var _has_scan_succeeded := false
 var _has_importable_media := false
 var _has_imported_all := false
 var _button_action := ACTION_START
-var _is_policy_ui_ready := false
-var _is_storage_extra_ready := false
+var _is_ui_ready := false
+var _has_pending_palette := false
+var _pending_palette: Dictionary = {}
+var _pending_dark := false
 var _has_configuration := false
 var _configuration_generation := 0
 var _active_scan_generation := -1
@@ -56,28 +57,40 @@ var _app_data_directory := ""
 var _settings_store: SettingsStore
 var _scope := ""
 var _cache_stats_labels: Dictionary[String, Label] = {}
-var _storage_bar: CacheUsageBar
-var _storage_summary: Label
-var _storage_limit_label: Label
-var _storage_audio_label: Label
-var _storage_image_label: Label
-var _capacity_dropdown: UnifiedDropdown
 var _cleanup_mode_by_id: Dictionary[String, Dictionary] = {}
-var _media_dir_input: LineEdit
-var _media_dir_btn: Button
 var _pending_media_dir := ""
 
+@onready var _storage_bar: CacheUsageBar = %UsageBar
+@onready var _storage_summary: Label = %StorageSummary
+@onready var _storage_limit_label: Label = %StorageLimit
+@onready var _storage_audio_label: Label = %AudioUsage
+@onready var _storage_image_label: Label = %ImageUsage
+@onready var _capacity_dropdown: UnifiedDropdown = %CapacityDropdown
+@onready var _media_dir_input: LineEdit = %MediaDirectoryInput
+@onready var _media_dir_btn: Button = %ChooseMediaDirectoryButton
 @onready var _media_dir_picker: FileDialog = %MediaDirectoryPicker
 @onready var _migrate_dir_dialog: DecisionDialog = %MediaDirectoryDialog
 
 
 func _ready() -> void:
+	_bind_cache_stats_labels()
+	_populate_capacity_options()
+	_populate_cleanup_modes()
+	_is_ui_ready = true
 	_bind_controller()
 	_bind_preferences()
-	_ensure_policy_ui()
-	_ensure_storage_extras()
 	UiMotion.bind_interactive_cursors(self)
+	_connect_signals()
+	_refresh_controller_view()
+	_apply_initial_theme()
+
+
+func _connect_signals() -> void:
 	%ClearCache.pressed.connect(_request_clear)
+	%PreviewClear.pressed.connect(_preview_cleanup)
+	%CleanupMode.activated.connect(_on_cleanup_mode_activated)
+	_capacity_dropdown.activated.connect(_on_capacity_selected)
+	_media_dir_btn.pressed.connect(_on_media_dir_button_pressed)
 	%MigrateMedia.pressed.connect(_request_migrate)
 	%BrowsePython.pressed.connect(_request_pick)
 	%PythonPicker.file_selected.connect(_on_python_selected)
@@ -89,7 +102,14 @@ func _ready() -> void:
 	_media_dir_picker.canceled.connect(_media_dir_picker.hide)
 	_migrate_dir_dialog.confirmed.connect(_on_migrate_dir_dialog_confirmed)
 	visibility_changed.connect(_on_visibility_changed)
-	_refresh_controller_view()
+
+
+func _apply_initial_theme() -> void:
+	if _has_pending_palette:
+		apply_theme_palette(_pending_palette, _pending_dark)
+	elif _ui_style != null:
+		apply_theme_palette(_ui_style.get_accent_palette(), _ui_style.is_dark())
+	_on_style_changed()
 
 
 func _exit_tree() -> void:
@@ -130,7 +150,7 @@ func setup(
 	_scope = scope
 	_has_configuration = true
 	_configure_controller()
-	if is_node_ready():
+	if _is_ui_ready:
 		_refresh_controller_view()
 
 
@@ -138,7 +158,7 @@ func set_media_migration(migration: MigrationPort) -> void:
 	_migration = migration
 	if _controller != null:
 		_controller.set_migration(migration)
-	if is_node_ready():
+	if _is_ui_ready:
 		_apply_migration()
 		if is_visible_in_tree():
 			_reset_import_view()
@@ -150,7 +170,7 @@ func set_ui_style(ui_style: UiStyleController) -> void:
 	_ui_style = ui_style
 	if _ui_style != null:
 		_ui_style.style_changed.connect(_on_style_changed)
-	if is_node_ready():
+	if _is_ui_ready:
 		_on_style_changed()
 
 
@@ -163,7 +183,7 @@ func set_cache_controller(controller: CacheSettingsController) -> void:
 	if _log != null:
 		_controller.set_logger(_log)
 	_configure_controller()
-	if is_node_ready():
+	if _is_ui_ready:
 		_bind_controller()
 		_refresh_controller_view()
 
@@ -172,13 +192,16 @@ func setup_storage_controls(preferences: ClientPreferences) -> void:
 	if _prefs != null and _prefs.values_changed.is_connected(_on_preferences_changed):
 		_prefs.values_changed.disconnect(_on_preferences_changed)
 	_prefs = preferences
-	if is_node_ready():
+	if _is_ui_ready:
 		_bind_preferences()
 		_sync_storage_controls()
 
 
 func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
-	if not _is_storage_extra_ready:
+	_pending_palette = palette.duplicate(true)
+	_pending_dark = is_dark
+	_has_pending_palette = true
+	if not _is_ui_ready:
 		return
 	var accent: Color = palette.get("accent", Color("66ccff"))
 	SettingsUiFactory.apply_dark_surfaces(self, is_dark, palette)
@@ -186,6 +209,8 @@ func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
 
 
 func _on_style_changed() -> void:
+	if not _is_ui_ready:
+		return
 	StatusBanner.apply_surface_status(%MigrationStatusPanel, %MigrationStatus, _migration_kind, _ui_style)
 	if %CacheStatusPanel.visible:
 		StatusBanner.apply_surface_status(%CacheStatusPanel, %CacheStatus, _cache_kind, _ui_style)
@@ -638,27 +663,6 @@ func _format_bytes(bytes: int) -> String:
 	return "%s bytes" % bytes
 
 
-func _ensure_policy_ui() -> void:
-	if _is_policy_ui_ready:
-		return
-	var content := %CleanupCard.get_node("Content") as VBoxContainer
-	_build_cache_stats_labels(content)
-	_build_cleanup_mode_row(content)
-	_build_preview_row(content)
-	_is_policy_ui_ready = true
-
-
-func _add_stats_label(parent: VBoxContainer, label_name: String, caption: String) -> void:
-	var label := Label.new()
-	label.name = label_name
-	label.text = "%s：尚未统计" % caption
-	label.set_meta(&"caption", caption)
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.theme_type_variation = &"SettingsHelpText"
-	parent.add_child(label)
-	_cache_stats_labels[label_name] = label
-
-
 func _load_capacity() -> void:
 	if _controller == null:
 		return
@@ -678,7 +682,7 @@ func _preview_cleanup() -> void:
 
 
 func _refresh_preview() -> void:
-	if _is_policy_ui_ready:
+	if _is_ui_ready:
 		_preview_cleanup()
 
 
@@ -739,7 +743,7 @@ func _mode_text(mode: Dictionary) -> String:
 
 
 func _render_cache_stats() -> void:
-	if not _is_policy_ui_ready:
+	if not _is_ui_ready:
 		return
 	var stats := _controller.get_cache_stats_snapshot() if _controller != null else {}
 	if stats.is_empty() or not bool(stats.get("ok", false)):
@@ -769,7 +773,7 @@ func _render_cache_stats() -> void:
 
 
 func _render_cache_stats_unscanned() -> void:
-	if not _is_policy_ui_ready:
+	if not _is_ui_ready:
 		return
 	for label: Label in _cache_stats_labels.values():
 		label.text = "%s：尚未统计" % str(label.get_meta(&"caption"))
@@ -777,16 +781,15 @@ func _render_cache_stats_unscanned() -> void:
 
 
 func _update_cache_controls(is_blocked: bool = false) -> void:
-	if not _is_policy_ui_ready:
+	if not _is_ui_ready:
 		return
 	var is_busy := is_blocked or _is_storage_busy()
 	var can_cleanup := not is_busy and _controller.can_cleanup()
 	%ClearCache.disabled = not can_cleanup
 	%PreviewClear.disabled = not can_cleanup
 	%CleanupMode.disabled = is_busy
-	if _is_storage_extra_ready:
-		_capacity_dropdown.disabled = is_busy
-		_media_dir_btn.disabled = is_busy or not _controller.can_migrate_media_root()
+	_capacity_dropdown.disabled = is_busy
+	_media_dir_btn.disabled = is_busy or not _controller.can_migrate_media_root()
 
 
 func _bind_controller() -> void:
@@ -798,86 +801,8 @@ func _bind_controller() -> void:
 		_controller.migration_progress_changed.connect(_on_migration_progress_changed)
 
 
-func _ensure_storage_extras() -> void:
-	if _is_storage_extra_ready:
-		return
-	var column := get_node("Column") as VBoxContainer
-	_build_storage_bar_section()
-	_build_capacity_location_card(column)
-	_is_storage_extra_ready = true
-	_sync_storage_controls()
-
-
-func _build_storage_bar_section() -> void:
-	var content := %StorageCard.get_node("Content") as VBoxContainer
-	var wrap := VBoxContainer.new()
-	wrap.add_theme_constant_override("separation", 8)
-	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 8)
-	_storage_summary = Label.new()
-	_storage_summary.text = "--"
-	_storage_summary.add_theme_font_size_override("font_size", 18)
-	top.add_child(_storage_summary)
-	_storage_limit_label = Label.new()
-	_storage_limit_label.text = "/ 上限 %s" % _capacity_label(CachePolicy.DEFAULT_CAPACITY_MIB)
-	_storage_limit_label.theme_type_variation = &"SettingsHelpText"
-	top.add_child(_storage_limit_label)
-	wrap.add_child(top)
-	_storage_bar = CacheUsageBar.new()
-	wrap.add_child(_storage_bar)
-	var legend := HBoxContainer.new()
-	legend.add_theme_constant_override("separation", 16)
-	_storage_audio_label = Label.new()
-	_storage_audio_label.text = "语音 --"
-	_storage_audio_label.theme_type_variation = &"SettingsHelpText"
-	legend.add_child(_storage_audio_label)
-	_storage_image_label = Label.new()
-	_storage_image_label.text = "聊天图片 --"
-	_storage_image_label.theme_type_variation = &"SettingsHelpText"
-	legend.add_child(_storage_image_label)
-	var hint := Label.new()
-	hint.text = "超出上限时会自动清理最早的文件"
-	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hint.theme_type_variation = &"SettingsHelpText"
-	legend.add_child(hint)
-	wrap.add_child(legend)
-	content.add_child(wrap)
-	content.move_child(wrap, 1)
-
-
-func _build_capacity_location_card(col: VBoxContainer) -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("容量与位置")
-	col.add_child(card.card)
-	col.move_child(card.card, %StorageCard.get_index() + 1)
-	_capacity_dropdown = DROPDOWN_SCENE.instantiate() as UnifiedDropdown
-	_capacity_dropdown.custom_minimum_size = Vector2(200, 40)
-	var items: Array[Dictionary] = []
-	for mib in CachePolicy.list_capacity_options():
-		items.append({"id": str(mib), "label": _capacity_label(mib)})
-	var capacity_error := _capacity_dropdown.set_items(items)
-	if capacity_error != OK:
-		_capacity_dropdown.disabled = true
-		push_error("缓存容量选项无效：%s" % error_string(capacity_error))
-	_capacity_dropdown.activated.connect(_on_capacity_selected)
-	SettingsUiFactory.add_row(card.body, "媒体缓存上限", "超过上限后按最近使用时间自动清理非受保护媒体", [_capacity_dropdown])
-	_media_dir_input = LineEdit.new()
-	_media_dir_input.editable = false
-	_media_dir_input.custom_minimum_size = Vector2(210, 32)
-	_media_dir_input.theme_type_variation = &"SettingsLineEdit"
-	_media_dir_input.placeholder_text = "默认数据目录"
-	_media_dir_btn = Button.new()
-	_media_dir_btn.text = "更改…"
-	_media_dir_btn.custom_minimum_size = Vector2(72, 32)
-	_media_dir_btn.theme_type_variation = &"SettingsButton"
-	_media_dir_btn.pressed.connect(_on_media_dir_button_pressed)
-	SettingsUiFactory.add_row(card.body, "媒体存储目录", "audio/ 和 images/ 可以移到其他磁盘", [_media_dir_input, _media_dir_btn])
-	card.body.add_child(SettingsUiFactory.make_divider())
-	card.body.add_child(SettingsUiFactory.make_security_note("账号记录和受保护的凭据始终保存在 %APPDATA%\\AgentLuo-Godot，不会随媒体目录一起迁移。"))
-
-
 func _sync_storage_controls() -> void:
-	if not _is_storage_extra_ready or _controller == null:
+	if not _is_ui_ready or _controller == null:
 		_update_cache_controls()
 		return
 	_capacity_dropdown.set_selected_id(str(_controller.load_capacity()))
@@ -922,7 +847,7 @@ func _on_migrate_dir_dialog_confirmed() -> void:
 
 
 func _update_storage_bar() -> void:
-	if not _is_storage_extra_ready:
+	if not _is_ui_ready:
 		return
 	var limit_mib := _controller.get_capacity_mib() if _controller != null else CachePolicy.DEFAULT_CAPACITY_MIB
 	_storage_limit_label.text = "/ 上限 %s" % _capacity_label(limit_mib)
@@ -1046,32 +971,29 @@ func _is_unavailable_code(code: String) -> bool:
 	return code in MigrationPort.UNAVAILABLE_CODES
 
 
-func _build_cache_stats_labels(content: VBoxContainer) -> void:
-	var stats := VBoxContainer.new()
-	stats.name = "CacheStats"
-	stats.add_theme_constant_override("separation", 4)
-	content.add_child(stats)
-	_add_stats_label(stats, "CacheStatsTotal", "缓存总量")
-	_add_stats_label(stats, "CacheStatsMessages", "消息")
-	_add_stats_label(stats, "CacheStatsDatabase", "数据库")
-	_add_stats_label(stats, "CacheStatsImages", "图片")
-	_add_stats_label(stats, "CacheStatsUserAudio", "用户语音")
-	_add_stats_label(stats, "CacheStatsAssistantTts", "角色语音缓存")
-	content.move_child(stats, 1)
+func _bind_cache_stats_labels() -> void:
+	_cache_stats_labels = {
+		"CacheStatsTotal": %CacheStatsTotal,
+		"CacheStatsMessages": %CacheStatsMessages,
+		"CacheStatsDatabase": %CacheStatsDatabase,
+		"CacheStatsImages": %CacheStatsImages,
+		"CacheStatsUserAudio": %CacheStatsUserAudio,
+		"CacheStatsAssistantTts": %CacheStatsAssistantTts,
+	}
 
 
-func _build_cleanup_mode_row(content: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
-	row.name = "CleanupModeRow"
-	row.add_theme_constant_override("separation", 12)
-	content.add_child(row)
-	var label := Label.new()
-	label.text = "清理范围"
-	row.add_child(label)
-	var mode := DROPDOWN_SCENE.instantiate() as UnifiedDropdown
-	mode.name = "CleanupMode"
-	mode.custom_minimum_size = Vector2(200, 40)
-	mode.tooltip_text = "自然月按日历月计算；全部缓存不会删除角色语音缓存。"
+func _populate_capacity_options() -> void:
+	var items: Array[Dictionary] = []
+	for mib in CachePolicy.list_capacity_options():
+		items.append({"id": str(mib), "label": _capacity_label(mib)})
+	var capacity_error := _capacity_dropdown.set_items(items)
+	if capacity_error != OK:
+		_capacity_dropdown.disabled = true
+		push_error("缓存容量选项无效：%s" % error_string(capacity_error))
+
+
+func _populate_cleanup_modes() -> void:
+	var mode: UnifiedDropdown = %CleanupMode
 	var items: Array[Dictionary] = []
 	_cleanup_mode_by_id.clear()
 	for months in CachePolicy.MONTH_OPTIONS:
@@ -1086,38 +1008,10 @@ func _build_cleanup_mode_row(content: VBoxContainer) -> void:
 	if error != OK:
 		mode.disabled = true
 		push_error("清理范围选项无效：%s" % error_string(error))
-	mode.activated.connect(func(_id: String) -> void: _refresh_preview())
-	row.add_child(mode)
-	mode.owner = self
-	mode.unique_name_in_owner = true
-	content.move_child(row, 2)
 
 
-func _build_preview_row(content: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
-	row.name = "PreviewRow"
-	row.add_theme_constant_override("separation", 8)
-	content.add_child(row)
-	var release := Label.new()
-	release.name = "ReleasePreview"
-	release.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	release.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	release.theme_type_variation = &"SettingsHelpText"
-	release.text = "预计释放：--（先预览再确认）"
-	row.add_child(release)
-	release.owner = self
-	release.unique_name_in_owner = true
-	var preview := Button.new()
-	preview.name = "PreviewClear"
-	preview.custom_minimum_size = Vector2(112, 40)
-	preview.theme_type_variation = &"SettingsButton"
-	preview.text = "预览释放量"
-	preview.pressed.connect(_preview_cleanup)
-	row.add_child(preview)
-	preview.owner = self
-	preview.unique_name_in_owner = true
-	%ClearCache.reparent(row)
-	content.move_child(row, 3)
+func _on_cleanup_mode_activated(_id: String) -> void:
+	_refresh_preview()
 
 
 func _capacity_label(mib: int) -> String:

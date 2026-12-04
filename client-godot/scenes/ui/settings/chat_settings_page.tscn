@@ -1,0 +1,539 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/chat_settings_page.gd" id="1_chat_page"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="Script" path="res://src/ui/radio_card_group.gd" id="3_radio_cards"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="4_segmented"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="5_toggle"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/quick_prompt_editor.tscn" id="6_quick_prompt_editor"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_input_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85882354, 0.90588236, 0.9411765, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_time_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85882354, 0.90588236, 0.9411765, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_prompts_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85882354, 0.90588236, 0.9411765, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="ChatSettingsPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
+script = ExtResource("1_chat_page")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "聊天与输入"
+
+[node name="Subtitle" type="Label" parent="Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "输入习惯、时间显示和快捷语。"
+autowrap_mode = 3
+
+[node name="InputCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_input_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="InputCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="InputCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="InputCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="InputCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.24705882, 0.33333334, 0.3882353, 1)
+theme_override_font_sizes/font_size = 12
+text = "输入"
+metadata/ps_muted_label = true
+
+[node name="SendMethodRow" type="MarginContainer" parent="InputCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InputCard/Body/SendMethodRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InputCard/Body/SendMethodRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InputCard/Body/SendMethodRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "发送方式"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="InputCard/Body/SendMethodRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "长文本建议用 Ctrl+Enter，可以避免误发送"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="SendMethodRadioCards" type="HBoxContainer" parent="InputCard/Body/SendMethodRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 8
+script = ExtResource("3_radio_cards")
+
+[node name="Divider1" type="ColorRect" parent="InputCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="PasteImageRow" type="MarginContainer" parent="InputCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InputCard/Body/PasteImageRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InputCard/Body/PasteImageRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InputCard/Body/PasteImageRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "粘贴图片时"
+metadata/ps_title_label = true
+
+[node name="PasteImageSegmented" type="PanelContainer" parent="InputCard/Body/PasteImageRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="Divider2" type="ColorRect" parent="InputCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="PreviewImageRow" type="MarginContainer" parent="InputCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InputCard/Body/PreviewImageRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InputCard/Body/PreviewImageRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InputCard/Body/PreviewImageRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "发送前先大图预览"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="InputCard/Body/PreviewImageRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "和「粘贴图片时」配合使用"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="PreviewImageToggle" type="BaseButton" parent="InputCard/Body/PreviewImageRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("5_toggle")
+
+[node name="TimeScrollCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_time_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="TimeScrollCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="TimeScrollCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="TimeScrollCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="TimeScrollCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.24705882, 0.33333334, 0.3882353, 1)
+theme_override_font_sizes/font_size = 12
+text = "时间与滚动"
+metadata/ps_muted_label = true
+
+[node name="TimestampRow" type="MarginContainer" parent="TimeScrollCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TimeScrollCard/Body/TimestampRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TimeScrollCard/Body/TimestampRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TimeScrollCard/Body/TimestampRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "时间戳格式"
+metadata/ps_title_label = true
+
+[node name="TimestampSegmented" type="PanelContainer" parent="TimeScrollCard/Body/TimestampRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="Divider1" type="ColorRect" parent="TimeScrollCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="TimeGroupRow" type="MarginContainer" parent="TimeScrollCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TimeScrollCard/Body/TimeGroupRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TimeScrollCard/Body/TimeGroupRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TimeScrollCard/Body/TimeGroupRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "时间分组间隔"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="TimeScrollCard/Body/TimeGroupRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "两条消息相隔超过这个时间就显示时间条"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="TimeGroupSegmented" type="PanelContainer" parent="TimeScrollCard/Body/TimeGroupRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="Divider2" type="ColorRect" parent="TimeScrollCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="HistoryReplyRow" type="MarginContainer" parent="TimeScrollCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TimeScrollCard/Body/HistoryReplyRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TimeScrollCard/Body/HistoryReplyRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TimeScrollCard/Body/HistoryReplyRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "看历史消息时收到新回复"
+metadata/ps_title_label = true
+
+[node name="HistoryReplySegmented" type="PanelContainer" parent="TimeScrollCard/Body/HistoryReplyRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="QuickPromptsCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_prompts_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="QuickPromptsCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="QuickPromptsCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="QuickPromptsCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="QuickPromptsCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.24705882, 0.33333334, 0.3882353, 1)
+theme_override_font_sizes/font_size = 12
+text = "快捷语"
+metadata/ps_muted_label = true
+
+[node name="EditorWrap" type="MarginContainer" parent="QuickPromptsCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 12
+
+[node name="QuickPromptsEditor" parent="QuickPromptsCard/Body/EditorWrap" instance=ExtResource("6_quick_prompt_editor")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Divider1" type="ColorRect" parent="QuickPromptsCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="EmptyPromptsRow" type="MarginContainer" parent="QuickPromptsCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="QuickPromptsCard/Body/EmptyPromptsRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "在空白会话中显示"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "作为开场提示，点击即可发送"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="QuickPromptsEmptyToggle" type="BaseButton" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("5_toggle")
+
+[node name="Divider2" type="ColorRect" parent="QuickPromptsCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="ComposerPromptsRow" type="MarginContainer" parent="QuickPromptsCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="QuickPromptsCard/Body/ComposerPromptsRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "在输入框旁显示"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "在输入框工具行中显示快捷语按钮"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="QuickPromptsComposerToggle" type="BaseButton" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("5_toggle")

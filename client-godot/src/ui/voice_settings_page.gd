@@ -7,8 +7,6 @@ const ChatSession = preload("res://src/session/chat_session.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const SegmentedControl = preload("res://src/ui/segmented_control.gd")
 const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
-const UNIFIED_DROPDOWN_SCENE = preload("res://scenes/ui/components/unified_dropdown.tscn")
-const PLAY_ICON := preload("res://assets/ui/icons/ui_play.svg")
 const PREF_KEYS: Array[String] = [
 	"voice_auto_play", "audio_output_device", "voice_speed", "voice_pause_on_typing", "voice_pause_on_blur",
 ]
@@ -25,6 +23,7 @@ var _draft_volume := 1.0
 var _auto_play_toggle: ToggleSwitch
 var _volume_slider: HSlider
 var _volume_label: Label
+var _test_button: Button
 var _device_dropdown: UnifiedDropdown
 var _speed_seg: SegmentedControl
 var _pause_typing_toggle: ToggleSwitch
@@ -44,6 +43,8 @@ func setup(
 
 
 func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	if not _has_built_ui:
+		return
 	var deep := _get_palette_color(palette, "deep")
 	var soft := _get_palette_color(palette, "soft")
 	super.apply_theme_palette(palette, is_dark)
@@ -69,56 +70,24 @@ func get_preference_keys() -> Array[String]:
 
 
 func _build_ui() -> void:
-	add_child(SettingsUiFactory.make_header("语音播放", "", SettingsUiFactory.BADGE_LOCAL, "在办公室或公共场合，可以一键关闭自动播报。"))
-	_build_playback_card()
-	_build_pause_card()
-
-
-func _build_playback_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("播放")
-	add_child(card.card)
-	_auto_play_toggle = ToggleSwitch.new()
+	_auto_play_toggle = %AutoPlayToggle
 	_auto_play_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("voice_auto_play", is_on))
-	SettingsUiFactory.add_row(card.body, "收到回复自动播报", "关闭后，可以在气泡下方点「重放」手动收听", [_auto_play_toggle])
-	_volume_slider = HSlider.new()
-	_volume_slider.min_value = 0.0
-	_volume_slider.max_value = 100.0
-	_volume_slider.step = 1.0
-	_volume_slider.custom_minimum_size = Vector2(170, 24)
+	_volume_slider = %VolumeSlider
 	_volume_slider.value_changed.connect(_on_volume_changed)
 	_volume_slider.drag_ended.connect(func(_changed: bool) -> void: commit_draft())
-	_volume_label = Label.new()
-	_volume_label.custom_minimum_size = Vector2(40, 0)
-	_volume_label.add_theme_font_size_override("font_size", 12)
-	_volume_label.text = "100%"
-	var test_button := Button.new()
-	test_button.text = "试听"
-	test_button.icon = PLAY_ICON
-	test_button.set_meta(SettingsUiFactory.META_THEME_ICON, "ui_play")
-	test_button.add_theme_constant_override("icon_max_width", 13)
-	test_button.custom_minimum_size = Vector2(72, 32)
-	test_button.theme_type_variation = &"SettingsButton"
-	test_button.pressed.connect(_on_test_button_pressed)
-	SettingsUiFactory.add_row(card.body, "音量", "控制语音回复与重放的音量", [_volume_slider, _volume_label, test_button])
-	_device_dropdown = UNIFIED_DROPDOWN_SCENE.instantiate() as UnifiedDropdown
-	_device_dropdown.custom_minimum_size = Vector2(220, 34)
+	_volume_label = %VolumeLabel
+	_test_button = %TestToneButton
+	_test_button.pressed.connect(_on_test_button_pressed)
+	_device_dropdown = %OutputDeviceDropdown
 	_device_dropdown.activated.connect(_on_device_selected)
-	SettingsUiFactory.add_row(card.body, "输出设备", "", [_device_dropdown])
-	_speed_seg = SegmentedControl.new()
+	_speed_seg = %VoiceSpeedSegmented
 	_speed_seg.set_items(_make_options("voice_speed", {}, "×"))
 	_speed_seg.segment_selected.connect(func(val: Variant) -> void: _set_draft("voice_speed", float(val)))
-	SettingsUiFactory.add_row(card.body, "播报倍速", "只影响本机播放", [_speed_seg])
-
-
-func _build_pause_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("自动暂停")
-	add_child(card.card)
-	_pause_typing_toggle = ToggleSwitch.new()
+	_pause_typing_toggle = %PauseOnTypingToggle
 	_pause_typing_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("voice_pause_on_typing", is_on))
-	SettingsUiFactory.add_row(card.body, "开始输入时暂停语音", "", [_pause_typing_toggle])
-	_pause_blur_toggle = ToggleSwitch.new()
+	_pause_blur_toggle = %PauseOnBlurToggle
 	_pause_blur_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("voice_pause_on_blur", is_on))
-	SettingsUiFactory.add_row(card.body, "窗口失去焦点时暂停语音", "", [_pause_blur_toggle])
+	_populate_devices()
 
 
 func _populate_devices() -> void:

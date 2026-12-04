@@ -217,13 +217,16 @@ func _refresh_extra_state() -> void:
 	pass
 
 
+## 在运行期完成固定节点绑定后执行，供需要树内状态或控制器的子页接线。
 func _after_build_ui() -> void:
 	pass
 
 
+## 绑定场景中的固定 `%` 节点、注入动态选项并连接信号；固定布局结构必须写在 `.tscn` 中，不得在此创建固定节点。
 func _build_ui() -> void:
 	pass
 
 
+## 将当前草稿与附加状态同步到已绑定的场景控件，不创建固定布局结构。
 func _sync_controls() -> void:
 	pass

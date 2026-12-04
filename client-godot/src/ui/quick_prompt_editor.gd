@@ -27,48 +27,26 @@ var _accent_deep := Color("1278ad")
 var _is_dark := false
 
 
-func _init() -> void:
-	size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	add_theme_constant_override("separation", 8)
-	_flow = HFlowContainer.new()
-	_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_flow.add_theme_constant_override("h_separation", 8)
-	_flow.add_theme_constant_override("v_separation", 8)
-	add_child(_flow)
-	_build_add_row()
-
-
-func _build_add_row() -> void:
-	_add_row = HBoxContainer.new()
-	_add_row.visible = false
-	_add_row.add_theme_constant_override("separation", 8)
-	_add_input = LineEdit.new()
+func _ready() -> void:
+	_flow = %Flow
+	_add_row = %AddRow
+	_add_input = %AddInput
+	_add_confirm = %AddConfirm
+	_add_cancel = %AddCancel
 	_add_input.placeholder_text = "输入快捷语（最多 %d 字），回车添加…" % MAX_LENGTH
 	_add_input.max_length = MAX_LENGTH
-	_add_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_add_input.custom_minimum_size = Vector2(0, 34)
-	_add_input.theme_type_variation = &"SettingsLineEdit"
 	_add_input.text_submitted.connect(func(_text: String) -> void: _commit_add())
-	_add_row.add_child(_add_input)
-	_add_confirm = Button.new()
-	_add_confirm.text = "添加"
-	_add_confirm.custom_minimum_size = Vector2(64, 34)
-	_add_confirm.theme_type_variation = &"SettingsPrimaryButton"
 	_add_confirm.pressed.connect(_commit_add)
-	_add_row.add_child(_add_confirm)
-	_add_cancel = Button.new()
-	_add_cancel.text = "取消"
-	_add_cancel.custom_minimum_size = Vector2(56, 34)
-	_add_cancel.theme_type_variation = &"SettingsButton"
 	_add_cancel.pressed.connect(_cancel_add)
-	_add_row.add_child(_add_cancel)
-	add_child(_add_row)
-
+	_cancel_add()
+	_rebuild()
 
 
 func set_prompts(items: Array[String]) -> void:
-	_cancel_add()
 	_prompts = ClientPreferences.normalize_quick_prompts(items)
+	if not is_node_ready():
+		return
+	_cancel_add()
 	_rebuild()
 
 
@@ -80,7 +58,8 @@ func apply_palette(deep: Color, soft: Color, is_dark: bool) -> void:
 	_accent_deep = deep
 	_accent_soft = soft
 	_is_dark = is_dark
-	_rebuild()
+	if is_node_ready():
+		_rebuild()
 
 
 func _rebuild() -> void:

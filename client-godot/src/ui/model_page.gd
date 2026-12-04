@@ -12,7 +12,6 @@ const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const UiStyleController = preload("res://src/application/ui_style_controller.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
-const SettingsUiFactory = preload("res://src/ui/settings_ui_factory.gd")
 const CARD_SCENE = preload("res://scenes/ui/settings/model_purpose_card.tscn")
 const SECTION_ID := "models"
 const JSON_INDENT := "  "

@@ -13,9 +13,18 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_image.svg" id="image_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_send.svg" id="send_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/media_volume.svg" id="volume_icon"]
+[ext_resource type="Shader" path="res://assets/ui/wallpaper_blur.gdshader" id="wallpaper_shader"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_avatar"]
 shader = ExtResource("3_shader")
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_wallpaper"]
+resource_local_to_scene = true
+shader = ExtResource("wallpaper_shader")
+shader_parameter/rect_size = Vector2(0, 0)
+shader_parameter/blur_radius = 6.0
+shader_parameter/mask_color = Color(1, 1, 1, 0.35)
+shader_parameter/brightness = 1.0
 
 [sub_resource type="StyleBoxEmpty" id="ComposerInputTransparent"]
 content_margin_left = 2.0
@@ -30,9 +39,24 @@ files = ExtResource("isolation_files")
 window_system = ExtResource("isolation_window_system")
 
 [node name="Background" type="Panel" parent="."]
+clip_children = 2
 layout_mode = 2
 mouse_filter = 2
 theme_type_variation = &"ChatSurface"
+
+[node name="ChatWallpaper" type="TextureRect" parent="Background"]
+unique_name_in_owner = true
+visible = false
+material = SubResource("ShaderMaterial_wallpaper")
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 6
 
 [node name="Margin" type="MarginContainer" parent="."]
 unique_name_in_owner = true
@@ -97,6 +121,20 @@ size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
 theme_override_font_sizes/font_size = 12
 autowrap_mode = 3
+
+[node name="ConnectionRetry" type="Button" parent="Margin/Column/HeaderMargin/Heading/Identity/StatusRow"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "重试连接"
+
+[node name="ConnectionCancel" type="Button" parent="Margin/Column/HeaderMargin/Heading/Identity/StatusRow"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "取消连接"
 
 [node name="SepTop" type="HSeparator" parent="Margin/Column"]
 layout_mode = 2
@@ -366,6 +404,15 @@ theme_type_variation = &"ChatIconButton"
 icon = ExtResource("volume_icon")
 icon_alignment = 1
 
+[node name="QuickPromptTool" type="Button" parent="Margin/Column/ComposerSurface/ComposerMargin/ComposerBox/Composer/ToolMargin/ToolRow"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "插入常用快捷语"
+theme_type_variation = &"SettingsButton"
+text = "快捷语"
+
 [node name="Spacer" type="Control" parent="Margin/Column/ComposerSurface/ComposerMargin/ComposerBox/Composer/ToolMargin/ToolRow"]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -441,3 +488,7 @@ file_mode = 0
 access = 2
 filters = PackedStringArray("*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.gif ; 图片")
 use_native_dialog = true
+
+[node name="QuickPromptMenu" type="PopupMenu" parent="."]
+unique_name_in_owner = true
+visible = false

@@ -11,7 +11,6 @@ const ImageCropWindow = preload("res://src/ui/image_crop_window.gd")
 const ImageFraming = preload("res://src/media/image_framing.gd")
 const DEFAULT_BG := preload("res://assets/ui/bg2.jpg")
 const DEFAULT_AVATAR := preload("res://assets/ui/tianyi_icon.png")
-const ROUND_SHADER := preload("res://assets/ui/round_avatar.gdshader")
 const PREF_KEYS: Array[String] = [
 	"avatar_eye_follow", "avatar_report_touch", "avatar_show_unread_card", "avatar_bg_path",
 	"local_chat_title", "local_agent_avatar_path", "avatar_fps", "avatar_pause_on_inactive",
@@ -92,8 +91,10 @@ func refresh_framing() -> void:
 
 
 func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	super.apply_theme_palette(palette, is_dark)
+	if not _has_built_ui:
+		return
 	var deep: Color = _get_palette_color(palette, "deep")
-	SettingsUiFactory.apply_dark_surfaces(self, is_dark, palette)
 	_fps_seg.apply_palette(deep, is_dark)
 
 
@@ -110,129 +111,64 @@ func get_preference_keys() -> Array[String]:
 
 
 func _build_ui() -> void:
-	add_child(SettingsUiFactory.make_header("角色与 Live2D", "", SettingsUiFactory.BADGE_LOCAL, "角色的互动、显示内容和性能。"))
-	_build_interaction_card()
-	_build_bg_card()
-	_build_local_display_card()
-	_build_perf_card()
-	_build_framing_card()
+	_bind_nodes()
+	_populate_options()
+	_connect_signals()
 
 
-func _build_interaction_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("互动")
-	add_child(card.card)
-	_eye_toggle = ToggleSwitch.new()
-	_eye_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_eye_follow", is_on))
-	SettingsUiFactory.add_row(card.body, "眼神跟随鼠标", "", [_eye_toggle])
-	_touch_toggle = ToggleSwitch.new()
-	_touch_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_report_touch", is_on))
-	SettingsUiFactory.add_row(card.body, "上报触摸互动", "关闭后点击角色仍有本地动作反馈，但不会再把触摸事件发送到服务器", [_touch_toggle])
-	_unread_toggle = ToggleSwitch.new()
-	_unread_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_show_unread_card", is_on))
-	SettingsUiFactory.add_row(card.body, "角色上方的未读动态卡片", "想专心聊天时可以关闭", [_unread_toggle])
+func _bind_nodes() -> void:
+	_eye_toggle = %EyeFollowToggle as ToggleSwitch
+	_touch_toggle = %ReportTouchToggle as ToggleSwitch
+	_unread_toggle = %UnreadCardToggle as ToggleSwitch
+	_bg_thumb = %BackgroundThumb
+	_bg_title_label = %BackgroundTitle
+	_bg_reset_btn = %ResetBackgroundButton
+	_title_input = %LocalTitleInput
+	_avatar_preview = %AgentAvatarPreview
+	_avatar_reset_btn = %ResetAvatarButton
+	_fps_seg = %AvatarFpsSegmented as SegmentedControl
+	_pause_inactive_toggle = %PauseInactiveToggle as ToggleSwitch
+	_framing_desc = %FramingDescription
+	_bg_picker = %BackgroundPicker
+	_avatar_picker = %AvatarPicker
 
 
-func _build_bg_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("角色区背景")
-	add_child(card.card)
-	_bg_thumb = TextureRect.new()
-	_bg_thumb.custom_minimum_size = Vector2(68, 120)
-	_bg_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_bg_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_bg_thumb.texture = DEFAULT_BG
-	var pick := Button.new()
-	pick.text = "选择本地图片"
-	pick.custom_minimum_size = Vector2(0, 32)
-	pick.theme_type_variation = &"SettingsButton"
-	pick.pressed.connect(func() -> void: _bg_picker.popup_centered_ratio(PICKER_POPUP_RATIO))
-	_bg_reset_btn = Button.new()
-	_bg_reset_btn.text = "恢复默认"
-	_bg_reset_btn.custom_minimum_size = Vector2(0, 32)
-	_bg_reset_btn.theme_type_variation = &"SettingsButton"
-	_bg_reset_btn.pressed.connect(_reset_bg)
-	var row := SettingsUiFactory.add_row(
-		card.body, "内置背景 · bg2.jpg", "支持 PNG / JPG / WebP，使用和头像相同的解码校验",
-		[pick, _bg_reset_btn], _bg_thumb
-	)
-	_bg_title_label = SettingsUiFactory.find_title_label(row)
-
-
-func _build_local_display_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("本地显示", false, "只改变本机显示，不修改服务端资料")
-	add_child(card.card)
-	_title_input = LineEdit.new()
+func _populate_options() -> void:
 	_title_input.placeholder_text = str(_get_default_value("local_chat_title"))
 	_title_input.max_length = ClientPreferences.MAX_CHAT_TITLE_CHARS
-	_title_input.custom_minimum_size = Vector2(210, 34)
-	_title_input.theme_type_variation = &"SettingsLineEdit"
+	_fps_seg.set_items(_make_options("avatar_fps", {}, " FPS"))
+
+
+func _connect_signals() -> void:
+	_eye_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_eye_follow", is_on))
+	_touch_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_report_touch", is_on))
+	_unread_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_show_unread_card", is_on))
+	%ChooseBackgroundButton.pressed.connect(
+		func() -> void: _bg_picker.popup_centered_ratio(PICKER_POPUP_RATIO)
+	)
+	_bg_reset_btn.pressed.connect(_reset_bg)
 	_title_input.text_changed.connect(
 		func(text: String) -> void: _set_draft("local_chat_title", text, false)
 	)
 	_title_input.text_submitted.connect(func(_text: String) -> void: commit_draft())
 	_title_input.focus_exited.connect(commit_draft)
-	SettingsUiFactory.add_row(card.body, "会话标题", "", [_title_input])
-	_avatar_preview = TextureRect.new()
-	_avatar_preview.custom_minimum_size = Vector2(40, 40)
-	_avatar_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_avatar_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_avatar_preview.texture = DEFAULT_AVATAR
-	var mat := ShaderMaterial.new()
-	mat.shader = ROUND_SHADER
-	_avatar_preview.material = mat
-	var pick := Button.new()
-	pick.text = "更换"
-	pick.custom_minimum_size = Vector2(64, 32)
-	pick.theme_type_variation = &"SettingsButton"
-	pick.pressed.connect(func() -> void: _avatar_picker.popup_centered_ratio(PICKER_POPUP_RATIO))
-	_avatar_reset_btn = Button.new()
-	_avatar_reset_btn.text = "恢复默认"
-	_avatar_reset_btn.custom_minimum_size = Vector2(0, 32)
-	_avatar_reset_btn.theme_type_variation = &"SettingsButton"
+	%ChooseAvatarButton.pressed.connect(
+		func() -> void: _avatar_picker.popup_centered_ratio(PICKER_POPUP_RATIO)
+	)
 	_avatar_reset_btn.pressed.connect(_reset_agent_avatar)
-	SettingsUiFactory.add_row(card.body, "聊天气泡中的角色头像", "默认使用服务器提供的头像", [pick, _avatar_reset_btn], _avatar_preview)
-
-
-func _build_perf_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("性能与省电")
-	add_child(card.card)
-	_fps_seg = SegmentedControl.new()
-	_fps_seg.set_items(_make_options("avatar_fps", {}, " FPS"))
 	_fps_seg.segment_selected.connect(func(v: Variant) -> void: _set_draft("avatar_fps", int(v)))
-	SettingsUiFactory.add_row(card.body, "渲染帧率", "使用核显或笔记本电脑时，建议选 30 FPS", [_fps_seg])
-	_pause_inactive_toggle = ToggleSwitch.new()
-	_pause_inactive_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_pause_on_inactive", is_on))
-	SettingsUiFactory.add_row(card.body, "最小化或失焦时暂停渲染", "降低 GPU 占用和发热", [_pause_inactive_toggle])
+	_pause_inactive_toggle.toggled.connect(
+		func(is_on: bool) -> void: _set_draft("avatar_pause_on_inactive", is_on)
+	)
+	%ResetFramingButton.pressed.connect(_on_reset_framing)
 
 
-func _build_framing_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("")
-	add_child(card.card)
-	var reset := Button.new()
-	reset.text = "重置位置"
-	reset.custom_minimum_size = Vector2(88, 32)
-	reset.theme_type_variation = &"SettingsButton"
-	reset.pressed.connect(_on_reset_framing)
-	var row := SettingsUiFactory.add_row(card.body, "角色位置与缩放", "在角色区可以拖动或用滚轮调整", [reset])
-	_framing_desc = SettingsUiFactory.find_muted_label(row)
-
-
-func _build_dialogs() -> void:
-	_bg_picker = _make_image_dialog()
+func _after_build_ui() -> void:
 	_bg_picker.file_selected.connect(_on_bg_selected)
-	add_child(_bg_picker)
-	_avatar_picker = _make_image_dialog()
+	_bg_picker.canceled.connect(_bg_picker.hide)
 	_avatar_picker.file_selected.connect(_on_avatar_selected)
-	add_child(_avatar_picker)
-
-
-func _make_image_dialog() -> FileDialog:
-	var dlg := FileDialog.new()
-	dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	dlg.access = FileDialog.ACCESS_FILESYSTEM
-	dlg.use_native_dialog = true
-	dlg.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; 图片文件"])
-	dlg.canceled.connect(dlg.hide)
-	return dlg
+	_avatar_picker.canceled.connect(_avatar_picker.hide)
+	refresh_framing()
 
 
 func _sync_controls() -> void:
@@ -250,7 +186,11 @@ func _sync_asset_previews() -> void:
 	var bg_tex: Texture2D = _load_preview_texture(bg_path)
 	_bg_thumb.texture = bg_tex if bg_tex != null else DEFAULT_BG
 	if _bg_title_label != null:
-		_bg_title_label.text = "自定义背景 · %s" % bg_path.get_file() if not bg_path.is_empty() else "内置背景 · bg2.jpg"
+		_bg_title_label.text = (
+			"自定义背景 · %s" % bg_path.get_file()
+			if not bg_path.is_empty()
+			else "内置背景 · bg2.jpg"
+		)
 	_bg_reset_btn.disabled = bg_path.is_empty()
 	var av_path := str(_get_draft_value("local_agent_avatar_path"))
 	var av_tex: Texture2D = _load_preview_texture(av_path)
@@ -277,36 +217,42 @@ func _open_crop_window(path: String, kind: String) -> void:
 	if image == null or image.is_empty():
 		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_INVALID_IMAGE))
 		return
-	var aspect := 1.0
-	var target := ImageFraming.output_size(1.0, AVATAR_TARGET_SIDE)
-	var title := "设置聊天气泡中的角色头像"
-	var description := "拖动图片选择头像区域，滚轮或滑杆缩放。"
-	if kind == "background":
-		aspect = _background_aspect()
-		target = ImageFraming.output_size(aspect, BACKGROUND_MAX_SIDE)
-		title = "设置角色区背景"
-		description = "取景框会跟随当前角色面板比例；拖动图片选择要显示的区域。"
 	_crop_kind = kind
 	_crop_assets = _assets
 	_crop_preferences = _prefs
-	if not is_instance_valid(_crop_window):
-		_crop_window = IMAGE_CROP_WINDOW_SCENE.instantiate() as ImageCropWindow
-		_crop_window.saved.connect(_on_crop_saved)
-		var host: Node = get_window()
-		if host == null:
-			host = self
-		host.add_child(_crop_window)
-	if not _crop_window.present(
-		image,
-		{
-			"title": title,
-			"description": description,
-			"aspect": aspect,
-			"target": target,
-			"save_text": "保存头像" if kind == "avatar" else "保存背景",
-		}
-	):
+	_ensure_crop_window()
+	if not _crop_window.present(image, _build_crop_options(kind)):
 		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_IMAGE_READ_FAILED))
+
+
+func _ensure_crop_window() -> void:
+	if is_instance_valid(_crop_window):
+		return
+	_crop_window = IMAGE_CROP_WINDOW_SCENE.instantiate() as ImageCropWindow
+	_crop_window.saved.connect(_on_crop_saved)
+	var host: Node = get_window()
+	if host == null:
+		host = self
+	host.add_child(_crop_window)
+
+
+func _build_crop_options(kind: String) -> Dictionary:
+	if kind == "background":
+		var aspect := _background_aspect()
+		return {
+			"title": "设置角色区背景",
+			"description": "取景框会跟随当前角色面板比例；拖动图片选择要显示的区域。",
+			"aspect": aspect,
+			"target": ImageFraming.output_size(aspect, BACKGROUND_MAX_SIDE),
+			"save_text": "保存背景",
+		}
+	return {
+		"title": "设置聊天气泡中的角色头像",
+		"description": "拖动图片选择头像区域，滚轮或滑杆缩放。",
+		"aspect": 1.0,
+		"target": ImageFraming.output_size(1.0, AVATAR_TARGET_SIDE),
+		"save_text": "保存头像",
+	}
 
 
 func _background_aspect() -> float:
@@ -346,11 +292,6 @@ func _reset_agent_avatar() -> void:
 func _on_reset_framing() -> void:
 	if _reset_framing.is_valid():
 		_reset_framing.call()
-	refresh_framing()
-
-
-func _after_build_ui() -> void:
-	_build_dialogs()
 	refresh_framing()
 
 

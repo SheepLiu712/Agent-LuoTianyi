@@ -16,6 +16,9 @@ var _top_toggle: ToggleSwitch
 var _close_seg: SegmentedControl
 var _scale_seg: SegmentedControl
 var _reset_btn: Button
+var _pending_palette: Dictionary = {}
+var _pending_is_dark := false
+var _has_pending_palette := false
 
 
 func setup(preferences: ClientPreferences, reset_layout: Callable = Callable()) -> void:
@@ -26,6 +29,11 @@ func setup(preferences: ClientPreferences, reset_layout: Callable = Callable()) 
 
 
 func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	_pending_palette = palette.duplicate(true)
+	_pending_is_dark = is_dark
+	_has_pending_palette = true
+	if not _has_built_ui:
+		return
 	var accent: Color = _get_palette_color(palette, "accent")
 	var deep: Color = _get_palette_color(palette, "deep")
 	var soft: Color = _get_palette_color(palette, "soft")
@@ -48,52 +56,26 @@ func get_preference_keys() -> Array[String]:
 
 
 func _build_ui() -> void:
-	add_child(SettingsUiFactory.make_header("窗口与布局", "", SettingsUiFactory.BADGE_LOCAL, "工作区排布、窗口行为和缩放。"))
-	_build_layout_card()
-	_build_window_card()
-	_build_scale_card()
-
-
-func _build_layout_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("工作区布局")
-	add_child(card.card)
-	_layout_cards = WorkspaceLayoutGroup.new()
-	_layout_cards.layout_selected.connect(func(id: String) -> void: _set_draft(ClientPreferences.KEY_WORKSPACE_LAYOUT, id))
-	var wrap := MarginContainer.new()
-	wrap.add_theme_constant_override("margin_left", 18)
-	wrap.add_theme_constant_override("margin_right", 18)
-	wrap.add_theme_constant_override("margin_top", 8)
-	wrap.add_theme_constant_override("margin_bottom", 14)
-	wrap.add_child(_layout_cards)
-	card.body.add_child(wrap)
-
-
-func _build_window_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("窗口")
-	add_child(card.card)
-	_top_toggle = ToggleSwitch.new()
-	_top_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("always_on_top", is_on))
-	SettingsUiFactory.add_row(card.body, "窗口置顶", "边工作边聊天时保持窗口在最上层", [_top_toggle])
-	_close_seg = SegmentedControl.new()
+	_layout_cards = %WorkspaceLayoutGroup
+	_top_toggle = %AlwaysOnTopToggle
+	_close_seg = %CloseActionSegmented
+	_reset_btn = %ResetLayoutButton
+	_scale_seg = %UiScaleSegmented
 	_close_seg.set_items(_make_options("close_action", {"exit": "退出应用", "tray": "最小化到系统托盘"}))
-	_close_seg.segment_selected.connect(func(id: Variant) -> void: _set_draft("close_action", id))
-	SettingsUiFactory.add_row(card.body, "关闭主窗口时", "", [_close_seg])
-	_reset_btn = Button.new()
-	_reset_btn.text = "重置窗口布局"
-	_reset_btn.custom_minimum_size = Vector2(110, 32)
-	_reset_btn.theme_type_variation = &"SettingsButton"
-	_reset_btn.disabled = not _reset_layout.is_valid()
-	_reset_btn.pressed.connect(_on_reset_layout)
-	SettingsUiFactory.add_row(card.body, "窗口尺寸与分栏比例", "会自动记住。主界面和动态的分栏、输入框高度也会一起重置", [_reset_btn])
-
-
-func _build_scale_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("缩放")
-	add_child(card.card)
-	_scale_seg = SegmentedControl.new()
 	_scale_seg.set_items(_scale_options())
+	_reset_btn.disabled = not _reset_layout.is_valid()
+	_layout_cards.layout_selected.connect(
+		func(id: String) -> void: _set_draft(ClientPreferences.KEY_WORKSPACE_LAYOUT, id)
+	)
+	_top_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("always_on_top", is_on))
+	_close_seg.segment_selected.connect(func(id: Variant) -> void: _set_draft("close_action", id))
+	_reset_btn.pressed.connect(_on_reset_layout)
 	_scale_seg.segment_selected.connect(func(v: Variant) -> void: _set_draft("ui_scale", float(v)))
-	SettingsUiFactory.add_row(card.body, "界面缩放", "多显示器 DPI 不同时可以手动调整", [_scale_seg])
+
+
+func _after_build_ui() -> void:
+	if _has_pending_palette and _ui_style == null:
+		apply_theme_palette(_pending_palette, _pending_is_dark)
 
 
 func _sync_controls() -> void:

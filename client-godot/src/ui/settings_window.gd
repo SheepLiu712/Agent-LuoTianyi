@@ -42,12 +42,6 @@ const AppearancePage = preload("res://src/ui/appearance_page.gd")
 const DataTransferPage = preload("res://src/ui/data_transfer_page.gd")
 const DataTransferController = preload("res://src/session/data_transfer_controller.gd")
 const StoragePage = preload("res://src/ui/storage_settings_page.gd")
-const SEARCH_ICON := preload("res://assets/ui/icons/ui_search.svg")
-const ICON_CHAT := preload("res://assets/ui/icons/ui_chat.svg")
-const ICON_VOICE := preload("res://assets/ui/icons/ui_volume.svg")
-const ICON_AVATAR := preload("res://assets/ui/icons/ui_sparkle.svg")
-const ICON_WINDOW := preload("res://assets/ui/icons/ui_layout.svg")
-const ICON_ADVANCED := preload("res://assets/ui/icons/ui_sliders.svg")
 
 const PAGE_PROFILE := "profile"
 const PAGE_PREFERENCES := PreferencesPage.SECTION_ID
@@ -135,26 +129,27 @@ var _context: Dictionary = {}
 var _client_prefs: ClientPreferences
 var _window_system: WindowSystem = DEFAULT_WINDOW_SYSTEM.duplicate()
 
-var _search_wrap: PanelContainer
-var _search_input: LineEdit
-var _search_icon: TextureRect
-var _empty_label: Label
 var _group_headers: Array[Label] = []
 var _nav_tabs: Dictionary[String, Button] = {}
 var _pane_nodes: Dictionary[String, Control] = {}
-var _storage_pane: VBoxContainer
-var _chat_page: ChatSettingsPage
-var _voice_page: VoiceSettingsPage
-var _avatar_page: AvatarSettingsPage
-var _window_page: WindowSettingsPage
-var _advanced_page: AdvancedSettingsPage
+var _search_panel_style: StyleBoxFlat
 
+@onready var _search_wrap: PanelContainer = %SidebarSearchWrap
+@onready var _search_input: LineEdit = %SidebarSearch
+@onready var _search_icon: TextureRect = %SearchIcon
+@onready var _empty_label: Label = %NoMatchesLabel
 @onready var _preferences_page: PreferencesPage = %PreferencesPage
 @onready var _model_page: ModelPage = %ModelPage
 @onready var _profile_page: ProfilePage = %ProfilePage
 @onready var _appearance_page: AppearancePage = %AppearancePage
+@onready var _chat_page: ChatSettingsPage = %ChatSettingsPage
+@onready var _voice_page: VoiceSettingsPage = %VoiceSettingsPage
+@onready var _avatar_page: AvatarSettingsPage = %AvatarSettingsPage
+@onready var _window_page: WindowSettingsPage = %WindowSettingsPage
+@onready var _storage_pane: VBoxContainer = %StoragePane
 @onready var _data_transfer_page: DataTransferPage = %DataTransferPage
 @onready var _storage_page: StoragePage = %StoragePage
+@onready var _advanced_page: AdvancedSettingsPage = %AdvancedSettingsPage
 @onready var _toast: ToastOverlay = %SaveToast
 @onready var _content_scroll: ScrollContainer = %Content
 
@@ -310,35 +305,11 @@ func _ready() -> void:
 
 
 func _build_new_pages_and_sidebar() -> void:
-	var sections: VBoxContainer = get_node("Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections")
-	sections.add_theme_constant_override("separation", 0)
-	_chat_page = ChatSettingsPage.new()
-	_chat_page.name = "ChatSettingsPage"
-	sections.add_child(_chat_page)
-	_voice_page = VoiceSettingsPage.new()
-	_voice_page.name = "VoiceSettingsPage"
-	sections.add_child(_voice_page)
-	_avatar_page = AvatarSettingsPage.new()
-	_avatar_page.name = "AvatarSettingsPage"
-	sections.add_child(_avatar_page)
-	_window_page = WindowSettingsPage.new()
-	_window_page.name = "WindowSettingsPage"
 	_window_page.layout_reset_completed.connect(
 		func() -> void: _notify("已重置窗口与分栏布局。", NOTICE_KIND_SUCCESS)
 	)
-	sections.add_child(_window_page)
-	_storage_pane = VBoxContainer.new()
-	_storage_pane.name = "StoragePane"
-	_storage_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_storage_pane.add_theme_constant_override("separation", 20)
-	sections.add_child(_storage_pane)
-	_storage_page.reparent(_storage_pane)
-	_data_transfer_page.reparent(_storage_pane)
-	_advanced_page = AdvancedSettingsPage.new()
-	_advanced_page.name = "AdvancedSettingsPage"
 	_advanced_page.open_logs_requested.connect(_on_open_logs_requested)
 	_advanced_page.reset_all_requested.connect(_on_reset_all_requested)
-	sections.add_child(_advanced_page)
 	_pane_nodes = {
 		PAGE_PROFILE: _profile_page,
 		PAGE_PREFERENCES: _preferences_page,
@@ -355,108 +326,29 @@ func _build_new_pages_and_sidebar() -> void:
 
 
 func _rebuild_sidebar_navigation() -> void:
-	var nav_col: VBoxContainer = get_node("Body/Pages/Sidebar/SidebarMargin/NavColumn")
-	var head_gap: Control = nav_col.get_node("HeadGap") as Control
-	_build_sidebar_search(nav_col, head_gap.get_index() + 1)
-	var chat_tab := _clone_nav_tab("ChatTab", "聊天与输入", ICON_CHAT)
-	var voice_tab := _clone_nav_tab("VoiceTab", "语音播放", ICON_VOICE)
-	var avatar_tab := _clone_nav_tab("AvatarTab", "角色与 Live2D", ICON_AVATAR)
-	var window_tab := _clone_nav_tab("WindowTab", "窗口与布局", ICON_WINDOW)
-	var adv_tab := _clone_nav_tab("AdvancedTab", "高级", ICON_ADVANCED)
-	_nav_tabs = {
-		PAGE_PROFILE: %ProfileTab, PAGE_PREFERENCES: %PreferencesTab, PAGE_MODELS: %ModelsTab,
-		PAGE_STYLE: %StyleTab, PAGE_CHAT: chat_tab, PAGE_VOICE: voice_tab, PAGE_AVATAR: avatar_tab,
-		PAGE_WINDOW: window_tab, PAGE_STORAGE: %StorageTab, PAGE_ADVANCED: adv_tab,
-	}
-	var g1 := _make_group_header("账户与陪伴")
-	var g2 := _make_group_header("个性化")
-	var g3 := _make_group_header("桌面与系统")
-	_group_headers = [g1, g2, g3]
-	_empty_label = Label.new()
-	_empty_label.text = "没有匹配的设置"
-	_empty_label.visible = false
-	_empty_label.add_theme_font_size_override("font_size", 12)
-	_empty_label.add_theme_color_override("font_color", MUTED_INK)
-	var ordered: Array[Control] = [
-		g1, %ProfileTab, %PreferencesTab, %ModelsTab,
-		g2, %StyleTab, chat_tab, voice_tab, avatar_tab,
-		g3, window_tab, %StorageTab, adv_tab, _empty_label,
+	_group_headers = [
+		%AccountGroupHeader,
+		%PersonalizationGroupHeader,
+		%DesktopSystemGroupHeader,
 	]
-	var insert_at := _search_wrap.get_index() + 1
-	for item in ordered:
-		if item.get_parent() == null:
-			nav_col.add_child(item)
-		nav_col.move_child(item, insert_at)
-		insert_at += 1
-	for tab: Button in [chat_tab, voice_tab, avatar_tab, window_tab, adv_tab]:
-		tab.owner = self
-		tab.unique_name_in_owner = true
-	for key: String in _nav_tabs:
-		var tab: Button = _nav_tabs[key]
-		tab.pressed.connect(func(): select_page(key))
-
-
-func _build_sidebar_search(nav_col: VBoxContainer, index: int) -> void:
-	_search_wrap = PanelContainer.new()
-	_search_wrap.name = "SidebarSearchWrap"
-	var box := StyleBoxFlat.new()
-	box.bg_color = Color.WHITE
-	box.set_border_width_all(1)
-	box.border_color = SIDEBAR_BORDER
-	box.set_corner_radius_all(6)
-	box.content_margin_left = 10.0
-	box.content_margin_right = 8.0
-	box.content_margin_top = 4.0
-	box.content_margin_bottom = 4.0
-	_search_wrap.add_theme_stylebox_override("panel", box)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	_search_wrap.add_child(row)
-	var ico := TextureRect.new()
-	ico.texture = SEARCH_ICON
-	ico.modulate = MUTED_INK
-	_search_icon = ico
-	ico.custom_minimum_size = Vector2(15, 15)
-	ico.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ico.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ico.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	row.add_child(ico)
-	_search_input = LineEdit.new()
-	_search_input.name = "SidebarSearch"
-	_search_input.placeholder_text = "搜索设置"
-	_search_input.flat = true
-	_search_input.clear_button_enabled = true
-	_search_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_search_input.add_theme_font_size_override("font_size", 12)
+	_nav_tabs = {
+		PAGE_PROFILE: %ProfileTab,
+		PAGE_PREFERENCES: %PreferencesTab,
+		PAGE_MODELS: %ModelsTab,
+		PAGE_STYLE: %StyleTab,
+		PAGE_CHAT: %ChatTab,
+		PAGE_VOICE: %VoiceTab,
+		PAGE_AVATAR: %AvatarTab,
+		PAGE_WINDOW: %WindowTab,
+		PAGE_STORAGE: %StorageTab,
+		PAGE_ADVANCED: %AdvancedTab,
+	}
 	_search_input.text_changed.connect(_on_search_changed)
 	_search_input.focus_entered.connect(func() -> void: _set_sidebar_search_focus(true))
 	_search_input.focus_exited.connect(func() -> void: _set_sidebar_search_focus(false))
-	row.add_child(_search_input)
-	nav_col.add_child(_search_wrap)
-	nav_col.move_child(_search_wrap, index)
-	_search_input.owner = self
-	_search_input.unique_name_in_owner = true
-
-
-func _make_group_header(text: String) -> Label:
-	var lbl := Label.new()
-	lbl.text = text
-	lbl.add_theme_font_size_override("font_size", 11)
-	lbl.add_theme_color_override("font_color", Color("526470"))
-	lbl.custom_minimum_size = Vector2(0, 22)
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-	return lbl
-
-
-func _clone_nav_tab(node_name: String, label: String, icon_tex: Texture2D) -> Button:
-	var tab := %StyleTab.duplicate() as Button
-	tab.name = node_name
-	tab.tooltip_text = label
-	tab.disabled = false
-	tab.button_pressed = false
-	(tab.get_node("Row/Icon") as TextureRect).texture = icon_tex
-	(tab.get_node("Row/Text") as Label).text = label
-	return tab
+	for key: String in _nav_tabs:
+		var tab: Button = _nav_tabs[key]
+		tab.pressed.connect(func() -> void: select_page(key))
 
 
 func _bind_existing_pages() -> void:
@@ -559,18 +451,24 @@ func _sidebar_palette() -> Dictionary[String, Color]:
 	return UiStyleController.compute_sidebar_palette(_active_palette(), false)
 
 
-func _set_sidebar_search_focus(is_focused: bool) -> void:
+func _ensure_search_panel_style() -> StyleBoxFlat:
+	if _search_panel_style != null:
+		return _search_panel_style
 	if _search_wrap == null:
-		return
-	var box := _search_wrap.get_theme_stylebox("panel") as StyleBoxFlat
+		return null
+	var source := _search_wrap.get_theme_stylebox("panel") as StyleBoxFlat
+	_search_panel_style = source.duplicate() as StyleBoxFlat if source != null else StyleBoxFlat.new()
+	_search_wrap.add_theme_stylebox_override("panel", _search_panel_style)
+	return _search_panel_style
+
+
+func _set_sidebar_search_focus(is_focused: bool) -> void:
+	var box := _ensure_search_panel_style()
 	if box == null:
 		return
 	var palette := _sidebar_palette()
 	box.border_color = palette.get("search_focus", DEFAULT_ACCENT) if is_focused else palette.get("search_border", SIDEBAR_BORDER)
-	if _ui_style != null and _ui_style.is_dark():
-		box.set_border_width_all(2 if is_focused else 0)
-	else:
-		box.set_border_width_all(2 if is_focused else 1)
+	box.set_border_width_all(2 if is_focused else (0 if _is_dark_mode() else 1))
 	if _search_icon != null:
 		_search_icon.modulate = palette.get("selected_ink", INK_ACTIVE) if is_focused else palette.get("muted_ink", MUTED_INK)
 
@@ -584,9 +482,18 @@ func _apply_shell_and_sidebar_theme(dark: bool) -> void:
 	side_box.bg_color = palette.get("surface", Color("e8f2f8"))
 	side_box.border_color = palette.get("border", Color("dbe7f0"))
 	%Sidebar.add_theme_stylebox_override("panel", side_box)
-	if _search_wrap != null:
-		var sbox := _search_wrap.get_theme_stylebox("panel") as StyleBoxFlat
-		var is_focused := _search_input != null and _search_input.has_focus()
+	_apply_sidebar_search_theme(palette, dark)
+	for grp in _group_headers:
+		grp.add_theme_color_override("font_color", palette.get("muted_ink", MUTED_INK))
+	_apply_sidebar_navigation_theme(dark)
+	_apply_sidebar_text_theme(dark)
+	_apply_sidebar_toggle_theme(dark)
+
+
+func _apply_sidebar_search_theme(palette: Dictionary[String, Color], dark: bool) -> void:
+	var is_focused := _search_input != null and _search_input.has_focus()
+	var sbox := _ensure_search_panel_style()
+	if sbox != null:
 		sbox.bg_color = palette.get("search_surface", Color.WHITE)
 		sbox.border_color = (
 			palette.get("search_focus", DEFAULT_ACCENT)
@@ -595,18 +502,12 @@ func _apply_shell_and_sidebar_theme(dark: bool) -> void:
 		)
 		sbox.set_border_width_all(2 if is_focused else (0 if dark else 1))
 	if _search_icon != null:
-		var is_focused := _search_input != null and _search_input.has_focus()
 		_search_icon.modulate = (
 			palette.get("selected_ink", INK_ACTIVE)
 			if is_focused
 			else palette.get("muted_ink", MUTED_INK)
 		)
 		_search_icon.texture = _theme_icon("ui_search", dark)
-	for grp in _group_headers:
-		grp.add_theme_color_override("font_color", palette.get("muted_ink", MUTED_INK))
-	_apply_sidebar_navigation_theme(dark)
-	_apply_sidebar_text_theme(dark)
-	_apply_sidebar_toggle_theme(dark)
 
 
 func _apply_sidebar_navigation_theme(dark: bool) -> void:

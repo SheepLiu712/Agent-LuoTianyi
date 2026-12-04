@@ -12,7 +12,6 @@ const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const ImageAttachment = preload("res://src/media/image_attachment.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const Tokens = preload("res://src/ui/design_tokens.gd")
-const DROPDOWN_SCENE = preload("res://scenes/ui/components/unified_dropdown.tscn")
 const PREFERENCE_SECTION := "appearance"
 const THEME_LIGHT := "light"
 const THEME_SYSTEM := "system"
@@ -20,13 +19,6 @@ const THEME_DARK := "dark"
 const STYLE_CRYSTAL := "crystal"
 const WALLPAPER_SLOT := "chat_wallpaper"
 const PERCENT_SCALE := 100.0
-const SLIDER_SIZE := Vector2(168, 24)
-const VALUE_LABEL_WIDTH := 42.0
-const RESET_BUTTON_SIZE := Vector2(104, 30)
-const WALLPAPER_THUMB_SIZE := Vector2(64, 42)
-const PICK_BUTTON_SIZE := Vector2(82, 32)
-const RESET_WALLPAPER_SIZE := Vector2(76, 32)
-const FONT_DROPDOWN_SIZE := Vector2(210, 34)
 const PICKER_RATIO := 0.6
 
 
@@ -160,133 +152,80 @@ func set_user_avatar(texture: Texture2D) -> void:
 
 
 func _build_ui() -> void:
-	var reset_button := Button.new()
-	reset_button.text = "恢复本页默认"
-	reset_button.custom_minimum_size = RESET_BUTTON_SIZE
-	reset_button.theme_type_variation = &"SettingsButton"
-	reset_button.add_theme_font_size_override("font_size", Tokens.FONT_SETTINGS_HELP)
-	reset_button.pressed.connect(_on_reset_defaults_pressed)
-	add_child(
-		SettingsUiFactory.make_header(
-			get_page_title(), "", SettingsUiFactory.BADGE_LOCAL, "修改会实时显示在下方预览中。", reset_button
-		)
-	)
-	_preview = AppearancePreview.new()
+	_bind_nodes()
+	_populate_options()
+	_connect_signals()
+
+
+func _bind_nodes() -> void:
+	_preview = %Preview as AppearancePreview
+	_theme_seg = %ThemeModeSegmented as SegmentedControl
+	_style_seg = %UiStyleSegmented as SegmentedControl
+	_alpha_row = %CrystalAlphaRow
+	_alpha_slider = %CrystalAlphaSlider
+	_alpha_value = %CrystalAlphaValue
+	_accent_swatches = %AccentSwatches as ColorSwatchGroup
+	_wallpaper_thumb = %WallpaperThumb
+	_wallpaper_reset = %ResetWallpaperButton
+	_wallpaper_toggle = %WallpaperToggle as ToggleSwitch
+	_blur_row = %WallpaperBlurRow
+	_blur_slider = %WallpaperBlurSlider
+	_blur_value = %WallpaperBlurValue
+	_mask_row = %WallpaperMaskRow
+	_mask_slider = %WallpaperMaskSlider
+	_font_dropdown = %FontDropdown as UnifiedDropdown
+	_font_size_seg = %FontSizeSegmented as SegmentedControl
+	_density_seg = %DensitySegmented as SegmentedControl
+	_thumb_seg = %ThumbnailSegmented as SegmentedControl
+	_motion_toggle = %ReducedMotionToggle as ToggleSwitch
+	_wallpaper_picker = %WallpaperPicker
+
+
+func _populate_options() -> void:
 	_preview.set_user_avatar(_user_avatar_texture)
-	add_child(_preview)
-	_build_theme_card()
-	_build_color_card()
-	_build_wallpaper_card()
-	_build_typography_card()
-	_build_motion_card()
-	_wallpaper_picker = FileDialog.new()
-	_wallpaper_picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	_wallpaper_picker.access = FileDialog.ACCESS_FILESYSTEM
-	_wallpaper_picker.use_native_dialog = true
-	_wallpaper_picker.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; 图片文件"])
-	_wallpaper_picker.file_selected.connect(_on_wallpaper_file_selected)
-	add_child(_wallpaper_picker)
+	_bind_segment(_theme_seg, PreferenceKey.THEME_MODE)
+	_bind_segment(_style_seg, PreferenceKey.UI_STYLE)
+	_bind_segment(_font_size_seg, PreferenceKey.CHAT_FONT_SIZE)
+	_bind_segment(_density_seg, PreferenceKey.CHAT_DENSITY)
+	_bind_segment(_thumb_seg, PreferenceKey.IMAGE_THUMB_MAX, " px")
+	_accent_swatches.set_swatches(_build_accent_swatch_items())
+	_populate_font_dropdown()
 
 
-func _build_theme_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("主题")
-	add_child(card.card)
-	_theme_seg = _make_segment(PreferenceKey.THEME_MODE)
-	SettingsUiFactory.add_row(card.body, "主题模式", "", [_theme_seg])
-	_style_seg = _make_segment(PreferenceKey.UI_STYLE)
-	SettingsUiFactory.add_row(card.body, "界面风格", "", [_style_seg])
-	_alpha_slider = _make_slider(PreferenceKey.CRYSTAL_ALPHA, PERCENT_SCALE)
-	_alpha_value = _make_value_label()
-	_alpha_row = SettingsUiFactory.add_row(card.body, "清透透明度", "仅在「清透」风格下可调", [_alpha_slider, _alpha_value])
-
-
-func _build_color_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("色彩")
-	add_child(card.card)
-	_accent_swatches = _make_accent_swatches()
-	SettingsUiFactory.add_row(card.body, "强调色", "", [_accent_swatches])
-
-
-func _build_wallpaper_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("聊天背景")
-	add_child(card.card)
-	_wallpaper_thumb = TextureRect.new()
-	_wallpaper_thumb.custom_minimum_size = WALLPAPER_THUMB_SIZE
-	_wallpaper_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_wallpaper_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	var pick_button := Button.new()
-	pick_button.text = "选择图片"
-	pick_button.custom_minimum_size = PICK_BUTTON_SIZE
-	pick_button.theme_type_variation = &"SettingsButton"
-	pick_button.pressed.connect(_on_choose_wallpaper_pressed)
-	_wallpaper_reset = Button.new()
-	_wallpaper_reset.text = "恢复默认"
-	_wallpaper_reset.custom_minimum_size = RESET_WALLPAPER_SIZE
-	_wallpaper_reset.theme_type_variation = &"SettingsButton"
-	_wallpaper_reset.pressed.connect(_on_reset_wallpaper_pressed)
-	_wallpaper_toggle = ToggleSwitch.new()
-	_wallpaper_toggle.toggled.connect(
-		func(is_on: bool) -> void: _on_preference_selected(is_on, PreferenceKey.CHAT_WALLPAPER_ENABLED)
-	)
-	SettingsUiFactory.add_row(
-		card.body,
-		"自定义壁纸",
-		"使用本地图片作为聊天区背景，可随时恢复默认",
-		[pick_button, _wallpaper_reset, _wallpaper_toggle],
-		_wallpaper_thumb
-	)
-	_blur_slider = _make_slider(PreferenceKey.CHAT_WALLPAPER_BLUR)
-	_blur_value = _make_value_label()
-	_blur_row = SettingsUiFactory.add_row(card.body, "背景模糊", "", [_blur_slider, _blur_value])
-	var dark_label := Label.new()
-	dark_label.text = "暗"
-	dark_label.add_theme_font_size_override("font_size", Tokens.FONT_SETTINGS_BADGE)
-	_mask_slider = _make_slider(PreferenceKey.CHAT_WALLPAPER_MASK)
-	var light_label := Label.new()
-	light_label.text = "亮"
-	light_label.add_theme_font_size_override("font_size", Tokens.FONT_SETTINGS_BADGE)
-	_mask_row = SettingsUiFactory.add_row(card.body, "亮暗遮罩", "让气泡里的文字保持足够对比度", [dark_label, _mask_slider, light_label])
-
-
-func _build_typography_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("字体与排版")
-	add_child(card.card)
-	_font_dropdown = DROPDOWN_SCENE.instantiate() as UnifiedDropdown
-	_font_dropdown.custom_minimum_size = FONT_DROPDOWN_SIZE
+func _populate_font_dropdown() -> void:
 	var error := _font_dropdown.set_items(
 		_make_options(PreferenceKey.FONT_FAMILY, OPTION_LABELS.get(PreferenceKey.FONT_FAMILY, {}))
 	)
 	if error != OK:
 		_font_dropdown.disabled = true
 		push_error("外观设置字体选项无效：%s" % error_string(error))
+
+
+func _connect_signals() -> void:
+	%HeaderResetButton.pressed.connect(_on_reset_defaults_pressed)
+	_bind_slider(_alpha_slider, PreferenceKey.CRYSTAL_ALPHA, PERCENT_SCALE)
+	_accent_swatches.swatch_selected.connect(_on_accent_selected)
+	_accent_swatches.swatch_pressed.connect(_on_accent_swatch_pressed)
+	%ChooseWallpaperButton.pressed.connect(_on_choose_wallpaper_pressed)
+	_wallpaper_reset.pressed.connect(_on_reset_wallpaper_pressed)
+	_wallpaper_toggle.toggled.connect(
+		func(is_on: bool) -> void: _on_preference_selected(is_on, PreferenceKey.CHAT_WALLPAPER_ENABLED)
+	)
+	_bind_slider(_blur_slider, PreferenceKey.CHAT_WALLPAPER_BLUR)
+	_bind_slider(_mask_slider, PreferenceKey.CHAT_WALLPAPER_MASK)
 	_font_dropdown.activated.connect(func(id: String) -> void: _on_preference_selected(id, PreferenceKey.FONT_FAMILY))
-	SettingsUiFactory.add_row(card.body, "字体", "", [_font_dropdown])
-	_font_size_seg = _make_segment(PreferenceKey.CHAT_FONT_SIZE)
-	SettingsUiFactory.add_row(card.body, "聊天字号", "", [_font_size_seg])
-	_density_seg = _make_segment(PreferenceKey.CHAT_DENSITY)
-	SettingsUiFactory.add_row(card.body, "排版密度", "气泡之间的间距", [_density_seg])
-	_thumb_seg = _make_segment(PreferenceKey.IMAGE_THUMB_MAX, " px")
-	SettingsUiFactory.add_row(card.body, "图片缩略图上限", "聊天中图片预览的最大边长", [_thumb_seg])
-
-
-func _build_motion_card() -> void:
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("")
-	add_child(card.card)
-	_motion_toggle = ToggleSwitch.new()
 	_motion_toggle.toggled.connect(
 		func(is_on: bool) -> void: _on_preference_selected(is_on, PreferenceKey.REDUCED_MOTION)
 	)
-	SettingsUiFactory.add_row(card.body, "减弱动态效果", "减少过渡动画和弹出效果", [_motion_toggle])
+	_wallpaper_picker.file_selected.connect(_on_wallpaper_file_selected)
 
 
-func _make_segment(key: String, suffix: String = "") -> SegmentedControl:
-	var segment := SegmentedControl.new()
+func _bind_segment(segment: SegmentedControl, key: String, suffix: String = "") -> void:
 	segment.set_items(_make_options(key, OPTION_LABELS.get(key, {}), suffix))
 	segment.segment_selected.connect(_on_preference_selected.bind(key))
-	return segment
 
 
-func _make_accent_swatches() -> ColorSwatchGroup:
+func _build_accent_swatch_items() -> Array[Dictionary]:
 	var items: Array[Dictionary] = []
 	for preset: Variant in ClientPreferences.OPTIONS.get(PreferenceKey.ACCENT_PRESET, []):
 		var id := str(preset)
@@ -303,32 +242,18 @@ func _make_accent_swatches() -> ColorSwatchGroup:
 		"label": "#" + night_color.to_html(false).to_upper(),
 		"color": "#" + night_color.to_html(false),
 	})
-	var swatches := ColorSwatchGroup.new()
-	swatches.set_swatches(items)
-	swatches.swatch_selected.connect(_on_accent_selected)
-	swatches.swatch_pressed.connect(_on_accent_swatch_pressed)
-	return swatches
+	return items
 
 
-func _make_slider(key: String, scale: float = 1.0) -> HSlider:
-	var slider := HSlider.new()
+func _bind_slider(slider: HSlider, key: String, scale: float = 1.0) -> void:
 	var limits: Array = ClientPreferences.RANGES.get(key, [])
 	slider.min_value = float(limits[0]) * scale
 	slider.max_value = float(limits[1]) * scale
 	slider.step = 1.0
-	slider.value = float(_get_default_value(key)) * scale
-	slider.custom_minimum_size = SLIDER_SIZE
+	slider.set_value_no_signal(float(_get_default_value(key)) * scale)
 	slider.value_changed.connect(_on_slider_value_changed.bind(key, scale))
 	slider.drag_started.connect(_on_slider_drag_started)
 	slider.drag_ended.connect(_on_slider_drag_ended)
-	return slider
-
-
-func _make_value_label() -> Label:
-	var label := Label.new()
-	label.custom_minimum_size = Vector2(VALUE_LABEL_WIDTH, 0)
-	label.add_theme_font_size_override("font_size", Tokens.FONT_SETTINGS_HELP)
-	return label
 
 
 func _sync_controls() -> void:

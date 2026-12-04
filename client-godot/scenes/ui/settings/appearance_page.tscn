@@ -2,9 +2,824 @@
 
 [ext_resource type="Script" path="res://src/ui/appearance_page.gd" id="1_appearance"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/appearance_preview.tscn" id="3_preview"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="4_dropdown"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="5_segmented"]
+[ext_resource type="Script" path="res://src/ui/color_swatch_group.gd" id="6_swatches"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="7_toggle"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_theme_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_color_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_wallpaper_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_typography_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_motion_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
 
 [node name="AppearancePage" type="VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
 script = ExtResource("1_appearance")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "外观与主题"
+
+[node name="Spacer" type="Control" parent="Header/TopRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="HeaderResetButton" type="Button" parent="Header/TopRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 30)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+theme_override_font_sizes/font_size = 12
+text = "恢复本页默认"
+
+[node name="Subtitle" type="Label" parent="Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "修改会实时显示在下方预览中。"
+autowrap_mode = 3
+
+[node name="Preview" parent="." instance=ExtResource("3_preview")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ThemeCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_theme_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="ThemeCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="ThemeCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="ThemeCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="ThemeCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "主题"
+metadata/ps_muted_label = true
+
+[node name="ThemeModeRow" type="MarginContainer" parent="ThemeCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ThemeCard/Body/ThemeModeRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="ThemeCard/Body/ThemeModeRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ThemeCard/Body/ThemeModeRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "主题模式"
+metadata/ps_title_label = true
+
+[node name="ThemeModeSegmented" type="PanelContainer" parent="ThemeCard/Body/ThemeModeRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider1" type="ColorRect" parent="ThemeCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="UiStyleRow" type="MarginContainer" parent="ThemeCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ThemeCard/Body/UiStyleRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="ThemeCard/Body/UiStyleRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ThemeCard/Body/UiStyleRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "界面风格"
+metadata/ps_title_label = true
+
+[node name="UiStyleSegmented" type="PanelContainer" parent="ThemeCard/Body/UiStyleRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider2" type="ColorRect" parent="ThemeCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="CrystalAlphaRow" type="MarginContainer" parent="ThemeCard/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ThemeCard/Body/CrystalAlphaRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="ThemeCard/Body/CrystalAlphaRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ThemeCard/Body/CrystalAlphaRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "清透透明度"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="ThemeCard/Body/CrystalAlphaRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "仅在「清透」风格下可调"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="CrystalAlphaSlider" type="HSlider" parent="ThemeCard/Body/CrystalAlphaRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(168, 24)
+layout_mode = 2
+size_flags_vertical = 4
+min_value = 40.0
+max_value = 95.0
+value = 72.0
+
+[node name="CrystalAlphaValue" type="Label" parent="ThemeCard/Body/CrystalAlphaRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(42, 0)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 12
+text = "72%"
+
+[node name="ColorCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_color_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="ColorCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="ColorCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="ColorCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="ColorCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "色彩"
+metadata/ps_muted_label = true
+
+[node name="AccentRow" type="MarginContainer" parent="ColorCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ColorCard/Body/AccentRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="ColorCard/Body/AccentRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ColorCard/Body/AccentRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "强调色"
+metadata/ps_title_label = true
+
+[node name="AccentSwatches" type="HBoxContainer" parent="ColorCard/Body/AccentRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 10
+script = ExtResource("6_swatches")
+
+[node name="WallpaperCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_wallpaper_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="WallpaperCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="WallpaperCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="WallpaperCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="WallpaperCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "聊天背景"
+metadata/ps_muted_label = true
+
+[node name="WallpaperRow" type="MarginContainer" parent="WallpaperCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WallpaperCard/Body/WallpaperRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="WallpaperThumb" type="TextureRect" parent="WallpaperCard/Body/WallpaperRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 42)
+layout_mode = 2
+expand_mode = 1
+stretch_mode = 6
+
+[node name="TextCol" type="VBoxContainer" parent="WallpaperCard/Body/WallpaperRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WallpaperCard/Body/WallpaperRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "自定义壁纸"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="WallpaperCard/Body/WallpaperRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "使用本地图片作为聊天区背景，可随时恢复默认"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ChooseWallpaperButton" type="Button" parent="WallpaperCard/Body/WallpaperRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(82, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "选择图片"
+
+[node name="ResetWallpaperButton" type="Button" parent="WallpaperCard/Body/WallpaperRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(76, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "恢复默认"
+
+[node name="WallpaperToggle" type="BaseButton" parent="WallpaperCard/Body/WallpaperRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("7_toggle")
+
+[node name="Divider1" type="ColorRect" parent="WallpaperCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="WallpaperBlurRow" type="MarginContainer" parent="WallpaperCard/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WallpaperCard/Body/WallpaperBlurRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="WallpaperCard/Body/WallpaperBlurRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WallpaperCard/Body/WallpaperBlurRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "背景模糊"
+metadata/ps_title_label = true
+
+[node name="WallpaperBlurSlider" type="HSlider" parent="WallpaperCard/Body/WallpaperBlurRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(168, 24)
+layout_mode = 2
+size_flags_vertical = 4
+max_value = 20.0
+value = 6.0
+
+[node name="WallpaperBlurValue" type="Label" parent="WallpaperCard/Body/WallpaperBlurRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(42, 0)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 12
+text = "6 px"
+
+[node name="Divider2" type="ColorRect" parent="WallpaperCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="WallpaperMaskRow" type="MarginContainer" parent="WallpaperCard/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WallpaperCard/Body/WallpaperMaskRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="WallpaperCard/Body/WallpaperMaskRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "亮暗遮罩"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "让气泡里的文字保持足够对比度"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="DarkLabel" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 11
+text = "暗"
+
+[node name="WallpaperMaskSlider" type="HSlider" parent="WallpaperCard/Body/WallpaperMaskRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(168, 24)
+layout_mode = 2
+size_flags_vertical = 4
+min_value = -60.0
+max_value = 60.0
+value = 35.0
+
+[node name="LightLabel" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 11
+text = "亮"
+
+[node name="TypographyCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_typography_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="TypographyCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="TypographyCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="TypographyCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="TypographyCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "字体与排版"
+metadata/ps_muted_label = true
+
+[node name="FontRow" type="MarginContainer" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TypographyCard/Body/FontRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TypographyCard/Body/FontRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TypographyCard/Body/FontRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "字体"
+metadata/ps_title_label = true
+
+[node name="FontDropdown" parent="TypographyCard/Body/FontRow/Row" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(210, 34)
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="Divider1" type="ColorRect" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="FontSizeRow" type="MarginContainer" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TypographyCard/Body/FontSizeRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TypographyCard/Body/FontSizeRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TypographyCard/Body/FontSizeRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "聊天字号"
+metadata/ps_title_label = true
+
+[node name="FontSizeSegmented" type="PanelContainer" parent="TypographyCard/Body/FontSizeRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider2" type="ColorRect" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="DensityRow" type="MarginContainer" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TypographyCard/Body/DensityRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TypographyCard/Body/DensityRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TypographyCard/Body/DensityRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "排版密度"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="TypographyCard/Body/DensityRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "气泡之间的间距"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="DensitySegmented" type="PanelContainer" parent="TypographyCard/Body/DensityRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider3" type="ColorRect" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="ThumbnailRow" type="MarginContainer" parent="TypographyCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="TypographyCard/Body/ThumbnailRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="TypographyCard/Body/ThumbnailRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="TypographyCard/Body/ThumbnailRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "图片缩略图上限"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="TypographyCard/Body/ThumbnailRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "聊天中图片预览的最大边长"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ThumbnailSegmented" type="PanelContainer" parent="TypographyCard/Body/ThumbnailRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="MotionCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_motion_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="MotionCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="ReducedMotionRow" type="MarginContainer" parent="MotionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="MotionCard/Body/ReducedMotionRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="MotionCard/Body/ReducedMotionRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="MotionCard/Body/ReducedMotionRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "减弱动态效果"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="MotionCard/Body/ReducedMotionRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "减少过渡动画和弹出效果"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ReducedMotionToggle" type="BaseButton" parent="MotionCard/Body/ReducedMotionRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("7_toggle")
+
+[node name="WallpaperPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.png,*.jpg,*.jpeg,*.webp ; 图片文件")
+use_native_dialog = true

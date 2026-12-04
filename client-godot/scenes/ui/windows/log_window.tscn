@@ -4,6 +4,7 @@
 [ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="2_toggle"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="3_dropdown"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="4_decision"]
 [ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
 [ext_resource type="Resource" path="res://resources/platform/platform_input_service.tres" id="isolation_input_service"]
 [ext_resource type="Resource" path="res://resources/platform/platform_file_picker.tres" id="isolation_files"]
@@ -280,6 +281,35 @@ toggle_mode = true
 button_pressed = true
 text = "DEBUG 0"
 
+[node name="DiagnosticSpacer" type="Control" parent="Panel/Column/TitleRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="DebugLabel" type="Label" parent="Panel/Column/TitleRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "调试日志"
+
+[node name="DebugToggle" type="BaseButton" parent="Panel/Column/TitleRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "运行时开关调试级别日志"
+toggle_mode = true
+script = ExtResource("2_toggle")
+
+[node name="ClearHistoryButton" type="Button" parent="Panel/Column/TitleRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 30)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+theme_override_font_sizes/font_size = 12
+text = "清理历史日志"
+
 [node name="Toolbar" type="HBoxContainer" parent="Panel/Column"]
 layout_mode = 2
 theme_override_constants/separation = 8
@@ -487,8 +517,19 @@ access = 2
 filters = PackedStringArray("*.zip ; ZIP 诊断包")
 use_native_dialog = true
 
+[node name="ClearHistoryDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "确认清理历史归档"
+visible = false
+dialog_text = "清理过去启动的历史日志文件？本次运行的日志会保留。"
+ok_button_text = "清理"
+cancel_button_text = "取消"
+is_destructive = true
+
 [node name="Chrome" type="Control" parent="."]
 unique_name_in_owner = true
 visible = false
 mouse_filter = 2
 script = ExtResource("window_host_adapter")
+
+[connection signal="confirmed" from="ClearHistoryDialog" to="." method="_on_clear_history_confirmed"]
