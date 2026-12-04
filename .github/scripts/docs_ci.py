@@ -63,9 +63,11 @@ def main() -> None:
         }
         for path in paths
     )
+    app = any(path.parts[0] == "app" for path in paths)
     if args.command == "classify":
         print("docs_only=" + str(docs_only).lower())
         print("client_godot=" + str(client_godot).lower())
+        print("app=" + str(app).lower())
     elif docs_only:
         check_links(paths)
     else:

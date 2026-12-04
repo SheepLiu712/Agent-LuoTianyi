@@ -32,6 +32,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       client_godot: ${{ steps.scope.outputs.client_godot }}
+      app: ${{ steps.scope.outputs.app }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
     steps:
@@ -194,7 +195,7 @@ jobs:
 
   app-checks:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.app == 'true'
     name: app-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -353,12 +354,17 @@ jobs:
           changes = results.pop('changes')
           docs_only = changes['outputs'].get('docs_only')
           client_godot = changes['outputs'].get('client_godot')
-          valid_outputs = all(value in ('true', 'false') for value in (docs_only, client_godot))
+          app = changes['outputs'].get('app')
+          valid_outputs = all(value in ('true', 'false') for value in (docs_only, client_godot, app))
           if changes['result'] != 'success' or not valid_outputs:
               raise SystemExit('改动范围或文档引用检查失败')
           failed = {}
           for name, job in results.items():
-              skip = docs_only == 'true' or (name == 'godot-build' and client_godot == 'false')
+              skip = (
+                  docs_only == 'true'
+                  or (name == 'godot-build' and client_godot == 'false')
+                  or (name == 'app-checks' and app == 'false')
+              )
               if job['result'] != ('skipped' if skip else 'success'):
                   failed[name] = job['result']
           if failed:
