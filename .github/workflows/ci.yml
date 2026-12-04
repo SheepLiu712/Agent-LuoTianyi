@@ -291,6 +291,18 @@ jobs:
       - name: Godot 冷导入
         shell: powershell
         run: client-godot/scripts/build.ps1 -ImportOnly -Godot $env:GODOT_BIN
+      - name: 设置 Godot 测试使用的 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装 Godot 回环夹具依赖
+        shell: powershell
+        run: python -m pip install cryptography
+      - name: 运行 Godot 全量自动化行为回归
+        shell: powershell
+        run: >-
+          client-godot/scripts/check.ps1 -Godot $env:GODOT_BIN -SkipImport -Group all
+          -JUnitXml client-godot/artifacts/test-results.xml
       - name: 识别文档变更范围
         run: python .github/scripts/docs_ci.py classify "$env:BASE_SHA"
       - name: 离线检查 Godot 文档链接和锚点
@@ -314,6 +326,14 @@ jobs:
         with:
           name: godot-build-logs
           path: client-godot/artifacts/logs
+      - name: 上传 Godot 自动化测试结果
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: godot-test-results
+          path: |
+            client-godot/artifacts/test-results.xml
+            client-godot/artifacts/logs/**
 
   offline-ci:
     name: offline-ci
@@ -346,7 +366,7 @@ jobs:
           if docs_only == 'true':
               print('文档引用检查通过')
           elif client_godot == 'true':
-              print('Godot 静态与导入检查通过，Godot 自动化行为回归未运行')
+              print('Godot 静态、导入与自动化行为回归检查通过')
           else:
               print('本次改动无需检查 Godot 静态与导入，Godot 自动化行为回归未运行')
           PY

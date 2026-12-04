@@ -62,6 +62,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -
 
 脚本将已有的 `dist/agentluo-<版本>` 打包为自解压 EXE（默认输出到桌面），首次启动时解压到 `%LOCALAPPDATA%\AgentLuo-Single\<启动器版本>` 再启动 `agentluo.exe`，用户数据仍写入 `%APPDATA%\AgentLuo-Godot`。常用参数包括 `-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>` 和 `-SkipRunCheck`。
 
+## 测试
+
+在仓库根目录运行 Godot 导入与全量自动化测试：
+
+```powershell
+client-godot/scripts/check.ps1 -Godot D:\godot\godot4.7.1\godot.exe -Group all
+```
+
+PR 门禁覆盖 L0 静态/导入与 L1–L5（unit、storage、session、contract、scenes），当前基线 34 例；contract 仅连接 `127.0.0.1` 夹具。首次需准备 Python 和夹具依赖 `cryptography`。每次运行使用独立临时用户数据目录，不接触真实账号。
+
+在 `client-godot` 目录仅运行行为测试：
+
+```powershell
+python tests/run_tests.py --godot D:\godot\godot4.7.1\godot.exe --group all
+```
+
+分组、单脚本、自检必红、JUnit、隔离规则、已知缺口和 L6 路线见 [自动化测试说明](tests/README.md)。L6 的 GPU 截图、导出 EXE、真实 FastAPI E2E 与真实账号/付费模型验证不进入 PR 门禁；前文 `--headless --quit-after 3` 仍仅验证启动。
+
 ## 重建原生组件
 
 仓库已包含锁定版本的 Windows x64 预编译插件与 shader，日常构建无需重编。仅在升级依赖或修改原生源码后按以下流程重建，并同步更新 `dependencies.lock.json`：
