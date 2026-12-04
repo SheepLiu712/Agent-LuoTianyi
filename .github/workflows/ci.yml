@@ -30,9 +30,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      base: ${{ steps.scope.outputs.base }}
       docs_only: ${{ steps.scope.outputs.docs_only }}
       client_godot: ${{ steps.scope.outputs.client_godot }}
+      server: ${{ steps.scope.outputs.server }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      cli: ${{ steps.scope.outputs.cli }}
       app: ${{ steps.scope.outputs.app }}
+      admin: ${{ steps.scope.outputs.admin }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
     steps:
@@ -46,7 +51,12 @@ jobs:
           if [ -n "${BASE_SHA:-}" ] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --unshallow origin
           fi
-          python .github/scripts/docs_ci.py classify "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          base="$BASE_SHA"
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            base=$(git rev-parse HEAD^1)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          python .github/scripts/docs_ci.py classify "$base" >> "$GITHUB_OUTPUT"
       - name: 检查 Markdown 链接和锚点
         if: steps.scope.outputs.docs_only == 'true'
         run: |
@@ -56,11 +66,11 @@ jobs:
           echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  $archive" | sha256sum --check
           mkdir "$RUNNER_TEMP/link-checker"
           tar -xzf "$archive" --directory "$RUNNER_TEMP/link-checker" --wildcards --no-anchored 'lychee' --strip-components=1
-          PATH="$RUNNER_TEMP/link-checker:$PATH" python .github/scripts/docs_ci.py check "$BASE_SHA"
+          PATH="$RUNNER_TEMP/link-checker:$PATH" python .github/scripts/docs_ci.py check "${{ steps.scope.outputs.base }}"
 
   server-lint:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.server == 'true'
     name: server-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -86,7 +96,7 @@ jobs:
 
   server-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.server == 'true'
     name: server-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -127,7 +137,7 @@ jobs:
 
   desktop-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.desktop == 'true'
     name: desktop-tests
     runs-on: windows-2022
     timeout-minutes: 20
@@ -167,7 +177,7 @@ jobs:
 
   cli-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.cli == 'true'
     name: cli-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -246,7 +256,7 @@ jobs:
 
   admin-build:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.admin == 'true'
     name: admin-build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -354,16 +364,30 @@ jobs:
           changes = results.pop('changes')
           docs_only = changes['outputs'].get('docs_only')
           client_godot = changes['outputs'].get('client_godot')
+          server = changes['outputs'].get('server')
+          desktop = changes['outputs'].get('desktop')
+          cli = changes['outputs'].get('cli')
           app = changes['outputs'].get('app')
-          valid_outputs = all(value in ('true', 'false') for value in (docs_only, client_godot, app))
+          admin = changes['outputs'].get('admin')
+          valid_outputs = all(
+              value in ('true', 'false')
+              for value in (docs_only, client_godot, server, desktop, cli, app, admin)
+          )
           if changes['result'] != 'success' or not valid_outputs:
               raise SystemExit('改动范围或文档引用检查失败')
+          required = {
+              'server-lint': server,
+              'server-tests': server,
+              'desktop-tests': desktop,
+              'cli-tests': cli,
+              'app-checks': app,
+              'admin-build': admin,
+              'godot-build': client_godot,
+          }
           failed = {}
           for name, job in results.items():
-              skip = (
-                  docs_only == 'true'
-                  or (name == 'godot-build' and client_godot == 'false')
-                  or (name == 'app-checks' and app == 'false')
+              skip = docs_only == 'true' or (
+                  name in required and required[name] == 'false'
               )
               if job['result'] != ('skipped' if skip else 'success'):
                   failed[name] = job['result']
