@@ -33,7 +33,6 @@ const Tokens = preload("res://src/ui/design_tokens.gd")
 const ClientPreferences = preload("res://src/application/client_preferences.gd")
 const ComposerInput = preload("res://src/ui/composer_input.gd")
 const ComposerResizeHandle = preload("res://src/ui/composer_resize_handle.gd")
-const WallpaperShader = preload("res://assets/ui/wallpaper_blur.gdshader")
 const DefaultChatAvatar = preload("res://assets/ui/tianyi_icon.png")
 const DecisionDialogScene = preload("res://scenes/ui/components/decision_dialog.tscn")
 const ConnectionPhase = WebSocketTransport.Phase
@@ -150,24 +149,21 @@ var _has_announced_auth := false
 var _has_announced_history_incomplete := false
 var _is_refresh_queued := false
 var _volume_trigger: PopupToggle
-var _connection_retry: Button
-var _connection_cancel: Button
 var _prefs: ClientPreferences
 var _local_assets: LocalAssetStore
-var _wallpaper_rect: TextureRect
 var _wallpaper_mat: ShaderMaterial
-var _composer_prompt_btn: Button
-var _composer_prompt_menu: PopupMenu
 var _server_agent_avatar: Texture2D
 var _loaded_wallpaper_path := ""
 var _loaded_wallpaper_tex: Texture2D
 
 @onready var _background: Panel = $Background
+@onready var _wallpaper_rect: TextureRect = %ChatWallpaper
 @onready var _title: Label = $Margin/Column/HeaderMargin/Heading/Identity/Title
 @onready var _avatar: TextureRect = $Margin/Column/HeaderMargin/Heading/Avatar
-@onready var _status_row: HBoxContainer = $Margin/Column/HeaderMargin/Heading/Identity/StatusRow
 @onready var _status_dot: Panel = %StatusDot
 @onready var _status: Label = %Status
+@onready var _connection_retry: Button = %ConnectionRetry
+@onready var _connection_cancel: Button = %ConnectionCancel
 @onready var _composer_box: PanelContainer = %ComposerBox
 @onready var _history_status: Label = %HistoryStatus
 @onready var _history_retry: Button = %HistoryRetry
@@ -195,6 +191,8 @@ var _loaded_wallpaper_tex: Texture2D
 @onready var _remove_button: Button = %RemoveImage
 @onready var _empty_welcome: CenterContainer = %EmptyWelcome
 @onready var _quick_prompts: HFlowContainer = %QuickPrompts
+@onready var _composer_prompt_btn: Button = %QuickPromptTool
+@onready var _composer_prompt_menu: PopupMenu = %QuickPromptMenu
 @onready var _hint: Label = %Hint
 
 
@@ -208,6 +206,7 @@ func _ready() -> void:
 	_status_dot_style.bg_color = DOT_OFFLINE
 	_status_dot_style.set_corner_radius_all(STATUS_DOT_RADIUS)
 	_status_dot.add_theme_stylebox_override("panel", _status_dot_style)
+	_ensure_wallpaper_node()
 	_bind_control_actions()
 	_apply_ui_style()
 	_scroll.set_preferences(_prefs)
@@ -235,23 +234,27 @@ func _exit_tree() -> void:
 	flush_drafts()
 	files.cancel()
 	files.bind(null)
-	if files.image_selected.is_connected(_on_files_image_selected):
-		files.image_selected.disconnect(_on_files_image_selected)
-	if files.canceled.is_connected(_on_files_canceled):
-		files.canceled.disconnect(_on_files_canceled)
+	_disconnect_tree_signals()
 	_disconnect_session_signals()
 	if is_instance_valid(_session):
 		_session.stop_user_audio()
 	if _text_draft != null:
 		_text_draft.dispose()
+	_is_initialized = false
+	_is_refresh_queued = false
+
+
+func _disconnect_tree_signals() -> void:
+	if files.image_selected.is_connected(_on_files_image_selected):
+		files.image_selected.disconnect(_on_files_image_selected)
+	if files.canceled.is_connected(_on_files_canceled):
+		files.canceled.disconnect(_on_files_canceled)
 	if _prefs != null and _prefs.values_changed.is_connected(_on_prefs_changed):
 		_prefs.values_changed.disconnect(_on_prefs_changed)
 	if _ui_style != null and _ui_style.style_changed.is_connected(_on_style_changed):
 		_ui_style.style_changed.disconnect(_on_style_changed)
 	if get_window().focus_entered.is_connected(_on_window_focus_entered):
 		get_window().focus_entered.disconnect(_on_window_focus_entered)
-	_is_initialized = false
-	_is_refresh_queued = false
 
 
 func set_ui_style(style: UiStyleController) -> void:
@@ -363,17 +366,26 @@ func _on_prefs_changed(keys: Array[String]) -> void:
 	if keys.is_empty():
 		_apply_personalization()
 		return
+	_apply_changed_pref_keys(keys)
+
+
+func _apply_changed_pref_keys(keys: Array[String]) -> void:
 	if keys.has("send_shortcut"):
 		_sync_send_shortcut()
 		_update_density()
 	if keys.has("local_chat_title") or keys.has("local_agent_avatar_path"):
 		_sync_local_identity()
-	if keys.has("quick_prompts") or keys.has("show_quick_prompts_empty") or keys.has("show_quick_prompts_composer"):
+	if _has_any_key(keys, ["quick_prompts", "show_quick_prompts_empty", "show_quick_prompts_composer"]):
 		_sync_quick_prompts()
-	for key in keys:
-		if key in WALLPAPER_KEYS:
-			_apply_dark_and_wallpaper_style()
-			break
+	if _has_any_key(keys, WALLPAPER_KEYS):
+		_apply_dark_and_wallpaper_style()
+
+
+static func _has_any_key(keys: Array[String], targets: Array[String]) -> bool:
+	for target in targets:
+		if keys.has(target):
+			return true
+	return false
 
 
 func _apply_personalization() -> void:
@@ -394,20 +406,8 @@ func _sync_send_shortcut() -> void:
 
 
 func _ensure_wallpaper_node() -> void:
-	if _wallpaper_rect != null:
-		return
-	_background.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
-	_wallpaper_mat = ShaderMaterial.new()
-	_wallpaper_mat.shader = WallpaperShader
-	_wallpaper_rect = TextureRect.new()
-	_wallpaper_rect.name = "ChatWallpaper"
-	_wallpaper_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_wallpaper_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_wallpaper_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_wallpaper_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_wallpaper_rect.material = _wallpaper_mat
-	_wallpaper_rect.visible = false
-	_background.add_child(_wallpaper_rect)
+	_wallpaper_rect = %ChatWallpaper
+	_wallpaper_mat = _wallpaper_rect.material as ShaderMaterial
 
 
 func _apply_dark_and_wallpaper_style() -> void:
@@ -424,7 +424,7 @@ func _apply_header_colors(is_dark: bool) -> void:
 
 
 func _apply_wallpaper_visual(is_dark: bool) -> void:
-	if _wallpaper_rect == null:
+	if _wallpaper_mat == null:
 		_ensure_wallpaper_node()
 	var wallpaper: Dictionary = _ui_style.get_wallpaper_config() if _ui_style != null else {}
 	var is_enabled := bool(wallpaper.get("enabled", false))
@@ -500,22 +500,6 @@ func _sync_quick_prompts() -> void:
 
 
 func _sync_composer_prompt_button(prompts: Array[String], is_enabled: bool) -> void:
-	if _composer_prompt_btn == null:
-		var toolbar := _image_button.get_parent() as HBoxContainer
-		if toolbar == null:
-			return
-		_composer_prompt_btn = Button.new()
-		_composer_prompt_btn.name = "QuickPromptTool"
-		_composer_prompt_btn.text = "快捷语"
-		_composer_prompt_btn.tooltip_text = "插入常用快捷语"
-		_composer_prompt_btn.custom_minimum_size = Vector2(0, QUICK_PROMPT_HEIGHT)
-		_composer_prompt_btn.theme_type_variation = &"SettingsButton"
-		_composer_prompt_btn.pressed.connect(_on_composer_prompt_button_pressed)
-		toolbar.add_child(_composer_prompt_btn)
-		toolbar.move_child(_composer_prompt_btn, _volume_button.get_index() + 1)
-		_composer_prompt_menu = PopupMenu.new()
-		_composer_prompt_menu.id_pressed.connect(_on_composer_prompt_menu_id_pressed)
-		add_child(_composer_prompt_menu)
 	_composer_prompt_btn.visible = is_enabled and not prompts.is_empty()
 	_composer_prompt_menu.clear()
 	for index in prompts.size():
@@ -561,20 +545,10 @@ func _initialize() -> void:
 
 
 func _bind_connection_actions() -> void:
-	_connection_retry = Button.new()
-	_connection_retry.name = "ConnectionRetry"
-	_connection_retry.text = "重试连接"
-	_connection_retry.theme_type_variation = &"SettingsButton"
-	_connection_retry.visible = false
+	_connection_retry = %ConnectionRetry
+	_connection_cancel = %ConnectionCancel
 	_connection_retry.pressed.connect(_on_connection_retry_pressed)
-	_status_row.add_child(_connection_retry)
-	_connection_cancel = Button.new()
-	_connection_cancel.name = "ConnectionCancel"
-	_connection_cancel.text = "取消连接"
-	_connection_cancel.theme_type_variation = &"SettingsButton"
-	_connection_cancel.visible = false
 	_connection_cancel.pressed.connect(_on_connection_cancel_pressed)
-	_status_row.add_child(_connection_cancel)
 
 
 func _sync_connection_actions(state: Dictionary) -> void:
@@ -809,23 +783,33 @@ func _to_latest() -> void:
 func _sync_composer_focus_border() -> void:
 	if _composer_box_style == null:
 		return
-	var is_crystal: bool = _ui_style != null and _ui_style.is_crystal()
-	var is_dark: bool = _ui_style != null and _ui_style.is_dark()
-	var is_yellow: bool = _ui_style != null and _ui_style.is_yellow_accent()
-	var palette: Dictionary = (
-		_ui_style.get_accent_palette() if _ui_style != null else {"accent": Tokens.ACCENT, "deep": Tokens.ACCENT_DEEP}
-	)
-	var accent: Color = palette.get("accent", Tokens.ACCENT)
+	var palette := _composer_palette()
+	if _ui_style != null and _ui_style.is_dark():
+		_apply_dark_composer_border(palette.get("accent", Tokens.ACCENT))
+		return
+	_apply_light_composer_border(palette)
+
+
+func _composer_palette() -> Dictionary:
+	if _ui_style != null:
+		return _ui_style.get_accent_palette()
+	return {"accent": Tokens.ACCENT, "deep": Tokens.ACCENT_DEEP}
+
+
+func _apply_dark_composer_border(accent: Color) -> void:
+	_composer_box_style.border_color = accent if _is_input_focused else Color(0, 0, 0, 0)
+	_composer_box_style.set_border_width_all(2 if _is_input_focused else 0)
+
+
+func _apply_light_composer_border(palette: Dictionary) -> void:
+	var is_crystal := _ui_style != null and _ui_style.is_crystal()
+	var is_yellow := _ui_style != null and _ui_style.is_yellow_accent()
 	var normal_border := Tokens.BORDER_CRYSTAL_INPUT if is_crystal else Tokens.BORDER_FLAT
-	if is_dark:
-		_composer_box_style.border_color = accent if _is_input_focused else Color(0, 0, 0, 0)
-		_composer_box_style.set_border_width_all(2 if _is_input_focused else 0)
-	elif is_yellow:
+	if is_yellow:
 		_composer_box_style.border_color = palette.get("deep", Tokens.ACCENT_DEEP)
-		_composer_box_style.set_border_width_all(2 if _is_input_focused else 1)
 	else:
-		_composer_box_style.border_color = accent if _is_input_focused else normal_border
-		_composer_box_style.set_border_width_all(2 if _is_input_focused else 1)
+		_composer_box_style.border_color = palette.get("accent", Tokens.ACCENT) if _is_input_focused else normal_border
+	_composer_box_style.set_border_width_all(2 if _is_input_focused else 1)
 
 
 func _on_session_state_changed(state: Dictionary) -> void:
@@ -1171,6 +1155,8 @@ func _announce_message_failures(messages: Array[Dictionary]) -> void:
 
 func _bind_control_actions() -> void:
 	_volume_button.pressed.connect(_on_volume_button_pressed)
+	_composer_prompt_btn.pressed.connect(_on_composer_prompt_button_pressed)
+	_composer_prompt_menu.id_pressed.connect(_on_composer_prompt_menu_id_pressed)
 	_input.focus_entered.connect(_on_input_focus_entered)
 	_input.focus_exited.connect(_on_input_focus_exited)
 	resized.connect(_on_resized)

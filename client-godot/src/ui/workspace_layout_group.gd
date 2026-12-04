@@ -37,6 +37,7 @@ const BLOCK_RADIUS := 3
 const AVATAR_STRETCH_RATIO := 0.52
 const CARD_RADIUS := 8
 const HOVER_ALPHA := 0.0
+const YELLOW_ACCENT_DEEP := Color("6e5c00")
 
 signal layout_selected(layout_id: String)
 
@@ -44,11 +45,27 @@ class LayoutCardEntry:
 	var id: String
 	var button: Button
 	var label: Label
+	var wireframe: PanelContainer
+	var nav_panel: Panel
+	var avatar_panel: Panel
+	var chat_panel: Panel
 
-	func _init(entry_id: String, entry_button: Button, entry_label: Label) -> void:
+	func _init(
+		entry_id: String,
+		entry_button: Button,
+		entry_label: Label,
+		entry_wireframe: PanelContainer,
+		entry_nav: Panel,
+		entry_avatar: Panel,
+		entry_chat: Panel
+	) -> void:
 		id = entry_id
 		button = entry_button
 		label = entry_label
+		wireframe = entry_wireframe
+		nav_panel = entry_nav
+		avatar_panel = entry_avatar
+		chat_panel = entry_chat
 
 var _cards: Array[LayoutCardEntry] = []
 var _selected_id := DEFAULT_LAYOUT_ID
@@ -56,108 +73,44 @@ var _accent := Tokens.ACCENT
 var _accent_deep := Tokens.ACCENT_DEEP
 var _accent_soft := Tokens.ACCENT_SOFT
 var _is_dark := false
+var _is_disabled := false
+var _has_explicit_disabled := false
 
 
-func _init() -> void:
-	add_theme_constant_override("separation", 12)
-	size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_build_cards()
+func _ready() -> void:
+	_bind_cards()
+	if _has_explicit_disabled:
+		_apply_disabled()
 	_refresh()
-
-
-func _build_cards() -> void:
-	for item: Dictionary in LAYOUT_DEFS:
-		_add_layout_card(item)
-
-
-func _add_layout_card(item: Dictionary) -> void:
-	var id: String = str(item.get("id", ""))
-	var btn := Button.new()
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.custom_minimum_size = Vector2(0, CARD_HEIGHT)
-	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.pressed.connect(func() -> void: _on_card_pressed(id))
-	var pad := MarginContainer.new()
-	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	pad.add_theme_constant_override("margin_left", CARD_PADDING)
-	pad.add_theme_constant_override("margin_right", CARD_PADDING)
-	pad.add_theme_constant_override("margin_top", CARD_PADDING)
-	pad.add_theme_constant_override("margin_bottom", CARD_PADDING)
-	btn.add_child(pad)
-	var col := VBoxContainer.new()
-	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_theme_constant_override("separation", CARD_GAP)
-	pad.add_child(col)
-	var order: Array[String] = []
-	for part: Variant in item.get("order", []):
-		order.append(str(part))
-	var preview := _build_wireframe(order)
-	col.add_child(preview)
-	var lbl := Label.new()
-	lbl.text = str(item.get("label", ""))
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 12)
-	col.add_child(lbl)
-	add_child(btn)
-	_cards.append(LayoutCardEntry.new(id, btn, lbl))
-
-
-func _build_wireframe(order: Array[String]) -> PanelContainer:
-	var frame := PanelContainer.new()
-	frame.custom_minimum_size = Vector2(0, WIREFRAME_HEIGHT)
-	frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fbox := StyleBoxFlat.new()
-	fbox.bg_color = Tokens.NIGHT_CHAT if _is_dark else Tokens.WINDOW_BG_FLAT
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
-	fbox.set_border_width_all(0 if _is_dark else 1)
-	fbox.border_color = Color(0, 0, 0, 0) if _is_dark else (_accent_deep if yellow else Tokens.BORDER_FLAT)
-	fbox.set_corner_radius_all(WIREFRAME_RADIUS)
-	fbox.set_content_margin_all(WIREFRAME_PADDING)
-	frame.add_theme_stylebox_override("panel", fbox)
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", WIREFRAME_GAP)
-	frame.add_child(row)
-	for part in order:
-		row.add_child(_wireframe_block(str(part)))
-	return frame
-
-
-func _wireframe_block(part: String) -> Panel:
-	var panel := Panel.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var style := StyleBoxFlat.new()
-	style.set_corner_radius_all(BLOCK_RADIUS)
-	if part == "nav":
-		panel.custom_minimum_size.x = 10
-		style.bg_color = Tokens.NIGHT_BORDER if _is_dark else Tokens.BORDER_FLAT
-	elif part == "avatar":
-		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		panel.size_flags_stretch_ratio = AVATAR_STRETCH_RATIO
-		style.bg_color = Tokens.ACCENT
-	else:
-		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		panel.size_flags_stretch_ratio = 1.0
-		style.bg_color = Tokens.NIGHT_SURFACE if _is_dark else Tokens.SURFACE_WHITE
-		style.set_border_width_all(0 if _is_dark else 1)
-		style.border_color = (
-			Color(0, 0, 0, 0) if _is_dark
-			else (_accent_deep if not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00")) else Tokens.BORDER_FLAT)
-		)
-	panel.add_theme_stylebox_override("panel", style)
-	return panel
 
 
 func set_selected_id(id: String) -> void:
 	_selected_id = id
-	_refresh()
+	if is_node_ready():
+		_refresh()
 
 
 func get_selected_id() -> String:
 	return _selected_id
+
+
+func set_selected_layout(id: String) -> void:
+	set_selected_id(id)
+
+
+func get_selected_layout() -> String:
+	return _selected_id
+
+
+func set_disabled(is_disabled: bool) -> void:
+	_is_disabled = is_disabled
+	_has_explicit_disabled = true
+	if is_node_ready():
+		_apply_disabled()
+
+
+func is_disabled() -> bool:
+	return _is_disabled
 
 
 func apply_palette(accent: Color, deep: Color, soft: Color, is_dark: bool) -> void:
@@ -165,11 +118,51 @@ func apply_palette(accent: Color, deep: Color, soft: Color, is_dark: bool) -> vo
 	_accent_deep = deep
 	_accent_soft = soft
 	_is_dark = is_dark
-	_refresh()
+	if is_node_ready():
+		_refresh()
+
+
+func _bind_cards() -> void:
+	_cards = [
+		LayoutCardEntry.new(
+			ClientPreferences.WORKSPACE_AVATAR_LEFT,
+			%AvatarLeftCard,
+			%AvatarLeftLabel,
+			%AvatarLeftWireframe,
+			%AvatarLeftNav,
+			%AvatarLeftAvatar,
+			%AvatarLeftChat
+		),
+		LayoutCardEntry.new(
+			ClientPreferences.WORKSPACE_AVATAR_RIGHT,
+			%AvatarRightCard,
+			%AvatarRightLabel,
+			%AvatarRightWireframe,
+			%AvatarRightNav,
+			%AvatarRightAvatar,
+			%AvatarRightChat
+		),
+		LayoutCardEntry.new(
+			ClientPreferences.WORKSPACE_FOCUS_CHAT,
+			%FocusChatCard,
+			%FocusChatLabel,
+			%FocusChatWireframe,
+			%FocusChatNav,
+			null,
+			%FocusChatChat
+		),
+	]
+	for entry in _cards:
+		entry.button.pressed.connect(_on_card_pressed.bind(entry.id))
+
+
+func _apply_disabled() -> void:
+	for entry in _cards:
+		entry.button.disabled = _is_disabled
 
 
 func _on_card_pressed(id: String) -> void:
-	if _selected_id == id:
+	if _is_disabled or _selected_id == id:
 		return
 	_selected_id = id
 	_refresh()
@@ -179,31 +172,84 @@ func _on_card_pressed(id: String) -> void:
 func _refresh() -> void:
 	for entry in _cards:
 		var is_active: bool = entry.id == _selected_id
-		var normal := _card_style(is_active, false)
-		var hover := _card_style(is_active, true)
-		var btn: Button = entry.button
-		btn.add_theme_stylebox_override("normal", normal)
-		btn.add_theme_stylebox_override("hover", hover)
-		btn.add_theme_stylebox_override("pressed", normal)
-		var ink := (_accent.lightened(0.2) if _is_dark else _accent_deep) if is_active else (
-			Tokens.CONTROL_INK_DARK if _is_dark else Tokens.CONTROL_INK
-		)
-		entry.label.add_theme_color_override("font_color", ink)
+		_refresh_card_button(entry.button, is_active)
+		entry.label.add_theme_color_override("font_color", _resolve_label_ink(is_active))
+		_refresh_wireframe(entry)
 
 
-func _card_style(is_active: bool, is_hovered: bool) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
+func _refresh_card_button(btn: Button, is_active: bool) -> void:
+	var normal := btn.get_theme_stylebox("normal") as StyleBoxFlat
+	var hover := btn.get_theme_stylebox("hover") as StyleBoxFlat
+	if normal != null:
+		_update_card_style(normal, is_active, false)
+	if hover != null:
+		_update_card_style(hover, is_active, true)
+
+
+func _resolve_label_ink(is_active: bool) -> Color:
+	if is_active:
+		return _accent.lightened(0.2) if _is_dark else _accent_deep
+	return Tokens.CONTROL_INK_DARK if _is_dark else Tokens.CONTROL_INK
+
+
+func _is_yellow_outline() -> bool:
+	return not _is_dark and _accent_deep.is_equal_approx(YELLOW_ACCENT_DEEP)
+
+
+func _update_card_style(box: StyleBoxFlat, is_active: bool, is_hovered: bool) -> void:
 	box.set_corner_radius_all(CARD_RADIUS)
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	box.set_border_width_all(0 if _is_dark else 1)
 	if is_active:
-		box.bg_color = Color(_accent_deep.r, _accent_deep.g, _accent_deep.b, 0.22) if _is_dark else _accent_soft
-		box.border_color = Color(0, 0, 0, 0) if _is_dark else (_accent_deep if yellow else _accent)
+		_apply_active_card_style(box)
 	else:
-		box.bg_color = (
-			Tokens.CONTROL_ACTIVE_BG_DARK if is_hovered else Color(0, 0, 0, HOVER_ALPHA)
-		) if _is_dark else (
-			Tokens.WINDOW_BG_FLAT if is_hovered else Color(0, 0, 0, HOVER_ALPHA)
-		)
-		box.border_color = Tokens.CONTROL_BORDER_DARK if (_is_dark and is_hovered) else Color(0, 0, 0, HOVER_ALPHA)
-	return box
+		_apply_inactive_card_style(box, is_hovered)
+
+
+func _apply_active_card_style(box: StyleBoxFlat) -> void:
+	if _is_dark:
+		box.bg_color = Color(_accent_deep.r, _accent_deep.g, _accent_deep.b, 0.22)
+		box.border_color = Color(0, 0, 0, 0)
+		return
+	box.bg_color = _accent_soft
+	box.border_color = _accent_deep if _is_yellow_outline() else _accent
+
+
+func _apply_inactive_card_style(box: StyleBoxFlat, is_hovered: bool) -> void:
+	if not is_hovered:
+		box.bg_color = Color(0, 0, 0, HOVER_ALPHA)
+		box.border_color = Color(0, 0, 0, HOVER_ALPHA)
+		return
+	box.bg_color = Tokens.CONTROL_ACTIVE_BG_DARK if _is_dark else Tokens.WINDOW_BG_FLAT
+	box.border_color = Tokens.CONTROL_BORDER_DARK if _is_dark else Color(0, 0, 0, HOVER_ALPHA)
+
+
+func _refresh_wireframe(entry: LayoutCardEntry) -> void:
+	var border := _resolve_wireframe_border()
+	var width := 0 if _is_dark else 1
+	var frame_box := entry.wireframe.get_theme_stylebox("panel") as StyleBoxFlat
+	if frame_box != null:
+		frame_box.bg_color = Tokens.NIGHT_CHAT if _is_dark else Tokens.WINDOW_BG_FLAT
+		frame_box.set_border_width_all(width)
+		frame_box.border_color = border
+	_refresh_wireframe_blocks(entry, border, width)
+
+
+func _refresh_wireframe_blocks(entry: LayoutCardEntry, border: Color, width: int) -> void:
+	var nav_box := entry.nav_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if nav_box != null:
+		nav_box.bg_color = Tokens.NIGHT_BORDER if _is_dark else Tokens.BORDER_FLAT
+	if entry.avatar_panel != null:
+		var avatar_box := entry.avatar_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if avatar_box != null:
+			avatar_box.bg_color = _accent
+	var chat_box := entry.chat_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if chat_box != null:
+		chat_box.bg_color = Tokens.NIGHT_SURFACE if _is_dark else Tokens.SURFACE_WHITE
+		chat_box.set_border_width_all(width)
+		chat_box.border_color = border
+
+
+func _resolve_wireframe_border() -> Color:
+	if _is_dark:
+		return Color(0, 0, 0, 0)
+	return _accent_deep if _is_yellow_outline() else Tokens.BORDER_FLAT

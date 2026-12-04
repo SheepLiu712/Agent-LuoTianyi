@@ -18,7 +18,7 @@ const UiMotion = preload("res://src/ui/ui_motion.gd")
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
 const WindowHostAdapter = preload("res://src/ui/window_host_adapter.gd")
 const WindowGeometryStore = preload("res://src/storage/window_geometry_store.gd")
-const DECISION_SCENE = preload("res://scenes/ui/components/decision_dialog.tscn")
+const LOG_ROW_SCENE = preload("res://scenes/ui/windows/log_entry_row.tscn")
 
 const MAX_RENDER_ENTRIES := 500
 const FILTER_ALL := "all"
@@ -26,7 +26,6 @@ const DEFAULT_CATEGORY := "system"
 const DISABLED_CHIP_ALPHA := 0.45
 const SEARCH_DEBOUNCE_SECONDS := 0.2
 const EXPORT_FILE_PREFIX := "agentluo-diagnostics-"
-const CLEAR_HISTORY_BUTTON_SIZE := Vector2(96, 30)
 @export var files: FilePicker = FilePicker.new()
 @export var input_service: InputService = InputService.new()
 
@@ -47,11 +46,12 @@ var _visible_entries: Array[Dictionary] = []
 var _incomplete_announced_run_ids: Dictionary = {}
 var _search_timer: Timer
 var _mono_font: SystemFont
-var _debug_toggle: ToggleSwitch
-var _clear_history_btn: Button
-var _clear_history_dialog: DecisionDialog
 
 @onready var _runs: UnifiedDropdown = %RunsDropdown
+@onready var _debug_label: Label = %DebugLabel
+@onready var _debug_toggle: ToggleSwitch = %DebugToggle
+@onready var _clear_history_btn: Button = %ClearHistoryButton
+@onready var _clear_history_dialog: DecisionDialog = %ClearHistoryDialog
 @onready var _category: UnifiedDropdown = %CategoryDropdown
 @onready var _module: UnifiedDropdown = %ModuleDropdown
 @onready var _origin: UnifiedDropdown = %OriginDropdown
@@ -72,10 +72,10 @@ func _ready() -> void:
 	_mono_font.font_names = PackedStringArray(["Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "monospace"])
 	UiMotion.bind_interactive_cursors(self)
 	_configure_table_columns()
-	if _logger == null:
-		return
-	_apply_window_title()
-	_initialize()
+	_bind_diagnostic_controls()
+	if _logger != null:
+		_apply_window_title()
+		_initialize()
 	if _ui_style != null:
 		_apply_log_theme()
 
@@ -178,7 +178,7 @@ func _initialize() -> void:
 	_populate_dropdowns()
 	_bind_level_chips()
 	_bind_search_and_actions()
-	_bind_diagnostic_controls()
+	_sync_debug_toggle()
 	close_requested.connect(hide)
 	_logger.entry_added.connect(_on_entry_added)
 	_logger.write_failed.connect(func(_error: int) -> void:
@@ -247,12 +247,8 @@ func _bind_search_and_actions() -> void:
 
 func _style_search_frame(is_focused: bool) -> void:
 	var palette := _accent_palette()
-	var accent: Color = palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
-	var yellow := _ui_style != null and _ui_style.is_yellow_accent()
-	var border: Color = (
-		Color(0, 0, 0, 0) if _is_dark
-		else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else Color("dbe7f0"))
-	)
+	var accent := _theme_accent_color(palette)
+	var border := _theme_border_color(palette, Color("dbe7f0"))
 	var box := StyleBoxFlat.new()
 	box.bg_color = DesignTokens.NIGHT_RAISED if _is_dark else Color.WHITE
 	box.set_corner_radius_all(6)
@@ -261,14 +257,28 @@ func _style_search_frame(is_focused: bool) -> void:
 	box.content_margin_left = 12.0
 	box.content_margin_right = 12.0
 	%SearchFrame.add_theme_stylebox_override("panel", box)
+	_style_search_icon(palette, accent, is_focused)
+
+
+func _style_search_icon(palette: Dictionary, accent: Color, is_focused: bool) -> void:
 	var search_icon := get_node("Panel/Column/Toolbar/SearchFrame/SearchRow/SearchIcon") as TextureRect
-	search_icon.modulate = (
-		accent
-		if is_focused
-		else palette.get(
-			"muted_ink", DesignTokens.SETTINGS_MUTED_DARK if _is_dark else DesignTokens.SETTINGS_MUTED
-		)
-	)
+	if is_focused:
+		search_icon.modulate = accent
+		return
+	var default_muted := DesignTokens.SETTINGS_MUTED_DARK if _is_dark else DesignTokens.SETTINGS_MUTED
+	search_icon.modulate = palette.get("muted_ink", default_muted)
+
+
+func _theme_accent_color(palette: Dictionary) -> Color:
+	return palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
+
+
+func _theme_border_color(palette: Dictionary, light_default: Color) -> Color:
+	if _is_dark:
+		return Color(0, 0, 0, 0)
+	if _ui_style != null and _ui_style.is_yellow_accent():
+		return palette.get("deep", DesignTokens.ACCENT_DEEP)
+	return light_default
 
 
 func _apply_log_theme() -> void:
@@ -278,14 +288,16 @@ func _apply_log_theme() -> void:
 	var ink := DesignTokens.SETTINGS_INK_DARK if _is_dark else DesignTokens.SETTINGS_INK
 	var muted := DesignTokens.SETTINGS_MUTED_DARK if _is_dark else DesignTokens.SETTINGS_MUTED
 	var palette := _accent_palette()
-	var accent: Color = palette.get("accent", DesignTokens.ACCENT) if _is_dark else palette.get("deep", DesignTokens.ACCENT_DEEP)
-	var yellow := _ui_style.is_yellow_accent()
+	var accent := _theme_accent_color(palette)
 	var panel_bg := DesignTokens.NIGHT_SURFACE if _is_dark else DesignTokens.SURFACE_WHITE
-	var sub_bg := DesignTokens.NIGHT_CHAT if _is_dark else Color("f4f9fc")
-	var border: Color = (
-		Color(0, 0, 0, 0) if _is_dark
-		else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else DesignTokens.BORDER_FLAT)
-	)
+	var border := _theme_border_color(palette, DesignTokens.BORDER_FLAT)
+	_apply_log_header_and_toolbar(ink, muted, accent, panel_bg, border)
+	_apply_log_table_and_footer(palette, ink, muted, accent, panel_bg, border)
+
+
+func _apply_log_header_and_toolbar(
+	ink: Color, muted: Color, accent: Color, panel_bg: Color, border: Color
+) -> void:
 	var shell := get_node("Panel").get_theme_stylebox("panel").duplicate() as StyleBoxFlat
 	if shell != null:
 		shell.bg_color = DesignTokens.NIGHT_CANVAS if _is_dark else Color("f2f8fc")
@@ -296,6 +308,8 @@ func _apply_log_theme() -> void:
 	_apply_chip_theme(%ChipWarn, "WARN", _is_dark)
 	_apply_chip_theme(%ChipError, "ERROR", _is_dark)
 	_apply_chip_theme(%ChipDebug, "DEBUG", _is_dark)
+	_debug_label.add_theme_color_override("font_color", muted)
+	_apply_secondary_button_colors(_clear_history_btn, ink, accent)
 	_style_search_frame(_search.has_focus())
 	var search_icon := get_node("Panel/Column/Toolbar/SearchFrame/SearchRow/SearchIcon") as TextureRect
 	search_icon.modulate = accent if _search.has_focus() else muted
@@ -305,6 +319,12 @@ func _apply_log_theme() -> void:
 	_set_dropdown_theme(%CategoryDropdown, ink, panel_bg, border)
 	_set_dropdown_theme(%ModuleDropdown, ink, panel_bg, border)
 	_set_dropdown_theme(%OriginDropdown, ink, panel_bg, border)
+
+
+func _apply_log_table_and_footer(
+	palette: Dictionary, ink: Color, muted: Color, accent: Color, panel_bg: Color, border: Color
+) -> void:
+	var sub_bg := DesignTokens.NIGHT_CHAT if _is_dark else Color("f4f9fc")
 	_apply_box(get_node("Panel/Column/TableCard"), panel_bg, border)
 	_apply_box(get_node("Panel/Column/TableCard/TableColumn/TableHeader"), sub_bg, border)
 	for label: Label in [
@@ -315,25 +335,21 @@ func _apply_log_theme() -> void:
 	%Status.add_theme_color_override("font_color", muted)
 	%Dropped.add_theme_color_override("font_color", muted)
 	get_node("Panel/Column/BottomBar/FollowLabel").add_theme_color_override("font_color", muted)
-	%CopyButton.add_theme_color_override("font_color", ink)
-	%CopyButton.add_theme_color_override("font_hover_color", accent)
-	%CopyButton.add_theme_color_override("font_pressed_color", ink)
+	_apply_secondary_button_colors(%CopyButton, ink, accent)
 	var primary_ink := UiStyleController.get_contrast_ink(palette.get("accent", DesignTokens.ACCENT))
 	%ExportButton.add_theme_color_override("font_color", primary_ink)
 	%ExportButton.add_theme_color_override("font_hover_color", primary_ink)
 	%ExportButton.add_theme_color_override("font_pressed_color", primary_ink)
-	if _ui_style != null:
-		_ui_style.apply_primary_button(%ExportButton, palette)
-	if _clear_history_btn != null:
-		_clear_history_btn.add_theme_color_override("font_color", ink)
-		_clear_history_btn.add_theme_color_override("font_hover_color", accent)
-		_clear_history_btn.add_theme_color_override("font_pressed_color", ink)
-	var debug_label := get_node_or_null("Panel/Column/TitleRow/DebugLabel") as Label
-	if debug_label != null:
-		debug_label.add_theme_color_override("font_color", muted)
+	_ui_style.apply_primary_button(%ExportButton, palette)
 	for child in _log_rows.get_children():
 		if child.has_method("set_dark"):
 			child.call("set_dark", _is_dark)
+
+
+func _apply_secondary_button_colors(button: Button, ink: Color, accent: Color) -> void:
+	button.add_theme_color_override("font_color", ink)
+	button.add_theme_color_override("font_hover_color", accent)
+	button.add_theme_color_override("font_pressed_color", ink)
 
 
 func _accent_palette() -> Dictionary[String, Color]:
@@ -449,38 +465,19 @@ func _on_export_failed(_code: String) -> void:
 
 
 func _bind_diagnostic_controls() -> void:
-	var title_row := get_node_or_null("Panel/Column/TitleRow") as HBoxContainer
-	if title_row == null or _debug_toggle != null:
-		return
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_row.add_child(spacer)
-	var dbg_lbl := Label.new()
-	dbg_lbl.name = "DebugLabel"
-	dbg_lbl.text = "调试日志"
-	dbg_lbl.add_theme_font_size_override("font_size", 12)
-	title_row.add_child(dbg_lbl)
-	_debug_toggle = ToggleSwitch.new()
-	_debug_toggle.tooltip_text = "运行时开关调试级别日志"
+	_debug_label = %DebugLabel
+	_debug_toggle = %DebugToggle
+	_clear_history_btn = %ClearHistoryButton
+	_clear_history_dialog = %ClearHistoryDialog
 	_debug_toggle.toggled.connect(_on_debug_toggled)
-	title_row.add_child(_debug_toggle)
-	_clear_history_btn = Button.new()
-	_clear_history_btn.text = "清理历史日志"
-	_clear_history_btn.custom_minimum_size = CLEAR_HISTORY_BUTTON_SIZE
-	_clear_history_btn.theme_type_variation = &"SettingsButton"
-	_clear_history_btn.add_theme_font_size_override("font_size", 12)
-	_clear_history_btn.pressed.connect(func() -> void: _clear_history_dialog.popup_centered())
-	title_row.add_child(_clear_history_btn)
-	_clear_history_dialog = DECISION_SCENE.instantiate() as DecisionDialog
-	_clear_history_dialog.title = "确认清理历史归档"
-	_clear_history_dialog.dialog_text = "清理过去启动的历史日志文件？本次运行的日志会保留。"
-	_clear_history_dialog.ok_button_text = "清理"
-	_clear_history_dialog.cancel_button_text = "取消"
-	_clear_history_dialog.is_destructive = true
-	_clear_history_dialog.confirmed.connect(_on_clear_history_confirmed)
-	add_child(_clear_history_dialog)
+	_clear_history_btn.pressed.connect(_on_clear_history_pressed)
+	if not _clear_history_dialog.confirmed.is_connected(_on_clear_history_confirmed):
+		_clear_history_dialog.confirmed.connect(_on_clear_history_confirmed)
 	_sync_debug_toggle()
+
+
+func _on_clear_history_pressed() -> void:
+	_clear_history_dialog.popup_centered()
 
 
 func _sync_debug_toggle() -> void:
@@ -595,7 +592,7 @@ func _on_entry_added(entry: Dictionary) -> void:
 
 
 func _add_row(entry: Dictionary) -> void:
-	var row := LogRow.new()
+	var row := LOG_ROW_SCENE.instantiate() as LogRow
 	row.set_dark(_is_dark)
 	row.setup(entry, _mono_font)
 	_log_rows.add_child(row)

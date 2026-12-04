@@ -15,8 +15,6 @@ const UiMotion = preload("res://src/ui/ui_motion.gd")
 const DEFAULT_ICON := preload("res://assets/ui/tianyi_icon.png")
 const CROP_SCENE = preload("res://scenes/ui/windows/image_crop_window.tscn")
 const AVATAR_DIALOG_RATIO := 0.6
-const SERVER_INPUT_SIZE := Vector2(236, 34)
-const PROBE_BUTTON_SIZE := Vector2(64, 34)
 const CONNECTION_HELP := "仅支持 HTTPS 或本机回环地址"
 const OK_TEXT := "头像已更新。"
 const RESET_TEXT := "已恢复默认头像。"
@@ -35,18 +33,15 @@ var _ui_style: UiStyleController
 var _crop: ImageCropWindow
 var _crop_source: AvatarSync
 var _crop_username := ""
-var _is_connection_built := false
+var _is_ui_ready := false
+var _has_pending_palette := false
+var _pending_palette: Dictionary = {}
+var _pending_dark := false
 var _is_syncing_login_options := false
 var _is_probing := false
 var _probe_generation := 0
 var _result_kind := StatusBanner.StatusKind.MUTED
 var _probe_kind := StatusBanner.StatusKind.MUTED
-var _server_input: LineEdit
-var _probe_btn: Button
-var _probe_status: Label
-var _remember_toggle: ToggleSwitch
-var _autologin_toggle: ToggleSwitch
-var _autologin_row: Control
 
 @onready var _preview: TextureRect = %Preview
 @onready var _account: Label = %Account
@@ -54,18 +49,42 @@ var _autologin_row: Control
 @onready var _reset: Button = %ResetButton
 @onready var _result: Label = %Result
 @onready var _dialog: FileDialog = %FileDialog
+@onready var _server_input: LineEdit = %ServerAddress
+@onready var _probe_btn: Button = %ProbeButton
+@onready var _probe_status: Label = %ProbeStatus
+@onready var _remember_toggle: ToggleSwitch = %RememberLoginToggle
+@onready var _autologin_toggle: ToggleSwitch = %AutoLoginToggle
+@onready var _autologin_row: Control = %AutoLoginRow
 
 
 func _ready() -> void:
-	_build_connection_card()
+	_is_ui_ready = true
 	UiMotion.bind_interactive_cursors(self)
+	_connect_signals()
+	_refresh_avatar()
+	_sync_account_connection()
+	_apply_initial_theme()
+
+
+func _connect_signals() -> void:
 	_pick.pressed.connect(_on_pick_avatar_pressed)
 	_reset.pressed.connect(_on_reset_avatar_pressed)
 	%LogoutButton.pressed.connect(_on_logout_button_pressed)
 	_dialog.file_selected.connect(_on_avatar_file_selected)
 	_dialog.canceled.connect(_dialog.hide)
-	_refresh_avatar()
-	_sync_account_connection()
+	_server_input.text_changed.connect(_on_server_address_changed)
+	_probe_btn.pressed.connect(_on_probe_button_pressed_async)
+	_remember_toggle.toggled.connect(_on_login_options_toggled)
+	_autologin_toggle.toggled.connect(_on_login_options_toggled)
+
+
+func _apply_initial_theme() -> void:
+	if _has_pending_palette:
+		apply_theme_palette(_pending_palette, _pending_dark)
+	elif _ui_style != null:
+		apply_theme_palette(_ui_style.get_accent_palette(), _ui_style.is_dark())
+	else:
+		_on_style_changed()
 
 
 func _exit_tree() -> void:
@@ -110,53 +129,22 @@ func set_ui_style(ui_style: UiStyleController) -> void:
 	_ui_style = ui_style
 	if _ui_style != null:
 		_ui_style.style_changed.connect(_on_style_changed)
-	if is_node_ready():
+	if _is_ui_ready:
 		_on_style_changed()
 
 
-func apply_theme_palette(_palette: Dictionary, is_dark: bool) -> void:
-	SettingsUiFactory.apply_dark_surfaces(self, is_dark, _palette)
+func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	_pending_palette = palette.duplicate(true)
+	_pending_dark = is_dark
+	_has_pending_palette = true
+	if not _is_ui_ready:
+		return
+	SettingsUiFactory.apply_dark_surfaces(self, is_dark, palette)
 	_on_style_changed()
 
 
-func _build_connection_card() -> void:
-	if _is_connection_built:
-		return
-	_is_connection_built = true
-	var column := get_node("Column") as VBoxContainer
-	var card: SettingsUiFactory.CardParts = SettingsUiFactory.make_card("账号与连接")
-	column.add_child(card.card)
-	column.move_child(card.card, column.get_node("LogoutCard").get_index())
-	_build_server_row(card.body)
-	_build_login_options(card.body)
-
-
-func _build_server_row(body: VBoxContainer) -> void:
-	_server_input = LineEdit.new()
-	_server_input.custom_minimum_size = SERVER_INPUT_SIZE
-	_server_input.theme_type_variation = &"SettingsLineEdit"
-	_server_input.placeholder_text = "https://..."
-	_server_input.text_changed.connect(_on_server_address_changed)
-	_probe_btn = Button.new()
-	_probe_btn.text = "测试"
-	_probe_btn.custom_minimum_size = PROBE_BUTTON_SIZE
-	_probe_btn.theme_type_variation = &"SettingsButton"
-	_probe_btn.pressed.connect(_on_probe_button_pressed_async)
-	var row := SettingsUiFactory.add_row(body, "服务器地址", CONNECTION_HELP, [_server_input, _probe_btn])
-	_probe_status = SettingsUiFactory.find_muted_label(row)
-
-
-func _build_login_options(body: VBoxContainer) -> void:
-	_remember_toggle = ToggleSwitch.new()
-	_remember_toggle.toggled.connect(_on_login_options_toggled)
-	SettingsUiFactory.add_row(body, "记住登录状态", "", [_remember_toggle])
-	_autologin_toggle = ToggleSwitch.new()
-	_autologin_toggle.toggled.connect(_on_login_options_toggled)
-	_autologin_row = SettingsUiFactory.add_row(body, "自动登录", "需要先开启「记住登录状态」", [_autologin_toggle])
-
-
 func _sync_account_connection() -> void:
-	if not _is_connection_built:
+	if not _is_ui_ready:
 		return
 	var has_account := _account_session != null
 	_server_input.editable = has_account
@@ -213,14 +201,7 @@ func _on_probe_button_pressed_async() -> void:
 	_probe_btn.disabled = true
 	_set_probe_status("正在测试服务器连通性…", StatusBanner.StatusKind.INFO)
 	var result := await session.probe_connectivity_async(address)
-	if (
-		not is_inside_tree()
-		or is_queued_for_deletion()
-		or generation != _probe_generation
-		or not is_instance_valid(_probe_btn)
-		or not is_instance_valid(session)
-		or session != _account_session
-	):
+	if not _is_probe_result_current(session, generation):
 		return
 	_is_probing = false
 	_probe_btn.disabled = false
@@ -228,6 +209,12 @@ func _on_probe_button_pressed_async() -> void:
 		_set_probe_status("服务器连通正常（%s）" % CONNECTION_HELP, StatusBanner.StatusKind.SUCCESS)
 	else:
 		_set_probe_status("连接探测未通过，请检查地址、网络或证书。", StatusBanner.StatusKind.ERROR)
+
+
+func _is_probe_result_current(session: AccountSession, generation: int) -> bool:
+	if not is_inside_tree() or is_queued_for_deletion() or generation != _probe_generation:
+		return false
+	return is_instance_valid(_probe_btn) and is_instance_valid(session) and session == _account_session
 
 
 func _on_server_address_changed(_address: String) -> void:

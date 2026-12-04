@@ -1,0 +1,358 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/window_settings_page.gd" id="1_script"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/workspace_layout_group.tscn" id="3_layout_group"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="4_toggle"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="5_segmented"]
+
+[sub_resource type="StyleBoxFlat" id="WorkspaceLayoutCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="WindowCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="ScaleCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="WindowSettingsPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
+script = ExtResource("1_script")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "窗口与布局"
+
+[node name="Subtitle" type="Label" parent="Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "工作区排布、窗口行为和缩放。"
+autowrap_mode = 3
+
+[node name="WorkspaceLayoutCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("WorkspaceLayoutCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="WorkspaceLayoutCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="WorkspaceLayoutCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="WorkspaceLayoutCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="WorkspaceLayoutCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "工作区布局"
+metadata/ps_muted_label = true
+
+[node name="LayoutWrap" type="MarginContainer" parent="WorkspaceLayoutCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 14
+
+[node name="WorkspaceLayoutGroup" parent="WorkspaceLayoutCard/Body/LayoutWrap" instance=ExtResource("3_layout_group")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="WindowCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("WindowCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="WindowCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="WindowCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="WindowCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="WindowCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "窗口"
+metadata/ps_muted_label = true
+
+[node name="AlwaysOnTopRow" type="MarginContainer" parent="WindowCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WindowCard/Body/AlwaysOnTopRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="WindowCard/Body/AlwaysOnTopRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WindowCard/Body/AlwaysOnTopRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "窗口置顶"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="WindowCard/Body/AlwaysOnTopRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "边工作边聊天时保持窗口在最上层"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="AlwaysOnTopToggle" type="BaseButton" parent="WindowCard/Body/AlwaysOnTopRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("4_toggle")
+
+[node name="Divider1" type="ColorRect" parent="WindowCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="CloseActionRow" type="MarginContainer" parent="WindowCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WindowCard/Body/CloseActionRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="WindowCard/Body/CloseActionRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WindowCard/Body/CloseActionRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "关闭主窗口时"
+metadata/ps_title_label = true
+
+[node name="CloseActionSegmented" type="PanelContainer" parent="WindowCard/Body/CloseActionRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider2" type="ColorRect" parent="WindowCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="ResetLayoutRow" type="MarginContainer" parent="WindowCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="WindowCard/Body/ResetLayoutRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="WindowCard/Body/ResetLayoutRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="WindowCard/Body/ResetLayoutRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "窗口尺寸与分栏比例"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="WindowCard/Body/ResetLayoutRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "会自动记住。主界面和动态的分栏、输入框高度也会一起重置"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ResetLayoutButton" type="Button" parent="WindowCard/Body/ResetLayoutRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(110, 32)
+layout_mode = 2
+size_flags_vertical = 4
+disabled = true
+theme_type_variation = &"SettingsButton"
+text = "重置窗口布局"
+
+[node name="ScaleCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("ScaleCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="ScaleCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="ScaleCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="ScaleCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="ScaleCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "缩放"
+metadata/ps_muted_label = true
+
+[node name="UiScaleRow" type="MarginContainer" parent="ScaleCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ScaleCard/Body/UiScaleRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="ScaleCard/Body/UiScaleRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ScaleCard/Body/UiScaleRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "界面缩放"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="ScaleCard/Body/UiScaleRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "多显示器 DPI 不同时可以手动调整"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="UiScaleSegmented" type="PanelContainer" parent="ScaleCard/Body/UiScaleRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")

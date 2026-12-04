@@ -1,0 +1,49 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/quick_prompt_editor.gd" id="1_editor"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+
+[node name="QuickPromptEditor" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 8
+script = ExtResource("1_editor")
+
+[node name="Flow" type="HFlowContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 8
+
+[node name="AddRow" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="AddInput" type="LineEdit" parent="AddRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "输入快捷语（最多 60 字），回车添加…"
+max_length = 60
+
+[node name="AddConfirm" type="Button" parent="AddRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 34)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_type_variation = &"SettingsPrimaryButton"
+text = "添加"
+
+[node name="AddCancel" type="Button" parent="AddRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 34)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_type_variation = &"SettingsButton"
+text = "取消"

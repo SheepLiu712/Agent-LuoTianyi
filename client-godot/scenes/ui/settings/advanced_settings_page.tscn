@@ -1,0 +1,554 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/advanced_settings_page.gd" id="1_script"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="3_decision"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="4_toggle"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="5_segmented"]
+
+[sub_resource type="StyleBoxFlat" id="DiagnosticsCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="ExperimentalCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="NetworkCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="RetentionCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="ResetCardStyle"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.945098, 0.823529, 0.823529, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="AdvancedSettingsPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
+script = ExtResource("1_script")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "高级"
+
+[node name="DiagnosticsCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("DiagnosticsCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="DiagnosticsCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="DiagnosticsCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="DiagnosticsCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="DiagnosticsCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "诊断"
+metadata/ps_muted_label = true
+
+[node name="DebugLogRow" type="MarginContainer" parent="DiagnosticsCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="DiagnosticsCard/Body/DebugLogRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="DiagnosticsCard/Body/DebugLogRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="DiagnosticsCard/Body/DebugLogRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "调试日志"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="DiagnosticsCard/Body/DebugLogRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "运行时即可开启，不再需要 --debug-log。日志可能包含请求摘要，分享前请先检查"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="DebugLogToggle" type="BaseButton" parent="DiagnosticsCard/Body/DebugLogRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("4_toggle")
+
+[node name="Divider1" type="ColorRect" parent="DiagnosticsCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="HistoryLogsRow" type="MarginContainer" parent="DiagnosticsCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="DiagnosticsCard/Body/HistoryLogsRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="DiagnosticsCard/Body/HistoryLogsRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="DiagnosticsCard/Body/HistoryLogsRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "历史日志"
+metadata/ps_title_label = true
+
+[node name="LogStatsLabel" type="Label" parent="DiagnosticsCard/Body/HistoryLogsRow/Row/TextColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "正在统计历史日志…"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="OpenLogsButton" type="Button" parent="DiagnosticsCard/Body/HistoryLogsRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "打开日志窗口"
+
+[node name="ClearHistoryLogsButton" type="Button" parent="DiagnosticsCard/Body/HistoryLogsRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "清理历史日志"
+
+[node name="ExperimentalCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("ExperimentalCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="ExperimentalCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="ExperimentalCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="ExperimentalCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="ExperimentalCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "实验性"
+metadata/ps_muted_label = true
+
+[node name="MouseBounceRow" type="MarginContainer" parent="ExperimentalCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ExperimentalCard/Body/MouseBounceRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="ExperimentalCard/Body/MouseBounceRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ExperimentalCard/Body/MouseBounceRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "Q弹模式"
+metadata/ps_title_label = true
+
+[node name="MouseBounceToggle" type="BaseButton" parent="ExperimentalCard/Body/MouseBounceRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("4_toggle")
+
+[node name="NetworkCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("NetworkCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="NetworkCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="NetworkCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="NetworkCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="NetworkCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "网络"
+metadata/ps_muted_label = true
+
+[node name="TimeoutProfileRow" type="MarginContainer" parent="NetworkCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="NetworkCard/Body/TimeoutProfileRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="NetworkCard/Body/TimeoutProfileRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="NetworkCard/Body/TimeoutProfileRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "超时策略"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="NetworkCard/Body/TimeoutProfileRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "「弱网宽容」会延长请求和流式回复的等待时间"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="TimeoutProfileSegmented" type="PanelContainer" parent="NetworkCard/Body/TimeoutProfileRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="RetentionCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("RetentionCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="RetentionCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="RetentionCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="RetentionCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="RetentionCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "数据保留"
+metadata/ps_muted_label = true
+
+[node name="HistoryPageSizeRow" type="MarginContainer" parent="RetentionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="RetentionCard/Body/HistoryPageSizeRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="RetentionCard/Body/HistoryPageSizeRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="RetentionCard/Body/HistoryPageSizeRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "每次加载的历史消息"
+metadata/ps_title_label = true
+
+[node name="HistoryPageSizeSegmented" type="PanelContainer" parent="RetentionCard/Body/HistoryPageSizeRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="Divider1" type="ColorRect" parent="RetentionCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="DynamicsRetentionRow" type="MarginContainer" parent="RetentionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="RetentionCard/Body/DynamicsRetentionRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="RetentionCard/Body/DynamicsRetentionRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="RetentionCard/Body/DynamicsRetentionRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "本地动态保留"
+metadata/ps_title_label = true
+
+[node name="DynamicsRetentionSegmented" type="PanelContainer" parent="RetentionCard/Body/DynamicsRetentionRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("5_segmented")
+
+[node name="ResetCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("ResetCardStyle")
+metadata/ps_card = true
+metadata/ps_danger = true
+
+[node name="Body" type="VBoxContainer" parent="ResetCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="ResetAllRow" type="MarginContainer" parent="ResetCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="ResetCard/Body/ResetAllRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="ResetCard/Body/ResetAllRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="ResetCard/Body/ResetAllRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "恢复全部默认设置"
+metadata/ps_title_label = true
+
+[node name="Subtitle" type="Label" parent="ResetCard/Body/ResetAllRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "不影响账号、聊天记录和缓存文件"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ResetAllButton" type="Button" parent="ResetCard/Body/ResetAllRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(92, 34)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsDangerButton"
+text = "恢复默认"
+
+[node name="ClearLogsDialog" parent="." instance=ExtResource("3_decision")]
+unique_name_in_owner = true
+title = "清理历史日志"
+visible = false
+dialog_text = "删除过去已结束启动留下的历史日志？本次运行的日志会保留。"
+ok_button_text = "清理"
+cancel_button_text = "取消"
+should_show_save = false
+is_destructive = true
+
+[node name="ResetAllDialog" parent="." instance=ExtResource("3_decision")]
+unique_name_in_owner = true
+title = "恢复全部默认设置"
+visible = false
+dialog_text = "将所有本机个性化与高级设置恢复为默认值？\n\n账号信息、聊天记录与媒体缓存不会被删除。"
+ok_button_text = "恢复默认"
+cancel_button_text = "取消"
+should_show_save = false
+is_destructive = true

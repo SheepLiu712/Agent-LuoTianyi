@@ -10,7 +10,6 @@ const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
-const SettingsUiFactory = preload("res://src/ui/settings_ui_factory.gd")
 const SECTION_ID := "preferences"
 const RESULT_ID := "相处模式"
 const CODE_CANCELLED := "CANCELLED"
