@@ -213,7 +213,7 @@ func refresh_session() -> void:
 
 
 func get_page_section() -> String:
-	return "storage"
+	return "advanced"
 
 
 func get_page_title() -> String:

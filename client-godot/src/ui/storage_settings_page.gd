@@ -1,5 +1,5 @@
 extends MarginContainer
-## 存储与缓存设置：显示磁盘快照、管理缓存策略与目录，并导入 Python 客户端媒体。
+## 存储与缓存设置：显示媒体缓存占用、管理缓存策略与目录，并导入 Python 客户端媒体。
 
 const AccountStore = preload("res://src/storage/account_store.gd")
 const SettingsStore = preload("res://src/storage/settings_store.gd")
@@ -17,17 +17,11 @@ const UnifiedDropdown = preload("res://src/ui/unified_dropdown.gd")
 const CacheUsageBar = preload("res://src/ui/cache_usage_bar.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
-const BUTTON_START := "开始扫描"
-const BUTTON_RESCAN := "重新扫描"
-const BUTTON_SCANNING := "正在扫描…"
-const LABEL_UNSCANNED := "尚未扫描"
 const ACTION_START := "start"
 const ACTION_DETECT := "detect"
 const ACTION_IMPORT := "import"
 const PYTHON_PICKER_RATIO := 0.7
 const MEDIA_DIRECTORY_PICKER_RATIO := 0.65
-const SECONDS_PER_MINUTE := 60
-const SCAN_TIME_DISPLAY_LENGTH := 16
 const MIB_PER_GIB := 1024
 const CODE_CLEANUP_PARTIAL := "PARTIAL"
 
@@ -37,6 +31,7 @@ var _log: ModuleLogger
 var _prefs: ClientPreferences
 var _migration_kind := StatusBanner.StatusKind.MUTED
 var _cache_kind := StatusBanner.StatusKind.MUTED
+var _recovery_kind := StatusBanner.StatusKind.MUTED
 var _has_scan_succeeded := false
 var _has_importable_media := false
 var _has_imported_all := false
@@ -47,7 +42,6 @@ var _pending_palette: Dictionary = {}
 var _pending_dark := false
 var _has_configuration := false
 var _configuration_generation := 0
-var _active_scan_generation := -1
 var _cleanup_controller: CacheSettingsController
 var _clear_cache: Callable
 var _account_store: AccountStore
@@ -59,6 +53,7 @@ var _scope := ""
 var _cache_stats_labels: Dictionary[String, Label] = {}
 var _cleanup_mode_by_id: Dictionary[String, Dictionary] = {}
 var _pending_media_dir := ""
+var _recovery_plan: Dictionary = {}
 
 @onready var _storage_bar: CacheUsageBar = %UsageBar
 @onready var _storage_summary: Label = %StorageSummary
@@ -70,6 +65,10 @@ var _pending_media_dir := ""
 @onready var _media_dir_btn: Button = %ChooseMediaDirectoryButton
 @onready var _media_dir_picker: FileDialog = %MediaDirectoryPicker
 @onready var _migrate_dir_dialog: DecisionDialog = %MediaDirectoryDialog
+@onready var _recovery_dialog: DecisionDialog = %RecoveryCleanupDialog
+@onready var _recovery_preview: AcceptDialog = %RecoveryPreviewDialog
+@onready var _recovery_groups: ItemList = %RecoveryGroupList
+@onready var _recovery_text: TextEdit = %RecoveryText
 
 
 func _ready() -> void:
@@ -97,10 +96,15 @@ func _connect_signals() -> void:
 	%PythonPicker.canceled.connect(%PythonPicker.hide)
 	%ClearDialog.confirmed.connect(_on_clear_dialog_confirmed_async)
 	%MigrationDialog.confirmed.connect(_on_migration_dialog_confirmed)
-	%RefreshUsage.pressed.connect(_on_refresh_usage_pressed_async)
 	_media_dir_picker.dir_selected.connect(_on_media_dir_selected)
 	_media_dir_picker.canceled.connect(_media_dir_picker.hide)
 	_migrate_dir_dialog.confirmed.connect(_on_migrate_dir_dialog_confirmed)
+	%OpenRecoveryLocation.pressed.connect(_open_recovery_location)
+	%ExtractRecovery.pressed.connect(_show_recovery_preview)
+	%ClearRecovery.pressed.connect(_request_recovery_cleanup)
+	_recovery_dialog.confirmed.connect(_confirm_recovery_cleanup)
+	_recovery_groups.item_selected.connect(_select_recovery_group)
+	_recovery_preview.visibility_changed.connect(_on_recovery_preview_visibility_changed)
 	visibility_changed.connect(_on_visibility_changed)
 
 
@@ -214,6 +218,8 @@ func _on_style_changed() -> void:
 	StatusBanner.apply_surface_status(%MigrationStatusPanel, %MigrationStatus, _migration_kind, _ui_style)
 	if %CacheStatusPanel.visible:
 		StatusBanner.apply_surface_status(%CacheStatusPanel, %CacheStatus, _cache_kind, _ui_style)
+	if %RecoveryStatusPanel.visible:
+		StatusBanner.apply_surface_status(%RecoveryStatusPanel, %RecoveryStatus, _recovery_kind, _ui_style)
 
 
 func _apply_migration() -> void:
@@ -538,100 +544,6 @@ func _summary(state: Dictionary) -> String:
 	)
 
 
-func _on_refresh_usage_pressed_async() -> void:
-	if _controller == null:
-		return
-	var controller := _controller
-	var generation := controller.begin_scan()
-	if generation < 0:
-		return
-	var configuration_generation := _configuration_generation
-	_active_scan_generation = generation
-	_update_scan_controls()
-	await get_tree().process_frame
-	if not is_inside_tree() or configuration_generation != _configuration_generation or controller != _controller:
-		controller.cancel_scan(generation)
-		return
-	_active_scan_generation = -1
-	var usage := controller.complete_scan(generation)
-	if usage.is_empty():
-		controller.cancel_scan(generation)
-		_render_unscanned()
-		return
-	_render_usage(usage.get("root", {}), usage.get("cache", {}))
-	_render_cache_stats()
-	_update_scan_controls()
-
-
-func _render_usage(root_data: Dictionary, cache_data: Dictionary) -> void:
-	var client: int = root_data.get("directory_bytes", -1)
-	var total: int = root_data.get("total_bytes", -1)
-	var free: int = root_data.get("free_bytes", -1)
-	var account: int = cache_data.get("directory_bytes", -1)
-	var is_known := client >= 0 and total > 0 and free >= 0 and free <= total
-	var client_used := 0
-	if is_known:
-		client_used = mini(client, total - free)
-		var other_used := maxi(0, total - free - client_used)
-		%StorageTotal.text = "整盘 %s" % _format_bytes(total)
-		_set_usage_legend(
-			_format_bytes(client_used),
-			_format_bytes(other_used),
-			_format_bytes(free)
-		)
-		%AccountNote.text = "其中本账号语音缓存：%s" % (_format_bytes(account) if account >= 0 else "暂不可用")
-	else:
-		%StorageTotal.text = "整盘 --"
-		_set_usage_legend("--", "--", "--")
-		%AccountNote.text = "其中本账号语音缓存：%s" % (_format_bytes(account) if account >= 0 else "暂不可用")
-
-
-func _render_unscanned() -> void:
-	%StorageTotal.text = "整盘 --"
-	_set_usage_legend("--", "--", "--")
-	%AccountNote.text = "其中本账号语音缓存：--"
-	_render_cache_stats_unscanned()
-	_update_scan_controls()
-
-
-func _update_scan_controls() -> void:
-	var usage := _controller.get_usage_state() if _controller != null else {}
-	var is_scanning := bool(usage.get("is_scanning", false))
-	var last_scan_at := int(usage.get("last_scan_at", 0))
-	var has_snapshot := bool(usage.get("has_snapshot", false))
-	%RefreshUsage.disabled = _controller == null or is_scanning
-	%RefreshUsage.text = (
-		BUTTON_SCANNING if is_scanning else (BUTTON_RESCAN if has_snapshot or last_scan_at > 0 else BUTTON_START)
-	)
-	%LastScan.text = LABEL_UNSCANNED if last_scan_at <= 0 else "上次扫描：%s" % _format_scan_time(last_scan_at)
-
-
-func _format_scan_time(timestamp: int) -> String:
-	var bias: int = int(Time.get_time_zone_from_system().get("bias", 0)) * SECONDS_PER_MINUTE
-	return Time.get_datetime_string_from_unix_time(timestamp + bias).replace("T", " ").substr(
-		0, SCAN_TIME_DISPLAY_LENGTH
-	)
-
-
-func _load_saved_usage() -> void:
-	var usage := _controller.load_usage() if _controller != null else {}
-	if usage.is_empty():
-		_render_unscanned()
-	else:
-		_render_usage(usage.get("root", {}), usage.get("cache", {}))
-		_update_scan_controls()
-
-
-func _set_usage_legend(
-	client_value: String,
-	other_value: String,
-	free_value: String
-) -> void:
-	%ClientValue.text = client_value
-	%OtherValue.text = other_value
-	%FreeValue.text = free_value
-
-
 func _set_migration_status(text: String, kind: String) -> void:
 	_migration_kind = kind
 	var is_active := not text.is_empty()
@@ -648,6 +560,118 @@ func _set_cache_status(text: String, kind: String) -> void:
 	%CacheStatus.text = text
 	if is_active:
 		StatusBanner.apply_surface_status(%CacheStatusPanel, %CacheStatus, kind, _ui_style)
+
+
+## 暂时不启用：恢复备份卡片已隐藏（RecoveryCard.visible = false）。
+## 以下逻辑与 CacheSettingsController 的恢复备份接口保留，恢复功能时删除本注释并显示卡片。
+func _set_recovery_status(text: String, kind: String) -> void:
+	_recovery_kind = kind
+	%RecoveryStatusPanel.visible = not text.is_empty()
+	%RecoveryStatus.text = text
+	if not text.is_empty():
+		StatusBanner.apply_surface_status(%RecoveryStatusPanel, %RecoveryStatus, kind, _ui_style)
+
+
+func _render_recovery_stats(refresh: bool = false) -> void:
+	if _controller == null or _controller.get_history_directory().is_empty():
+		%RecoverySummary.text = "登录后可查看本账号的恢复备份。"
+		return
+	if not refresh and _controller.get_cache_stats_snapshot().is_empty():
+		%RecoverySummary.text = "恢复备份：尚未统计"
+		return
+	var recovery := _controller.get_recovery_stats_snapshot(refresh)
+	%RecoverySummary.text = "%d 份，%s。清理时保留最近 %d 份。" % [
+		recovery.get("count", 0), _format_bytes(int(recovery.get("bytes", 0))), CachePolicy.RECOVERY_KEEP,
+	]
+
+
+func _open_recovery_location() -> void:
+	if _is_recovery_busy():
+		return
+	var directory := _controller.get_history_directory()
+	if CachePolicy.open_safe_history_directory(directory) == null:
+		_set_recovery_status("当前账号的备份目录不可用。", StatusBanner.StatusKind.WARNING)
+		return
+	var error := OS.shell_open(ProjectSettings.globalize_path(directory))
+	if error != OK:
+		_set_recovery_status("无法打开备份位置（%s）。" % error_string(error), StatusBanner.StatusKind.ERROR)
+
+
+func _show_recovery_preview() -> void:
+	if _is_recovery_busy():
+		return
+	_recovery_groups.clear()
+	var snapshot := _controller.get_recovery_stats_snapshot(true)
+	for group: Dictionary in snapshot.get("groups", []):
+		var id: String = group.get("backup_id", "")
+		var bytes := _format_bytes(int(group.get("bytes", 0)))
+		var suffix := "" if group.get("readable", false) else " · 不可提取"
+		var index := _recovery_groups.add_item("%s · %s%s" % [id, bytes, suffix])
+		_recovery_groups.set_item_metadata(index, id)
+	_recovery_text.text = "暂无恢复备份。" if _recovery_groups.item_count == 0 else ""
+	_recovery_preview.popup_centered()
+
+
+func _select_recovery_group(index: int) -> void:
+	if _is_recovery_busy():
+		_recovery_text.text = "存储正在使用，请稍后选择备份。"
+		return
+	var result := _controller.extract_unsent(str(_recovery_groups.get_item_metadata(index)))
+	if not result.get("ok", false):
+		_recovery_text.text = "%s（%s）" % [result.get("error", "不可提取。"), result.get("code", "")]
+		return
+	var messages: Array[String] = []
+	for entry: Dictionary in result.get("entries", []):
+		messages.append(str(entry.get("content", "")))
+	_recovery_text.text = "没有未发送内容。" if messages.is_empty() else "\n\n".join(messages)
+
+
+func _on_recovery_preview_visibility_changed() -> void:
+	if not _recovery_preview.visible:
+		_recovery_text.clear()
+
+
+func _request_recovery_cleanup() -> void:
+	if _is_recovery_busy():
+		return
+	_recovery_plan = _controller.plan_recovery_cleanup()
+	if not _recovery_plan.get("ok", false):
+		_set_recovery_status("当前账号的备份目录不可用。", StatusBanner.StatusKind.WARNING)
+		return
+	if int(_recovery_plan.get("count", 0)) == 0:
+		_set_recovery_status("没有可清理的旧备份。", StatusBanner.StatusKind.INFO)
+		return
+	_recovery_dialog.dialog_text = "将 %d 份旧备份（%s）移至系统回收站。\n保留最新的 %d 份（%s）。" % [
+		_recovery_plan.get("count", 0), _format_bytes(int(_recovery_plan.get("bytes", 0))),
+		_recovery_plan.get("kept_count", 0), _format_bytes(int(_recovery_plan.get("kept_bytes", 0))),
+	]
+	_recovery_dialog.popup_centered()
+
+
+func _confirm_recovery_cleanup() -> void:
+	var plan := _recovery_plan
+	_recovery_plan = {}
+	var outcome := _controller.execute_recovery_cleanup(plan)
+	_render_cache_stats()
+	_update_cache_controls()
+	var count: int = outcome.get("removed_count", 0)
+	var bytes := _format_bytes(int(outcome.get("freed_bytes", 0)))
+	var summary := "已将 %d 份备份移出缓存目录（%s）。" % [count, bytes]
+	if outcome.get("ok", false):
+		_set_recovery_status(summary, StatusBanner.StatusKind.SUCCESS)
+		return
+	var skipped: Array[String] = []
+	for group: Dictionary in outcome.get("skipped", []):
+		skipped.append("%s（%s）" % [group.get("backup_id", ""), group.get("reason", "")])
+	if skipped.is_empty():
+		summary = "无法清理恢复备份（%s）。" % outcome.get("code", "")
+	else:
+		summary += "\n再次选择清理旧备份可重试：%s" % "、".join(skipped)
+	_set_recovery_status(summary, StatusBanner.StatusKind.WARNING)
+
+
+func _is_recovery_busy() -> bool:
+	return _is_storage_busy()
 
 
 func _format_bytes(bytes: int) -> String:
@@ -742,6 +766,13 @@ func _mode_text(mode: Dictionary) -> String:
 	return "全部缓存"
 
 
+func _refresh_cache_usage() -> void:
+	if _controller == null:
+		return
+	_controller.refresh_stats()
+	_render_cache_stats()
+
+
 func _render_cache_stats() -> void:
 	if not _is_ui_ready:
 		return
@@ -769,6 +800,7 @@ func _render_cache_stats() -> void:
 	_cache_stats_labels["CacheStatsAssistantTts"].text = (
 		"角色语音缓存：%s" % _format_bytes(int(stats.get("assistant_tts_bytes", 0)))
 	)
+	_render_recovery_stats()
 	_update_storage_bar()
 
 
@@ -777,6 +809,7 @@ func _render_cache_stats_unscanned() -> void:
 		return
 	for label: Label in _cache_stats_labels.values():
 		label.text = "%s：尚未统计" % str(label.get_meta(&"caption"))
+	_render_recovery_stats()
 	_update_storage_bar()
 
 
@@ -790,6 +823,10 @@ func _update_cache_controls(is_blocked: bool = false) -> void:
 	%CleanupMode.disabled = is_busy
 	_capacity_dropdown.disabled = is_busy
 	_media_dir_btn.disabled = is_busy or not _controller.can_migrate_media_root()
+	var recovery_disabled := is_blocked or _is_recovery_busy() or _controller.get_history_directory().is_empty()
+	%OpenRecoveryLocation.disabled = recovery_disabled
+	%ExtractRecovery.disabled = recovery_disabled
+	%ClearRecovery.disabled = recovery_disabled
 
 
 func _bind_controller() -> void:
@@ -854,7 +891,7 @@ func _update_storage_bar() -> void:
 	var limit_bytes := CachePolicy.compute_capacity_bytes(limit_mib)
 	var stats := _controller.get_cache_stats_snapshot() if _controller != null else {}
 	if stats.is_empty() or not bool(stats.get("ok", false)):
-		_storage_summary.text = "尚未扫描"
+		_storage_summary.text = "暂无数据"
 		_storage_audio_label.text = "语音 --"
 		_storage_image_label.text = "聊天图片 --"
 		_storage_bar.set_usage(0, 0, limit_bytes)
@@ -884,10 +921,14 @@ func _refresh_controller_view() -> void:
 	%PythonPicker.hide()
 	_migrate_dir_dialog.hide()
 	_media_dir_picker.hide()
+	_recovery_dialog.hide()
+	_recovery_preview.hide()
+	_recovery_groups.clear()
+	_set_recovery_status("", StatusBanner.StatusKind.MUTED)
 	_load_capacity()
 	_sync_storage_controls()
 	_apply_migration()
-	_load_saved_usage()
+	_refresh_cache_usage()
 	_update_cache_controls()
 	if is_visible_in_tree():
 		_reset_import_view()
@@ -895,13 +936,11 @@ func _refresh_controller_view() -> void:
 
 func _cancel_pending_operations() -> void:
 	_configuration_generation += 1
-	if _controller != null and _active_scan_generation >= 0:
-		_controller.cancel_scan(_active_scan_generation)
-	_active_scan_generation = -1
 	if _cleanup_controller != null:
 		_cleanup_controller.cancel_cleanup()
 		_cleanup_controller = null
 	_pending_media_dir = ""
+	_recovery_plan = {}
 
 
 func _unbind_controller() -> void:
@@ -926,10 +965,13 @@ func _on_preferences_changed(keys: Array[String]) -> void:
 func _on_visibility_changed() -> void:
 	if is_visible_in_tree():
 		_reset_import_view()
+		_refresh_cache_usage()
+	else:
+		_recovery_preview.hide()
 
 
 func _on_usage_invalidated() -> void:
-	_render_unscanned()
+	_refresh_cache_usage()
 
 
 func _has_migration() -> bool:

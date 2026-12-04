@@ -354,48 +354,86 @@ static func _read_cache_copy(temporary: String, media_root: String) -> Dictionar
 	var fallback_tts: Dictionary = {}
 	var unmatched := 0
 	for row: Dictionary in rows:
-		var purpose := str(row.get("purpose", ""))
-		if not purpose in CACHE_PURPOSES:
-			continue
-		var uuid := str(row.get("uuid", ""))
-		if not is_uuid(uuid):
-			continue
-		var path := str(row.get("path", ""))
-		var resolved := _safe_media_path(media_root, path)
-		if resolved.is_empty():
-			if purpose == "image":
-				unmatched += 1
-			continue
-		var extension := path.get_extension().to_lower()
-		if purpose == "image":
-			if not extension in CACHE_IMAGE_EXTENSIONS:
-				if str(row.get("epoch", "")) == epoch:
-					unmatched += 1
-				continue
-		elif not extension in CACHE_AUDIO_EXTENSIONS:
-			continue
-		var row_epoch := str(row.get("epoch", ""))
-		if row_epoch != epoch:
-			if purpose == "assistant_tts":
-				var previous: Variant = fallback_tts.get(uuid)
-				if (
-					previous == null
-					or float(row.get("last_used", 0.0))
-					> float(previous.get("last_used", 0.0))
-				):
-					fallback_tts[uuid] = {
-						"path": resolved,
-						"last_used": float(row.get("last_used", 0.0)),
-					}
-			continue
-		if not FileAccess.file_exists(resolved):
-			if purpose == "image":
-				unmatched += 1
-			continue
-		if purpose == "image":
-			images[uuid.to_lower()] = resolved
-		elif purpose == "assistant_tts" or not audio.has(uuid.to_lower()):
-			audio[uuid.to_lower()] = resolved
+		var source := _cache_row_source(row, media_root, epoch)
+		unmatched += int(source.get("unmatched", 0))
+		if source.has("purpose"):
+			unmatched += _cache_row_store(row, source, epoch, images, audio, fallback_tts)
+	_apply_fallback_audio(db, fallback_tts, audio)
+	db.close_db()
+	empty["audio_index"] = audio
+	empty["image_index"] = images
+	empty["unmatched_count"] = unmatched
+	return empty
+
+
+static func _cache_row_source(
+	row: Dictionary, media_root: String, epoch: String
+) -> Dictionary:
+	var purpose := str(row.get("purpose", ""))
+	if not purpose in CACHE_PURPOSES:
+		return {}
+	var uuid := str(row.get("uuid", ""))
+	if not is_uuid(uuid):
+		return {}
+	var path := str(row.get("path", ""))
+	var resolved := _safe_media_path(media_root, path)
+	if resolved.is_empty():
+		return {"unmatched": 1} if purpose == "image" else {}
+	var extension := path.get_extension().to_lower()
+	if purpose == "image":
+		if not extension in CACHE_IMAGE_EXTENSIONS:
+			if str(row.get("epoch", "")) == epoch:
+				return {"unmatched": 1}
+			return {}
+	elif not extension in CACHE_AUDIO_EXTENSIONS:
+		return {}
+	return {"purpose": purpose, "uuid": uuid, "path": resolved}
+
+
+static func _cache_row_store(
+	row: Dictionary,
+	source: Dictionary,
+	epoch: String,
+	images: Dictionary,
+	audio: Dictionary,
+	fallback_tts: Dictionary
+) -> int:
+	var purpose: String = source["purpose"]
+	var uuid: String = source["uuid"]
+	var resolved: String = source["path"]
+	var row_epoch := str(row.get("epoch", ""))
+	if row_epoch != epoch:
+		if purpose == "assistant_tts":
+			_remember_fallback(fallback_tts, uuid, row, resolved)
+		return 0
+	if not FileAccess.file_exists(resolved):
+		return 1 if purpose == "image" else 0
+	if purpose == "image":
+		images[uuid.to_lower()] = resolved
+		return 0
+	if purpose == "assistant_tts" or not audio.has(uuid.to_lower()):
+		audio[uuid.to_lower()] = resolved
+	return 0
+
+
+static func _remember_fallback(
+	fallback_tts: Dictionary, uuid: String, row: Dictionary, resolved: String
+) -> void:
+	var previous: Variant = fallback_tts.get(uuid)
+	if (
+		previous != null
+		and float(row.get("last_used", 0.0)) <= float(previous.get("last_used", 0.0))
+	):
+		return
+	fallback_tts[uuid] = {
+		"path": resolved,
+		"last_used": float(row.get("last_used", 0.0)),
+	}
+
+
+static func _apply_fallback_audio(
+	db: Object, fallback_tts: Dictionary, audio: Dictionary
+) -> void:
 	for uuid in fallback_tts:
 		if audio.has(uuid.to_lower()):
 			continue
@@ -407,11 +445,6 @@ static func _read_cache_copy(temporary: String, media_root: String) -> Dictionar
 		if source.is_empty() or source == "user":
 			continue
 		audio[uuid.to_lower()] = fallback_path
-	db.close_db()
-	empty["audio_index"] = audio
-	empty["image_index"] = images
-	empty["unmatched_count"] = unmatched
-	return empty
 
 
 static func _cache_setting(db: Object, key: String) -> String:

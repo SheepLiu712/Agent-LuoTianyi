@@ -13,7 +13,19 @@ const CATEGORY_USER_AUDIO := "user_audio"
 const CATEGORY_ASSISTANT_TTS := "assistant_tts"
 const CATEGORY_IMAGES := "images"
 const CATEGORY_DATABASE := "database"
+const CATEGORY_RECOVERY := "recovery"
 const MEDIA_CATEGORIES: Array[String] = [CATEGORY_USER_AUDIO, CATEGORY_IMAGES]
+const RECOVERY_KEEP := 3
+const RECOVERY_PREFIX := "history.db.recovery-"
+const RECOVERY_METADATA := "metadata.json"
+const RECOVERY_CLEANUP_SUFFIX := ".cleanup"
+const Access = preload("res://src/storage/sqlite_statement_executor.gd")
+const Schema = preload("res://src/storage/local_database_schema.gd")
+const UNSENT_SQL := """
+SELECT content, state FROM local_messages
+WHERE role='user' AND state IN ('pending','waiting_history','sending','failed')
+ORDER BY local_seq
+"""
 
 const BYTES_PER_MIB := 1024 * 1024
 const MONTHS_PER_YEAR := 12
@@ -230,7 +242,7 @@ static func execute(plan_result: Dictionary, remove: Callable) -> Dictionary:
 
 static func remove_entry(entry: Dictionary) -> Error:
 	var category := str(entry.get("category", ""))
-	if category == CATEGORY_DATABASE:
+	if category in [CATEGORY_DATABASE, CATEGORY_RECOVERY]:
 		return ERR_UNAUTHORIZED
 	var path := str(entry.get("path", ""))
 	if path.is_empty():
@@ -258,24 +270,31 @@ static func scan(
 	var messages := -1
 	var database_count := 0
 	var database_bytes := 0
+	var recovery_count := 0
+	var recovery_bytes := 0
 	entries.append_array(scan_audio(audio_directory))
 	entries.append_array(scan_images(image_directory))
-	for db_path in _find_files(history_directory, "history.db"):
-		var db_entry := _database_entry(db_path)
-		if db_entry.is_empty():
-			continue
-		entries.append(db_entry)
-		database_count += 1
-		database_bytes += int(db_entry.get("bytes", 0))
-		var count := _count_messages(db_path)
-		if count >= 0:
-			messages = (0 if messages < 0 else messages) + count
+	var history := open_safe_history_directory(history_directory)
+	if history != null:
+		if _safe_database_files(history):
+			var db_path := history.get_current_dir().path_join("history.db")
+			var db_entry := _database_entry(db_path)
+			entries.append(db_entry)
+			database_count = 1
+			database_bytes = int(db_entry.get("bytes", 0))
+			messages = _count_messages(db_path)
+		var groups := _scan_recovery(history)
+		entries.append_array(groups)
+		recovery_count = groups.size()
+		recovery_bytes = _sum_recovery_bytes(groups)
 	var stats: Dictionary = {
 		"ok": true,
 		"total_bytes": 0,
 		"messages": messages,
 		"database_count": database_count,
 		"database_bytes": database_bytes,
+		"recovery_count": recovery_count,
+		"recovery_bytes": recovery_bytes,
 		"images_bytes": 0,
 		"user_audio_bytes": 0,
 		"assistant_tts_bytes": 0,
@@ -294,6 +313,338 @@ static func scan(
 					int(stats.get("assistant_tts_bytes", 0)) + size
 				)
 	return stats
+
+
+static func create_recovery_cleanup_plan(entries: Array[Dictionary], keep: int = RECOVERY_KEEP) -> Dictionary:
+	var sorted: Array[Dictionary] = []
+	for entry in entries:
+		if entry.get("category", "") == CATEGORY_RECOVERY:
+			sorted.append(entry)
+	sorted.sort_custom(_newest_recovery_first)
+	var kept_count := clampi(keep, 0, sorted.size())
+	var kept: Array[Dictionary] = sorted.slice(0, kept_count)
+	var groups: Array[Dictionary] = sorted.slice(kept_count)
+	return {
+		"ok": true, "groups": groups, "count": groups.size(), "bytes": _sum_recovery_bytes(groups),
+		"kept_count": kept_count, "kept_bytes": _sum_recovery_bytes(kept), "kept": kept, "skipped": [],
+	}
+
+
+static func scan_recovery(history_directory: String) -> Array[Dictionary]:
+	var history := open_safe_history_directory(history_directory)
+	return _scan_recovery(history) if history != null else []
+
+
+static func execute_recovery_cleanup(plan: Dictionary, remove_group: Callable) -> Dictionary:
+	var removed := 0
+	var freed := 0
+	var skipped: Array[Dictionary] = []
+	for group: Dictionary in plan.get("groups", []):
+		var result: Dictionary = remove_group.call(group)
+		if result.get("ok", false):
+			removed += 1
+			freed += int(result.get("bytes", 0))
+		else:
+			var candidate := group.duplicate()
+			candidate["reason"] = result.get("code", "RECOVERY_REMOVE_FAILED")
+			candidate["backup_id"] = result.get("backup_id", group.get("backup_id", ""))
+			skipped.append(candidate)
+	return {
+		"ok": skipped.is_empty(), "code": "OK" if skipped.is_empty() else "PARTIAL",
+		"removed_count": removed, "freed_bytes": freed, "skipped": skipped, "skipped_count": skipped.size(),
+	}
+
+
+static func remove_recovery_group(history_directory: String, group_path: String) -> Dictionary:
+	var history := open_safe_history_directory(history_directory)
+	if history == null:
+		return _recovery_failure("RECOVERY_DIRECTORY_UNAVAILABLE", "备份目录不可用。")
+	var name := group_path.get_file()
+	if _normalized_path(group_path) != history.get_current_dir().path_join(name):
+		return _recovery_failure("RECOVERY_PATH_INVALID", "备份不在当前账号目录。")
+	var group := _recovery_entry(history, name)
+	if group.is_empty():
+		return _recovery_failure("RECOVERY_GROUP_UNAVAILABLE", "备份无法读取或已移动。")
+	var original := name.trim_suffix(RECOVERY_CLEANUP_SUFFIX)
+	var staged := original + RECOVERY_CLEANUP_SUFFIX
+	if name != staged:
+		if path_exists(history, staged) or history.rename(name, staged) != OK:
+			return _recovery_failure("RECOVERY_STAGE_FAILED", "无法改名待清理备份。")
+	var staged_path := history.get_current_dir().path_join(staged)
+	if OS.get_name() == "Windows":
+		staged_path = staged_path.replace("/", "\\")
+	var error := OS.move_to_trash(staged_path)
+	if error == OK and not path_exists(history, staged):
+		return {"ok": true, "code": "OK", "bytes": group.get("bytes", 0)}
+	if path_exists(history, original) or history.rename(staged, original) != OK:
+		var failure := _recovery_failure("RECOVERY_RESTORE_FAILED", "清理失败，待清理备份无法改回原名。")
+		failure["backup_id"] = staged
+		return failure
+	return _recovery_failure("RECOVERY_REMOVE_FAILED", "清理失败，备份已保留。")
+
+
+static func read_unsent_from_recovery(group_path: String, expected_scope: String) -> Dictionary:
+	var path := _normalized_path(group_path)
+	var directory := path.get_base_dir()
+	if expected_scope.is_empty() or directory.get_file() != expected_scope:
+		return _recovery_failure("RECOVERY_SCOPE_UNKNOWN", "不可提取，备份归属未知。")
+	var history := open_safe_history_directory(directory)
+	if history == null:
+		return _recovery_failure("RECOVERY_DIRECTORY_UNAVAILABLE", "备份目录不可用。")
+	var group := _recovery_entry(history, path.get_file())
+	if group.is_empty():
+		return _recovery_failure("RECOVERY_GROUP_UNAVAILABLE", "备份无法读取或已移动。")
+	var legacy: bool = group.get("metadata_status", "") == "legacy"
+	var source := path if legacy else path.path_join("history.db")
+	var has_wal := false
+	if not legacy:
+		var metadata := read_manifest(path.path_join(RECOVERY_METADATA))
+		if metadata.get("scope", "") != expected_scope:
+			return _recovery_failure("RECOVERY_SCOPE_UNKNOWN", "不可提取，备份归属未知。")
+		var contents: Variant = metadata.get("contents", [])
+		if not contents is Array or not contents.has("history.db"):
+			return _recovery_failure("RECOVERY_DATABASE_UNAVAILABLE", "不可提取，备份未包含主库。")
+		has_wal = FileAccess.file_exists(source + "-wal")
+		if has_wal != contents.has("history.db-wal"):
+			return _recovery_failure("RECOVERY_METADATA_INVALID", "不可提取，备份文件与元数据不一致。")
+	if not bool(group.get("readable", false)):
+		return _recovery_failure("RECOVERY_DATABASE_UNAVAILABLE", "不可提取，备份缺少可读数据库。")
+	return query_database_copy(source, has_wal, directory, _query_unsent.bind(expected_scope, legacy))
+
+
+static func _query_unsent(access: Access, expected_scope: String, legacy: bool) -> Dictionary:
+	if legacy:
+		var owner := access.query(Schema.READ_SCOPE_KEY)
+		if not owner.get("ok", false) or access.get_first_row(owner).get("scope_key", "") != expected_scope:
+			return _recovery_failure("RECOVERY_SCOPE_UNKNOWN", "不可提取，备份归属未知。")
+	var result := access.query(UNSENT_SQL)
+	if not result.get("ok", false):
+		return _recovery_failure("RECOVERY_QUERY_FAILED", "无法读取备份中的未发送消息。")
+	return {"ok": true, "code": "OK", "entries": access.get_rows(result)}
+
+
+static func _scan_recovery(history: DirAccess) -> Array[Dictionary]:
+	var groups: Array[Dictionary] = []
+	if history.list_dir_begin() != OK:
+		return groups
+	var name := history.get_next()
+	while not name.is_empty():
+		var entry := _recovery_entry(history, name)
+		if not entry.is_empty():
+			groups.append(entry)
+		name = history.get_next()
+	history.list_dir_end()
+	return groups
+
+
+static func _recovery_entry(history: DirAccess, name: String) -> Dictionary:
+	var id := name.trim_suffix(RECOVERY_CLEANUP_SUFFIX)
+	if not _recovery_name_valid(history, name, id):
+		return {}
+	var parts := id.trim_prefix(RECOVERY_PREFIX).split("-")
+	if parts.size() not in [1, 2] or not _recovery_id_parts_valid(parts):
+		return {}
+	var root := history.get_current_dir()
+	var path := root.path_join(name)
+	if not _normalized_path(path).begins_with(root + "/"):
+		return {}
+	var is_group := parts.size() == 2
+	if not _recovery_kind_matches(history, name, is_group):
+		return {}
+	var size := _safe_tree_bytes(path) if is_group else readable_file_size(path)
+	if size < 0:
+		return {}
+	var metadata := read_manifest(path.path_join(RECOVERY_METADATA)) if is_group else {}
+	var state := _recovery_metadata_state(metadata, root, path, is_group)
+	return {
+		"path": path, "bytes": size, "category": CATEGORY_RECOVERY,
+		"created_at": _recovery_timestamp(metadata, path, is_group), "backup_id": name,
+		"metadata_status": str(state["metadata_status"]), "readable": bool(state["readable"]),
+	}
+
+
+static func _recovery_name_valid(
+	history: DirAccess, name: String, id: String
+) -> bool:
+	if not id.begins_with(RECOVERY_PREFIX):
+		return false
+	if name.get_file() != name:
+		return false
+	return not history.is_link(name)
+
+
+static func _recovery_kind_matches(
+	history: DirAccess, name: String, is_group: bool
+) -> bool:
+	if is_group != history.dir_exists(name):
+		return false
+	return is_group or history.file_exists(name)
+
+
+static func _recovery_metadata_state(
+	metadata: Dictionary, root: String, path: String, is_group: bool
+) -> Dictionary:
+	var scope: Variant = metadata.get("scope", "")
+	var valid: bool = scope is String and scope == root.get_file() and not metadata.is_empty()
+	if not is_group:
+		return {"metadata_status": "legacy", "readable": _is_sqlite_file(path)}
+	var readable := valid and _is_sqlite_file(path.path_join("history.db"))
+	return {
+		"metadata_status": "valid" if valid else "invalid",
+		"readable": readable,
+	}
+
+
+static func _recovery_id_parts_valid(parts: PackedStringArray) -> bool:
+	for part in parts:
+		if not part.is_valid_int() or part.begins_with("+") or part.begins_with("-"):
+			return false
+	return true
+
+
+static func _recovery_timestamp(metadata: Dictionary, path: String, is_group: bool) -> int:
+	var value: Variant = metadata.get("created_at_utc_ms", 0)
+	if (value is int or value is float) and is_finite(float(value)) and value > 0:
+		return int(value)
+	if is_group:
+		for name in [RECOVERY_METADATA, "history.db", "history.db-wal", "history.db-shm"]:
+			var stamp := _modified_time(path.path_join(name))
+			if stamp > 0:
+				return stamp * 1000
+	return _modified_time(path) * 1000
+
+
+static func _sum_recovery_bytes(groups: Array[Dictionary]) -> int:
+	var bytes := 0
+	for group in groups:
+		bytes += int(group.get("bytes", 0))
+	return bytes
+
+
+static func _newest_recovery_first(first: Dictionary, second: Dictionary) -> bool:
+	var first_time: int = first.get("created_at", 0)
+	var second_time: int = second.get("created_at", 0)
+	if first_time == second_time:
+		return str(first.get("backup_id", "")) > str(second.get("backup_id", ""))
+	return first_time > second_time
+
+
+static func _safe_tree_bytes(path: String) -> int:
+	var directory := DirAccess.open(path)
+	if directory == null:
+		return -1
+	directory.include_hidden = true
+	if directory.list_dir_begin() != OK:
+		return -1
+	var total := 0
+	var name := directory.get_next()
+	while not name.is_empty():
+		var child := path.path_join(name)
+		if directory.is_link(name) or not _normalized_path(child).begins_with(path + "/"):
+			return -1
+		var size := _safe_tree_bytes(child) if directory.current_is_dir() else readable_file_size(child)
+		if size < 0:
+			return -1
+		total += size
+		name = directory.get_next()
+	directory.list_dir_end()
+	return total
+
+
+static func open_safe_history_directory(path: String) -> DirAccess:
+	var cursor := _normalized_path(path)
+	if cursor.is_empty():
+		return null
+	while not cursor.get_file().is_empty():
+		var parent := cursor.get_base_dir()
+		var access := DirAccess.open(parent)
+		if access == null or access.is_link(cursor.get_file()):
+			return null
+		cursor = parent
+	return DirAccess.open(path)
+
+
+static func _normalized_path(path: String) -> String:
+	if not path.is_absolute_path():
+		return ""
+	return ProjectSettings.globalize_path(path).replace("\\", "/").simplify_path()
+
+
+static func path_exists(directory: DirAccess, name: String) -> bool:
+	return directory.file_exists(name) or directory.dir_exists(name) or directory.is_link(name)
+
+
+static func readable_file_size(path: String) -> int:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return -1
+	var size := file.get_length()
+	file.close()
+	return size
+
+
+static func copy_checked(source: String, target: String) -> int:
+	var size := readable_file_size(source)
+	if size < 0 or DirAccess.copy_absolute(source, target) != OK:
+		return -1
+	return size if readable_file_size(target) == size else -1
+
+
+static func query_database_copy(source: String, has_wal: bool, workspace: String, query: Callable) -> Dictionary:
+	var temp := workspace.path_join(".history-read-%d-%d" % [Time.get_ticks_usec(), randi()])
+	if DirAccess.make_dir_absolute(temp) != OK:
+		return _recovery_failure("CACHE_TEMP_CREATE_FAILED", "无法创建只读临时副本目录。")
+	var target := temp.path_join("history.db")
+	var result: Dictionary
+	if copy_checked(source, target) < 0 or (has_wal and copy_checked(source + "-wal", target + "-wal") < 0):
+		result = _recovery_failure("CACHE_TEMP_COPY_FAILED", "无法复制备份数据库或 WAL。")
+	else:
+		result = _query_read_only(target, query)
+	var error := remove_temporary_directory(temp)
+	if error != OK:
+		var failure := _recovery_failure("CACHE_TEMP_CLEANUP_FAILED", "无法删除临时副本（%s）。" % temp.get_file())
+		failure["previous_code"] = result.get("code", "")
+		return failure
+	return result
+
+
+static func _query_read_only(path: String, query: Callable) -> Dictionary:
+	var db: Object = ClassDB.instantiate("SQLite") if ClassDB.class_exists("SQLite") else null
+	if db == null:
+		return _recovery_failure("STORAGE_UNAVAILABLE", "SQLite 暂不可用。")
+	var absolute := _normalized_path(path)
+	if not absolute.begins_with("/"):
+		absolute = "/" + absolute
+	var uri_path := absolute.uri_encode().replace("%2F", "/").replace("%3A", ":")
+	db.default_extension = ""
+	db.path = "file://%s?mode=ro" % uri_path
+	db.verbosity_level = 0
+	if not db.open_db():
+		return _recovery_failure("CACHE_OPEN_FAILED", "无法以只读方式打开数据库。")
+	var result: Dictionary = query.call(Access.new(db))
+	if not db.close_db():
+		return _recovery_failure("CACHE_CLOSE_FAILED", "无法关闭只读数据库。")
+	return result
+
+
+static func remove_temporary_directory(path: String) -> Error:
+	var directory := DirAccess.open(path)
+	if directory == null:
+		return ERR_CANT_OPEN
+	directory.include_hidden = true
+	if directory.list_dir_begin() != OK:
+		return ERR_CANT_OPEN
+	var name := directory.get_next()
+	while not name.is_empty():
+		if directory.current_is_dir() or directory.is_link(name) or directory.remove(name) != OK:
+			return ERR_CANT_CREATE
+		name = directory.get_next()
+	directory.list_dir_end()
+	return DirAccess.remove_absolute(path)
+
+
+static func _recovery_failure(code: String, message: String) -> Dictionary:
+	return {"ok": false, "code": code, "error": message, "entries": []}
 
 
 ## 扫描语音目录，供容量策略与缓存实现共用。
@@ -354,11 +705,20 @@ static func _database_entry(path: String) -> Dictionary:
 	}
 
 
+static func _safe_database_files(directory: DirAccess) -> bool:
+	if not directory.file_exists("history.db"):
+		return false
+	for name in ["history.db", "history.db-wal", "history.db-shm"]:
+		if directory.is_link(name) or directory.dir_exists(name):
+			return false
+	return true
+
+
 # 只读短查询；由设置页显式扫描触发，不在后台轮询。
 static func _count_messages(path: String) -> int:
-	if not FileAccess.file_exists(path) or not ClassDB.class_exists("SQLite"):
-		return -1
 	if not _is_sqlite_file(path):
+		return -1
+	if not ClassDB.class_exists("SQLite"):
 		return -1
 	var db: Object = ClassDB.instantiate("SQLite")
 	if db == null:
@@ -383,7 +743,8 @@ static func _is_sqlite_file(path: String) -> bool:
 	var header := file.get_buffer(SQLITE_HEADER_SIZE)
 	file.close()
 	return (
-		header.slice(0, SQLITE_HEADER_TEXT_SIZE).get_string_from_ascii()
+		header.size() == SQLITE_HEADER_SIZE
+		and header.slice(0, SQLITE_HEADER_TEXT_SIZE).get_string_from_ascii()
 		== "SQLite format 3"
 		and header[SQLITE_HEADER_TEXT_SIZE] == 0
 	)

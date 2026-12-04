@@ -130,8 +130,49 @@ static func inspect_archive(zip_path: String) -> Dictionary:
 		return _failure(CODE_FILE_NOT_FOUND, "ZIP 不存在")
 	var length := file.get_length()
 	if length < EOCD_MIN_SIZE:
-		file.close()
-		return _failure(CODE_INVALID_ARCHIVE, "ZIP 结构无效")
+		return _archive_failure(file, CODE_INVALID_ARCHIVE, "ZIP 结构无效")
+	var eocd := _read_eocd(file, length)
+	if not bool(eocd.get("ok", false)):
+		return _archive_failure(file, str(eocd.get("code", "")), str(eocd.get("detail", "")))
+	var directory := _read_archive_directory(eocd["tail"], int(eocd["offset"]), length)
+	if not bool(directory.get("ok", false)):
+		return _archive_failure(
+			file, str(directory.get("code", "")), str(directory.get("detail", ""))
+		)
+	var entries: Array[Dictionary] = []
+	var seen := {}
+	var expanded := 0
+	file.seek(int(directory["offset"]))
+	for _index in int(directory["entries"]):
+		var checked := _inspect_central_entry(file, length, seen)
+		if not bool(checked.get("ok", false)):
+			return _archive_failure(
+				file, str(checked.get("code", "")), str(checked.get("detail", ""))
+			)
+		var entry: Dictionary = checked.get("entry", {})
+		entries.append(entry)
+		expanded += int(entry.get("size", 0))
+		if expanded > MAX_EXPANDED_BYTES:
+			return _archive_failure(
+				file, CODE_ARCHIVE_TOO_LARGE, "ZIP 展开大小超过 2 GiB 上限"
+			)
+	file.close()
+	var conflict := _archive_path_conflict(entries, seen)
+	if not conflict.is_empty():
+		return conflict
+	return _ok({
+		"entries": entries.size(),
+		"expanded_size": expanded,
+		"list": entries,
+	})
+
+
+static func _archive_failure(file: FileAccess, code: String, detail: String) -> Dictionary:
+	file.close()
+	return _failure(code, detail)
+
+
+static func _read_eocd(file: FileAccess, length: int) -> Dictionary:
 	var tail_size := mini(length, EOCD_MIN_SIZE + EOCD_COMMENT_MAX)
 	file.seek(length - tail_size)
 	var tail := file.get_buffer(tail_size)
@@ -147,140 +188,147 @@ static func inspect_archive(zip_path: String) -> Dictionary:
 				break
 		cursor -= 1
 	if eocd < 0:
-		file.close()
 		return _failure(CODE_INVALID_ARCHIVE, "ZIP 结束记录缺失")
+	return {"ok": true, "tail": tail, "offset": eocd}
+
+
+static func _read_archive_directory(tail: PackedByteArray, eocd: int, length: int) -> Dictionary:
 	var total_entries := tail.decode_u16(eocd + EOCD_ENTRIES_OFFSET)
 	var central_size := tail.decode_u32(eocd + EOCD_SIZE_OFFSET)
 	var central_offset := tail.decode_u32(eocd + EOCD_OFFSET_OFFSET)
-	if (
-		total_entries == ZIP64_SENTINEL_16
-		or central_size == ZIP64_SENTINEL_32
-		or central_offset == ZIP64_SENTINEL_32
-	):
-		file.close()
+	if _uses_zip64(total_entries, central_size, central_offset):
 		return _failure(CODE_ZIP64_UNSUPPORTED, "不支持 ZIP64 迁移包")
 	if total_entries > MAX_ARCHIVE_ENTRIES:
-		file.close()
 		return _failure(
 			CODE_TOO_MANY_ENTRIES, "ZIP 条目超过 4096 项上限"
 		)
 	if central_offset + central_size > length:
-		file.close()
 		return _failure(CODE_INVALID_ARCHIVE, "ZIP 中央目录越界")
-	file.seek(central_offset)
-	var entries: Array[Dictionary] = []
-	var seen := {}
-	var expanded := 0
-	for _index in total_entries:
-		if file.get_position() + CENTRAL_HEADER_SIZE > length:
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 中央目录被截断")
-		var header := file.get_buffer(CENTRAL_HEADER_SIZE)
-		if (
-			header.size() != CENTRAL_HEADER_SIZE
-			or header.decode_u32(0) != CENTRAL_SIGNATURE
-		):
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 中央目录签名无效")
-		var flags := header.decode_u16(CENTRAL_FLAGS_OFFSET)
-		var method := header.decode_u16(CENTRAL_METHOD_OFFSET)
-		var compressed_size := header.decode_u32(CENTRAL_COMPRESSED_OFFSET)
-		var uncompressed_size := header.decode_u32(CENTRAL_UNCOMPRESSED_OFFSET)
-		var name_length := header.decode_u16(CENTRAL_NAME_LENGTH_OFFSET)
-		var extra_length := header.decode_u16(CENTRAL_EXTRA_LENGTH_OFFSET)
-		var comment_length := header.decode_u16(CENTRAL_COMMENT_LENGTH_OFFSET)
-		var external_attr := header.decode_u32(CENTRAL_EXTERNAL_ATTR_OFFSET)
-		var local_offset := header.decode_u32(CENTRAL_LOCAL_OFFSET)
-		var name_bytes := file.get_buffer(name_length)
-		if name_bytes.size() != name_length:
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 文件名被截断")
-		var name := name_bytes.get_string_from_utf8()
-		var next_position := file.get_position() + extra_length + comment_length
-		if next_position > length:
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 扩展字段越界")
-		if local_offset + LOCAL_HEADER_SIZE > length:
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 本地头越界")
-		file.seek(local_offset)
-		var local_header := file.get_buffer(LOCAL_HEADER_SIZE)
-		file.seek(next_position)
-		if (
-			local_header.size() != LOCAL_HEADER_SIZE
-			or local_header.decode_u32(0) != LOCAL_SIGNATURE
-		):
-			file.close()
-			return _failure(CODE_INVALID_ARCHIVE, "ZIP 本地头签名无效")
-		if flags & FLAG_ENCRYPTED:
-			file.close()
-			return _failure(CODE_ENCRYPTED_ARCHIVE, "不支持加密 ZIP")
-		if method != 0 and method != 8:
-			file.close()
-			return _failure(
-				CODE_UNSUPPORTED_COMPRESSION, "ZIP 压缩方式不受支持"
-			)
-		var mode := (
-			(external_attr >> ATTRIBUTE_UNIX_SHIFT) & ATTRIBUTE_MODE_MASK
-		)
-		var kind := mode & MODE_TYPE_MASK
-		if kind == MODE_SYMLINK:
-			file.close()
-			return _failure(
-				CODE_SYMLINK_REJECTED, "ZIP 不能包含符号链接"
-			)
-		if kind != 0 and kind != MODE_DIRECTORY and kind != MODE_REGULAR:
-			file.close()
-			return _failure(
-				CODE_SPECIAL_FILE_REJECTED, "ZIP 不能包含特殊文件"
-			)
-		var is_dir := name.ends_with("/") or kind == MODE_DIRECTORY
-		if name.ends_with("/") and kind == MODE_REGULAR:
-			file.close()
-			return _failure(
-				CODE_INVALID_ARCHIVE, "ZIP 文件类型与名称冲突"
-			)
-		var raw_parts: Variant = _safe_parts(name, is_dir)
-		if raw_parts == null:
-			file.close()
-			return _failure(CODE_UNSAFE_PATH, "ZIP 包含不安全的路径")
-		var parts: Array[String] = []
-		parts.assign(raw_parts)
-		var key: String = "/".join(parts).to_lower()
-		if seen.has(key):
-			file.close()
-			return _failure(CODE_DUPLICATE_PATH, "ZIP 包含重复路径")
-		seen[key] = is_dir
-		if not is_dir and uncompressed_size > MAX_ENTRY_BYTES:
-			file.close()
-			return _failure(
-				CODE_ENTRY_TOO_LARGE, "ZIP 单条展开大小超过 256 MiB 上限"
-			)
-		entries.append({
-			"name": "/".join(parts),
-			"parts": parts,
+	return {"ok": true, "entries": total_entries, "offset": central_offset}
+
+
+static func _uses_zip64(
+	total_entries: int, central_size: int, central_offset: int
+) -> bool:
+	return (
+		total_entries == ZIP64_SENTINEL_16
+		or central_size == ZIP64_SENTINEL_32
+		or central_offset == ZIP64_SENTINEL_32
+	)
+
+
+static func _inspect_central_entry(
+	file: FileAccess, length: int, seen: Dictionary
+) -> Dictionary:
+	if file.get_position() + CENTRAL_HEADER_SIZE > length:
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 中央目录被截断")
+	var header := file.get_buffer(CENTRAL_HEADER_SIZE)
+	if (
+		header.size() != CENTRAL_HEADER_SIZE
+		or header.decode_u32(0) != CENTRAL_SIGNATURE
+	):
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 中央目录签名无效")
+	var flags := header.decode_u16(CENTRAL_FLAGS_OFFSET)
+	var method := header.decode_u16(CENTRAL_METHOD_OFFSET)
+	var compressed_size := header.decode_u32(CENTRAL_COMPRESSED_OFFSET)
+	var uncompressed_size := header.decode_u32(CENTRAL_UNCOMPRESSED_OFFSET)
+	var name_length := header.decode_u16(CENTRAL_NAME_LENGTH_OFFSET)
+	var extra_length := header.decode_u16(CENTRAL_EXTRA_LENGTH_OFFSET)
+	var comment_length := header.decode_u16(CENTRAL_COMMENT_LENGTH_OFFSET)
+	var external_attr := header.decode_u32(CENTRAL_EXTERNAL_ATTR_OFFSET)
+	var local_offset := header.decode_u32(CENTRAL_LOCAL_OFFSET)
+	var name_bytes := file.get_buffer(name_length)
+	if name_bytes.size() != name_length:
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 文件名被截断")
+	var name := name_bytes.get_string_from_utf8()
+	var next_position := file.get_position() + extra_length + comment_length
+	if next_position > length:
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 扩展字段越界")
+	var local := _read_local_header(file, local_offset, length, next_position)
+	if not bool(local.get("ok", false)):
+		return local
+	var mode := (external_attr >> ATTRIBUTE_UNIX_SHIFT) & ATTRIBUTE_MODE_MASK
+	var kind := mode & MODE_TYPE_MASK
+	var is_dir := name.ends_with("/") or kind == MODE_DIRECTORY
+	var type_failure := _entry_type_failure(flags, method, kind, name)
+	if not type_failure.is_empty():
+		return type_failure
+	var checked_name := _validated_archive_name(name, is_dir, seen, uncompressed_size)
+	if not bool(checked_name.get("ok", false)):
+		return checked_name
+	return {
+		"ok": true,
+		"entry": {
+			"name": str(checked_name["name"]),
+			"parts": checked_name["parts"],
 			"is_dir": is_dir,
 			"size": uncompressed_size,
 			"compressed_size": compressed_size,
-		})
-		expanded += uncompressed_size
-		if expanded > MAX_EXPANDED_BYTES:
-			file.close()
-			return _failure(
-				CODE_ARCHIVE_TOO_LARGE, "ZIP 展开大小超过 2 GiB 上限"
-			)
-	file.close()
+		}
+	}
+
+
+static func _read_local_header(
+	file: FileAccess, local_offset: int, length: int, next_position: int
+) -> Dictionary:
+	if local_offset + LOCAL_HEADER_SIZE > length:
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 本地头越界")
+	file.seek(local_offset)
+	var local_header := file.get_buffer(LOCAL_HEADER_SIZE)
+	file.seek(next_position)
+	if (
+		local_header.size() != LOCAL_HEADER_SIZE
+		or local_header.decode_u32(0) != LOCAL_SIGNATURE
+	):
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 本地头签名无效")
+	return {"ok": true}
+
+
+static func _entry_type_failure(
+	flags: int, method: int, kind: int, name: String
+) -> Dictionary:
+	if flags & FLAG_ENCRYPTED:
+		return _failure(CODE_ENCRYPTED_ARCHIVE, "不支持加密 ZIP")
+	if method != 0 and method != 8:
+		return _failure(CODE_UNSUPPORTED_COMPRESSION, "ZIP 压缩方式不受支持")
+	if kind == MODE_SYMLINK:
+		return _failure(CODE_SYMLINK_REJECTED, "ZIP 不能包含符号链接")
+	if kind != 0 and kind != MODE_DIRECTORY and kind != MODE_REGULAR:
+		return _failure(CODE_SPECIAL_FILE_REJECTED, "ZIP 不能包含特殊文件")
+	if name.ends_with("/") and kind == MODE_REGULAR:
+		return _failure(CODE_INVALID_ARCHIVE, "ZIP 文件类型与名称冲突")
+	return {}
+
+
+static func _validated_archive_name(
+	name: String, is_dir: bool, seen: Dictionary, uncompressed_size: int
+) -> Dictionary:
+	var raw_parts: Variant = _safe_parts(name, is_dir)
+	if raw_parts == null:
+		return _failure(CODE_UNSAFE_PATH, "ZIP 包含不安全的路径")
+	var parts: Array[String] = []
+	parts.assign(raw_parts)
+	var key: String = "/".join(parts).to_lower()
+	if seen.has(key):
+		return _failure(CODE_DUPLICATE_PATH, "ZIP 包含重复路径")
+	seen[key] = is_dir
+	if not is_dir and uncompressed_size > MAX_ENTRY_BYTES:
+		return _failure(
+			CODE_ENTRY_TOO_LARGE, "ZIP 单条展开大小超过 256 MiB 上限"
+		)
+	return {"ok": true, "parts": parts, "name": "/".join(parts)}
+
+
+static func _archive_path_conflict(
+	entries: Array[Dictionary], seen: Dictionary
+) -> Dictionary:
 	for entry in entries:
 		var parts: Array = entry.get("parts", [])
 		for depth in range(1, parts.size()):
 			var prefix: String = "/".join(parts.slice(0, depth)).to_lower()
 			if seen.has(prefix) and not bool(seen[prefix]):
 				return _failure(CODE_PATH_CONFLICT, "ZIP 包含文件与目录冲突")
-	return _ok({
-		"entries": entries.size(),
-		"expanded_size": expanded,
-		"list": entries,
-	})
+	return {}
 
 
 static func unpack_archive(
@@ -311,66 +359,73 @@ static func unpack_archive(
 	var total := 0
 	for entry: Dictionary in list:
 		if _is_cancelled(cancelled):
-			reader.close()
-			remove_tree(destination)
-			return _failure(CODE_CANCELLED, "操作已取消")
-		var name := str(entry.get("name", ""))
-		var target := destination.path_join(name)
-		if not _inside(destination, target):
-			reader.close()
-			remove_tree(destination)
-			return _failure(CODE_UNSAFE_PATH, "ZIP 目标路径越界")
-		if bool(entry.get("is_dir", false)):
-			if DirAccess.make_dir_recursive_absolute(target) != OK:
-				reader.close()
-				remove_tree(destination)
-				return _failure(CODE_IO_ERROR, "无法创建子目录")
-			continue
-		var declared_size := int(entry.get("size", 0))
-		if declared_size > MAX_ENTRY_BYTES:
-			reader.close()
-			remove_tree(destination)
-			return _failure(
-				CODE_ENTRY_TOO_LARGE, "ZIP 单条展开大小超过 256 MiB 上限"
+			return _unpack_failure(reader, destination, CODE_CANCELLED, "操作已取消")
+		var unpacked := _unpack_entry(reader, destination, entry)
+		if not bool(unpacked.get("ok", false)):
+			return _unpack_failure(
+				reader,
+				destination,
+				str(unpacked.get("code", "")),
+				str(unpacked.get("detail", "")),
 			)
-		if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
-			reader.close()
-			remove_tree(destination)
-			return _failure(CODE_IO_ERROR, "无法创建父目录")
-		var bytes := reader.read_file(name)
-		if bytes.size() != declared_size:
-			reader.close()
-			remove_tree(destination)
-			return _failure(
-				CODE_ARCHIVE_SIZE_MISMATCH,
-				"ZIP 实际展开大小与声明不一致",
-			)
-		total += bytes.size()
+		total += int(unpacked.get("bytes", 0))
 		if total > MAX_EXPANDED_BYTES:
-			reader.close()
-			remove_tree(destination)
-			return _failure(
-				CODE_ARCHIVE_TOO_LARGE, "ZIP 展开大小超过 2 GiB 上限"
+			return _unpack_failure(
+				reader,
+				destination,
+				CODE_ARCHIVE_TOO_LARGE,
+				"ZIP 展开大小超过 2 GiB 上限",
 			)
-		var output := FileAccess.open(target, FileAccess.WRITE)
-		if output == null:
-			reader.close()
-			remove_tree(destination)
-			return _failure(CODE_IO_ERROR, "无法写入解包文件")
-		output.store_buffer(bytes)
-		output.flush()
-		var error := output.get_error()
-		output.close()
-		if error != OK:
-			reader.close()
-			remove_tree(destination)
-			return _failure(CODE_IO_ERROR, "解包文件写入失败")
 	reader.close()
 	return _ok({
 		"path": destination,
 		"entries": int(checked_data.get("entries", 0)),
 		"expanded_size": total,
 	})
+
+
+static func _unpack_failure(
+	reader: ZIPReader, destination: String, code: String, detail: String
+) -> Dictionary:
+	reader.close()
+	remove_tree(destination)
+	return _failure(code, detail)
+
+
+static func _unpack_entry(
+	reader: ZIPReader, destination: String, entry: Dictionary
+) -> Dictionary:
+	var name := str(entry.get("name", ""))
+	var target := destination.path_join(name)
+	if not _inside(destination, target):
+		return _failure(CODE_UNSAFE_PATH, "ZIP 目标路径越界")
+	if bool(entry.get("is_dir", false)):
+		if DirAccess.make_dir_recursive_absolute(target) != OK:
+			return _failure(CODE_IO_ERROR, "无法创建子目录")
+		return {"ok": true, "bytes": 0}
+	var declared_size := int(entry.get("size", 0))
+	if declared_size > MAX_ENTRY_BYTES:
+		return _failure(
+			CODE_ENTRY_TOO_LARGE, "ZIP 单条展开大小超过 256 MiB 上限"
+		)
+	if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
+		return _failure(CODE_IO_ERROR, "无法创建父目录")
+	var bytes := reader.read_file(name)
+	if bytes.size() != declared_size:
+		return _failure(
+			CODE_ARCHIVE_SIZE_MISMATCH,
+			"ZIP 实际展开大小与声明不一致",
+		)
+	var output := FileAccess.open(target, FileAccess.WRITE)
+	if output == null:
+		return _failure(CODE_IO_ERROR, "无法写入解包文件")
+	output.store_buffer(bytes)
+	output.flush()
+	var error := output.get_error()
+	output.close()
+	if error != OK:
+		return _failure(CODE_IO_ERROR, "解包文件写入失败")
+	return {"ok": true, "bytes": bytes.size()}
 
 
 static func commit_download(
@@ -388,40 +443,51 @@ static func commit_download(
 		DirAccess.dir_exists_absolute(destination)
 		or FileAccess.file_exists(destination)
 	)
-	if destination_exists:
-		if directory:
-			_remove_file(part_path)
-			return _failure(
-				CODE_DESTINATION_EXISTS,
-				"目录包的目标已存在，请选择新的目录名",
-			)
-		if DirAccess.dir_exists_absolute(destination):
-			_remove_file(part_path)
-			return _failure(CODE_DESTINATION_EXISTS, "目标目录无法替换")
-	if directory:
-		var staging := destination + ".part-dir"
-		remove_tree(staging)
-		var unpacked := unpack_archive(part_path, staging, cancelled)
-		if not bool(unpacked.get("ok", false)):
-			remove_tree(staging)
-			_remove_file(part_path)
-			return unpacked
-		if _is_cancelled(cancelled):
-			remove_tree(staging)
-			_remove_file(part_path)
-			return _failure(CODE_CANCELLED, "操作已取消")
-		var renamed := DirAccess.rename_absolute(staging, destination)
-		if renamed != OK:
-			remove_tree(staging)
-			_remove_file(part_path)
-			return _failure(CODE_RENAME_FAILED, error_string(renamed))
+	if destination_exists and directory:
 		_remove_file(part_path)
-		var unpacked_data: Dictionary = unpacked.get("data", {})
-		return _ok({
-			"path": destination,
-			"entries": int(unpacked_data.get("entries", 0)),
-			"expanded_size": int(unpacked_data.get("expanded_size", 0)),
-		})
+		return _failure(
+			CODE_DESTINATION_EXISTS,
+			"目录包的目标已存在，请选择新的目录名",
+		)
+	if destination_exists and DirAccess.dir_exists_absolute(destination):
+		_remove_file(part_path)
+		return _failure(CODE_DESTINATION_EXISTS, "目标目录无法替换")
+	if directory:
+		return _commit_directory(part_path, destination, cancelled)
+	return _commit_file(part_path, destination, destination_exists, cancelled)
+
+
+static func _commit_directory(
+	part_path: String, destination: String, cancelled: Callable
+) -> Dictionary:
+	var staging := destination + ".part-dir"
+	remove_tree(staging)
+	var unpacked := unpack_archive(part_path, staging, cancelled)
+	if not bool(unpacked.get("ok", false)):
+		remove_tree(staging)
+		_remove_file(part_path)
+		return unpacked
+	if _is_cancelled(cancelled):
+		remove_tree(staging)
+		_remove_file(part_path)
+		return _failure(CODE_CANCELLED, "操作已取消")
+	var renamed := DirAccess.rename_absolute(staging, destination)
+	if renamed != OK:
+		remove_tree(staging)
+		_remove_file(part_path)
+		return _failure(CODE_RENAME_FAILED, error_string(renamed))
+	_remove_file(part_path)
+	var unpacked_data: Dictionary = unpacked.get("data", {})
+	return _ok({
+		"path": destination,
+		"entries": int(unpacked_data.get("entries", 0)),
+		"expanded_size": int(unpacked_data.get("expanded_size", 0)),
+	})
+
+
+static func _commit_file(
+	part_path: String, destination: String, destination_exists: bool, cancelled: Callable
+) -> Dictionary:
 	var parent := destination.get_base_dir()
 	if parent.is_empty() or not DirAccess.dir_exists_absolute(parent):
 		_remove_file(part_path)
@@ -534,6 +600,14 @@ static func _append_directory(
 	var directory := DirAccess.open(full)
 	if directory == null:
 		return _failure(CODE_IO_ERROR, "无法读取目录")
+	for name in _directory_names(directory):
+		var added := _append_child(packer, root, relative, name, cancelled, state)
+		if not bool(added.get("ok", false)):
+			return added
+	return _ok({})
+
+
+static func _directory_names(directory: DirAccess) -> Array[String]:
 	var names: Array[String] = []
 	directory.list_dir_begin()
 	while true:
@@ -545,76 +619,87 @@ static func _append_directory(
 		names.append(name)
 	directory.list_dir_end()
 	names.sort()
-	for name in names:
-		if _is_cancelled(cancelled):
-			return _failure(CODE_CANCELLED, "操作已取消")
-		var child_relative := (
-			relative.path_join(name) if not relative.is_empty() else name
+	return names
+
+
+static func _append_child(
+	packer: ZIPPacker,
+	root: String,
+	relative: String,
+	name: String,
+	cancelled: Callable,
+	state: Dictionary
+) -> Dictionary:
+	if _is_cancelled(cancelled):
+		return _failure(CODE_CANCELLED, "操作已取消")
+	var child_relative := relative.path_join(name) if not relative.is_empty() else name
+	var child_full := root.path_join(child_relative)
+	if _is_link(child_full):
+		return _failure(CODE_SYMLINK_REJECTED, SYMLINK_REJECTED_DETAIL)
+	if DirAccess.dir_exists_absolute(child_full):
+		var added := packer.add_directory(child_relative + "/")
+		if added != OK:
+			return _failure(CODE_ARCHIVE_WRITE_FAILED, error_string(added))
+		return _append_directory(packer, root, child_relative, cancelled, state)
+	if not FileAccess.file_exists(child_full):
+		return _failure(
+			CODE_SPECIAL_FILE_REJECTED, "目录包只能包含普通文件和目录"
 		)
-		var child_full := root.path_join(child_relative)
-		if _is_link(child_full):
-			return _failure(CODE_SYMLINK_REJECTED, SYMLINK_REJECTED_DETAIL)
-		if DirAccess.dir_exists_absolute(child_full):
-			var added := packer.add_directory(child_relative + "/")
-			if added != OK:
-				return _failure(
-					CODE_ARCHIVE_WRITE_FAILED, error_string(added)
-				)
-			var nested := _append_directory(
-				packer, root, child_relative, cancelled, state
-			)
-			if not bool(nested.get("ok", false)):
-				return nested
-			continue
-		if not FileAccess.file_exists(child_full):
-			return _failure(
-				CODE_SPECIAL_FILE_REJECTED, "目录包只能包含普通文件和目录"
-			)
-		var source := FileAccess.open(child_full, FileAccess.READ)
-		if source == null:
-			return _failure(CODE_IO_ERROR, "无法读取目录文件")
-		var size := source.get_length()
-		var entries := int(state.get("entries", 0)) + 1
-		var expanded := int(state.get("expanded", 0)) + size
-		state["entries"] = entries
-		state["expanded"] = expanded
-		if entries > MAX_ARCHIVE_ENTRIES:
-			source.close()
-			return _failure(CODE_TOO_MANY_ENTRIES, "目录包超过 4096 项上限")
-		if expanded > MAX_EXPANDED_BYTES:
-			source.close()
-			return _failure(
-				CODE_ARCHIVE_TOO_LARGE, "目录包展开大小超过 2 GiB 上限"
-			)
-		var started := packer.start_file(child_relative)
-		if started != OK:
-			source.close()
-			return _failure(
-				CODE_ARCHIVE_WRITE_FAILED, error_string(started)
-			)
-		while source.get_position() < size:
-			if _is_cancelled(cancelled):
-				source.close()
-				packer.close_file()
-				return _failure(CODE_CANCELLED, "操作已取消")
-			var chunk := source.get_buffer(
-				mini(CHUNK_SIZE, size - source.get_position())
-			)
-			if chunk.is_empty():
-				break
-			var written := packer.write_file(chunk)
-			if written != OK:
-				source.close()
-				packer.close_file()
-				return _failure(
-					CODE_ARCHIVE_WRITE_FAILED, error_string(written)
-				)
+	return _append_file(packer, child_full, child_relative, cancelled, state)
+
+
+static func _append_file(
+	packer: ZIPPacker,
+	source_path: String,
+	entry_name: String,
+	cancelled: Callable,
+	state: Dictionary
+) -> Dictionary:
+	var source := FileAccess.open(source_path, FileAccess.READ)
+	if source == null:
+		return _failure(CODE_IO_ERROR, "无法读取目录文件")
+	var size := source.get_length()
+	var entries := int(state.get("entries", 0)) + 1
+	var expanded := int(state.get("expanded", 0)) + size
+	state["entries"] = entries
+	state["expanded"] = expanded
+	if entries > MAX_ARCHIVE_ENTRIES:
 		source.close()
-		var closed := packer.close_file()
-		if closed != OK:
+		return _failure(CODE_TOO_MANY_ENTRIES, "目录包超过 4096 项上限")
+	if expanded > MAX_EXPANDED_BYTES:
+		source.close()
+		return _failure(
+			CODE_ARCHIVE_TOO_LARGE, "目录包展开大小超过 2 GiB 上限"
+		)
+	var started := packer.start_file(entry_name)
+	if started != OK:
+		source.close()
+		return _failure(
+			CODE_ARCHIVE_WRITE_FAILED, error_string(started)
+		)
+	while source.get_position() < size:
+		if _is_cancelled(cancelled):
+			source.close()
+			packer.close_file()
+			return _failure(CODE_CANCELLED, "操作已取消")
+		var chunk := source.get_buffer(
+			mini(CHUNK_SIZE, size - source.get_position())
+		)
+		if chunk.is_empty():
+			break
+		var written := packer.write_file(chunk)
+		if written != OK:
+			source.close()
+			packer.close_file()
 			return _failure(
-				CODE_ARCHIVE_WRITE_FAILED, error_string(closed)
+				CODE_ARCHIVE_WRITE_FAILED, error_string(written)
 			)
+	source.close()
+	var closed := packer.close_file()
+	if closed != OK:
+		return _failure(
+			CODE_ARCHIVE_WRITE_FAILED, error_string(closed)
+		)
 	return _ok({})
 
 

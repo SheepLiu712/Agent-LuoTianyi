@@ -39,27 +39,19 @@ static func encode_image(image: Image) -> Dictionary:
 
 static func decode_bytes(bytes: PackedByteArray, declared_mime: String = "") -> Dictionary:
 	var detected_mime := detect_mime(bytes)
-	declared_mime = declared_mime.strip_edges().to_lower()
-	if declared_mime == "image/jpg":
-		declared_mime = "image/jpeg"
-	if (
-		not declared_mime.is_empty()
-		and declared_mime.begins_with("image/")
-		and declared_mime != detected_mime
-	):
+	declared_mime = _normalize_declared_mime(declared_mime)
+	if _mime_conflicts(declared_mime, detected_mime):
 		return {"ok": false, "code": "IMAGE_FORMAT"}
 	if detected_mime.is_empty():
 		return {
 			"ok": false, "code": "IMAGE_TOO_LARGE" if bytes.size() > MAX_BYTES else "IMAGE_FORMAT"
 		}
 	if bytes.size() > MAX_BYTES:
-		if detected_mime == "image/gif":
-			return {"ok": false, "code": "IMAGE_TOO_LARGE"}
-		var compressed := _compress_for_upload(bytes, detected_mime)
+		var compressed := _compress_for_upload_or_fail(bytes, detected_mime)
 		if compressed.is_empty():
 			return {"ok": false, "code": "IMAGE_TOO_LARGE"}
-		bytes = compressed.bytes
-		detected_mime = compressed.mime
+		bytes = compressed["bytes"]
+		detected_mime = str(compressed["mime"])
 	if bytes.size() < 24:
 		return {"ok": false, "code": "INVALID_IMAGE"}
 	var header := get_header_dimensions(bytes, detected_mime)
@@ -68,18 +60,49 @@ static func decode_bytes(bytes: PackedByteArray, declared_mime: String = "") -> 
 	if not _header_dimensions_ok(header):
 		return {"ok": false, "code": "IMAGE_DIMENSIONS"}
 	if detected_mime == "image/gif":
-		var visual = ImagePresentation.create_from_bytes(bytes, detected_mime)
-		if visual == null:
-			return {"ok": false, "code": "INVALID_IMAGE"}
-		return {
-			"ok": true,
-			"code": "OK",
-			"bytes": bytes,
-			"mime": detected_mime,
-			"texture": visual.texture,
-			"visual": visual
-		}
-	var image := ImageCodec.decode_raster(bytes, detected_mime)
+		return _animated_result(bytes, detected_mime)
+	return _raster_result(bytes, detected_mime)
+
+
+static func _normalize_declared_mime(declared_mime: String) -> String:
+	var normalized := declared_mime.strip_edges().to_lower()
+	if normalized == "image/jpg":
+		return "image/jpeg"
+	return normalized
+
+
+static func _mime_conflicts(declared_mime: String, detected_mime: String) -> bool:
+	return (
+		not declared_mime.is_empty()
+		and declared_mime.begins_with("image/")
+		and declared_mime != detected_mime
+	)
+
+
+static func _compress_for_upload_or_fail(
+	bytes: PackedByteArray, detected_mime: String
+) -> Dictionary:
+	if detected_mime == "image/gif":
+		return {}
+	return _compress_for_upload(bytes, detected_mime)
+
+
+static func _animated_result(bytes: PackedByteArray, mime: String) -> Dictionary:
+	var visual = ImagePresentation.create_from_bytes(bytes, mime)
+	if visual == null:
+		return {"ok": false, "code": "INVALID_IMAGE"}
+	return {
+		"ok": true,
+		"code": "OK",
+		"bytes": bytes,
+		"mime": mime,
+		"texture": visual.texture,
+		"visual": visual
+	}
+
+
+static func _raster_result(bytes: PackedByteArray, mime: String) -> Dictionary:
+	var image := ImageCodec.decode_raster(bytes, mime)
 	if image == null:
 		return {"ok": false, "code": "INVALID_IMAGE"}
 	if not _dimensions_ok(image):
@@ -91,7 +114,7 @@ static func decode_bytes(bytes: PackedByteArray, declared_mime: String = "") -> 
 		"ok": true,
 		"code": "OK",
 		"bytes": bytes,
-		"mime": detected_mime,
+		"mime": mime,
 		"texture": visual.texture,
 		"visual": visual
 	}

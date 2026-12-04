@@ -78,12 +78,6 @@ theme_type_variation = &"SettingsPageTitle"
 theme_override_font_sizes/font_size = 21
 text = "窗口与布局"
 
-[node name="Subtitle" type="Label" parent="Header"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "工作区排布、窗口行为和缩放。"
-autowrap_mode = 3
-
 [node name="WorkspaceLayoutCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -179,14 +173,6 @@ theme_override_font_sizes/font_size = 14
 text = "窗口置顶"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="WindowCard/Body/AlwaysOnTopRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "边工作边聊天时保持窗口在最上层"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="AlwaysOnTopToggle" type="BaseButton" parent="WindowCard/Body/AlwaysOnTopRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(34, 20)
@@ -270,14 +256,6 @@ theme_override_font_sizes/font_size = 14
 text = "窗口尺寸与分栏比例"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="WindowCard/Body/ResetLayoutRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "会自动记住。主界面和动态的分栏、输入框高度也会一起重置"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="ResetLayoutButton" type="Button" parent="WindowCard/Body/ResetLayoutRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(110, 32)
@@ -341,14 +319,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "界面缩放"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="ScaleCard/Body/UiScaleRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "多显示器 DPI 不同时可以手动调整"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="UiScaleSegmented" type="PanelContainer" parent="ScaleCard/Body/UiScaleRow/Row"]
 unique_name_in_owner = true

@@ -86,7 +86,7 @@ func refresh_framing() -> void:
 	var zoom := float(state.get("zoom", AvatarFraming.DEFAULT_ZOOM))
 	var offset: Vector2 = state.get("offset", Vector2.ZERO)
 	var zoom_pct := roundi(zoom / AvatarFraming.DEFAULT_ZOOM * 100.0)
-	_framing_desc.text = "当前缩放 %d%% · 偏移 (%.0f, %.0f)。在角色区可以右键拖动或用滚轮调整" % [
+	_framing_desc.text = "当前缩放 %d%% · 偏移 (%.0f, %.0f)" % [
 		zoom_pct, offset.x * 100.0, offset.y * 100.0]
 
 

@@ -39,7 +39,6 @@ const AvatarSettingsPage = preload("res://src/ui/avatar_settings_page.gd")
 const WindowSettingsPage = preload("res://src/ui/window_settings_page.gd")
 const AdvancedSettingsPage = preload("res://src/ui/advanced_settings_page.gd")
 const AppearancePage = preload("res://src/ui/appearance_page.gd")
-const DataTransferPage = preload("res://src/ui/data_transfer_page.gd")
 const DataTransferController = preload("res://src/session/data_transfer_controller.gd")
 const StoragePage = preload("res://src/ui/storage_settings_page.gd")
 
@@ -84,8 +83,8 @@ const NAV_KEYWORDS: Dictionary[String, String] = {
 	PAGE_VOICE: "语音播放 语音 自动播报 静音 音量 输出设备 耳机 倍速 暂停 试听",
 	PAGE_AVATAR: "角色与 live2d 眼神 跟随 触摸 上报 未读 卡片 背景 称呼 标题 头像 帧率 fps 省电 缩放 偏移",
 	PAGE_WINDOW: "窗口与布局 布局 左右 互换 专注 置顶 关闭 托盘 退出 缩放 dpi 窗口 分栏",
-	PAGE_STORAGE: "存储与缓存 缓存 容量 上限 目录 迁移 磁盘 清理 导入 导出 记忆 python",
-	PAGE_ADVANCED: "高级 调试 日志 弱网 超时 分页 保留 恢复默认 实验 Q弹",
+	PAGE_STORAGE: "存储与缓存 缓存 容量 上限 目录 磁盘 清理 导入 python",
+	PAGE_ADVANCED: "高级 调试 日志 弱网 超时 分页 保留 恢复默认 实验 Q弹 聊天与记忆 迁移 导出 导入 ChatGPT SillyTavern 恢复包",
 }
 
 const NAV_ICON_NAMES: Dictionary[String, String] = {
@@ -146,8 +145,6 @@ var _search_panel_style: StyleBoxFlat
 @onready var _voice_page: VoiceSettingsPage = %VoiceSettingsPage
 @onready var _avatar_page: AvatarSettingsPage = %AvatarSettingsPage
 @onready var _window_page: WindowSettingsPage = %WindowSettingsPage
-@onready var _storage_pane: VBoxContainer = %StoragePane
-@onready var _data_transfer_page: DataTransferPage = %DataTransferPage
 @onready var _storage_page: StoragePage = %StoragePage
 @onready var _advanced_page: AdvancedSettingsPage = %AdvancedSettingsPage
 @onready var _toast: ToastOverlay = %SaveToast
@@ -202,7 +199,7 @@ func set_data_transfer(controller: DataTransferController, session_provider: Cal
 	_data_transfer = controller
 	_transfer_session_provider = session_provider
 	if is_node_ready():
-		_data_transfer_page.setup_transfer(controller, session_provider)
+		_advanced_page.setup_transfer(controller, session_provider)
 
 
 ## 替换共享外观控制器并维护主题信号订阅。
@@ -319,7 +316,7 @@ func _build_new_pages_and_sidebar() -> void:
 		PAGE_VOICE: _voice_page,
 		PAGE_AVATAR: _avatar_page,
 		PAGE_WINDOW: _window_page,
-		PAGE_STORAGE: _storage_pane,
+		PAGE_STORAGE: _storage_page,
 		PAGE_ADVANCED: _advanced_page,
 	}
 	_rebuild_sidebar_navigation()
@@ -364,11 +361,17 @@ func _bind_existing_pages() -> void:
 	)
 	if _log != null:
 		_storage_page.set_logger(_log)
-	_data_transfer_page.setup_transfer(_data_transfer, _transfer_session_provider)
-	_data_transfer_page.reconnect_requested.connect(func(): reconnect_requested.emit())
+	_advanced_page.setup_transfer(_data_transfer, _transfer_session_provider)
+	var transfer_page := _advanced_page.get_transfer_page()
+	if transfer_page != null and not transfer_page.reconnect_requested.is_connected(_on_transfer_reconnect_requested):
+		transfer_page.reconnect_requested.connect(_on_transfer_reconnect_requested)
 	%PreferencesTab.disabled = _preferences == null
 	%ModelsTab.disabled = _models == null
 	%StyleTab.disabled = _ui_style == null
+
+
+func _on_transfer_reconnect_requested() -> void:
+	reconnect_requested.emit()
 
 
 func _bind_personalization_context() -> void:
@@ -409,7 +412,6 @@ func _on_sidebar_toggle_pressed() -> void:
 
 func _forward_ui_style() -> void:
 	_appearance_page.set_ui_style(_ui_style)
-	_data_transfer_page.set_ui_style(_ui_style)
 	var targets: Array[Node] = [
 		%SaveToast, %PreferencesPage, %ModelPage, _storage_page,
 		%ProfilePage, _chat_page, _voice_page, _avatar_page,
@@ -581,7 +583,6 @@ func _theme_icon(icon_name: String, dark: bool) -> Texture2D:
 
 func _apply_pages_theme(palette: Dictionary, dark: bool) -> void:
 	_appearance_page.apply_theme_palette(palette, dark)
-	_data_transfer_page.apply_theme_palette(palette, dark)
 	var pages := [
 		_profile_page, _chat_page, _voice_page,
 		_avatar_page, _window_page, _storage_page, _advanced_page,
@@ -702,6 +703,7 @@ func _focus_selected_page(target_key: String) -> void:
 		_avatar_page.refresh_framing()
 	elif target_key == PAGE_ADVANCED and _advanced_page != null:
 		_advanced_page.refresh_log_stats()
+		_advanced_page.refresh_transfer_session()
 
 
 func _update_tabs(page: String) -> void:
@@ -727,7 +729,7 @@ func open() -> void:
 		_search_input.clear()
 		_on_search_changed("")
 	if is_node_ready():
-		_data_transfer_page.refresh_session()
+		_advanced_page.refresh_transfer_session()
 		if _avatar_page != null:
 			_avatar_page.refresh_framing()
 		if _advanced_page != null:

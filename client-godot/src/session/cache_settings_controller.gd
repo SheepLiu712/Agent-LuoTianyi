@@ -1,5 +1,5 @@
 extends RefCounted
-## 磁盘统计、快照、清理和旧端媒体迁移；不依赖场景或控件。
+## 缓存统计、清理和旧端媒体迁移；不依赖场景或控件。
 signal usage_invalidated
 signal migration_progress_changed(state: Dictionary)
 
@@ -9,15 +9,10 @@ const ClientPreferences = preload("res://src/application/client_preferences.gd")
 const AccountStore = preload("res://src/storage/account_store.gd")
 const MigrationPort = preload("res://src/storage/python_media_migration_port.gd")
 const CachePolicy = preload("res://src/storage/cache_policy.gd")
-const JsonNumber = preload("res://src/domain/json_number.gd")
 const SETTINGS_SECTION := "storage"
-const SETTINGS_LAST_SCAN := "last_scan_at"
-const SETTINGS_SNAPSHOT := "usage_snapshot"
 const SETTINGS_CACHE_LIMIT := ClientPreferences.KEY_CACHE_LIMIT_MIB
-const SNAPSHOT_VERSION := 1
 const CODE_HISTORY_CLEAR_FAILED := "HISTORY_CLEAR_FAILED"
 const CODE_MIGRATION_BUSY := "MIGRATION_BUSY"
-const CODE_SETTINGS_SAVE_FAILED := "SETTINGS_SAVE_FAILED"
 const CODE_UNCONFIGURED := "UNCONFIGURED"
 
 var _clear_cache: Callable
@@ -25,14 +20,10 @@ var _is_clearing := false
 var _storage: AccountStore
 var _directory := ""
 var _app_directory := ""
-var _scan_generation := 0
 var _migration: MigrationPort
 var _last_imported := 0
 var _settings_store: SettingsStore
 var _scope := ""
-var _is_scanning := false
-var _last_scan_at := 0
-var _has_snapshot := false
 var _capacity_mib := CachePolicy.DEFAULT_CAPACITY_MIB
 var _pending_plan: Dictionary = {}
 var _cache_stats: Dictionary = {}
@@ -120,8 +111,6 @@ func configure(
 	_app_directory = app_data_directory if not app_data_directory.is_empty() else cache_directory
 	_settings_store = settings_store
 	_scope = scope
-	_scan_generation += 1
-	_is_scanning = false
 	_cache_stats = {}
 	_pending_plan = {}
 	set_migration(migration)
@@ -149,65 +138,9 @@ func import_media() -> void:
 		_migration.request_import()
 
 
-func begin_scan() -> int:
-	if _is_scanning:
-		return -1
-	_scan_generation += 1
-	_is_scanning = true
-	return _scan_generation
-
-
-func cancel_scan(generation: int) -> void:
-	if generation == _scan_generation:
-		_scan_generation += 1
-		_is_scanning = false
-
-
-func complete_scan(generation: int) -> Dictionary:
-	if generation != _scan_generation:
-		return {}
-	var root_directory := _app_directory if not _app_directory.is_empty() else _directory
-	var root_data := _query_directory(root_directory)
-	var cache_data := _query_directory(_current_audio_directory())
-	_is_scanning = false
-	_has_snapshot = _is_renderable(root_data)
-	_last_scan_at = int(Time.get_unix_time_from_system())
-	_cache_stats = _scan_cache_stats()
-	_persist_usage(root_data, cache_data)
-	return {"root": root_data, "cache": cache_data}
-
-
-func load_usage() -> Dictionary:
-	_last_scan_at = 0
-	_has_snapshot = false
-	if _settings_store == null:
-		return {}
-	var saved_at: Variant = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_LAST_SCAN, 0)
-	_last_scan_at = maxi(0, JsonNumber.parse_index(saved_at))
-	var snapshot: Variant = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_SNAPSHOT, {})
-	if _last_scan_at <= 0 or not _valid_snapshot(snapshot):
-		_last_scan_at = 0
-		return {}
-	_has_snapshot = true
-	return {
-		"root":
-		{
-			"directory_bytes": int(snapshot.get("app_bytes", -1)),
-			"total_bytes": int(snapshot.get("total_bytes", -1)),
-			"free_bytes": int(snapshot.get("free_bytes", -1))
-		},
-		"cache": {"directory_bytes": int(snapshot.get("account_bytes", -1))}
-	}
-
-
 func invalidate_usage() -> void:
-	_scan_generation += 1
-	_is_scanning = false
-	_last_scan_at = 0
-	_has_snapshot = false
 	_cache_stats = {}
 	_pending_plan = {}
-	_persist_usage({}, {})
 	usage_invalidated.emit()
 
 
@@ -250,6 +183,79 @@ func execute_cleanup(mode: Dictionary) -> Dictionary:
 	return outcome
 
 
+## 暂时不启用：以下恢复备份接口仅供已隐藏的「恢复备份」卡片使用，保留以便功能恢复。
+func get_history_directory() -> String:
+	return _scoped_cache_directory("history") if not _scope.is_empty() else ""
+
+
+func get_recovery_stats_snapshot(refresh: bool = false) -> Dictionary:
+	var entries: Array[Dictionary] = []
+	if refresh or _cache_stats.is_empty():
+		entries = CachePolicy.scan_recovery(get_history_directory())
+	else:
+		entries.assign(_cache_stats.get("entries", []))
+	var plan := CachePolicy.create_recovery_cleanup_plan(entries)
+	var groups: Array[Dictionary] = []
+	for list: Array in [plan.get("kept", []), plan.get("groups", [])]:
+		for group: Dictionary in list:
+			groups.append({
+				"backup_id": group.get("backup_id", ""), "created_at": group.get("created_at", 0),
+				"bytes": group.get("bytes", 0), "readable": group.get("readable", false),
+			})
+	return {
+		"count": groups.size(), "bytes": int(plan.get("bytes", 0)) + int(plan.get("kept_bytes", 0)),
+		"kept_count": plan.get("kept_count", 0), "kept_bytes": plan.get("kept_bytes", 0), "groups": groups,
+	}
+
+
+func plan_recovery_cleanup() -> Dictionary:
+	var directory := get_history_directory()
+	if CachePolicy.open_safe_history_directory(directory) == null:
+		return {"ok": false, "code": "RECOVERY_DIRECTORY_UNAVAILABLE"}
+	var plan := CachePolicy.create_recovery_cleanup_plan(CachePolicy.scan_recovery(directory))
+	plan["directory"] = directory
+	return plan
+
+
+func execute_recovery_cleanup(plan: Dictionary) -> Dictionary:
+	var directory := get_history_directory()
+	if directory.is_empty() or directory != plan.get("directory", ""):
+		return {"ok": false, "code": "STALE_SCOPE"}
+	if _is_clearing:
+		return {"ok": false, "code": "STORAGE_BUSY"}
+	if is_migration_busy():
+		return {"ok": false, "code": CODE_MIGRATION_BUSY}
+	var current := plan_recovery_cleanup()
+	if not current.get("ok", false):
+		invalidate_usage()
+		refresh_stats()
+		return current
+	_is_clearing = true
+	var protected_ids: Array[String] = []
+	for group: Dictionary in current.get("kept", []):
+		protected_ids.append(str(group.get("backup_id", "")))
+	var outcome := CachePolicy.execute_recovery_cleanup(
+		plan, _remove_recovery_group.bind(directory, protected_ids)
+	)
+	invalidate_usage()
+	refresh_stats()
+	_is_clearing = false
+	return outcome
+
+
+func _remove_recovery_group(group: Dictionary, directory: String, protected_ids: Array[String]) -> Dictionary:
+	if str(group.get("backup_id", "")) in protected_ids:
+		return {"ok": false, "code": "RECOVERY_PROTECTED"}
+	return CachePolicy.remove_recovery_group(directory, str(group.get("path", "")))
+
+
+func extract_unsent(group_path: String) -> Dictionary:
+	var directory := get_history_directory()
+	if directory.is_empty() or group_path.get_file() != group_path:
+		return {"ok": false, "code": "RECOVERY_SCOPE_UNKNOWN", "error": "不可提取，备份归属未知。", "entries": []}
+	return CachePolicy.read_unsent_from_recovery(directory.path_join(group_path), _scope)
+
+
 func load_capacity() -> int:
 	var stored: Variant = CachePolicy.DEFAULT_CAPACITY_MIB
 	if _preferences != null:
@@ -262,12 +268,7 @@ func load_capacity() -> int:
 
 ## 页面只读快照，不共享内部可变字典。
 func get_usage_state() -> Dictionary:
-	return {
-		"is_scanning": _is_scanning,
-		"is_clearing": _is_clearing,
-		"last_scan_at": _last_scan_at,
-		"has_snapshot": _has_snapshot,
-	}
+	return {"is_clearing": _is_clearing}
 
 
 func get_capacity_mib() -> int:
@@ -334,69 +335,6 @@ func _persist_capacity(mib: int) -> Error:
 	return error
 
 
-func _is_renderable(root_data: Dictionary) -> bool:
-	var client := int(root_data.get("directory_bytes", -1))
-	var total := int(root_data.get("total_bytes", -1))
-	var free := int(root_data.get("free_bytes", -1))
-	return client >= 0 and total > 0 and free >= 0 and free <= total
-
-
-func _valid_snapshot(snapshot: Variant) -> bool:
-	if not snapshot is Dictionary:
-		return false
-	if int(snapshot.get("version", 0)) != SNAPSHOT_VERSION:
-		return false
-	if str(snapshot.get("scope", "")) != _scope:
-		return false
-	return _valid_snapshot_bytes(snapshot)
-
-
-func _valid_snapshot_bytes(snapshot: Dictionary) -> bool:
-	var app_bytes := JsonNumber.parse_index(snapshot.get("app_bytes"))
-	var total_bytes := JsonNumber.parse_index(snapshot.get("total_bytes"))
-	var free_bytes := JsonNumber.parse_index(snapshot.get("free_bytes"))
-	var account: Variant = snapshot.get("account_bytes")
-	if account != -1 and JsonNumber.parse_index(account) < 0:
-		return false
-	return app_bytes >= 0 and total_bytes > 0 and free_bytes >= 0 and free_bytes <= total_bytes
-
-
-func _persist_usage(root_data: Dictionary, cache_data: Dictionary) -> void:
-	if _settings_store == null:
-		return
-	_settings_store.set_value(SETTINGS_SECTION, SETTINGS_LAST_SCAN, _last_scan_at)
-	_settings_store.set_value(
-		SETTINGS_SECTION, SETTINGS_SNAPSHOT, _snapshot(root_data, cache_data) if _has_snapshot else {}
-	)
-	var error: Error = _settings_store.save_settings()
-	if error != OK:
-		_log.warn(
-			"settings_save_failed",
-			{
-				"code": CODE_SETTINGS_SAVE_FAILED,
-				"phase": "failed",
-				"detail": "storage usage snapshot save failed: %s" % error_string(error)
-			}
-		)
-
-
-func _snapshot(root_data: Dictionary, cache_data: Dictionary) -> Dictionary:
-	return {
-		"version": SNAPSHOT_VERSION,
-		"scope": _scope,
-		"app_bytes": int(root_data.get("directory_bytes", -1)),
-		"total_bytes": int(root_data.get("total_bytes", -1)),
-		"free_bytes": int(root_data.get("free_bytes", -1)),
-		"account_bytes": int(cache_data.get("directory_bytes", -1)),
-	}
-
-
-func _query_directory(path: String) -> Dictionary:
-	if _storage == null or path.is_empty():
-		return {"directory_bytes": -1, "total_bytes": -1, "free_bytes": -1}
-	return _storage.query_directory(path)
-
-
 func _scan_cache_stats() -> Dictionary:
 	if _media_paths.is_valid():
 		var paths: Dictionary = _media_paths.call()
@@ -404,13 +342,6 @@ func _scan_cache_stats() -> Dictionary:
 			str(paths.get("audio", "")), str(paths.get("images", "")), _scoped_cache_directory("history")
 		)
 	return CachePolicy.scan(_directory, _scoped_cache_directory("images"), _scoped_cache_directory("history"))
-
-
-func _current_audio_directory() -> String:
-	if _media_paths.is_valid():
-		var paths: Dictionary = _media_paths.call()
-		return str(paths.get("audio", ""))
-	return _directory
 
 
 func _scoped_cache_directory(kind: String) -> String:

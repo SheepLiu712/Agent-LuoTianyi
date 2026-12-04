@@ -102,41 +102,53 @@ func _gui_input(event: InputEvent) -> void:
 	if _image == null or _image.is_empty():
 		return
 	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_LEFT:
-			_dragging = event.pressed
-			if event.pressed:
-				grab_focus()
-		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_zoom_at(event.position, _zoom + ZOOM_STEP)
-		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_zoom_at(event.position, _zoom - ZOOM_STEP)
+		_handle_mouse_button(event)
 	elif event is InputEventMouseMotion and _dragging:
-		var frame := _frame_rect()
-		var crop := get_crop_rect()
-		if frame.size.x > 0.0 and frame.size.y > 0.0:
-			_center -= event.relative * (crop.size / frame.size)
-			_center = ImageFraming.clamp_center(_image, _center, _aspect, _zoom)
-			queue_redraw()
-			changed.emit()
+		_handle_drag(event)
 	elif event is InputEventKey and event.pressed:
-		var step := FAST_NUDGE_PIXELS if event.shift_pressed else NUDGE_PIXELS
-		var delta := Vector2.ZERO
-		match event.keycode:
-			KEY_LEFT:
-				delta.x = -step
-			KEY_RIGHT:
-				delta.x = step
-			KEY_UP:
-				delta.y = -step
-			KEY_DOWN:
-				delta.y = step
-			_:
-				return
-		_center += delta
+		_handle_nudge(event)
+
+
+func _handle_mouse_button(event: InputEventMouseButton) -> void:
+	if event.button_index == MOUSE_BUTTON_LEFT:
+		_dragging = event.pressed
+		if event.pressed:
+			grab_focus()
+	elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+		_zoom_at(event.position, _zoom + ZOOM_STEP)
+	elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		_zoom_at(event.position, _zoom - ZOOM_STEP)
+
+
+func _handle_drag(event: InputEventMouseMotion) -> void:
+	var frame := _frame_rect()
+	var crop := get_crop_rect()
+	if frame.size.x > 0.0 and frame.size.y > 0.0:
+		_center -= event.relative * (crop.size / frame.size)
 		_center = ImageFraming.clamp_center(_image, _center, _aspect, _zoom)
 		queue_redraw()
 		changed.emit()
-		accept_event()
+
+
+func _handle_nudge(event: InputEventKey) -> void:
+	var step := FAST_NUDGE_PIXELS if event.shift_pressed else NUDGE_PIXELS
+	var delta := Vector2.ZERO
+	match event.keycode:
+		KEY_LEFT:
+			delta.x = -step
+		KEY_RIGHT:
+			delta.x = step
+		KEY_UP:
+			delta.y = -step
+		KEY_DOWN:
+			delta.y = step
+		_:
+			return
+	_center += delta
+	_center = ImageFraming.clamp_center(_image, _center, _aspect, _zoom)
+	queue_redraw()
+	changed.emit()
+	accept_event()
 
 
 func _zoom_at(mouse_position: Vector2, value: float) -> void:

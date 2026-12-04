@@ -118,12 +118,6 @@ theme_type_variation = &"SettingsPageTitle"
 theme_override_font_sizes/font_size = 21
 text = "角色与 Live2D"
 
-[node name="Subtitle" type="Label" parent="Header"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "角色的互动、显示内容和性能。"
-autowrap_mode = 3
-
 [node name="InteractionCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -220,14 +214,6 @@ theme_override_font_sizes/font_size = 14
 text = "上报触摸互动"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="InteractionCard/Body/ReportTouchRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "关闭后点击角色仍有本地动作反馈，但不会再把触摸事件发送到服务器"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="ReportTouchToggle" type="BaseButton" parent="InteractionCard/Body/ReportTouchRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(34, 20)
@@ -268,14 +254,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "角色上方的未读动态卡片"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="InteractionCard/Body/UnreadCardRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "想专心聊天时可以关闭"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="UnreadCardToggle" type="BaseButton" parent="InteractionCard/Body/UnreadCardRow/Row"]
 unique_name_in_owner = true
@@ -348,14 +326,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "内置背景 · bg2.jpg"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="BackgroundCard/Body/BackgroundRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "支持 PNG / JPG / WebP，使用和头像相同的解码校验"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="ChooseBackgroundButton" type="Button" parent="BackgroundCard/Body/BackgroundRow/Row"]
 unique_name_in_owner = true
@@ -486,14 +456,6 @@ theme_override_font_sizes/font_size = 14
 text = "聊天气泡中的角色头像"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="LocalDisplayCard/Body/AgentAvatarRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "默认使用服务器提供的头像"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="ChooseAvatarButton" type="Button" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(64, 32)
@@ -565,14 +527,6 @@ theme_override_font_sizes/font_size = 14
 text = "渲染帧率"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="PerformanceCard/Body/FpsRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "使用核显或笔记本电脑时，建议选 30 FPS"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="AvatarFpsSegmented" type="PanelContainer" parent="PerformanceCard/Body/FpsRow/Row"]
 unique_name_in_owner = true
 layout_mode = 2
@@ -612,14 +566,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "最小化或失焦时暂停渲染"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="PerformanceCard/Body/PauseInactiveRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "降低 GPU 占用和发热"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="PauseInactiveToggle" type="BaseButton" parent="PerformanceCard/Body/PauseInactiveRow/Row"]
 unique_name_in_owner = true

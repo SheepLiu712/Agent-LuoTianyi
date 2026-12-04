@@ -13,7 +13,6 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/avatar_settings_page.tscn" id="avatar_settings_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/window_settings_page.tscn" id="window_settings_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/storage_settings_page.tscn" id="storage_page"]
-[ext_resource type="PackedScene" path="res://scenes/ui/settings/data_transfer_page.tscn" id="data_transfer_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/advanced_settings_page.tscn" id="advanced_settings_page"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_sidebar_toggle.svg" id="sidebar_toggle_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/ui_search.svg" id="search_icon"]
@@ -780,17 +779,7 @@ layout_mode = 2
 unique_name_in_owner = true
 layout_mode = 2
 
-[node name="StoragePane" type="VBoxContainer" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_constants/separation = 20
-
-[node name="StoragePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections/StoragePane" instance=ExtResource("storage_page")]
-unique_name_in_owner = true
-layout_mode = 2
-
-[node name="DataTransferPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections/StoragePane" instance=ExtResource("data_transfer_page")]
+[node name="StoragePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("storage_page")]
 unique_name_in_owner = true
 layout_mode = 2
 

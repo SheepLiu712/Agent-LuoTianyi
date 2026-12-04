@@ -398,87 +398,109 @@ func _stream_download_async(
 	_client = http
 	http.set_read_chunk_size(READ_CHUNK_SIZE)
 	var is_secure := bool(parsed.get("secure", false))
-	var host_name := str(parsed.get("host", ""))
-	var port := int(parsed.get("port", 0))
-	var path := str(parsed.get("path", "/"))
 	var tls: TLSOptions = TLSOptions.client() if is_secure else null
-	var error := http.connect_to_host(host_name, port, tls)
+	var error := http.connect_to_host(
+		str(parsed.get("host", "")), int(parsed.get("port", 0)), tls
+	)
 	if error != OK:
-		_client = null
-		return _failure("NETWORK_ERROR", 0, error_string(error))
+		return _download_failure(null, http, "NETWORK_ERROR", 0, error_string(error))
 	var started := Time.get_ticks_msec()
+	var connected := await _await_download_connected_async(http, started)
+	if not bool(connected.get("ok", false)):
+		return connected
+	var headers := PackedStringArray(["Authorization: Bearer " + token])
+	error = http.request(
+		HTTPClient.METHOD_GET, str(parsed.get("path", "/")), headers
+	)
+	if error != OK:
+		return _download_failure(null, http, "NETWORK_ERROR", 0, error_string(error))
+	var responded := await _await_download_response_async(http, started)
+	if not bool(responded.get("ok", false)):
+		return responded
+	if _is_cancelled:
+		return _download_failure(null, http, "CANCELLED", 0, "操作已取消")
+	var missing_response := _missing_response_failure(http)
+	if not missing_response.is_empty():
+		return missing_response
+	var status := http.get_response_code()
+	var header_map := _header_map(http.get_response_headers_as_dictionary())
+	var rejected := await _download_status_failure_async(http, started, status)
+	if not rejected.is_empty():
+		return rejected
+	var declared := -1
+	if header_map.get("content-length", "").is_valid_int():
+		declared = int(header_map["content-length"])
+	if declared > MAX_DOWNLOAD_BYTES:
+		return _download_failure(
+			null, http, "DOWNLOAD_TOO_LARGE", status, _download_limit_detail()
+		)
+	_progress = {KEY_BYTES: 0, KEY_TOTAL: declared}
+	var file := TransferFileAccess.open_writer(part)
+	if file == null:
+		return _download_failure(null, http, "IO_ERROR", 0, "无法创建下载临时文件")
+	var streamed := await _stream_download_body_async(http, file, status, declared, started)
+	if not bool(streamed.get("ok", false)):
+		return streamed
+	return _finish_download(http, file, status, declared, int(streamed.get("received", 0)))
+
+
+func _missing_response_failure(http: HTTPClient) -> Dictionary:
+	if http.has_response():
+		return {}
+	var failed_status := http.get_status()
+	http.close()
+	_client = null
+	if failed_status in [HTTPClient.STATUS_CANT_CONNECT, HTTPClient.STATUS_CANT_RESOLVE]:
+		return _failure("NETWORK_ERROR", 0, "无法连接服务器")
+	return _failure("NETWORK_ERROR", 0, "服务器未返回响应")
+
+
+func _await_download_connected_async(http: HTTPClient, started: int) -> Dictionary:
 	while true:
 		if _is_cancelled:
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "操作已取消")
+			return _download_failure(null, http, "CANCELLED", 0, "操作已取消")
 		if _timed_out(started):
-			http.close()
-			_client = null
-			return _failure("TIMEOUT", 0, "下载超时")
+			return _download_failure(null, http, "TIMEOUT", 0, "下载超时")
 		var state := http.get_status()
 		if state == HTTPClient.STATUS_CONNECTED:
-			break
+			return {"ok": true}
 		if state in [HTTPClient.STATUS_CANT_CONNECT, HTTPClient.STATUS_CANT_RESOLVE,
 				HTTPClient.STATUS_CONNECTION_ERROR, HTTPClient.STATUS_TLS_HANDSHAKE_ERROR,
 				HTTPClient.STATUS_DISCONNECTED]:
-			http.close()
-			_client = null
-			return _failure("NETWORK_ERROR", 0, "无法连接服务器")
+			return _download_failure(null, http, "NETWORK_ERROR", 0, "无法连接服务器")
 		http.poll()
 		if not is_inside_tree():
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "客户端已离开场景树")
+			return _download_failure(null, http, "CANCELLED", 0, "客户端已离开场景树")
 		await get_tree().process_frame
 		if not is_inside_tree():
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "客户端已离开场景树")
-	var headers := PackedStringArray(["Authorization: Bearer " + token])
-	error = http.request(HTTPClient.METHOD_GET, path, headers)
-	if error != OK:
-		http.close()
-		_client = null
-		return _failure("NETWORK_ERROR", 0, error_string(error))
+			return _download_failure(null, http, "CANCELLED", 0, "客户端已离开场景树")
+	return {"ok": true}
+
+
+func _await_download_response_async(http: HTTPClient, started: int) -> Dictionary:
 	while true:
 		if _is_cancelled:
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "操作已取消")
+			return _download_failure(null, http, "CANCELLED", 0, "操作已取消")
 		if _timed_out(started):
-			http.close()
-			_client = null
-			return _failure("TIMEOUT", 0, "下载超时")
+			return _download_failure(null, http, "TIMEOUT", 0, "下载超时")
 		if http.get_status() != HTTPClient.STATUS_REQUESTING:
-			break
+			return {"ok": true}
 		http.poll()
 		if not is_inside_tree():
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "客户端已离开场景树")
+			return _download_failure(null, http, "CANCELLED", 0, "客户端已离开场景树")
 		await get_tree().process_frame
 		if not is_inside_tree():
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "客户端已离开场景树")
-	if _is_cancelled:
-		http.close()
-		_client = null
-		return _failure("CANCELLED", 0, "操作已取消")
-	if not http.has_response():
-		var failed_status := http.get_status()
-		http.close()
-		_client = null
-		if failed_status in [HTTPClient.STATUS_CANT_CONNECT, HTTPClient.STATUS_CANT_RESOLVE]:
-			return _failure("NETWORK_ERROR", 0, "无法连接服务器")
-		return _failure("NETWORK_ERROR", 0, "服务器未返回响应")
-	var status := http.get_response_code()
-	var header_map := _header_map(http.get_response_headers_as_dictionary())
+			return _download_failure(null, http, "CANCELLED", 0, "客户端已离开场景树")
+	return {"ok": true}
+
+
+func _download_status_failure_async(
+	http: HTTPClient, started: int, status: int
+) -> Dictionary:
 	if status >= 300 and status < 400:
-		http.close()
-		_client = null
-		return _failure("REDIRECT_BLOCKED", status, "服务器返回了重定向，已拒绝跟随")
+		return _download_failure(
+			null, http, "REDIRECT_BLOCKED", status, "服务器返回了重定向，已拒绝跟随"
+		)
 	if status < 200 or status >= 300:
 		var body := await _read_error_body_async(http, started)
 		http.close()
@@ -493,68 +515,37 @@ func _stream_download_async(
 		)
 		failure["status"] = status
 		return failure
-	var declared := -1
-	if header_map.get("content-length", "").is_valid_int():
-		declared = int(header_map["content-length"])
-	if declared > MAX_DOWNLOAD_BYTES:
-		http.close()
-		_client = null
-		return _failure(
-			"DOWNLOAD_TOO_LARGE",
-			status,
-			"下载内容超过 %d MiB 上限" % (MAX_DOWNLOAD_BYTES >> 20),
-		)
-	_progress = {"bytes": 0, "total": declared}
-	var file := TransferFileAccess.open_writer(part)
-	if file == null:
-		http.close()
-		_client = null
-		return _failure("IO_ERROR", 0, "无法创建下载临时文件")
+	return {}
+
+
+func _stream_download_body_async(
+	http: HTTPClient, file: FileAccess, status: int, declared: int, started: int
+) -> Dictionary:
 	var received := 0
 	var last_emit := 0
 	var chunks_this_frame := 0
 	while http.get_status() == HTTPClient.STATUS_BODY:
 		if _is_cancelled:
-			file.close()
-			http.close()
-			_client = null
-			return _failure("CANCELLED", 0, "操作已取消")
+			return _download_failure(file, http, "CANCELLED", 0, "操作已取消")
 		if _timed_out(started):
-			file.close()
-			http.close()
-			_client = null
-			return _failure("TIMEOUT", 0, "下载超时")
+			return _download_failure(file, http, "TIMEOUT", 0, "下载超时")
 		http.poll()
 		var chunk := http.read_response_body_chunk()
 		if chunk.is_empty():
 			if not is_inside_tree():
-				file.close()
-				http.close()
-				_client = null
-				return _failure("CANCELLED", 0, "客户端已离开场景树")
+				return _download_failure(file, http, "CANCELLED", 0, "客户端已离开场景树")
 			await get_tree().process_frame
 			if not is_inside_tree():
-				file.close()
-				http.close()
-				_client = null
-				return _failure("CANCELLED", 0, "客户端已离开场景树")
+				return _download_failure(file, http, "CANCELLED", 0, "客户端已离开场景树")
 			continue
 		received += chunk.size()
 		if received > MAX_DOWNLOAD_BYTES:
-			file.close()
-			http.close()
-			_client = null
-			return _failure(
-				"DOWNLOAD_TOO_LARGE",
-				status,
-				"下载内容超过 %d MiB 上限" % (MAX_DOWNLOAD_BYTES >> 20),
+			return _download_failure(
+				file, http, "DOWNLOAD_TOO_LARGE", status, _download_limit_detail()
 			)
 		file.store_buffer(chunk)
 		if file.get_error() != OK:
-			file.close()
-			http.close()
-			_client = null
-			return _failure("IO_ERROR", 0, "写入下载临时文件失败")
+			return _download_failure(file, http, "IO_ERROR", 0, "写入下载临时文件失败")
 		_progress[KEY_BYTES] = received
 		if received - last_emit >= PROGRESS_STEP:
 			last_emit = received
@@ -563,16 +554,16 @@ func _stream_download_async(
 		if chunks_this_frame >= CHUNKS_PER_FRAME:
 			chunks_this_frame = 0
 			if not is_inside_tree():
-				file.close()
-				http.close()
-				_client = null
-				return _failure("CANCELLED", 0, "客户端已离开场景树")
+				return _download_failure(file, http, "CANCELLED", 0, "客户端已离开场景树")
 			await get_tree().process_frame
 			if not is_inside_tree():
-				file.close()
-				http.close()
-				_client = null
-				return _failure("CANCELLED", 0, "客户端已离开场景树")
+				return _download_failure(file, http, "CANCELLED", 0, "客户端已离开场景树")
+	return {"ok": true, "received": received}
+
+
+func _finish_download(
+	http: HTTPClient, file: FileAccess, status: int, declared: int, received: int
+) -> Dictionary:
 	var finished_state := http.get_status()
 	file.flush()
 	var file_error: int = file.get_error()
@@ -593,6 +584,20 @@ func _stream_download_async(
 	_progress[KEY_BYTES] = received
 	progress_changed.emit(received, declared)
 	return _ok({"bytes": received}, status)
+
+
+func _download_failure(
+	file: FileAccess, http: HTTPClient, code: String, status: int, detail: String
+) -> Dictionary:
+	if file != null:
+		file.close()
+	http.close()
+	_client = null
+	return _failure(code, status, detail)
+
+
+static func _download_limit_detail() -> String:
+	return "下载内容超过 %d MiB 上限" % (MAX_DOWNLOAD_BYTES >> 20)
 
 
 func _read_error_body_async(http: HTTPClient, started: int) -> Dictionary:

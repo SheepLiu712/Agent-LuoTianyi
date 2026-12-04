@@ -221,6 +221,15 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 	_is_dark = dark
 	if not is_node_ready():
 		return
+	var theme := _detail_theme(dark, palette)
+	_apply_detail_actions(dark, theme)
+	_apply_detail_composer(dark, theme)
+	var palette_use: Dictionary = theme["palette"]
+	for row: CommentRow in _rows.values():
+		row.apply_theme(dark, palette_use)
+
+
+func _detail_theme(dark: bool, palette: Dictionary) -> Dictionary:
 	var ink := DesignTokens.SETTINGS_INK_DARK if dark else DesignTokens.SETTINGS_INK
 	var muted := DesignTokens.SETTINGS_MUTED_DARK if dark else DesignTokens.SETTINGS_MUTED
 	var palette_use := palette if not palette.is_empty() else _detail_palette()
@@ -232,6 +241,16 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 	var soft: Color = palette_use.get("soft", DesignTokens.ACCENT_SOFT)
 	var yellow := _ui_style != null and _ui_style.is_yellow_accent()
 	var hover := Color(accent.r, accent.g, accent.b, 0.12 if dark else 0.09)
+	return {
+		"ink": ink, "muted": muted, "palette": palette_use, "accent": accent,
+		"soft": soft, "yellow": yellow, "hover": hover,
+	}
+
+
+func _apply_detail_actions(dark: bool, theme: Dictionary) -> void:
+	var ink: Color = theme["ink"]
+	var muted: Color = theme["muted"]
+	var accent: Color = theme["accent"]
 	_author.add_theme_color_override("font_color", ink)
 	_created_at.add_theme_color_override("font_color", muted)
 	_source_tag.add_theme_color_override("font_color", muted)
@@ -256,9 +275,18 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 	_action_comments.icon = load(DesignTokens.build_icon_path("ui_comment", dark)) as Texture2D
 	_action_copy.icon = load(DesignTokens.build_icon_path("action_copy", dark)) as Texture2D
 	_action_more.icon = load(DesignTokens.build_icon_path("ui_more_horiz", dark)) as Texture2D
-	_apply_ghost(_action_comments, hover)
-	_apply_ghost(_action_copy, hover)
-	_apply_ghost(_action_more, hover)
+	_apply_ghost(_action_comments, theme["hover"])
+	_apply_ghost(_action_copy, theme["hover"])
+	_apply_ghost(_action_more, theme["hover"])
+
+
+func _apply_detail_composer(dark: bool, theme: Dictionary) -> void:
+	var ink: Color = theme["ink"]
+	var muted: Color = theme["muted"]
+	var accent: Color = theme["accent"]
+	var soft: Color = theme["soft"]
+	var yellow: bool = theme["yellow"]
+	var palette_use: Dictionary = theme["palette"]
 	_apply_panel(
 		_composer_bar,
 		DesignTokens.NIGHT_CHAT if dark else Color("f4f9fc"),
@@ -284,8 +312,6 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 	_send.add_theme_color_override("font_pressed_color", primary_ink)
 	if _ui_style != null:
 		_ui_style.apply_primary_button(_send, palette_use)
-	for row: CommentRow in _rows.values():
-		row.apply_theme(dark, palette_use)
 
 
 func _apply_ghost(button: Button, hover: Color) -> void:

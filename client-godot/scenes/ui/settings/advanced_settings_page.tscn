@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="3_decision"]
 [ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="4_toggle"]
 [ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="5_segmented"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/data_transfer_page.tscn" id="6_transfer"]
 
 [sub_resource type="StyleBoxFlat" id="DiagnosticsCardStyle"]
 resource_local_to_scene = true
@@ -167,14 +168,6 @@ theme_override_font_sizes/font_size = 14
 text = "调试日志"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="DiagnosticsCard/Body/DebugLogRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "运行时即可开启，不再需要 --debug-log。日志可能包含请求摘要，分享前请先检查"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="DebugLogToggle" type="BaseButton" parent="DiagnosticsCard/Body/DebugLogRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(34, 20)
@@ -308,6 +301,37 @@ mouse_default_cursor_shape = 2
 toggle_mode = true
 script = ExtResource("4_toggle")
 
+[node name="Divider" type="ColorRect" parent="ExperimentalCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="TransferHeader" type="MarginContainer" parent="ExperimentalCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 8
+
+[node name="TransferTitle" type="Label" parent="ExperimentalCard/Body/TransferHeader"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "聊天与记忆迁移"
+metadata/ps_muted_label = true
+
+[node name="TransferMargin" type="MarginContainer" parent="ExperimentalCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 18
+
+[node name="DataTransferPage" parent="ExperimentalCard/Body/TransferMargin" instance=ExtResource("6_transfer")]
+unique_name_in_owner = true
+layout_mode = 2
+
 [node name="NetworkCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -362,14 +386,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "超时策略"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="NetworkCard/Body/TimeoutProfileRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "「弱网宽容」会延长请求和流式回复的等待时间"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="TimeoutProfileSegmented" type="PanelContainer" parent="NetworkCard/Body/TimeoutProfileRow/Row"]
 unique_name_in_owner = true
@@ -516,14 +532,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "恢复全部默认设置"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="ResetCard/Body/ResetAllRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "不影响账号、聊天记录和缓存文件"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="ResetAllButton" type="Button" parent="ResetCard/Body/ResetAllRow/Row"]
 unique_name_in_owner = true

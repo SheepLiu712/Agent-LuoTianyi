@@ -62,12 +62,6 @@ theme_type_variation = &"SettingsPageTitle"
 theme_override_font_sizes/font_size = 21
 text = "语音播放"
 
-[node name="Subtitle" type="Label" parent="Header"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "在办公室或公共场合，可以一键关闭自动播报。"
-autowrap_mode = 3
-
 [node name="PlaybackCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -123,14 +117,6 @@ theme_override_font_sizes/font_size = 14
 text = "收到回复自动播报"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="PlaybackCard/Body/AutoPlayRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "关闭后，可以在气泡下方点「重放」手动收听"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="AutoPlayToggle" type="BaseButton" parent="PlaybackCard/Body/AutoPlayRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(34, 20)
@@ -174,14 +160,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "音量"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="PlaybackCard/Body/VolumeRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "控制语音回复与重放的音量"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="VolumeSlider" type="HSlider" parent="PlaybackCard/Body/VolumeRow/Row"]
 unique_name_in_owner = true
@@ -283,14 +261,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "播报倍速"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="PlaybackCard/Body/VoiceSpeedRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "只影响本机播放"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="VoiceSpeedSegmented" type="PanelContainer" parent="PlaybackCard/Body/VoiceSpeedRow/Row"]
 unique_name_in_owner = true

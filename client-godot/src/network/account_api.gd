@@ -115,6 +115,26 @@ func probe_server_async(address: String) -> Dictionary:
 func accept_agreement_async(
 	server: String, version: String, credential: Dictionary
 ) -> Dictionary:
+	var prepared := _prepare_agreement_accept(server, version, credential)
+	if not bool(prepared.get("ok", false)):
+		return prepared
+	var prepared_data: Dictionary = prepared.get("data", {})
+	var base: String = prepared_data["base"]
+	var kind: String = prepared_data["kind"]
+	_is_busy = true
+	var generation := _generation
+	var response := await _accept_with_rotation_async(
+		base, version, kind, credential, prepared_data["payload"], generation
+	)
+	_is_busy = false
+	if not is_inside_tree():
+		return _failure("CANCELLED")
+	return response
+
+
+func _prepare_agreement_accept(
+	server: String, version: String, credential: Dictionary
+) -> Dictionary:
 	if _is_busy:
 		return _failure("BUSY")
 	var base := ServerAddress.normalize(server)
@@ -130,15 +150,26 @@ func accept_agreement_async(
 	)
 	if not bool(prepared.get("ok", false)):
 		return _failure("INVALID_INPUT")
-	_is_busy = true
-	var generation := _generation
-	var attempts := (
-		MAX_KEY_ROTATION_ATTEMPTS if kind == "password" else 1
-	)
+	var success := Result.ok({
+		"base": base, "kind": kind, "payload": prepared.get("data", {})
+	})
+	success[KEY_REQUEST_SENT] = false
+	return success
+
+
+func _accept_with_rotation_async(
+	base: String,
+	version: String,
+	kind: String,
+	credential: Dictionary,
+	payload: Dictionary,
+	generation: int
+) -> Dictionary:
+	var attempts := MAX_KEY_ROTATION_ATTEMPTS if kind == "password" else 1
 	var response := _failure("INVALID_RESPONSE")
 	for attempt in attempts:
 		var attempt_payload: Dictionary = (
-			prepared.get("data", {})
+			payload
 			if attempt == 0
 			else _payload_for(
 				"login" if kind == "password" else "auto_login", credential
@@ -152,9 +183,6 @@ func accept_agreement_async(
 			or attempt == attempts - 1
 		):
 			break
-	_is_busy = false
-	if not is_inside_tree():
-		return _failure("CANCELLED")
 	return response
 
 

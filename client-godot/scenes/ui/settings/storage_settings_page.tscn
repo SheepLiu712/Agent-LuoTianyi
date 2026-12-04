@@ -54,12 +54,6 @@ layout_mode = 2
 theme_type_variation = &"SettingsPageTitle"
 text = "存储与缓存"
 
-[node name="Description" type="Label" parent="Column"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "媒体缓存保存在本机；此页操作立即生效。"
-autowrap_mode = 3
-
 [node name="StorageCard" type="PanelContainer" parent="Column"]
 unique_name_in_owner = true
 layout_mode = 2
@@ -77,25 +71,6 @@ theme_override_constants/separation = 12
 layout_mode = 2
 theme_type_variation = &"SettingsCardTitle"
 text = "存储占用"
-
-[node name="Spacer" type="Control" parent="Column/StorageCard/Content/Header"]
-layout_mode = 2
-size_flags_horizontal = 3
-mouse_filter = 2
-
-[node name="StorageTotal" type="Label" parent="Column/StorageCard/Content/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "整盘 --"
-
-[node name="RefreshUsage" type="Button" parent="Column/StorageCard/Content/Header"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(96, 40)
-layout_mode = 2
-tooltip_text = "扫描客户端数据与所在磁盘容量。"
-theme_type_variation = &"SettingsButton"
-text = "开始扫描"
 
 [node name="UsageSummary" type="VBoxContainer" parent="Column/StorageCard/Content"]
 layout_mode = 2
@@ -139,110 +114,6 @@ unique_name_in_owner = true
 layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
 text = "聊天图片 --"
-
-[node name="AutoCleanupHint" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageLegend"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_type_variation = &"SettingsHelpText"
-text = "超出上限时会自动清理最早的文件"
-horizontal_alignment = 2
-
-[node name="LastScan" type="Label" parent="Column/StorageCard/Content"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "尚未扫描"
-autowrap_mode = 3
-
-[node name="UsageFlow" type="HFlowContainer" parent="Column/StorageCard/Content"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_constants/h_separation = 24
-theme_override_constants/v_separation = 16
-alignment = 1
-
-[node name="UsageLegend" type="VBoxContainer" parent="Column/StorageCard/Content/UsageFlow"]
-custom_minimum_size = Vector2(280, 0)
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 4
-theme_override_constants/separation = 12
-
-[node name="ClientRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="ClientSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
-custom_minimum_size = Vector2(12, 12)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-theme_type_variation = &"StorageSwatchClient"
-
-[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "客户端数据"
-
-[node name="ClientValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/ClientRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(92, 0)
-layout_mode = 2
-text = "--"
-horizontal_alignment = 2
-
-[node name="AccountNote" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "其中本账号语音缓存：--"
-autowrap_mode = 3
-
-[node name="OtherRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="OtherSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
-custom_minimum_size = Vector2(12, 12)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-theme_type_variation = &"StorageSwatchOther"
-
-[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "其他程序已用"
-
-[node name="OtherValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/OtherRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(92, 0)
-layout_mode = 2
-text = "--"
-horizontal_alignment = 2
-
-[node name="FreeRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageFlow/UsageLegend"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="FreeSwatch" type="Panel" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
-custom_minimum_size = Vector2(12, 12)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-theme_type_variation = &"StorageSwatchFree"
-
-[node name="Name" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "磁盘可用"
-
-[node name="FreeValue" type="Label" parent="Column/StorageCard/Content/UsageFlow/UsageLegend/FreeRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(92, 0)
-layout_mode = 2
-text = "--"
-horizontal_alignment = 2
 
 [node name="CapacityLocationCard" type="PanelContainer" parent="Column"]
 layout_mode = 2
@@ -299,14 +170,6 @@ theme_override_font_sizes/font_size = 14
 text = "媒体缓存上限"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="Column/CapacityLocationCard/Content/CapacityRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "超过上限后按最近使用时间自动清理非受保护媒体"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="CapacityDropdown" parent="Column/CapacityLocationCard/Content/CapacityRow/Row" instance=ExtResource("3_dropdown")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(200, 40)
@@ -345,14 +208,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "媒体存储目录"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "audio/ 和 images/ 可以移到其他磁盘"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="MediaDirectoryInput" type="LineEdit" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row"]
 unique_name_in_owner = true
@@ -417,12 +272,6 @@ theme_override_constants/separation = 12
 layout_mode = 2
 theme_type_variation = &"SettingsCardTitle"
 text = "从 Python 客户端导入"
-
-[node name="MigrationDescription" type="Label" parent="Column/ImportCard/Content"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "仅复制能匹配消息的语音与历史图片；聊天文字仍从服务器读取。"
-autowrap_mode = 3
 
 [node name="PythonPathRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
 layout_mode = 2
@@ -587,12 +436,6 @@ tooltip_text = "按所选范围清理当前账号缓存；角色语音及保留�
 theme_type_variation = &"SettingsButton"
 text = "清理缓存…"
 
-[node name="CleanupHint" type="Label" parent="Column/CleanupCard/Content"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "超出上限时按最近使用时间清理非受保护媒体。手动清理按所选范围执行，不删除消息记录、尚未发送的消息、登录信息和设置。"
-autowrap_mode = 3
-
 [node name="CacheStatusPanel" type="PanelContainer" parent="Column/CleanupCard/Content"]
 unique_name_in_owner = true
 visible = false
@@ -604,6 +447,100 @@ unique_name_in_owner = true
 layout_mode = 2
 theme_override_font_sizes/font_size = 13
 autowrap_mode = 3
+
+; 暂时不启用：恢复备份卡片隐藏。恢复功能时删除本注释与下方 visible = false。
+[node name="RecoveryCard" type="PanelContainer" parent="Column"]
+visible = false
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/RecoveryCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/RecoveryCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "恢复备份"
+
+[node name="RecoverySummary" type="Label" parent="Column/RecoveryCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "恢复备份：尚未统计"
+autowrap_mode = 3
+
+[node name="Actions" type="HFlowContainer" parent="Column/RecoveryCard/Content"]
+layout_mode = 2
+
+[node name="OpenRecoveryLocation" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "打开备份位置"
+
+[node name="ExtractRecovery" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "提取未发送内容…"
+
+[node name="ClearRecovery" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "清理旧备份…"
+
+[node name="RecoveryStatusPanel" type="PanelContainer" parent="Column/RecoveryCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="RecoveryStatus" type="Label" parent="Column/RecoveryCard/Content/RecoveryStatusPanel"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="RecoveryCleanupDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "清理旧备份"
+ok_button_text = "移至回收站"
+cancel_button_text = "取消"
+is_destructive = true
+
+[node name="RecoveryPreviewDialog" type="AcceptDialog" parent="."]
+unique_name_in_owner = true
+title = "提取未发送内容"
+size = Vector2i(640, 470)
+visible = false
+exclusive = true
+ok_button_text = "关闭"
+
+[node name="Content" type="VBoxContainer" parent="RecoveryPreviewDialog"]
+offset_right = 600.0
+offset_bottom = 400.0
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 8
+
+[node name="Notice" type="Label" parent="RecoveryPreviewDialog/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "只读预览，不会覆盖草稿或自动重发。请选择一份备份。"
+autowrap_mode = 3
+
+[node name="RecoveryGroupList" type="ItemList" parent="RecoveryPreviewDialog/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+
+[node name="RecoveryText" type="TextEdit" parent="RecoveryPreviewDialog/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 160)
+layout_mode = 2
+size_flags_vertical = 3
+editable = false
+wrap_mode = 1
 
 [node name="ClearDialog" parent="." instance=ExtResource("4_decision")]
 unique_name_in_owner = true

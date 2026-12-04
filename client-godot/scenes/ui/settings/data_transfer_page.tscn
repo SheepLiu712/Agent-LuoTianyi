@@ -5,6 +5,8 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="3_decision"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="4_dropdown"]
 
+[sub_resource type="StyleBoxEmpty" id="SectionFlat"]
+
 [node name="DataTransferPage" type="VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -16,20 +18,9 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 16
 
-[node name="Title" type="Label" parent="Column"]
-layout_mode = 2
-theme_type_variation = &"SettingsPageTitle"
-text = "聊天与记忆迁移"
-
-[node name="Description" type="Label" parent="Column"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "导出聊天与记忆，或从本项目、ChatGPT、SillyTavern 与通用文字记录导入。"
-autowrap_mode = 3
-
 [node name="ExportCard" type="PanelContainer" parent="Column"]
 layout_mode = 2
-theme_type_variation = &"SettingsCard"
+theme_override_styles/panel = SubResource("SectionFlat")
 
 [node name="Content" type="VBoxContainer" parent="Column/ExportCard"]
 layout_mode = 2
@@ -86,7 +77,9 @@ custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
 tooltip_text = "ZIP、目录包、Markdown 或纯文本"
 
+; 暂时不启用：保存位置入口隐藏，导出时由保存对话框直接选择目标。恢复时删除本注释与下方 visible = false。
 [node name="DestinationRow" type="HBoxContainer" parent="Column/ExportCard/Content"]
+visible = false
 layout_mode = 2
 theme_override_constants/separation = 12
 
@@ -161,9 +154,16 @@ theme_type_variation = &"SettingsHelpText"
 text = ""
 autowrap_mode = 3
 
+[node name="SectionDivider" type="ColorRect" parent="Column"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
 [node name="ImportCard" type="PanelContainer" parent="Column"]
 layout_mode = 2
-theme_type_variation = &"SettingsCard"
+theme_override_styles/panel = SubResource("SectionFlat")
 
 [node name="Content" type="VBoxContainer" parent="Column/ImportCard"]
 layout_mode = 2

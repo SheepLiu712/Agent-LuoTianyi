@@ -962,61 +962,78 @@ func _apply_dropdown_styles() -> void:
 		var trigger := _stylebox_or_null(state, "DropdownTrigger")
 		if trigger == null:
 			continue
-		trigger.set_corner_radius_all(trigger_radius)
-		if is_dark():
-			trigger.bg_color = {
-				"normal": Tokens.NIGHT_RAISED,
-				"hover": Color("32363a"),
-				"pressed": Color("3a3e42"),
-				"disabled": Tokens.NIGHT_SURFACE,
-				"focus": Color(0, 0, 0, 0),
-			}.get(state, Tokens.NIGHT_RAISED)
-			if state == "focus":
-				trigger.border_color = accent
-				trigger.set_border_width_all(2)
-			else:
-				trigger.border_color = Color(0, 0, 0, 0)
-				trigger.set_border_width_all(0)
-		elif is_yellow_accent():
-			trigger.border_color = deep
-			trigger.set_border_width_all(2 if state == "focus" else 1)
-	var popup := _stylebox_or_null("panel", "DropdownPopup")
-	if popup != null:
-		if is_dark():
-			popup.bg_color = Tokens.NIGHT_RAISED
-			popup.border_color = Color(0, 0, 0, 0)
-			popup.set_border_width_all(0)
-		else:
-			popup.bg_color = Tokens.SURFACE_WHITE
-			popup.border_color = deep if is_yellow_accent() else (
-				Tokens.BORDER_CRYSTAL if is_crystal() else Tokens.BORDER_DROPDOWN_FLAT
-			)
-			popup.set_border_width_all(1)
-		popup.set_corner_radius_all(trigger_radius)
-		Tokens.apply_popup_shadow(popup, is_crystal())
+		_apply_dropdown_trigger(state, trigger, trigger_radius, accent, deep)
+	_apply_dropdown_popup(trigger_radius, deep)
 	var item_radius := Tokens.get_dropdown_item_radius(is_crystal())
 	for kind in ["DropdownItem", "DropdownItemSelected"]:
 		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			var item := _stylebox_or_null(state, kind)
 			if item == null:
 				continue
-			item.set_corner_radius_all(item_radius)
-			var selected: bool = kind == "DropdownItemSelected"
-			if is_dark():
-				item.bg_color = {
-					"normal": Color(0, 0, 0, 0),
-					"hover": Color("32363a"),
-					"pressed": Color("3a3e42"),
-					"disabled": Color(0, 0, 0, 0),
-					"focus": Color(0, 0, 0, 0),
-				}.get(state, Color(0, 0, 0, 0))
-				if selected:
-					item.bg_color = Color("36393d")
-				item.border_color = Color(0, 0, 0, 0)
-				item.set_border_width_all(0)
-			elif is_yellow_accent():
-				item.border_color = deep
-				item.set_border_width_all(1 if selected else 0)
+			_apply_dropdown_item(kind, state, item, item_radius, deep)
+
+
+func _apply_dropdown_trigger(
+	state: String, trigger: StyleBoxFlat, radius: int, accent: Color, deep: Color
+) -> void:
+	trigger.set_corner_radius_all(radius)
+	if is_dark():
+		trigger.bg_color = {
+			"normal": Tokens.NIGHT_RAISED,
+			"hover": Color("32363a"),
+			"pressed": Color("3a3e42"),
+			"disabled": Tokens.NIGHT_SURFACE,
+			"focus": Color(0, 0, 0, 0),
+		}.get(state, Tokens.NIGHT_RAISED)
+		if state == "focus":
+			trigger.border_color = accent
+			trigger.set_border_width_all(2)
+		else:
+			trigger.border_color = Color(0, 0, 0, 0)
+			trigger.set_border_width_all(0)
+	elif is_yellow_accent():
+		trigger.border_color = deep
+		trigger.set_border_width_all(2 if state == "focus" else 1)
+
+
+func _apply_dropdown_popup(radius: int, deep: Color) -> void:
+	var popup := _stylebox_or_null("panel", "DropdownPopup")
+	if popup == null:
+		return
+	if is_dark():
+		popup.bg_color = Tokens.NIGHT_RAISED
+		popup.border_color = Color(0, 0, 0, 0)
+		popup.set_border_width_all(0)
+	else:
+		popup.bg_color = Tokens.SURFACE_WHITE
+		popup.border_color = deep if is_yellow_accent() else (
+			Tokens.BORDER_CRYSTAL if is_crystal() else Tokens.BORDER_DROPDOWN_FLAT
+		)
+		popup.set_border_width_all(1)
+	popup.set_corner_radius_all(radius)
+	Tokens.apply_popup_shadow(popup, is_crystal())
+
+
+func _apply_dropdown_item(
+	kind: String, state: String, item: StyleBoxFlat, radius: int, deep: Color
+) -> void:
+	item.set_corner_radius_all(radius)
+	var selected: bool = kind == "DropdownItemSelected"
+	if is_dark():
+		item.bg_color = {
+			"normal": Color(0, 0, 0, 0),
+			"hover": Color("32363a"),
+			"pressed": Color("3a3e42"),
+			"disabled": Color(0, 0, 0, 0),
+			"focus": Color(0, 0, 0, 0),
+		}.get(state, Color(0, 0, 0, 0))
+		if selected:
+			item.bg_color = Color("36393d")
+		item.border_color = Color(0, 0, 0, 0)
+		item.set_border_width_all(0)
+	elif is_yellow_accent():
+		item.border_color = deep
+		item.set_border_width_all(1 if selected else 0)
 
 
 func _apply_action_styles() -> void:

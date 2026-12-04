@@ -41,14 +41,15 @@ function Get-GodotFailurePattern([bool]$AllowEngineErrors) {
     return '(?m)(SCRIPT ERROR:|Parse Error:|^ERROR:|^USER ERROR:|^FAIL:|:\sFAIL(?:\s|$))'
 }
 
-function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]$LogName, [switch]$RequirePass, [switch]$UseHostUserData, [switch]$AllowEngineErrors) {
-    $logDirectory = Join-Path $ProjectRoot 'artifacts'
-    New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
+function Invoke-GodotLogged(
+    [string]$Executable, [string[]]$Arguments, [string]$LogName, [string]$LogDirectory, [switch]$UseHostUserData
+) {
+    $LogDirectory = (New-Item -ItemType Directory -Force -Path $LogDirectory).FullName
     # A GUI-subsystem export does not expose stdout like the editor console.
     # Wait for the actual child process and inspect Godot's own log as well.
-    $engineLog = Join-Path $logDirectory "$LogName.engine.log"
-    $stdoutLog = Join-Path $logDirectory "$LogName.stdout.log"
-    $stderrLog = Join-Path $logDirectory "$LogName.stderr.log"
+    $engineLog = Join-Path $LogDirectory "$LogName.engine.log"
+    $stdoutLog = Join-Path $LogDirectory "$LogName.stdout.log"
+    $stderrLog = Join-Path $LogDirectory "$LogName.stderr.log"
     '' | Set-Content -LiteralPath $engineLog -Encoding UTF8
     $quoted = @($Arguments + @('--log-file', $engineLog) | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' })
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -78,15 +79,15 @@ function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]
     }
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $startInfo
-    $exitCode = -1
     try {
         $process.Start() | Out-Null
         Restore-Environment $previousEnvironment
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(120000)) {
+        $timedOut = -not $process.WaitForExit(120000)
+        if ($timedOut) {
             $process.Kill()
-            throw "Godot $LogName timed out after 120 seconds."
+            $process.WaitForExit()
         }
         $exitCode = $process.ExitCode
         $stdout.Result | Set-Content -LiteralPath $stdoutLog -Encoding UTF8
@@ -99,11 +100,92 @@ function Invoke-GodotChecked([string]$Executable, [string[]]$Arguments, [string]
     $text = @(($engineLog, $stdoutLog, $stderrLog) | ForEach-Object {
         if (Test-Path -LiteralPath $_) { Get-Content -LiteralPath $_ -Raw -Encoding UTF8 }
     }) -join "`n"
-    $text | Set-Content -LiteralPath (Join-Path $logDirectory "$LogName.log") -Encoding UTF8
+    $text | Set-Content -LiteralPath (Join-Path $LogDirectory "$LogName.log") -Encoding UTF8
+    if ($timedOut) { throw "Godot $LogName timed out after 120 seconds (exit $exitCode). Logs: $LogDirectory`n$text" }
+    return @{ ExitCode = $exitCode; Text = $text }
+}
+
+function Invoke-GodotChecked(
+    [string]$Executable, [string[]]$Arguments, [string]$LogName, [switch]$RequirePass,
+    [switch]$UseHostUserData, [switch]$AllowEngineErrors, [string]$LogDirectory = (Join-Path $ProjectRoot 'artifacts')
+) {
+    $result = Invoke-GodotLogged $Executable $Arguments $LogName $LogDirectory -UseHostUserData:$UseHostUserData
     $scriptCheck = $Arguments -contains '--script'
     $errorPattern = Get-GodotFailurePattern $AllowEngineErrors.IsPresent
-    if ($exitCode -ne 0 -or $text -match $errorPattern -or (($RequirePass -or $scriptCheck) -and $text -notmatch '(?m):\sPASS(?:\s|$)')) {
-        throw "Godot $LogName failed (exit $exitCode).`n$text"
+    $missingPass = ($RequirePass -or $scriptCheck) -and $result.Text -notmatch '(?m):\sPASS(?:\s|$)'
+    if ($result.ExitCode -ne 0 -or $result.Text -match $errorPattern -or $missingPass) {
+        throw "Godot $LogName failed (exit $($result.ExitCode)). Logs: $LogDirectory`n$($result.Text)"
     }
     Write-Host "$LogName passed"
+}
+
+function Get-ColdImportTargets {
+    $sources = @('slider_dot.png', 'slider_dot_disabled.png', 'slider_dot_highlight.png',
+        'login_check_off.svg', 'login_check_on.svg') | ForEach-Object { "assets/ui/$_" }
+    $targets = @()
+    foreach ($source in $sources) {
+        $importFile = Join-Path $ProjectRoot "$source.import"
+        if (-not (Test-Path -LiteralPath $importFile -PathType Leaf)) { return @() }
+        $fileName = [regex]::Escape([IO.Path]::GetFileName($source))
+        $targetPattern = '(?m)^path="(res://\.godot/imported/' + $fileName + '-[0-9a-f]{32}\.ctex)"\r?$'
+        $target = [regex]::Match([IO.File]::ReadAllText($importFile), $targetPattern)
+        if (-not $target.Success) { return @() }
+        $targets += $target.Groups[1].Value
+    }
+    return $targets
+}
+
+function Test-ColdGodotImportArtifacts {
+    $targets = @(Get-ColdImportTargets)
+    if ($targets.Count -ne 5) { return $false }
+    foreach ($target in $targets) {
+        $file = Join-Path $ProjectRoot $target.Substring('res://'.Length)
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -le 0) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-ColdGodotImportFailure([string[]]$ErrorLines) {
+    $sources = @('slider_dot.png', 'slider_dot_disabled.png', 'slider_dot_highlight.png',
+        'login_check_off.svg', 'login_check_on.svg') | ForEach-Object { "assets/ui/$_" }
+    $targets = @(Get-ColdImportTargets)
+    if ($targets.Count -ne 5) { return $false }
+
+    $sourcePaths = ($sources | ForEach-Object { [regex]::Escape("res://$_") }) -join '|'
+    $targetPaths = ($targets | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $theme = [regex]::Escape('res://theme/app_theme.tres')
+    $openError = "^ERROR: Unable to open file: (?:$targetPaths)\.$"
+    $parseError = "^ERROR: ${theme}:\d+ - Parse Error: \[ext_resource\] referenced non-existent resource at: " +
+        "(?:$sourcePaths)\.$"
+    $loadError = "^ERROR: Failed loading resource: (?:$targetPaths|$sourcePaths|$theme)\.$"
+    $themeError = "^ERROR: Error loading custom project theme '$theme'$"
+    $knownErrors = "$openError|$parseError|$loadError|$themeError"
+    if (-not ($ErrorLines -cmatch $openError) -or -not ($ErrorLines -cmatch $parseError) -or
+        ($ErrorLines -cnotmatch $knownErrors)) { return $false }
+
+    return Test-ColdGodotImportArtifacts
+}
+
+function Invoke-GodotImport([string]$Executable, [string]$LogDirectory) {
+    $cold = -not (Test-Path -LiteralPath (Join-Path $ProjectRoot '.godot'))
+    $arguments = @('--headless', '--path', $ProjectRoot, '--editor', '--import')
+    $errorPattern = 'ERROR:|Parse Error:|^FAIL:|:\sFAIL(?:\s|$)'
+    foreach ($stage in @('import', 'import-retry')) {
+        $result = Invoke-GodotLogged $Executable $arguments $stage $LogDirectory
+        $errors = @($result.Text -split '\r?\n' -match $errorPattern)
+        if ($result.ExitCode -eq 0 -and $errors.Count -eq 0) {
+            if ($cold -and -not (Test-ColdGodotImportArtifacts)) {
+                throw "Godot $stage exited cleanly but did not produce all five textures. Logs: $LogDirectory"
+            }
+            Write-Host "$stage passed"
+            return
+        }
+        if ($result.ExitCode -eq 0 -and $cold -and $stage -eq 'import' -and (Test-ColdGodotImportFailure $errors)) {
+            Write-Host "Cold import created all five textures after the known theme errors. Retrying once."
+            continue
+        }
+        throw "Godot $stage failed (exit $($result.ExitCode)). Logs: $LogDirectory`n$($result.Text)"
+    }
 }

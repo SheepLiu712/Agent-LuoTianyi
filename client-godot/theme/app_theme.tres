@@ -14,6 +14,8 @@ font_names = PackedStringArray("Cascadia Mono", "Consolas", "Noto Sans Mono CJK 
 
 [sub_resource type="StyleBoxEmpty" id="LoginNoFocus"]
 
+[sub_resource type="StyleBoxEmpty" id="SliderNoFocus"]
+
 [sub_resource type="StyleBoxLine" id="Divider"]
 color = Color(0.8352941, 0.9019608, 0.94509804, 0.7)
 
@@ -1558,7 +1560,7 @@ HScrollBar/styles/scroll_focus = SubResource("ScrollTrack")
 HSlider/icons/grabber = ExtResource("1_5ln1w")
 HSlider/icons/grabber_disabled = ExtResource("2_b6qua")
 HSlider/icons/grabber_highlight = ExtResource("3_dhbrt")
-HSlider/styles/focus = SubResource("ControlFocus")
+HSlider/styles/focus = SubResource("SliderNoFocus")
 HSlider/styles/grabber_area = SubResource("SliderGrabberArea")
 HSlider/styles/slider = SubResource("SliderTrack")
 ImageEntry/base_type = &"TextureRect"

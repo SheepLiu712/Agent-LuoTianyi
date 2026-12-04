@@ -332,6 +332,19 @@ func _apply_ui_style() -> void:
 
 
 func _apply_window_theme(dark: bool) -> void:
+	var theme := _window_theme(dark)
+	_apply_window_header(dark, theme)
+	_apply_window_panels(dark, theme)
+	var palette: Dictionary = theme["palette"]
+	for row: DynamicPostRow in _rows.values():
+		row.apply_theme(dark, palette)
+	for detail: DynamicDetail in _details.values():
+		detail.apply_theme(dark, palette)
+	if _publisher_is_valid() and _publisher.has_method("apply_theme"):
+		_publisher.call("apply_theme", dark)
+
+
+func _window_theme(dark: bool) -> Dictionary:
 	var shell := get_node("Panel").get_theme_stylebox("panel").duplicate() as StyleBoxFlat
 	if shell != null:
 		shell.bg_color = DesignTokens.NIGHT_CANVAS if dark else Color("f2f8fc")
@@ -346,6 +359,17 @@ func _apply_window_theme(dark: bool) -> void:
 	var sub_bg := DesignTokens.NIGHT_CHAT if dark else Color("f7fbfe")
 	var border: Color = Color(0, 0, 0, 0) if dark else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else DesignTokens.BORDER_FLAT)
 	var hover := Color(accent.r, accent.g, accent.b, 0.12 if dark else 0.09)
+	return {
+		"ink": ink, "muted": muted, "palette": palette, "accent": accent,
+		"soft": soft, "yellow": yellow, "panel_bg": panel_bg,
+		"sub_bg": sub_bg, "border": border, "hover": hover,
+	}
+
+
+func _apply_window_header(dark: bool, theme: Dictionary) -> void:
+	var ink: Color = theme["ink"]
+	var accent: Color = theme["accent"]
+	var palette: Dictionary = theme["palette"]
 	get_node("Panel/Column/ToolbarMargin/Toolbar/Title").add_theme_color_override("font_color", ink)
 	%Unread.add_theme_color_override("font_color", Color("ff9a9a") if dark else Color("c73d3d"))
 	_set_button_ink(%ReadAll, ink, accent)
@@ -356,8 +380,8 @@ func _apply_window_theme(dark: bool) -> void:
 	if _ui_style != null:
 		_ui_style.apply_primary_button(%Publish, palette)
 		_ui_style.apply_primary_button(%ListEmptyAction, palette)
-	_apply_ghost_button(%ReadAll, hover)
-	_apply_ghost_button(%NoticeClose, hover)
+	_apply_ghost_button(%ReadAll, theme["hover"])
+	_apply_ghost_button(%NoticeClose, theme["hover"])
 	%Notice.add_theme_color_override("font_color", accent)
 	%NoticeRefresh.add_theme_color_override("font_color", accent)
 	%NoticeRefresh.add_theme_color_override("font_hover_color", accent)
@@ -368,6 +392,18 @@ func _apply_window_theme(dark: bool) -> void:
 	%NoticeClose.add_theme_color_override("icon_normal_color", accent)
 	%NoticeClose.add_theme_color_override("icon_hover_color", accent)
 	%NoticeClose.add_theme_color_override("icon_pressed_color", accent)
+
+
+func _apply_window_panels(dark: bool, theme: Dictionary) -> void:
+	var ink: Color = theme["ink"]
+	var muted: Color = theme["muted"]
+	var accent: Color = theme["accent"]
+	var palette: Dictionary = theme["palette"]
+	var soft: Color = theme["soft"]
+	var yellow: bool = theme["yellow"]
+	var panel_bg: Color = theme["panel_bg"]
+	var sub_bg: Color = theme["sub_bg"]
+	var border: Color = theme["border"]
 	%ListEmptyTitle.add_theme_color_override("font_color", ink)
 	%ListEmptySubtitle.add_theme_color_override("font_color", muted)
 	%Empty.add_theme_color_override("font_color", muted)
@@ -395,12 +431,6 @@ func _apply_window_theme(dark: bool) -> void:
 		Color(accent.r, accent.g, accent.b, 0.10) if dark else soft,
 		Color(0, 0, 0, 0) if dark else (palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else Color(accent.r, accent.g, accent.b, 0.28))
 	)
-	for row: DynamicPostRow in _rows.values():
-		row.apply_theme(dark, palette)
-	for detail: DynamicDetail in _details.values():
-		detail.apply_theme(dark, palette)
-	if _publisher_is_valid() and _publisher.has_method("apply_theme"):
-		_publisher.call("apply_theme", dark)
 
 
 func _set_button_ink(button: Button, normal: Color, icon: Color) -> void:

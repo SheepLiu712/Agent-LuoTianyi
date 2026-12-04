@@ -83,12 +83,6 @@ layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
 text = "—"
 
-[node name="Hint" type="Label" parent="Column/ProfileCard/Content/Row/Info"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "头像保存在本机并同步至服务器，裁剪保存后立即生效（6 MB 以内）。"
-autowrap_mode = 3
-
 [node name="Actions" type="HBoxContainer" parent="Column/ProfileCard/Content/Row/Info"]
 layout_mode = 2
 theme_override_constants/separation = 8
@@ -270,14 +264,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "自动登录"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow/Row/TextColumn"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "需要先开启「记住登录状态」"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="AutoLoginToggle" type="BaseButton" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow/Row"]
 unique_name_in_owner = true

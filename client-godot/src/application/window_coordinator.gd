@@ -200,18 +200,21 @@ func open_async(kind: String) -> void:
 		return
 	_start_window(kind)
 	if kind == KIND_SETTINGS:
-		var settings := window as SettingsWindow
-		if settings != null and not settings.is_data_settled():
-			var is_settled := await _wait_for_settings_async(settings)
-			if not is_settled:
-				return
-			if _disposed or not is_instance_valid(settings) or not settings.is_inside_tree():
-				return
+		if not await _settings_ready_async(window as SettingsWindow):
+			return
 	if _disposed or not is_instance_valid(window) or not window.is_inside_tree():
 		return
 	window.open()
 	_log(LOG_KIND_ACCESS, kind, "open", "success", 0)
 	_log(LOG_KIND_RUNTIME, kind, "open", "success", 0)
+
+
+func _settings_ready_async(settings: SettingsWindow) -> bool:
+	if settings == null or settings.is_data_settled():
+		return true
+	if not await _wait_for_settings_async(settings):
+		return false
+	return not _disposed and is_instance_valid(settings) and settings.is_inside_tree()
 
 
 ## 登录成功后预先构建设置窗并启动偏好加载；用户打开时只负责显示。
@@ -235,19 +238,35 @@ func _ensure_window(kind: String) -> Window:
 		return existing
 	if _disposed or not is_instance_valid(_host) or not _host.is_inside_tree():
 		return null
+	var built := _build_window(kind)
+	if built.is_empty():
+		return null
+	return _install_window(kind, built)
+
+
+func _build_window(kind: String) -> Dictionary:
 	var factory: Callable = _factories.get(kind, Callable())
 	if not factory.is_valid():
-		return null
+		return {}
 	var built: Variant = factory.call()
 	if not built is Dictionary:
-		return null
+		return {}
 	var window := built.get(FACTORY_WINDOW) as Window
 	var start: Variant = built.get(FACTORY_START, Callable())
 	if not is_instance_valid(window) or (not start is Callable):
-		return null
+		return {}
 	var chrome := window.get_node_or_null("%Chrome") as WindowHostAdapter
 	if chrome == null:
 		push_warning("Managed window is missing its WindowHostAdapter: %s" % kind)
+		return {}
+	return {"window": window, "start": start, "chrome": chrome}
+
+
+func _install_window(kind: String, built: Dictionary) -> Window:
+	var window: Window = built["window"]
+	var start: Callable = built["start"]
+	var chrome: WindowHostAdapter = built["chrome"]
+	if not is_instance_valid(window):
 		return null
 	_window_defaults[kind] = SETTINGS_LAYOUT.duplicate(true) if kind == KIND_SETTINGS else DYNAMICS_LAYOUT.duplicate(true)
 	_windows[kind] = window

@@ -264,10 +264,61 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  godot-build:
+    needs: changes
+    if: needs.changes.outputs.client_godot == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 下载并校验 Godot
+        run: |
+          $engine = (Get-Content client-godot/dependencies.lock.json -Raw | ConvertFrom-Json).engine
+          $archive = Join-Path $env:RUNNER_TEMP 'godot.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'godot'
+          Invoke-WebRequest $engine.url -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $fileName = [IO.Path]::GetFileNameWithoutExtension((Split-Path -Leaf $engine.url))
+          $godot = Join-Path $directory $fileName
+          $sha = (Get-FileHash -LiteralPath $godot -Algorithm SHA256).Hash
+          if ($sha -ne $engine.executable_sha256) { throw "Unexpected Godot executable SHA-256: $sha" }
+          "GODOT_BIN=$godot" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Godot 冷导入
+        shell: powershell
+        run: client-godot/scripts/build.ps1 -ImportOnly -Godot $env:GODOT_BIN
+      - name: 识别文档变更范围
+        run: python .github/scripts/docs_ci.py classify "$env:BASE_SHA"
+      - name: 离线检查 Godot 文档链接和锚点
+        run: |
+          $release = 'https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2'
+          $asset = 'lychee-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP 'lychee.zip'
+          Invoke-WebRequest "$release/$asset.zip" -OutFile $archive
+          $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($sha -ne '32975d1493ee1a975d6bb41e4fb56fe419cb442ded628bb772ba2e614acfacad') {
+            throw "Unexpected lychee archive SHA-256: $sha"
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $directory = Join-Path $env:RUNNER_TEMP $asset
+          $directory | Add-Content -LiteralPath $env:GITHUB_PATH -Encoding utf8
+          $env:PATH = "$directory;$env:PATH"
+          lychee --offline --no-progress --include-fragments=anchor-only --root-dir . -- `
+            docs/代码地图.md client-godot/PREVIEW.md client-godot/README.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: godot-build-logs
+          path: client-godot/artifacts/logs
+
   offline-ci:
     name: offline-ci
     if: always()
-    needs: [changes, server-lint, server-tests, desktop-tests, cli-tests, app-checks, admin-build]
+    needs: [changes, server-lint, server-tests, desktop-tests, cli-tests, app-checks, admin-build, godot-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -280,13 +331,22 @@ jobs:
           import os
           results = json.loads(os.environ['RESULTS'])
           changes = results.pop('changes')
-          route = changes['outputs'].get('docs_only')
-          godot_route = changes['outputs'].get('client_godot')
-          if changes['result'] != 'success' or route not in ('true', 'false'):
+          docs_only = changes['outputs'].get('docs_only')
+          client_godot = changes['outputs'].get('client_godot')
+          valid_outputs = all(value in ('true', 'false') for value in (docs_only, client_godot))
+          if changes['result'] != 'success' or not valid_outputs:
               raise SystemExit('改动范围或文档引用检查失败')
-          expected = 'skipped' if route == 'true' else 'success'
-          failed = {name: job['result'] for name, job in results.items() if job['result'] != expected}
+          failed = {}
+          for name, job in results.items():
+              skip = docs_only == 'true' or (name == 'godot-build' and client_godot == 'false')
+              if job['result'] != ('skipped' if skip else 'success'):
+                  failed[name] = job['result']
           if failed:
               raise SystemExit(f'离线检查未全部通过：{failed}')
-          print('文档引用检查通过' if route == 'true' else '全部离线检查通过')
+          if docs_only == 'true':
+              print('文档引用检查通过')
+          elif client_godot == 'true':
+              print('Godot 静态与导入检查通过，Godot 自动化行为回归未运行')
+          else:
+              print('本次改动无需检查 Godot 静态与导入，Godot 自动化行为回归未运行')
           PY

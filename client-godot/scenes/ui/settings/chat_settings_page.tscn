@@ -79,12 +79,6 @@ theme_type_variation = &"SettingsPageTitle"
 theme_override_font_sizes/font_size = 21
 text = "聊天与输入"
 
-[node name="Subtitle" type="Label" parent="Header"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "输入习惯、时间显示和快捷语。"
-autowrap_mode = 3
-
 [node name="InputCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -139,14 +133,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "发送方式"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="InputCard/Body/SendMethodRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "长文本建议用 Ctrl+Enter，可以避免误发送"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="SendMethodRadioCards" type="HBoxContainer" parent="InputCard/Body/SendMethodRow/Row"]
 unique_name_in_owner = true
@@ -227,14 +213,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "发送前先大图预览"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="InputCard/Body/PreviewImageRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "和「粘贴图片时」配合使用"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="PreviewImageToggle" type="BaseButton" parent="InputCard/Body/PreviewImageRow/Row"]
 unique_name_in_owner = true
@@ -340,14 +318,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "时间分组间隔"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="TimeScrollCard/Body/TimeGroupRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "两条消息相隔超过这个时间就显示时间条"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="TimeGroupSegmented" type="PanelContainer" parent="TimeScrollCard/Body/TimeGroupRow/Row"]
 unique_name_in_owner = true
@@ -469,14 +439,6 @@ theme_override_font_sizes/font_size = 14
 text = "在空白会话中显示"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "作为开场提示，点击即可发送"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="QuickPromptsEmptyToggle" type="BaseButton" parent="QuickPromptsCard/Body/EmptyPromptsRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(34, 20)
@@ -519,14 +481,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "在输入框旁显示"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "在输入框工具行中显示快捷语按钮"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="QuickPromptsComposerToggle" type="BaseButton" parent="QuickPromptsCard/Body/ComposerPromptsRow/Row"]
 unique_name_in_owner = true

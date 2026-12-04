@@ -95,9 +95,7 @@ func load_character(descriptor_path: String) -> Error:
 
 
 func load_avatar(model_path: String, mapping_path: String = MAPPING_PATH) -> Error:
-	if not ClassDB.class_exists(MODEL_CLASS) or not ClassDB.class_exists(CUSTOM_EFFECT_CLASS):
-		return ERR_UNAVAILABLE
-	if not ClassDB.class_exists(BREATH_EFFECT_CLASS):
+	if not _cubism_classes_available():
 		return ERR_UNAVAILABLE
 	if not model_path.ends_with(MODEL_EXTENSION):
 		return ERR_INVALID_DATA
@@ -119,6 +117,28 @@ func load_avatar(model_path: String, mapping_path: String = MAPPING_PATH) -> Err
 	var checked := _check_model_files(model_path, references)
 	if checked != OK:
 		return checked
+	var nodes := _instantiate_avatar_nodes(model_path)
+	if nodes.is_empty():
+		return ERR_UNAVAILABLE
+	var candidate: Node2D = nodes["model"]
+	var effects: Node = nodes["effects"]
+	var canvas: Dictionary = candidate.call(&"get_canvas_info")
+	if canvas.is_empty():
+		candidate.free()
+		return ERR_INVALID_DATA
+	_install_avatar(candidate, effects, mapping, model_path, references, canvas)
+	return OK
+
+
+static func _cubism_classes_available() -> bool:
+	if not ClassDB.class_exists(MODEL_CLASS) or not ClassDB.class_exists(CUSTOM_EFFECT_CLASS):
+		return false
+	if not ClassDB.class_exists(BREATH_EFFECT_CLASS):
+		return false
+	return true
+
+
+func _instantiate_avatar_nodes(model_path: String) -> Dictionary:
 	var candidate := ClassDB.instantiate(MODEL_CLASS) as Node2D
 	var effects := ClassDB.instantiate(CUSTOM_EFFECT_CLASS) as Node
 	var breath := ClassDB.instantiate(BREATH_EFFECT_CLASS) as Node
@@ -126,15 +146,22 @@ func load_avatar(model_path: String, mapping_path: String = MAPPING_PATH) -> Err
 		for node in [candidate, effects, breath]:
 			if is_instance_valid(node):
 				node.free()
-		return ERR_UNAVAILABLE
+		return {}
 	candidate.set(PLAYBACK_MODE_PROPERTY, PLAYBACK_MODE_MANUAL)
 	candidate.add_child(breath)
 	candidate.add_child(effects)
 	candidate.set(&"assets", model_path)
-	var canvas: Dictionary = candidate.call(&"get_canvas_info")
-	if canvas.is_empty():
-		candidate.free()
-		return ERR_INVALID_DATA
+	return {"model": candidate, "effects": effects}
+
+
+func _install_avatar(
+	candidate: Node2D,
+	effects: Node,
+	mapping: Dictionary,
+	model_path: String,
+	references: Dictionary,
+	canvas: Dictionary
+) -> void:
 	# 校验完候选模型再替换现有模型；失败不破坏当前已加载角色。
 	if is_instance_valid(_model):
 		_model.free()
@@ -159,7 +186,6 @@ func load_avatar(model_path: String, mapping_path: String = MAPPING_PATH) -> Err
 	_index_model(model_path, references)
 	_index_touch_meshes()
 	apply_expression("normal")
-	return OK
 
 
 func set_target_fps(fps: int) -> void:
@@ -232,34 +258,39 @@ func hit_test(local_position: Vector2) -> Array[String]:
 		if areas.has(area) or not node.is_visible_in_tree() or node.modulate.a <= HIT_ALPHA_THRESHOLD:
 			continue
 		var point := node.to_local(to_global(local_position))
-		var bounds := node.mesh.get_aabb()
-		var bounds_rect := Rect2(Vector2(bounds.position.x, bounds.position.y), Vector2(bounds.size.x, bounds.size.y))
-		if not bounds_rect.has_point(point):
-			continue
-		if node.mesh.get_surface_count() == 0:
-			continue
-		var arrays := node.mesh.surface_get_arrays(0)
-		if arrays.size() <= maxi(Mesh.ARRAY_VERTEX, Mesh.ARRAY_INDEX):
-			continue
-		var raw_vertices: Variant = arrays[Mesh.ARRAY_VERTEX]
-		var raw_indices: Variant = arrays[Mesh.ARRAY_INDEX]
-		if not (raw_vertices is PackedVector2Array or raw_vertices is PackedVector3Array):
-			continue
-		if not raw_indices is PackedInt32Array:
-			continue
-		var indices: PackedInt32Array = raw_indices
-		for index in range(0, indices.size() - 2, 3):
-			var triangle := PackedVector2Array()
-			for offset in 3:
-				var vertex_index := indices[index + offset]
-				if vertex_index < 0 or vertex_index >= raw_vertices.size():
-					break
-				var vertex: Variant = raw_vertices[vertex_index]
-				triangle.append(Vector2(vertex.x, vertex.y))
-			if triangle.size() == 3 and Geometry2D.is_point_in_polygon(point, triangle):
-				areas.append(area)
-				break
+		if _mesh_has_point(node, point):
+			areas.append(area)
 	return areas
+
+
+func _mesh_has_point(node: MeshInstance2D, point: Vector2) -> bool:
+	var bounds := node.mesh.get_aabb()
+	var bounds_rect := Rect2(Vector2(bounds.position.x, bounds.position.y), Vector2(bounds.size.x, bounds.size.y))
+	if not bounds_rect.has_point(point):
+		return false
+	if node.mesh.get_surface_count() == 0:
+		return false
+	var arrays := node.mesh.surface_get_arrays(0)
+	if arrays.size() <= maxi(Mesh.ARRAY_VERTEX, Mesh.ARRAY_INDEX):
+		return false
+	var raw_vertices: Variant = arrays[Mesh.ARRAY_VERTEX]
+	var raw_indices: Variant = arrays[Mesh.ARRAY_INDEX]
+	if not (raw_vertices is PackedVector2Array or raw_vertices is PackedVector3Array):
+		return false
+	if not raw_indices is PackedInt32Array:
+		return false
+	var indices: PackedInt32Array = raw_indices
+	for index in range(0, indices.size() - 2, 3):
+		var triangle := PackedVector2Array()
+		for offset in 3:
+			var vertex_index := indices[index + offset]
+			if vertex_index < 0 or vertex_index >= raw_vertices.size():
+				break
+			var vertex: Variant = raw_vertices[vertex_index]
+			triangle.append(Vector2(vertex.x, vertex.y))
+		if triangle.size() == 3 and Geometry2D.is_point_in_polygon(point, triangle):
+			return true
+	return false
 
 
 func get_status() -> Dictionary:
@@ -447,21 +478,39 @@ func _read_mapping(mapping_path: String) -> Dictionary:
 	var touches: Variant = mapping.get("touch_meshes", {})
 	if not (expressions is Dictionary and mouths is Dictionary and touches is Dictionary):
 		return {}
+	if not _valid_expression_projection(expressions):
+		return {}
+	if not _valid_mouth_projection(mouths):
+		return {}
+	if not _valid_touch_mapping(touches):
+		return {}
+	return mapping
+
+
+static func _valid_expression_projection(expressions: Dictionary) -> bool:
 	for key: Variant in expressions:
 		if not key is String or not expressions.get(key) is String:
-			return {}
+			return false
+	return true
+
+
+static func _valid_mouth_projection(mouths: Dictionary) -> bool:
 	for key: Variant in mouths:
 		var value: Variant = mouths.get(key)
 		if not key is String or not (value is float or value is int) or not is_finite(float(value)):
-			return {}
+			return false
+	return true
+
+
+static func _valid_touch_mapping(touches: Dictionary) -> bool:
 	for key: Variant in touches:
 		var ids: Variant = touches.get(key)
 		if not key is String or not ids is Array:
-			return {}
+			return false
 		for id: Variant in ids:
 			if not id is String:
-				return {}
-	return mapping
+				return false
+	return true
 
 
 func _valid_references(references: Dictionary) -> bool:
@@ -469,21 +518,43 @@ func _valid_references(references: Dictionary) -> bool:
 	var textures: Variant = references.get("Textures")
 	if not moc is String or str(moc).is_empty() or not textures is Array or textures.is_empty():
 		return false
-	for texture: Variant in textures:
-		if not texture is String or str(texture).is_empty():
-			return false
-	for optional in OPTIONAL_MODEL_FILES:
-		if references.has(optional) and not references.get(optional) is String:
-			return false
+	if not _valid_reference_textures(textures):
+		return false
+	if not _valid_reference_optional(references):
+		return false
 	var expressions: Variant = references.get("Expressions", [])
 	var motions: Variant = references.get("Motions", {})
 	if not expressions is Array or not motions is Dictionary:
 		return false
+	if not _valid_reference_expressions(expressions):
+		return false
+	return _valid_reference_motions(motions)
+
+
+static func _valid_reference_textures(textures: Array) -> bool:
+	for texture: Variant in textures:
+		if not texture is String or str(texture).is_empty():
+			return false
+	return true
+
+
+static func _valid_reference_optional(references: Dictionary) -> bool:
+	for optional in OPTIONAL_MODEL_FILES:
+		if references.has(optional) and not references.get(optional) is String:
+			return false
+	return true
+
+
+static func _valid_reference_expressions(expressions: Array) -> bool:
 	for expression: Variant in expressions:
 		if not expression is Dictionary:
 			return false
 		if not expression.get("Name") is String or not expression.get("File") is String:
 			return false
+	return true
+
+
+static func _valid_reference_motions(motions: Dictionary) -> bool:
 	for group: Variant in motions.values():
 		if not group is Array:
 			return false

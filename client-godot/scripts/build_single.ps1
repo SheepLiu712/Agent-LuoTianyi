@@ -1,10 +1,11 @@
 ﻿param(
-    [Parameter(Mandatory = $true)][string]$Version,
+    [string]$Version,
     [string]$Godot,
     [string]$BuildDirectory,
     [string]$OutputDirectory,
     [switch]$Build,
-    [switch]$SkipRunCheck
+    [switch]$SkipRunCheck,
+    [switch]$ImportOnly
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -138,6 +139,11 @@ function Remove-LauncherWork([string]$work) {
     }
 }
 
+if ($ImportOnly) {
+    & (Join-Path $PSScriptRoot 'build.ps1') -ImportOnly -Godot $Godot
+    return
+}
+if (-not $Version) { throw '-Version is required unless -ImportOnly is set.' }
 Assert-Version $Version
 $buildRoot = Get-BuildRoot ([bool]$Build) $Godot $Version $BuildDirectory
 Test-BuildFiles $buildRoot $Version

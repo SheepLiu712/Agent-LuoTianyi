@@ -11,6 +11,8 @@ const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const Defaults = preload("res://src/network/network_defaults.gd")
+const DataTransferPage = preload("res://src/ui/data_transfer_page.gd")
+const DataTransferController = preload("res://src/session/data_transfer_controller.gd")
 const PREF_KEYS: Array[String] = [
 	"debug_log_enabled", "network_timeout_profile", "history_page_size", "dynamics_retention_days",
 	"avatar_mouse_bounce",
@@ -28,6 +30,10 @@ var _reset_all_dialog: DecisionDialog
 var _pending_palette: Dictionary = {}
 var _pending_is_dark := false
 var _has_pending_palette := false
+var _transfer_controller: DataTransferController
+var _transfer_session_provider: Callable = Callable()
+
+@onready var _transfer_page: DataTransferPage = %DataTransferPage
 
 
 func setup(preferences: ClientPreferences, log_service: ClientLog = null) -> void:
@@ -35,6 +41,25 @@ func setup(preferences: ClientPreferences, log_service: ClientLog = null) -> voi
 	configure_preferences(preferences)
 	if is_node_ready():
 		refresh_log_stats()
+
+
+func setup_transfer(controller: DataTransferController, session_provider: Callable = Callable()) -> void:
+	_transfer_controller = controller
+	_transfer_session_provider = session_provider
+	if is_node_ready() and _transfer_page != null:
+		_transfer_page.setup_transfer(_transfer_controller, _transfer_session_provider)
+
+
+func refresh_transfer_session() -> void:
+	if not is_node_ready() or _transfer_page == null:
+		return
+	_transfer_page.refresh_session()
+
+
+func get_transfer_page() -> DataTransferPage:
+	if not is_node_ready() or _transfer_page == null:
+		return null
+	return _transfer_page
 
 
 func refresh_log_stats() -> void:
@@ -51,16 +76,24 @@ func refresh_log_stats() -> void:
 	]
 
 
+func set_ui_style(style: UiStyleController) -> void:
+	super.set_ui_style(style)
+	if _transfer_page != null:
+		_transfer_page.set_ui_style(style)
+
+
 func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	super.apply_theme_palette(palette, is_dark)
 	_pending_palette = palette.duplicate(true)
 	_pending_is_dark = is_dark
 	_has_pending_palette = true
 	if not _has_built_ui:
 		return
 	var deep: Color = _get_palette_color(palette, "deep")
-	SettingsUiFactory.apply_dark_surfaces(self, is_dark, palette)
 	for seg: SegmentedControl in [_timeout_seg, _page_size_seg, _retention_seg]:
 		seg.apply_palette(deep, is_dark)
+	if _transfer_page != null:
+		_transfer_page.apply_theme_palette(palette, is_dark)
 
 
 func get_page_section() -> String:
@@ -130,5 +163,7 @@ func _on_clear_logs_confirmed() -> void:
 
 func _after_build_ui() -> void:
 	refresh_log_stats()
+	if _transfer_controller != null:
+		_transfer_page.setup_transfer(_transfer_controller, _transfer_session_provider)
 	if _has_pending_palette and _ui_style == null:
 		apply_theme_palette(_pending_palette, _pending_is_dark)

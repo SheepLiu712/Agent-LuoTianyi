@@ -127,12 +127,6 @@ theme_type_variation = &"SettingsButton"
 theme_override_font_sizes/font_size = 12
 text = "恢复本页默认"
 
-[node name="Subtitle" type="Label" parent="Header"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "修改会实时显示在下方预览中。"
-autowrap_mode = 3
-
 [node name="Preview" parent="." instance=ExtResource("3_preview")]
 unique_name_in_owner = true
 layout_mode = 2
@@ -272,14 +266,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "清透透明度"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="ThemeCard/Body/CrystalAlphaRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "仅在「清透」风格下可调"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="CrystalAlphaSlider" type="HSlider" parent="ThemeCard/Body/CrystalAlphaRow/Row"]
 unique_name_in_owner = true
@@ -422,14 +408,6 @@ theme_override_font_sizes/font_size = 14
 text = "自定义壁纸"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="WallpaperCard/Body/WallpaperRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "使用本地图片作为聊天区背景，可随时恢复默认"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="ChooseWallpaperButton" type="Button" parent="WallpaperCard/Body/WallpaperRow/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(82, 32)
@@ -537,14 +515,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "亮暗遮罩"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "让气泡里的文字保持足够对比度"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="DarkLabel" type="Label" parent="WallpaperCard/Body/WallpaperMaskRow/Row"]
 layout_mode = 2
@@ -701,14 +671,6 @@ theme_override_font_sizes/font_size = 14
 text = "排版密度"
 metadata/ps_title_label = true
 
-[node name="Subtitle" type="Label" parent="TypographyCard/Body/DensityRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "气泡之间的间距"
-autowrap_mode = 3
-metadata/ps_muted_label = true
-
 [node name="DensitySegmented" type="PanelContainer" parent="TypographyCard/Body/DensityRow/Row"]
 unique_name_in_owner = true
 layout_mode = 2
@@ -748,14 +710,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "图片缩略图上限"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="TypographyCard/Body/ThumbnailRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "聊天中图片预览的最大边长"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="ThumbnailSegmented" type="PanelContainer" parent="TypographyCard/Body/ThumbnailRow/Row"]
 unique_name_in_owner = true
@@ -800,14 +754,6 @@ theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
 text = "减弱动态效果"
 metadata/ps_title_label = true
-
-[node name="Subtitle" type="Label" parent="MotionCard/Body/ReducedMotionRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-theme_override_font_sizes/font_size = 12
-text = "减少过渡动画和弹出效果"
-autowrap_mode = 3
-metadata/ps_muted_label = true
 
 [node name="ReducedMotionToggle" type="BaseButton" parent="MotionCard/Body/ReducedMotionRow/Row"]
 unique_name_in_owner = true

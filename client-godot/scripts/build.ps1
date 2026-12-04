@@ -1,4 +1,4 @@
-﻿param([string]$Godot, [string]$OutputDirectory, [switch]$Package = $true, [string]$Version)
+﻿param([string]$Godot, [string]$OutputDirectory, [switch]$Package = $true, [string]$Version, [switch]$ImportOnly)
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 function Read-BuildEngine($Godot) {
@@ -21,14 +21,15 @@ function Resolve-BuildDestinations($ProjectRoot, $outputRoot, $name, $Package) {
     return @{packagePath=$packagePath;destination=$destination}
 }
 
-function Export-BuildFiles($temporaryDirectory, $engine, $ProjectRoot) {
+function Export-BuildFiles($temporaryDirectory, $engine, $ProjectRoot, $logDirectory) {
     $executable = Join-Path $temporaryDirectory 'agentluo.exe'
-    Invoke-GodotChecked $engine @('--headless', '--path', $ProjectRoot, '--editor', '--import') 'import'
-    Invoke-GodotChecked $engine @('--headless', '--path', $ProjectRoot, '--export-release', 'Windows Desktop', $executable) 'export' -UseHostUserData
+    Invoke-GodotImport $engine $logDirectory
+    $exportArguments = @('--headless', '--path', $ProjectRoot, '--export-release', 'Windows Desktop', $executable)
+    Invoke-GodotChecked $engine $exportArguments 'export' -UseHostUserData -LogDirectory $logDirectory
     if (-not (Test-Path -LiteralPath $executable) -or -not (Test-Path -LiteralPath (Join-Path $temporaryDirectory 'agentluo.pck'))) {
         throw 'Export did not produce agentluo.exe and agentluo.pck.'
     }
-    Invoke-GodotChecked $executable @('--headless', '--quit-after', '3') 'export-startup'
+    Invoke-GodotChecked $executable @('--headless', '--quit-after', '3') 'export-startup' -LogDirectory $logDirectory
     foreach ($required in @('licenses', 'PREVIEW.md', 'release.json')) {
         $source = Join-Path $ProjectRoot $required
         if (-not (Test-Path -LiteralPath $source)) { throw "Missing release input: $required" }
@@ -129,6 +130,13 @@ function Test-BuildArchive($temporaryZip, $temporaryDirectory, $name, $files) {
     } finally { $archive.Dispose() }
 }
 
+$runId = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$logDirectory = Join-Path $ProjectRoot "artifacts/logs/$runId"
+if ($ImportOnly) {
+    Invoke-GodotImport (Read-BuildEngine $Godot) $logDirectory
+    return
+}
+
 $releasePath = Join-Path $ProjectRoot 'release.json'
 $release = Get-Content -LiteralPath $releasePath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not [string]::Equals([string]$release.product, 'agentluo', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid release product.' }
@@ -150,10 +158,10 @@ Write-Host "正在打包 $Version（EXE 版本 $nativeVersion）"
 # Export into a fresh sibling directory. A failed or interrupted export can
 # therefore never leave stale files that are accidentally published later.
 $temporaryDirectory = Join-Path $outputRoot ("." + $name + "." + [Guid]::NewGuid().ToString('N') + ".building")
-New-Item -ItemType Directory -Force -Path $temporaryDirectory | Out-Null
 $temporaryZip = $null
 try {
-    Export-BuildFiles $temporaryDirectory $engine $ProjectRoot
+    New-Item -ItemType Directory -Force -Path $temporaryDirectory | Out-Null
+    Export-BuildFiles $temporaryDirectory $engine $ProjectRoot $logDirectory
     if ($Package) {
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -165,14 +173,14 @@ try {
     # Directory.Move is atomic on one volume and refuses to overwrite an
     # existing destination, so publication happens only after all checks pass.
     [IO.Directory]::Move($temporaryDirectory, $destination)
-    $temporaryDirectory = $null
+    $temporaryDirectory = $destination
     if ($temporaryZip) {
         [IO.File]::Move($temporaryZip, $packagePath)
         $temporaryZip = $null
         Write-Host "Package: $packagePath"
     }
-} finally {
-    if ($temporaryDirectory -and (Test-Path -LiteralPath $temporaryDirectory)) { Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue }
-    if ($temporaryZip -and (Test-Path -LiteralPath $temporaryZip)) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }
+} catch {
+    $paths = "Project: $ProjectRoot`nExport: $temporaryDirectory`nTemporary ZIP: $temporaryZip`nLogs: $logDirectory"
+    throw "Build failed.`n$paths`n$($_.Exception.Message)"
 }
 Write-Host "Build: $(Join-Path $destination 'agentluo.exe')"

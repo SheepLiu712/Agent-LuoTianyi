@@ -20,6 +20,7 @@ const ImagePresentation = preload("res://src/media/image_presentation.gd")
 const DraftStore = preload("res://src/storage/draft_store.gd")
 const DraftAutosave = preload("res://src/ui/draft_autosave.gd")
 const LocalAssetStore = preload("res://src/storage/local_asset_store.gd")
+const LocalCacheDatabase = preload("res://src/storage/local_cache_database.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
@@ -1043,9 +1044,32 @@ func _update_history_status(state: Dictionary) -> void:
 	var is_resetting := str(history.get("storage", "")) == HistorySync.STATUS_RESETTING
 	_apply_history_buttons(history, is_storage_broken, is_resetting)
 	_history_status.text = _history_status_text(history, is_storage_broken, is_resetting)
+	_announce_cache_recovery()
 	_announce_history_phase(history)
 	_apply_reading()
 	_sync_history_banner(int(history.get("phase", HistorySync.HistoryPhase.IDLE)))
+
+
+func _announce_cache_recovery() -> void:
+	var notice := LocalCacheDatabase.consume_last_recovery_notice(_scope)
+	if notice.is_empty():
+		return
+	var backup_id: String = notice.get("backup_id", "")
+	var code: String = notice.get("code", "")
+	var location := "在设置 → 存储与缓存 → 恢复备份中查看 %s。" % backup_id
+	var message: String
+	var kind := ToastOverlay.KIND_WARNING
+	match notice.get("outcome", ""):
+		LocalCacheDatabase.OUTCOME_REBUILT:
+			message = "已备份并重建本地聊天缓存。" + location
+			kind = ToastOverlay.KIND_SUCCESS
+		LocalCacheDatabase.OUTCOME_REBUILD_FAILED:
+			message = "本地缓存已备份，重建失败（%s）。" % code + location
+		_:
+			message = "原本地库或日志已保留（%s）。" % code
+			if not backup_id.is_empty():
+				message += location
+	ToastOverlay.present_in(self, message, kind, 6.0, _ui_style)
 
 
 func _apply_history_buttons(history: Dictionary, is_storage_broken: bool, is_resetting: bool) -> void:
@@ -1109,7 +1133,7 @@ func _sync_history_banner(phase: int) -> void:
 func _confirm_reset_history() -> void:
 	var dialog := DecisionDialogScene.instantiate() as DecisionDialog
 	dialog.title = "重建本地历史"
-	dialog.dialog_text = "将备份当前本地库并重新同步服务端历史。未发送消息不会自动重发，可在 recovery 备份中恢复。"
+	dialog.dialog_text = "将备份本地库并重新同步服务端历史。可在设置的恢复备份中预览未发送内容。"
 	dialog.ok_button_text = "重建"
 	dialog.is_destructive = true
 	dialog.confirmed.connect(_on_history_reset_confirmed)
