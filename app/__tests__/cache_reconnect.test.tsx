@@ -96,11 +96,7 @@ it.each([
     await flush();
   });
   await settle();
-  // 首次加载的定位完成后，用户已在列表中选定自己的阅读位置。
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-  const scrollToIndex = jest.fn();
-  const scrollToOffset = jest.fn();
-  Object.assign(chat.flatListRef, { current: { scrollToIndex, scrollToOffset } });
+  const beforeSync = chat.scrollIntents.at(-1)?.seq ?? 0;
   const pagesBefore = calls.filter((path) => path === '/history').length;
   if (hasNewMessages) latest = 4;
 
@@ -115,14 +111,13 @@ it.each([
     await flush();
   });
   await settle();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 
   expect(chat.messages.map((message) => message.uuid)).toEqual(
     Array.from({ length: latest }, (_, index) => `${user}-${latest - index}`),
   );
   expect(calls.filter((path) => path === '/history')).toHaveLength(pagesBefore + Number(hasNewMessages));
-  expect(scrollToIndex).not.toHaveBeenCalled();
-  expect(scrollToOffset).not.toHaveBeenCalled();
+  const newScrollRequests = chat.scrollIntents.filter(({ seq, kind }) => seq > beforeSync && kind !== 'preserve');
+  expect(newScrollRequests).toHaveLength(0);
 });
 
 it('全部清理后重连只查摘要，显式恢复后才再次自动补页', async () => {

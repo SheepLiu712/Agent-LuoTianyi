@@ -3,12 +3,12 @@ import { ActivityIndicator, FlatList, Keyboard, StyleSheet, Text, TouchableOpaci
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AccountSession } from '../account/credentials';
 import type { AppTheme } from '../../shared/ui/theme';
-import { addDebugTrace } from '../../utils/debug_trace';
 import { MessageItem } from './ChatBubbles';
 import { VoiceInputBar } from './VoiceInputBar';
 import { VoiceRecordingOverlay } from './VoiceRecordingOverlay';
 import type { useChatLogic } from './useChatLogic';
 import { useHistoryLogic } from './useHistoryLogic';
+import { useChatScroll } from './useChatScroll';
 
 interface Props {
   chat: ReturnType<typeof useChatLogic>;
@@ -18,13 +18,18 @@ interface Props {
 }
 export function ChatScreen({ chat, session, theme, topOffset }: Props) {
   const { username, token } = session;
-  const { inputText, messages, flatListRef, canSend, canSendImage, setInputText, addHistoryMessage,
+  const { inputText, messages, canSend, canSendImage, setInputText, addHistoryMessage,
     handleSendText, handleSendImage, handleToggleAgentAudio, toggleVoicePlayback, retryVoice, voiceInput } = chat;
   const insets = useSafeAreaInsets();
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [inputHeight, setInputHeight] = useState(40);
   const [historyRequested, setHistoryRequested] = useState(false);
-  const { loadHistory, historyLoading } = useHistoryLogic(addHistoryMessage,chat.cacheReady);
+  const { loadHistory, historyLoading, hasConfirmedPage } = useHistoryLogic(addHistoryMessage, chat.cacheReady);
+  const scroll = useChatScroll(chat.scrollIntents, chat.acknowledgeScrollIntents, () => {
+    if (username && token && chat.cacheReady && (chat.autoHistory || historyRequested)) {
+      void loadHistory(username, token);
+    }
+  });
   useEffect(() => {
     const showSubscription = Keyboard.addListener('keyboardDidShow', (e) => {
       setKeyboardHeight(e.endCoordinates.height);
@@ -39,20 +44,31 @@ export function ChatScreen({ chat, session, theme, topOffset }: Props) {
     };
   }, []);
 
-  const historyLoadedRef = useRef(false);
+  const initialHistoryAttempt = useRef<number | null>(null);
   useEffect(() => {
-    if (historyLoadedRef.current) {
-      return;
-    }
+    if (historyLoading || hasConfirmedPage || initialHistoryAttempt.current === chat.historyRecovery) return;
     if (username && token && chat.cacheReady && chat.autoHistory) {
-      historyLoadedRef.current = true;
-      loadHistory(username, token);
+      if (loadHistory(username, token, { fromLatest: true })) initialHistoryAttempt.current = chat.historyRecovery;
     }
-  }, [username, token, loadHistory, chat.cacheReady, chat.autoHistory]);
+  }, [username, token, loadHistory, historyLoading, hasConfirmedPage, chat.cacheReady, chat.autoHistory, chat.historyRecovery]);
+
+  const loadHistoryFromFooter = async () => {
+    if (!chat.cacheReady && !await chat.retryCache()) return;
+    setHistoryRequested(true);
+    const request = loadHistory(username, token);
+    if (request) {
+      initialHistoryAttempt.current = chat.historyRecovery;
+      await request;
+    }
+  };
 
   const renderFooter = () => {
     if (!historyLoading) {
-      return <TouchableOpacity onPress={()=>{void (async()=>{if(chat.cacheReady||await chat.retryCache()){setHistoryRequested(true);await loadHistory(username,token);}})();}} style={{padding:12}}><Text>加载历史 / 重试</Text></TouchableOpacity>;
+      return (
+        <TouchableOpacity onPress={loadHistoryFromFooter} style={{ padding: 12 }}>
+          <Text>加载历史 / 重试</Text>
+        </TouchableOpacity>
+      );
     }
     return (
       <View style={{ paddingVertical: 20 }}>
@@ -66,35 +82,41 @@ export function ChatScreen({ chat, session, theme, topOffset }: Props) {
       <View style={{ flex: 1, marginTop: topOffset, marginBottom: keyboardHeight }}>
         <View style={{ flex: 1 }}>
           <FlatList
-            ref={flatListRef}
+            ref={scroll.flatListRef}
             data={messages}
             inverted={true}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+            // 每个回底请求等待对应布局，内容总高度不变时也能收到回调。
+            ListHeaderComponent={scroll.layoutKey !== null ? (
+              <View key={scroll.layoutKey} collapsable={false} onLayout={scroll.onBottomLayout} />
+            ) : null}
             renderItem={({ item }) => <MessageItem session={session} message={item} onToggleAgentAudio={handleToggleAgentAudio} onToggleVoicePlayback={toggleVoicePlayback} onRetryVoice={retryVoice} theme={theme} />}
             keyExtractor={(item) => item.uuid}
-            onEndReached={() => {
-              if (username && token && chat.cacheReady && !historyLoading && (chat.autoHistory || historyRequested)) {
-                loadHistory(username, token);
-              }
-            }}
+            onEndReached={scroll.onEndReached}
             onEndReachedThreshold={0.1}
-            onScrollToIndexFailed={(info) => {
-              // scrollToIndex 目标未渲染时的兜底：按平均行高估算偏移量，避免闪退
-              addDebugTrace('history', 'scrollToIndex failed', {
-                index: info.index,
-                averageItemLength: info.averageItemLength,
-              });
-              flatListRef.current?.scrollToOffset({
-                offset: info.averageItemLength * info.index,
-                animated: false,
-              });
-            }}
             ListFooterComponent={renderFooter}
             style={[styles.chatList, { backgroundColor: theme.chatList }]}
             contentContainerStyle={styles.chatListContent}
             showsVerticalScrollIndicator={true}
-            onScrollBeginDrag={Keyboard.dismiss}
+            onScroll={scroll.onScroll}
+            scrollEventThrottle={16}
+            onScrollBeginDrag={() => {
+              Keyboard.dismiss();
+              scroll.onScrollBeginDrag();
+            }}
+            onScrollEndDrag={scroll.onScrollEndDrag}
+            onMomentumScrollBegin={scroll.onMomentumScrollBegin}
+            onMomentumScrollEnd={scroll.onMomentumScrollEnd}
           />
+          {scroll.unreadNewCount > 0 ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={scroll.returnToBottom}
+              style={[styles.newMessagesButton, { backgroundColor: theme.accentSoft, borderColor: theme.border }]}
+            >
+              <Text style={{ color: theme.accentText }}>有 {scroll.unreadNewCount} 条新消息 ↓</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         <View
@@ -138,6 +160,15 @@ const styles = StyleSheet.create({
   chatListContent: {
     paddingTop: 10,
     paddingBottom: 10,
+  },
+  newMessagesButton: {
+    position: 'absolute',
+    bottom: 8,
+    alignSelf: 'center',
+    borderWidth: 1,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
   inputContainer: {
     flexDirection: 'row',

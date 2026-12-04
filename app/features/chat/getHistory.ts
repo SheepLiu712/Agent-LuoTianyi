@@ -39,7 +39,9 @@ export function mapHistoryMessage(msg: any): ChatMessage {
     };
 }
 
-export async function getCachedHistory(username: string, token: string, count: number, end_index: number): Promise<HistoryResponse> {
+export async function getCachedHistory(
+    username: string, token: string, count: number, end_index: number,
+): Promise<HistoryResponse & { historyConfirmed: boolean }> {
     const cache = activeCache();
     if(cache.username !== username || cache.token !== token) throw new Error('登录范围已改变');
     const page = await cache.history(count, end_index);
@@ -69,7 +71,7 @@ export async function getCachedHistory(username: string, token: string, count: n
         return message;
     }));
     cache.check(page.generation);
-    return {messages, startIndex:page.boundary, warning, valid:()=>cache.check(page.generation)};
+    return { messages, startIndex: page.boundary, historyConfirmed: !page.warning, warning, valid: () => cache.check(page.generation) };
 }
 export async function getImage(username:string, token:string, message_id:string):Promise<ImageResponse> {
     const cache = activeCache();

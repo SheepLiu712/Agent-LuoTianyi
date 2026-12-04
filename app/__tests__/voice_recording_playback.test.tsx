@@ -96,10 +96,8 @@ describe('recording and playback through chat, processor and native voice manage
       await act(async () => { await activeCache().activate(); });
       fetchHistory.mockClear();
       act(() => state.addHistoryMessage([{ uuid: 'old', type: 'text', isUser: false, content: 'live local copy', audioPlayState: 'playing' }]));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const scrollToIndex = jest.fn();
-      const scrollToOffset = jest.fn();
-      (state.flatListRef as any).current = { scrollToIndex, scrollToOffset };
+      const forceBottomCount = () => state.scrollIntents.filter(({ kind }) => kind === 'force-bottom').length;
+      const beforeCall = forceBottomCount();
       await act(async () => { await call.start(false); });
       act(() => listener({ status: 'connected', callId: 'call-1', connectedAtMonotonicMs: 100, activeDurationMs: 1000 }));
       act(() => call.hangup());
@@ -110,17 +108,17 @@ describe('recording and playback through chat, processor and native voice manage
       const local = state.messages[0];
       await act(async () => { await flush(); });
       expect(onReturnToChat).toHaveBeenCalledTimes(1);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(scrollToIndex).not.toHaveBeenCalled();
-      expect(scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+      expect(forceBottomCount()).toBe(beforeCall + 1);
       await act(async () => { await history.loadHistory('user', 'token'); });
       expect(state.messages).toHaveLength(2);
       expect(state.messages[0]).toMatchObject({ uuid: 'persisted-uuid', callId: 'call-1', durationMs: 2500,
         timestamp: Date.UTC(2026, 9, 21, 4) });
       expect(state.messages[1]).toMatchObject({ uuid: 'old', content: 'live local copy', audioPlayState: 'playing' });
       expect(history.history_start_index).toBe(0);
+      const beforeRepeat = forceBottomCount();
       act(() => { state.addLocalCallRecord(local); listener({ status: 'closed', callId: 'call-1', activeDurationMs: 3000 }); });
       expect(state.messages).toHaveLength(2);
+      expect(forceBottomCount()).toBe(beforeRepeat);
       expect(state.messages[0].durationMs).toBe(2500);
       act(() => state.addHistoryMessage([state.messages[0]]));
       expect(state.messages).toHaveLength(2);
