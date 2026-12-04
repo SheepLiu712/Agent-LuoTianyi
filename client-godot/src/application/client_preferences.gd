@@ -102,10 +102,10 @@ const LEGACY_KEYS := {
 const PALETTES := {
 	"tianyi": ["66ccff", "4dc2ff", "1278ad", "e6f6ff", "d3ecfa"],
 	"aling": ["ee0000", "d40000", "b30000", "ffebeb", "ffd6d6"],
-	"yanhe": ["00ffcc", "00e0b4", "008f73", "e6fff9", "ccfff3"],
+	"yanhe": ["00ffcc", "00e0b4", "007a5e", "e6fff9", "ccfff3"],
 	"longya": ["006666", "005252", "004d4d", "e6f4f4", "cce6e6"],
 	"moke": ["0080ff", "006ee6", "0059b3", "e6f2ff", "cce5ff"],
-	"qingxian": ["ffff00", "e6d900", "8f7a00", "fffde6", "fff9c4"],
+	"qingxian": ["ffff00", "e6d900", "6e5c00", "fffde6", "fff9c4"],
 	"night": ["8cd8ff", "a6e2ff", "4fa8c9", "1e3442", "243c4c"],
 }
 var _store: SettingsStore

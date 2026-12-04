@@ -130,14 +130,6 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 - 禁止使用 `TLSOptions.client_unsafe()` 绕过校验。
 - 正式连接只允许 HTTPS；仅 `localhost`、`127.0.0.0/8` 和 `[::1]` 允许明文 HTTP 用于本地测试，其余明文地址会在发送账号信息前返回 `INSECURE_SERVER`。
 
-## 圈复杂度门禁
-
-```powershell
-python .\scripts\check_complexity.py
-```
-
-默认阈值为 10，历史豁免项见 `scripts/complexity_baseline.json`。
-
 ## 目录结构
 
 | 路径 | 职责 |
@@ -157,7 +149,7 @@ python .\scripts\check_complexity.py
 | `src/preview/` | 离线预览场景与演示数据 |
 | `src/extensions/` | 预留的外观、世界和设备扩展接口 |
 | `scenes/` | Godot 场景树文件 |
-| `scripts/` | 构建、单文件打包与圈复杂度脚本 |
+| `scripts/` | 构建与单文件打包脚本 |
 | `native/` | C++ 原生扩展源码与 `SConstruct` |
 | `addons/` | `gd_cubism`、`godot-sqlite` 与 `windows_security` 插件 |
 | `assets/` | 图片、Live2D 模型、图标与 shader |

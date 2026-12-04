@@ -290,7 +290,7 @@ static func compute_sidebar_palette(palette: Dictionary, dark: bool) -> Dictiona
 
 
 static func get_contrast_ink(color: Color) -> Color:
-	return Color("0b1a24") if color.get_luminance() > 0.55 else Color.WHITE
+	return Color("0b1a24") if color.get_luminance() > 0.45 else Color.WHITE
 
 
 func get_sidebar_palette() -> Dictionary[String, Color]:
@@ -405,7 +405,7 @@ func apply_banner_palette(stylebox: StyleBoxFlat, kind: String) -> void:
 func get_status_text_color(kind: String) -> Color:
 	var text: Color = get_status_palette(kind).get("text", Tokens.SETTINGS_INK)
 	if is_dark():
-		return text.lightened(0.38)
+		return text.lightened(0.52)
 	return _appearance_color(text, true)
 
 
@@ -545,7 +545,11 @@ func apply_toast_style(stylebox: StyleBoxFlat, kind: String) -> void:
 		stylebox.set_border_width_all(0)
 	else:
 		var background: Color = palette.get("bg", Color.WHITE)
-		background.a = _crystal_opacity(0.94) if is_crystal() else 1.0
+		if is_crystal():
+			var opacity := _crystal_opacity(0.94)
+			background.a = maxf(opacity, 0.72) if opacity < 0.55 else opacity
+		else:
+			background.a = 1.0
 		stylebox.bg_color = _surface_color(background)
 		if is_yellow_accent():
 			var keep_semantic := kind in [StatusKind.SUCCESS, StatusKind.WARNING, StatusKind.ERROR]

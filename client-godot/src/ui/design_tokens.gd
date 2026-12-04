@@ -152,11 +152,11 @@ const SHADOW_CLEAR := Color(0.0, 0.0, 0.0, 0.0)
 
 # Semantic Status & Toasts
 const _TOAST_PALETTES: Dictionary[String, Dictionary] = {
-	"success": {"bg": Color(0.94, 1.0, 0.96, 1), "border": Color(0.18, 0.64, 0.40, 0.9)},
+	"success": {"bg": Color(0.94, 1.0, 0.96, 1), "border": Color(0.12, 0.52, 0.30, 0.9)},
 	"error": {"bg": Color(1.0, 0.95, 0.95, 1), "border": Color(0.78, 0.24, 0.24, 0.9)},
-	"progress": {"bg": Color(0.94, 0.985, 1.0, 1), "border": Color(0.4, 0.8, 1.0, 0.95)},
-	"warning": {"bg": Color(1.0, 0.972, 0.92, 1), "border": Color(0.84, 0.56, 0.14, 0.9)},
-	"info": {"bg": Color(1, 1, 1, 1), "border": Color(0.259, 0.725, 0.929, 0.9)},
+	"progress": {"bg": Color(0.94, 0.985, 1.0, 1), "border": Color(0.15, 0.50, 0.72, 0.95)},
+	"warning": {"bg": Color(1.0, 0.972, 0.92, 1), "border": Color(0.72, 0.48, 0.10, 0.9)},
+	"info": {"bg": Color(1, 1, 1, 1), "border": Color(0.12, 0.48, 0.70, 0.9)},
 }
 
 const _STATUS_PALETTES: Dictionary[String, Dictionary] = {

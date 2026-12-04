@@ -148,7 +148,7 @@ func _refresh() -> void:
 		dot_style.set_border_width_all(DOT_ACTIVE_BORDER if is_active else DOT_INACTIVE_BORDER)
 		dot_style.border_color = _accent_deep if is_active else (
 			Tokens.CONTROL_BORDER_DARK if _is_dark else (
-				_accent_deep if _accent_deep.is_equal_approx(Color("8f7a00")) else Tokens.CONTROL_BORDER
+				_accent_deep if _accent_deep.is_equal_approx(Color("6e5c00")) else Tokens.CONTROL_BORDER
 			)
 		)
 		entry.dot.add_theme_stylebox_override("panel", dot_style)
@@ -161,7 +161,7 @@ func _refresh() -> void:
 func _card_style(is_active: bool, is_hovered: bool) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.set_corner_radius_all(CARD_RADIUS)
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("8f7a00"))
+	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	box.set_border_width_all(0 if _is_dark else 1)
 	if is_active:
 		box.bg_color = Color(_accent_deep.r, _accent_deep.g, _accent_deep.b, 0.22) if _is_dark else _accent_soft

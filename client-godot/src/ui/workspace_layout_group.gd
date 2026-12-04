@@ -110,7 +110,7 @@ func _build_wireframe(order: Array[String]) -> PanelContainer:
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var fbox := StyleBoxFlat.new()
 	fbox.bg_color = Tokens.NIGHT_CHAT if _is_dark else Tokens.WINDOW_BG_FLAT
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("8f7a00"))
+	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	fbox.set_border_width_all(0 if _is_dark else 1)
 	fbox.border_color = Color(0, 0, 0, 0) if _is_dark else (_accent_deep if yellow else Tokens.BORDER_FLAT)
 	fbox.set_corner_radius_all(WIREFRAME_RADIUS)
@@ -145,7 +145,7 @@ func _wireframe_block(part: String) -> Panel:
 		style.set_border_width_all(0 if _is_dark else 1)
 		style.border_color = (
 			Color(0, 0, 0, 0) if _is_dark
-			else (_accent_deep if not _is_dark and _accent_deep.is_equal_approx(Color("8f7a00")) else Tokens.BORDER_FLAT)
+			else (_accent_deep if not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00")) else Tokens.BORDER_FLAT)
 		)
 	panel.add_theme_stylebox_override("panel", style)
 	return panel
@@ -194,7 +194,7 @@ func _refresh() -> void:
 func _card_style(is_active: bool, is_hovered: bool) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.set_corner_radius_all(CARD_RADIUS)
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("8f7a00"))
+	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	box.set_border_width_all(0 if _is_dark else 1)
 	if is_active:
 		box.bg_color = Color(_accent_deep.r, _accent_deep.g, _accent_deep.b, 0.22) if _is_dark else _accent_soft

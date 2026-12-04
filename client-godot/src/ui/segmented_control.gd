@@ -125,7 +125,7 @@ func _on_button_pressed(id: Variant) -> void:
 
 
 func _apply_palette_colors() -> void:
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("8f7a00"))
+	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	_track_style.bg_color = DesignTokens.CONTROL_TRACK_DARK if _is_dark else DesignTokens.CONTROL_TRACK
 	_normal_style.bg_color = Color.TRANSPARENT
 	_hover_style.bg_color = DesignTokens.CONTROL_HOVER_DARK if _is_dark else DesignTokens.CONTROL_HOVER

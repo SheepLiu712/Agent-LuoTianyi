@@ -103,7 +103,7 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 		else _palette.get("deep", DesignTokens.ACCENT_DEEP)
 	)
 	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
-	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("8f7a00"))
+	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
 	_author.add_theme_color_override("font_color", ink)
 	_time.add_theme_color_override("font_color", muted)
 	_body.add_theme_color_override("default_color", ink)
@@ -133,7 +133,7 @@ func _highlight_for_theme() -> StyleBoxFlat:
 		else _palette.get("deep", DesignTokens.ACCENT_DEEP)
 	)
 	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
-	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("8f7a00"))
+	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
 	var box := StyleBoxFlat.new()
 	box.bg_color = Color(accent.r, accent.g, accent.b, 0.10) if _is_dark else soft
 	box.border_color = (

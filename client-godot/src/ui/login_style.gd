@@ -61,8 +61,8 @@ static func apply_dialog(
 				Tokens.apply_popup_shadow(box, is_crystal, DIALOG_SHADOW)
 			else:
 				Tokens.apply_modal_surface(box, Tokens.get_login_radius(is_crystal), DIALOG_SHADOW)
-				if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("8f7a00")):
-					box.border_color = Color("8f7a00")
+				if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00")):
+					box.border_color = Color("6e5c00")
 					box.set_border_width_all(1)
 			box.set_corner_radius_all(Tokens.get_login_radius(is_crystal))
 			panel.add_theme_stylebox_override("panel", box)
@@ -347,7 +347,7 @@ static func _apply_popup(popup: PopupPanel, is_crystal: bool, is_dark: bool, pal
 	else:
 		box.border_color = (
 			palette.get("deep", Tokens.ACCENT_DEEP)
-			if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("8f7a00"))
+			if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
 			else (POPUP_BORDER_CRYSTAL if is_crystal else POPUP_BORDER_FLAT)
 		)
 		box.set_border_width_all(1)

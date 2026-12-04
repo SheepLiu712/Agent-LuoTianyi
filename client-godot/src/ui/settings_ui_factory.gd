@@ -339,7 +339,7 @@ static func _style_dark_card(card: PanelContainer, is_dark: bool, palette: Dicti
 		return
 	var is_danger := bool(card.get_meta(META_DANGER, false))
 	var deep: Color = palette.get("deep", DesignTokens.ACCENT_DEEP)
-	var yellow_outline := not is_dark and deep.is_equal_approx(Color("8f7a00"))
+	var yellow_outline := not is_dark and deep.is_equal_approx(Color("6e5c00"))
 	style.bg_color = DesignTokens.SETTINGS_CARD_BG_DARK if is_dark else DesignTokens.SETTINGS_CARD_BG
 	if is_dark:
 		style.border_color = Color(0, 0, 0, 0)
