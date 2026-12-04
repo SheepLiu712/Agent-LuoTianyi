@@ -95,11 +95,12 @@ func run_async(base: String) -> Dictionary:
 			"verdict": _verdict_text(Verdict.CANCELLED),
 			"duration_ms": _elapsed(started),
 		}
+	var verdict := _classify_verdict(baseline, target)
 	var result := {
-		"ok": bool(baseline.get("ok", false)) and bool(target.get("ok", false)),
+		"ok": verdict == Verdict.OK,
 		"baseline": baseline,
 		"target": target,
-		"verdict": _verdict_text(_classify_verdict(baseline, target)),
+		"verdict": _verdict_text(verdict),
 		"duration_ms": _elapsed(started),
 	}
 	LogEvents.record_connectivity_probe(_logger, result)

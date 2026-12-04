@@ -73,9 +73,9 @@ static func record_connectivity_probe(logger: ClientLog, result: Dictionary) -> 
 	var baseline: Dictionary = result.get("baseline", {})
 	var target: Dictionary = result.get("target", {})
 	var baseline_ok := bool(baseline.get("ok", false))
-	var target_ok := bool(target.get("ok", false))
-	var ok := baseline_ok and target_ok
-	var failing: Dictionary = target if baseline_ok else baseline
+	var baseline_skipped := str(baseline.get("stage", "")) == "SKIPPED"
+	var ok := bool(result.get("ok", false))
+	var failing: Dictionary = target if baseline_ok or baseline_skipped else baseline
 	var code := str(failing.get("code", PROBE_FALLBACK_CODE))
 	if code not in PROBE_CODES:
 		code = PROBE_FALLBACK_CODE
