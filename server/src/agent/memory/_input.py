@@ -1,0 +1,143 @@
+"""只校验输入结构和访问归属，不读取聊天业务状态。"""
+
+import json
+from dataclasses import asdict
+from datetime import datetime, timezone
+
+from .contracts import MemoryAccess, MemoryInput, MemorySourceRef, TextMemoryMaterial
+
+
+def identifier(value, name, *, optional=False):
+    if value is None and optional:
+        return
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if not value.strip():
+        raise ValueError(f"{name} must not be blank")
+
+
+def timestamp(value):
+    if value is None:
+        return
+    if not isinstance(value, datetime):
+        raise TypeError("occurred_at must be datetime or None")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("occurred_at must be timezone-aware")
+
+
+def choice(value, name, allowed):
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if value not in allowed:
+        raise ValueError(f"unsupported {name}")
+
+
+def source(value):
+    if not isinstance(value, MemorySourceRef):
+        raise TypeError("source_ref must be MemorySourceRef")
+    choice(value.namespace, "source namespace", ("chat_message", "chat_round", "accepted_fact", "legacy_memory"))
+    identifier(value.record_id, "record_id")
+
+
+def material(value):
+    if not isinstance(value, TextMemoryMaterial):
+        raise TypeError("materials must contain TextMemoryMaterial")
+    source(value.source_ref)
+    identifier(value.text, "text")
+    timestamp(value.occurred_at)
+    if value.speaker is not None:
+        choice(value.speaker, "speaker", ("user", "character"))
+    identifier(value.speaker_id, "speaker_id", optional=value.speaker is None)
+    if value.speaker is None and value.speaker_id is not None:
+        raise ValueError("speaker and speaker_id must both be present or absent")
+    if value.citywalk_role is not None:
+        raise ValueError("citywalk_role is not supported for this input")
+
+
+def access_scope(access, value, character_ids):
+    identifier(access.character_id, "character_id")
+    identifier(access.user_id, "user_id", optional=True)
+    identifier(value.owner_character_id, "owner_character_id")
+    identifier(value.subject_user_id, "subject_user_id", optional=True)
+    if access.character_id not in character_ids or value.owner_character_id != access.character_id:
+        raise PermissionError("unknown character or mismatched owner")
+    choice(value.visibility, "visibility", ("user_character_private", "user_private", "character_private", "public"))
+    if value.visibility in ("user_character_private", "user_private"):
+        if value.subject_user_id is None:
+            raise ValueError("user-private input requires subject_user_id")
+        if value.subject_user_id != access.user_id:
+            raise PermissionError("mismatched subject user")
+    elif value.subject_user_id is not None:
+        raise ValueError("non-user input must not carry subject_user_id")
+
+
+def input_kind(value):
+    if value.kind == "proactive":
+        if value.source_ref is not None:
+            raise ValueError("proactive source is derived from its first message")
+        if any(m.speaker != "character" for m in value.materials):
+            raise ValueError("proactive materials must be character messages")
+    else:
+        source(value.source_ref)
+        expected = "chat_round" if value.kind == "chat_round" else "accepted_fact"
+        if value.source_ref.namespace != expected:
+            raise ValueError("source namespace does not match input kind")
+    if value.kind == "chat_round":
+        if value.visibility != "user_character_private":
+            raise ValueError("chat_round requires user_character_private")
+        if not any(m.speaker == "user" for m in value.materials):
+            raise ValueError("chat_round requires user materials")
+    check_material_kind(value)
+
+
+def check_material_kind(value):
+    for item in value.materials:
+        if value.kind in ("chat_round", "proactive"):
+            if item.source_ref.namespace != "chat_message" or item.speaker is None:
+                raise ValueError("dialogue materials require chat_message and speaker")
+        elif item.speaker is not None:
+            raise ValueError("accepted_fact materials are statements, not dialogue")
+
+
+def validate(access, value, character_ids):
+    if not isinstance(access, MemoryAccess) or not isinstance(value, MemoryInput):
+        raise TypeError("write requires MemoryAccess and MemoryInput")
+    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact"))
+    access_scope(access, value, character_ids)
+    timestamp(value.occurred_at)
+    if value.occurred_at is None:
+        raise ValueError("new memory requires occurred_at")
+    if value.event_id is not None or value.dynamic_link is not None:
+        raise ValueError("event_id and dynamic_link must be None for this input")
+    if not isinstance(value.materials, tuple):
+        raise TypeError("materials must be a tuple")
+    if not value.materials:
+        raise ValueError("materials must not be empty")
+    for item in value.materials:
+        material(item)
+    refs = [m.source_ref for m in value.materials]
+    if len(set(refs)) != len(refs):
+        raise ValueError("duplicate material source")
+    input_kind(value)
+
+
+def canonical_json(value):
+    return json.dumps(
+        asdict(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=lambda dt: dt.astimezone(timezone.utc).isoformat(),
+    )
+
+
+def contents(value):
+    if value.kind == "chat_round":
+        groups = [("user_turn", "user"), ("character_turn", "character")]
+    else:
+        groups = [("character_turn", "character")] if value.kind == "proactive" else [("statement", None)]
+    return [
+        (kind, [i for i, m in enumerate(value.materials) if m.speaker == speaker])
+        for kind, speaker in groups
+        if any(m.speaker == speaker for m in value.materials)
+    ]

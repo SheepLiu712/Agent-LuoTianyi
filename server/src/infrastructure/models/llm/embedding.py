@@ -66,7 +66,8 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         value = kwargs.get("input", args[0] if args else None)
         return self.embed_documents(value) if isinstance(value, list) else self.embed_documents([value])[0]
 
-    async def aembed_documents(self, texts):
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        """异步生成同序文本向量；保留既有超时和有限重试策略。"""
         if not texts:
             return []
         state = {"attempts": 0}
