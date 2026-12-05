@@ -20,13 +20,22 @@ jest.mock('../features/chat/useHistoryLogic', () => ({ useHistoryLogic: jest.fn(
 it('全部清理后空列表不自动下载，用户显式加载后恢复分页', async () => {
   const loadHistory = jest.fn().mockResolvedValue(undefined);
   (useHistoryLogic as jest.Mock).mockReturnValue({ loadHistory, historyLoading: false });
-  const chat = { autoHistory: false, cacheReady: true, messages: [], voiceInput: {} } as any;
+  const chat = { autoHistory: false, cacheReady: true, messages: [], voiceInput: {}, scrollIntents: [] } as any;
   let root!: ReactTestRenderer;
   let footer!: ReactTestRenderer;
+  const list = () => root.root.findByType(FlatList).props;
   await act(async () => {
     root = create(<ChatScreen chat={chat} session={{ username: 'test', token: 'token' } as any} theme={{} as any} topOffset={0} />);
   });
-  await act(async () => root.root.findByType(FlatList).props.onEndReached());
+  const dragToHistory = async (y: number) => {
+    await act(async () => {
+      list().onScrollBeginDrag();
+      list().onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 400 } } });
+      list().onScrollEndDrag();
+    });
+    await act(async () => list().onEndReached({ distanceFromEnd: 0 }));
+  };
+  await dragToHistory(100);
   expect(loadHistory).not.toHaveBeenCalled();
   await act(async () => {
     const Footer = root.root.findByType(FlatList).props.ListFooterComponent;
@@ -34,7 +43,7 @@ it('全部清理后空列表不自动下载，用户显式加载后恢复分页'
   });
   await act(async () => footer.root.findByType(TouchableOpacity).props.onPress());
   expect(loadHistory).toHaveBeenCalledTimes(1);
-  await act(async () => root.root.findByType(FlatList).props.onEndReached());
+  await dragToHistory(150);
   expect(loadHistory).toHaveBeenCalledTimes(2);
   await act(async () => { footer.unmount(); root.unmount(); });
 });
@@ -43,7 +52,7 @@ it('全部清理后空列表不自动下载，用户显式加载后恢复分页'
 it.each([true, false])('聊天消息不附带双方头像（isUser=%s）', async (isUser) => {
   (useHistoryLogic as jest.Mock).mockReturnValue({ loadHistory: jest.fn(), historyLoading: false });
   const message = { uuid: 'message', isUser, type: 'text', text: '你好' };
-  const chat = { autoHistory: false, cacheReady: true, messages: [message], voiceInput: {} } as any;
+  const chat = { autoHistory: false, cacheReady: true, messages: [message], voiceInput: {}, scrollIntents: [] } as any;
   let root!: ReactTestRenderer;
   await act(async () => {
     root = create(<ChatScreen chat={chat} session={{ username: 'test', token: 'token' } as any} theme={{} as any} topOffset={0} />);

@@ -86,6 +86,40 @@ it('连接未断开时返回前台也补页，连续前台事件合并检查', a
   expect(calls.filter((path) => path === '/history/state')).toHaveLength(states + 1);
 });
 
+it.each([
+  ['foreground', false], ['foreground', true],
+  ['reconnect', false], ['reconnect', true],
+] as const)('%s 恢复时保持阅读位置，不因同步主动滚动（有新消息=%s）', async (trigger, hasNewMessages) => {
+  latest = 3;
+  await act(async () => {
+    callbacks.onChatReady?.({ characterId: 'luotianyi', interactionId: 'before-background' });
+    await flush();
+  });
+  await settle();
+  const beforeSync = chat.scrollIntents.at(-1)?.seq ?? 0;
+  const pagesBefore = calls.filter((path) => path === '/history').length;
+  if (hasNewMessages) latest = 4;
+
+  await act(async () => {
+    if (trigger === 'foreground') {
+      const onAppState = jest.mocked(AppState.addEventListener).mock.calls[0][1];
+      onAppState('background');
+      onAppState('active');
+    } else {
+      callbacks.onChatReady?.({ characterId: 'luotianyi', interactionId: 'restored' });
+    }
+    await flush();
+  });
+  await settle();
+
+  expect(chat.messages.map((message) => message.uuid)).toEqual(
+    Array.from({ length: latest }, (_, index) => `${user}-${latest - index}`),
+  );
+  expect(calls.filter((path) => path === '/history')).toHaveLength(pagesBefore + Number(hasNewMessages));
+  const newScrollRequests = chat.scrollIntents.filter(({ seq, kind }) => seq > beforeSync && kind !== 'preserve');
+  expect(newScrollRequests).toHaveLength(0);
+});
+
 it('全部清理后重连只查摘要，显式恢复后才再次自动补页', async () => {
   await act(async () => { await activeCache().clear('all', true); });
   const pages = calls.filter((path) => path === '/history').length;

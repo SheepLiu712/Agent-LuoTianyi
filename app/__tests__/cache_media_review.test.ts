@@ -78,6 +78,7 @@ it('媒体状态网络失败仍展示历史，本地语音可播放，远端状�
   const uri = await setup();
   statusFailure = new TypeError('Network request failed');
   const result = await getCachedHistory('alice', 'token', 20, -1);
+  expect(result).toMatchObject({ startIndex: 0, historyConfirmed: true });
   expect(result.messages).toHaveLength(2);
   expect(result.messages.find(row => row.uuid === 'cached')).toMatchObject({ audioAvailable: true, audioLocalUri: uri });
   expect(result.messages.find(row => row.uuid === 'remote')?.audioAvailable).toBeUndefined();
