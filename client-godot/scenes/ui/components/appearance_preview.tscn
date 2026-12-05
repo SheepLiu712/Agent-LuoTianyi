@@ -1,0 +1,305 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_preview.gd" id="1_preview"]
+[ext_resource type="Shader" path="res://assets/ui/wallpaper_blur.gdshader" id="2_blur_shader"]
+[ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="3_round_shader"]
+[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="4_tianyi_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/user_icon.png" id="5_user_icon"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_frame"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_wallpaper"]
+resource_local_to_scene = true
+shader = ExtResource("2_blur_shader")
+
+[sub_resource type="Gradient" id="Gradient_wallpaper"]
+offsets = PackedFloat32Array(0, 0.55, 1)
+colors = PackedColorArray(0.87451, 0.945098, 1, 1, 1, 0.933333, 0.964706, 1, 0.843137, 0.937255, 1, 1)
+
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_wallpaper"]
+gradient = SubResource("Gradient_wallpaper")
+width = 256
+height = 128
+fill_to = Vector2(1, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_head"]
+resource_local_to_scene = true
+content_margin_left = 14.0
+content_margin_top = 8.0
+content_margin_right = 14.0
+content_margin_bottom = 8.0
+bg_color = Color(1, 1, 1, 0.78)
+border_width_bottom = 1
+border_color = Color(0, 0, 0, 0.06)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_head_avatar"]
+resource_local_to_scene = true
+shader = ExtResource("3_round_shader")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_dot"]
+bg_color = Color(0.133333, 0.545098, 0.329412, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_tag"]
+resource_local_to_scene = true
+content_margin_left = 7.0
+content_margin_top = 2.0
+content_margin_right = 7.0
+content_margin_bottom = 2.0
+bg_color = Color(0.901961, 0.964706, 1, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_time"]
+resource_local_to_scene = true
+content_margin_left = 9.0
+content_margin_top = 2.0
+content_margin_right = 9.0
+content_margin_bottom = 2.0
+bg_color = Color(0.925, 0.949, 0.965, 0.9)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_me"]
+resource_local_to_scene = true
+content_margin_left = 12.0
+content_margin_top = 6.0
+content_margin_right = 12.0
+content_margin_bottom = 6.0
+bg_color = Color(0.4, 0.8, 1, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 3
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_user_avatar"]
+resource_local_to_scene = true
+shader = ExtResource("3_round_shader")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_role"]
+resource_local_to_scene = true
+content_margin_left = 12.0
+content_margin_top = 6.0
+content_margin_right = 12.0
+content_margin_bottom = 6.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_role_avatar"]
+resource_local_to_scene = true
+shader = ExtResource("3_round_shader")
+
+[node name="AppearancePreview" type="PanelContainer"]
+clip_contents = true
+custom_minimum_size = Vector2(0, 196)
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_frame")
+script = ExtResource("1_preview")
+
+[node name="Stack" type="Control" parent="."]
+clip_contents = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+mouse_filter = 2
+
+[node name="WallpaperRect" type="TextureRect" parent="Stack"]
+unique_name_in_owner = true
+visible = false
+material = SubResource("ShaderMaterial_wallpaper")
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradientTexture2D_wallpaper")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Content" type="VBoxContainer" parent="Stack"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="HeaderPanel" type="PanelContainer" parent="Stack/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_head")
+
+[node name="HeaderRow" type="HBoxContainer" parent="Stack/Content/HeaderPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="HeaderAvatar" type="TextureRect" parent="Stack/Content/HeaderPanel/HeaderRow"]
+material = SubResource("ShaderMaterial_head_avatar")
+custom_minimum_size = Vector2(26, 26)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("4_tianyi_icon")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="HeadTitle" type="Label" parent="Stack/Content/HeaderPanel/HeaderRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "和天依聊聊"
+
+[node name="StatusDot" type="Panel" parent="Stack/Content/HeaderPanel/HeaderRow"]
+custom_minimum_size = Vector2(7, 7)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_dot")
+
+[node name="HeadStatus" type="Label" parent="Stack/Content/HeaderPanel/HeaderRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "在线"
+
+[node name="Spacer" type="Control" parent="Stack/Content/HeaderPanel/HeaderRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="TagPanel" type="PanelContainer" parent="Stack/Content/HeaderPanel/HeaderRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_tag")
+
+[node name="TagLabel" type="Label" parent="Stack/Content/HeaderPanel/HeaderRow/TagPanel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "实时预览"
+
+[node name="MessagesMargin" type="MarginContainer" parent="Stack/Content"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 10
+
+[node name="BodyColumn" type="VBoxContainer" parent="Stack/Content/MessagesMargin"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="TimeWrap" type="CenterContainer" parent="Stack/Content/MessagesMargin/BodyColumn"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="TimePanel" type="PanelContainer" parent="Stack/Content/MessagesMargin/BodyColumn/TimeWrap"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_time")
+
+[node name="TimeLabel" type="Label" parent="Stack/Content/MessagesMargin/BodyColumn/TimeWrap/TimePanel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "今天 09:19"
+
+[node name="MeRow" type="HBoxContainer" parent="Stack/Content/MessagesMargin/BodyColumn"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+alignment = 2
+
+[node name="MeBubble" type="PanelContainer" parent="Stack/Content/MessagesMargin/BodyColumn/MeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_me")
+
+[node name="MeLabel" type="Label" parent="Stack/Content/MessagesMargin/BodyColumn/MeRow/MeBubble"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "今天忙了一整天，终于可以休息一下了。"
+
+[node name="UserAvatar" type="TextureRect" parent="Stack/Content/MessagesMargin/BodyColumn/MeRow"]
+unique_name_in_owner = true
+material = SubResource("ShaderMaterial_user_avatar")
+custom_minimum_size = Vector2(26, 26)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("5_user_icon")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="RoleRow" type="HBoxContainer" parent="Stack/Content/MessagesMargin/BodyColumn"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="RoleAvatar" type="TextureRect" parent="Stack/Content/MessagesMargin/BodyColumn/RoleRow"]
+material = SubResource("ShaderMaterial_role_avatar")
+custom_minimum_size = Vector2(26, 26)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("4_tianyi_icon")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="RoleBubble" type="PanelContainer" parent="Stack/Content/MessagesMargin/BodyColumn/RoleRow"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_role")
+
+[node name="RoleLabel" type="Label" parent="Stack/Content/MessagesMargin/BodyColumn/RoleRow/RoleBubble"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "辛苦啦，先让自己休息一下吧。我在这里陪着你～"

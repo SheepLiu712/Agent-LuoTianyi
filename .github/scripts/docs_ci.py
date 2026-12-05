@@ -53,8 +53,30 @@ def main() -> None:
     docs_only = bool(paths) and all(
         path.parts[0] == "docs" and path.suffix == ".md" for path in paths
     )
+    client_godot = any(
+        path.parts[0] == "client-godot"
+        or path
+        in {
+            Path(".gitignore"),
+            Path(".github/workflows/ci.yml"),
+            Path(".github/scripts/docs_ci.py"),
+        }
+        for path in paths
+    )
+    code_paths = [path for path in paths if path.suffix.lower() != ".md"]
+    server = any(path.parts[0] == "server" for path in code_paths)
+    desktop = any(path.parts[0] == "client" for path in code_paths)
+    cli = any(path.parts[0] == "cli-client" for path in code_paths)
+    app = any(path.parts[0] == "app" for path in code_paths)
+    admin = any(path.parts[:3] == ("server", "res", "admin_ui") for path in code_paths)
     if args.command == "classify":
         print("docs_only=" + str(docs_only).lower())
+        print("client_godot=" + str(client_godot).lower())
+        print("server=" + str(server).lower())
+        print("desktop=" + str(desktop).lower())
+        print("cli=" + str(cli).lower())
+        print("app=" + str(app).lower())
+        print("admin=" + str(admin).lower())
     elif docs_only:
         check_links(paths)
     else:

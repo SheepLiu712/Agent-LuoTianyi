@@ -1,0 +1,422 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/data_transfer_page.gd" id="1_transfer"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="3_decision"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="4_dropdown"]
+
+[sub_resource type="StyleBoxEmpty" id="SectionFlat"]
+
+[node name="DataTransferPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+script = ExtResource("1_transfer")
+
+[node name="Column" type="VBoxContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 16
+
+[node name="ExportCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("SectionFlat")
+
+[node name="Content" type="VBoxContainer" parent="Column/ExportCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Header" type="HBoxContainer" parent="Column/ExportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/ExportCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "导出"
+
+[node name="Spacer" type="Control" parent="Column/ExportCard/Content/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="Hint" type="Label" parent="Column/ExportCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "导出期间请暂停聊天。"
+
+[node name="ScopeRow" type="HBoxContainer" parent="Column/ExportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ExportCard/Content/ScopeRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "导出范围"
+
+[node name="ExportScope" parent="Column/ExportCard/Content/ScopeRow" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+tooltip_text = "选择要导出的数据范围"
+
+[node name="FormatRow" type="HBoxContainer" parent="Column/ExportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ExportCard/Content/FormatRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "导出格式"
+
+[node name="ExportFormat" parent="Column/ExportCard/Content/FormatRow" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+tooltip_text = "ZIP、目录包、Markdown 或纯文本"
+
+; 暂时不启用：保存位置入口隐藏，导出时由保存对话框直接选择目标。恢复时删除本注释与下方 visible = false。
+[node name="DestinationRow" type="HBoxContainer" parent="Column/ExportCard/Content"]
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ExportCard/Content/DestinationRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "保存位置"
+
+[node name="ExportPath" type="Label" parent="Column/ExportCard/Content/DestinationRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsHelpText"
+text = "尚未选择"
+autowrap_mode = 3
+
+[node name="ChooseExportLocation" type="Button" parent="Column/ExportCard/Content/DestinationRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(128, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "选择保存位置"
+
+[node name="Actions" type="HFlowContainer" parent="Column/ExportCard/Content"]
+layout_mode = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+
+[node name="Export" type="Button" parent="Column/ExportCard/Content/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsPrimaryButton"
+text = "导出"
+
+[node name="RetryExport" type="Button" parent="Column/ExportCard/Content/Actions"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "重试导出"
+
+[node name="CancelExport" type="Button" parent="Column/ExportCard/Content/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 40)
+layout_mode = 2
+disabled = true
+theme_type_variation = &"SettingsButton"
+text = "取消"
+
+[node name="DownloadExportBackup" type="Button" parent="Column/ExportCard/Content/Actions"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(156, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "下载备份"
+
+[node name="ExportProgress" type="ProgressBar" parent="Column/ExportCard/Content"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 10)
+layout_mode = 2
+show_percentage = false
+
+[node name="ExportStatus" type="Label" parent="Column/ExportCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = ""
+autowrap_mode = 3
+
+[node name="SectionDivider" type="ColorRect" parent="Column"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="ImportCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("SectionFlat")
+
+[node name="Content" type="VBoxContainer" parent="Column/ImportCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Header" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/ImportCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "导入"
+
+[node name="Spacer" type="Control" parent="Column/ImportCard/Content/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="Hint" type="Label" parent="Column/ImportCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "预览不会写入；提交开始后无法取消。"
+
+[node name="SourceRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ImportCard/Content/SourceRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "导入文件"
+
+[node name="ImportPath" type="Label" parent="Column/ImportCard/Content/SourceRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsHelpText"
+text = "尚未选择"
+autowrap_mode = 3
+
+[node name="ChooseImportFile" type="Button" parent="Column/ImportCard/Content/SourceRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "选择文件"
+
+[node name="SourceFormatRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ImportCard/Content/SourceFormatRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "来源格式"
+
+[node name="SourceFormat" parent="Column/ImportCard/Content/SourceFormatRow" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+tooltip_text = "自动识别，或指定本项目、ChatGPT、SillyTavern、通用文字记录"
+
+[node name="ImportScopeRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ImportCard/Content/ImportScopeRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "导入范围"
+
+[node name="ImportScope" parent="Column/ImportCard/Content/ImportScopeRow" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+tooltip_text = "选择要写入的数据范围"
+
+[node name="CharacterRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ImportCard/Content/CharacterRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "角色标识"
+
+[node name="CharacterId" type="LineEdit" parent="Column/ImportCard/Content/CharacterRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "luotianyi"
+text = "luotianyi"
+
+[node name="ModeRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Label" type="Label" parent="Column/ImportCard/Content/ModeRow"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "导入模式"
+
+[node name="ImportMode" parent="Column/ImportCard/Content/ModeRow" instance=ExtResource("4_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 40)
+layout_mode = 2
+tooltip_text = "合并保留现有内容；替换会覆盖所选范围并要求二次确认"
+
+[node name="ExtractMemories" type="CheckBox" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+tooltip_text = "导入后从聊天中提取长期记忆；失败不会回滚聊天"
+theme_type_variation = &"SettingsCheckBox"
+text = "同时提取记忆"
+
+[node name="Actions" type="HFlowContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+
+[node name="PreviewImport" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsPrimaryButton"
+text = "预览导入"
+
+[node name="CommitImport" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+disabled = true
+theme_type_variation = &"SettingsPrimaryButton"
+text = "确认导入"
+
+[node name="RetryCommit" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "重试导入"
+
+[node name="RetryExtraction" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(140, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "重试记忆提取"
+
+[node name="CancelImport" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 40)
+layout_mode = 2
+disabled = true
+theme_type_variation = &"SettingsButton"
+text = "取消"
+
+[node name="DownloadImportBackup" type="Button" parent="Column/ImportCard/Content/Actions"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(156, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "下载备份"
+
+[node name="ImportProgress" type="ProgressBar" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 10)
+layout_mode = 2
+show_percentage = false
+
+[node name="PreviewStatus" type="Label" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = ""
+autowrap_mode = 3
+
+[node name="ImportStatus" type="Label" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = ""
+autowrap_mode = 3
+
+[node name="ImportResult" type="Label" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = ""
+autowrap_mode = 3
+
+[node name="ImportWarnings" type="Label" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = ""
+autowrap_mode = 3
+
+[node name="ExportFileDialog" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "保存导出文件"
+size = Vector2i(720, 500)
+visible = false
+file_mode = 4
+access = 2
+filters = PackedStringArray("*.zip ; ZIP 压缩包", "*.md ; Markdown", "*.txt ; 纯文本")
+use_native_dialog = true
+
+[node name="ExportDirectoryDialog" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择目录包的保存位置"
+size = Vector2i(720, 500)
+visible = false
+file_mode = 2
+access = 2
+use_native_dialog = true
+
+[node name="ImportFileDialog" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择要导入的文件"
+size = Vector2i(720, 500)
+visible = false
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.zip ; 迁移包", "*.md ; Markdown", "*.txt ; 纯文本", "*.json ; JSON")
+use_native_dialog = true
+
+[node name="BackupFileDialog" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "保存备份"
+size = Vector2i(720, 500)
+visible = false
+file_mode = 4
+access = 2
+filters = PackedStringArray("*.zip ; ZIP 恢复包")
+use_native_dialog = true
+
+[node name="ReplaceDialog" parent="." instance=ExtResource("3_decision")]
+unique_name_in_owner = true
+title = "确认备份后替换"
+dialog_text = "即将替换当前账号的所选范围。"
+ok_button_text = "确认替换"
+cancel_button_text = "取消"
+is_destructive = true

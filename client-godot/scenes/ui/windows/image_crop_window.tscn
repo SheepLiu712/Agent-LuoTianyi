@@ -1,0 +1,138 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://src/ui/image_crop_window.gd" id="script"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
+[ext_resource type="Script" path="res://src/ui/image_crop_canvas.gd" id="canvas_script"]
+[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
+
+[node name="ImageCropWindow" type="Window"]
+title = "编辑图片"
+size = Vector2i(760, 860)
+min_size = Vector2i(680, 760)
+visible = false
+transient = true
+exclusive = true
+force_native = true
+theme = ExtResource("theme")
+script = ExtResource("script")
+
+[node name="Panel" type="PanelContainer" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_type_variation = &"SettingsDialogSurface"
+
+[node name="Margin" type="MarginContainer" parent="Panel"]
+layout_mode = 2
+theme_override_constants/margin_left = 20
+theme_override_constants/margin_top = 18
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 18
+
+[node name="Column" type="VBoxContainer" parent="Panel/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Header" type="VBoxContainer" parent="Panel/Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="Panel/Margin/Column/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsDialogTitle"
+text = "编辑图片"
+
+[node name="Description" type="Label" parent="Panel/Margin/Column/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "拖动图片，用滚轮或滑杆缩放。"
+autowrap_mode = 3
+
+[node name="Canvas" type="Control" parent="Panel/Margin/Column"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(340, 420)
+layout_mode = 2
+size_flags_vertical = 3
+script = ExtResource("canvas_script")
+
+[node name="PreviewRow" type="HBoxContainer" parent="Panel/Margin/Column"]
+layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 16
+
+[node name="PreviewLabel" type="Label" parent="Panel/Margin/Column/PreviewRow"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsHelpText"
+text = "预览"
+
+[node name="ResultPreview" type="TextureRect" parent="Panel/Margin/Column/PreviewRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(132, 132)
+layout_mode = 2
+expand_mode = 1
+stretch_mode = 5
+
+[node name="ZoomRow" type="HBoxContainer" parent="Panel/Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ZoomLabelTitle" type="Label" parent="Panel/Margin/Column/ZoomRow"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsHelpText"
+text = "缩放"
+
+[node name="Zoom" type="HSlider" parent="Panel/Margin/Column/ZoomRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_horizontal = 3
+min_value = 1.0
+max_value = 4.0
+step = 0.1
+value = 1.0
+
+[node name="ZoomLabel" type="Label" parent="Panel/Margin/Column/ZoomRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_vertical = 4
+text = "100%"
+horizontal_alignment = 2
+
+[node name="Actions" type="HBoxContainer" parent="Panel/Margin/Column"]
+layout_mode = 2
+alignment = 2
+theme_override_constants/separation = 8
+
+[node name="ResetFraming" type="Button" parent="Panel/Margin/Column/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "重置取景"
+
+[node name="Cancel" type="Button" parent="Panel/Margin/Column/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(88, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "取消"
+
+[node name="Save" type="Button" parent="Panel/Margin/Column/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"PrimaryButton"
+text = "保存"
+
+[node name="Chrome" type="Control" parent="."]
+unique_name_in_owner = true
+visible = false
+mouse_filter = 2
+script = ExtResource("window_host_adapter")

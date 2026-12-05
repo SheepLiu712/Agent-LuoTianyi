@@ -30,7 +30,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      base: ${{ steps.scope.outputs.base }}
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      client_godot: ${{ steps.scope.outputs.client_godot }}
+      server: ${{ steps.scope.outputs.server }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      cli: ${{ steps.scope.outputs.cli }}
+      app: ${{ steps.scope.outputs.app }}
+      admin: ${{ steps.scope.outputs.admin }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
     steps:
@@ -40,7 +47,16 @@ jobs:
           # PR 的合并提交包含目标分支父提交；合并队列可能包含多个 PR。
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - id: scope
-        run: python .github/scripts/docs_ci.py classify "$BASE_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ -n "${BASE_SHA:-}" ] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --unshallow origin
+          fi
+          base="$BASE_SHA"
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            base=$(git rev-parse HEAD^1)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          python .github/scripts/docs_ci.py classify "$base" >> "$GITHUB_OUTPUT"
       - name: 检查 Markdown 链接和锚点
         if: steps.scope.outputs.docs_only == 'true'
         run: |
@@ -50,11 +66,11 @@ jobs:
           echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  $archive" | sha256sum --check
           mkdir "$RUNNER_TEMP/link-checker"
           tar -xzf "$archive" --directory "$RUNNER_TEMP/link-checker" --wildcards --no-anchored 'lychee' --strip-components=1
-          PATH="$RUNNER_TEMP/link-checker:$PATH" python .github/scripts/docs_ci.py check "$BASE_SHA"
+          PATH="$RUNNER_TEMP/link-checker:$PATH" python .github/scripts/docs_ci.py check "${{ steps.scope.outputs.base }}"
 
   server-lint:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.server == 'true'
     name: server-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -80,7 +96,7 @@ jobs:
 
   server-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.server == 'true'
     name: server-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -121,7 +137,7 @@ jobs:
 
   desktop-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.desktop == 'true'
     name: desktop-tests
     runs-on: windows-2022
     timeout-minutes: 20
@@ -161,7 +177,7 @@ jobs:
 
   cli-tests:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.cli == 'true'
     name: cli-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -189,7 +205,7 @@ jobs:
 
   app-checks:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.app == 'true'
     name: app-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -240,7 +256,7 @@ jobs:
 
   admin-build:
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false'
+    if: needs.changes.outputs.admin == 'true'
     name: admin-build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -259,10 +275,81 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  godot-build:
+    needs: changes
+    if: needs.changes.outputs.client_godot == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 下载并校验 Godot
+        run: |
+          $engine = (Get-Content client-godot/dependencies.lock.json -Raw | ConvertFrom-Json).engine
+          $archive = Join-Path $env:RUNNER_TEMP 'godot.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'godot'
+          Invoke-WebRequest $engine.url -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $fileName = [IO.Path]::GetFileNameWithoutExtension((Split-Path -Leaf $engine.url))
+          $godot = Join-Path $directory $fileName
+          $sha = (Get-FileHash -LiteralPath $godot -Algorithm SHA256).Hash
+          if ($sha -ne $engine.executable_sha256) { throw "Unexpected Godot executable SHA-256: $sha" }
+          "GODOT_BIN=$godot" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Godot 冷导入
+        shell: powershell
+        run: client-godot/scripts/build.ps1 -ImportOnly -Godot $env:GODOT_BIN
+      - name: 设置 Godot 测试使用的 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装 Godot 回环夹具依赖
+        shell: powershell
+        run: python -m pip install cryptography
+      - name: 运行 Godot 全量自动化行为回归
+        shell: powershell
+        run: >-
+          client-godot/scripts/check.ps1 -Godot $env:GODOT_BIN -SkipImport -Group all
+          -JUnitXml client-godot/artifacts/test-results.xml
+      - name: 识别文档变更范围
+        run: python .github/scripts/docs_ci.py classify "$env:BASE_SHA"
+      - name: 离线检查 Godot 文档链接和锚点
+        run: |
+          $release = 'https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2'
+          $asset = 'lychee-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP 'lychee.zip'
+          Invoke-WebRequest "$release/$asset.zip" -OutFile $archive
+          $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($sha -ne '32975d1493ee1a975d6bb41e4fb56fe419cb442ded628bb772ba2e614acfacad') {
+            throw "Unexpected lychee archive SHA-256: $sha"
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $directory = Join-Path $env:RUNNER_TEMP $asset
+          $directory | Add-Content -LiteralPath $env:GITHUB_PATH -Encoding utf8
+          $env:PATH = "$directory;$env:PATH"
+          lychee --offline --no-progress --include-fragments=anchor-only --root-dir . -- `
+            docs/代码地图.md client-godot/PREVIEW.md client-godot/README.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: godot-build-logs
+          path: client-godot/artifacts/logs
+      - name: 上传 Godot 自动化测试结果
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: godot-test-results
+          path: |
+            client-godot/artifacts/test-results.xml
+            client-godot/artifacts/logs/**
+
   offline-ci:
     name: offline-ci
     if: always()
-    needs: [changes, server-lint, server-tests, desktop-tests, cli-tests, app-checks, admin-build]
+    needs: [changes, server-lint, server-tests, desktop-tests, cli-tests, app-checks, admin-build, godot-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -275,12 +362,41 @@ jobs:
           import os
           results = json.loads(os.environ['RESULTS'])
           changes = results.pop('changes')
-          route = changes['outputs'].get('docs_only')
-          if changes['result'] != 'success' or route not in ('true', 'false'):
+          docs_only = changes['outputs'].get('docs_only')
+          client_godot = changes['outputs'].get('client_godot')
+          server = changes['outputs'].get('server')
+          desktop = changes['outputs'].get('desktop')
+          cli = changes['outputs'].get('cli')
+          app = changes['outputs'].get('app')
+          admin = changes['outputs'].get('admin')
+          valid_outputs = all(
+              value in ('true', 'false')
+              for value in (docs_only, client_godot, server, desktop, cli, app, admin)
+          )
+          if changes['result'] != 'success' or not valid_outputs:
               raise SystemExit('改动范围或文档引用检查失败')
-          expected = 'skipped' if route == 'true' else 'success'
-          failed = {name: job['result'] for name, job in results.items() if job['result'] != expected}
+          required = {
+              'server-lint': server,
+              'server-tests': server,
+              'desktop-tests': desktop,
+              'cli-tests': cli,
+              'app-checks': app,
+              'admin-build': admin,
+              'godot-build': client_godot,
+          }
+          failed = {}
+          for name, job in results.items():
+              skip = docs_only == 'true' or (
+                  name in required and required[name] == 'false'
+              )
+              if job['result'] != ('skipped' if skip else 'success'):
+                  failed[name] = job['result']
           if failed:
               raise SystemExit(f'离线检查未全部通过：{failed}')
-          print('文档引用检查通过' if route == 'true' else '全部离线检查通过')
+          if docs_only == 'true':
+              print('文档引用检查通过')
+          elif client_godot == 'true':
+              print('Godot 静态、导入与自动化行为回归检查通过')
+          else:
+              print('本次改动无需检查 Godot 静态与导入，Godot 自动化行为回归未运行')
           PY
