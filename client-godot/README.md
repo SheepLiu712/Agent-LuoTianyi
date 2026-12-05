@@ -1,6 +1,6 @@
 # AgentLuo Godot Windows 客户端
 
-AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。当前源码版本为 `0.2.0.16`，版本号以 `release.json` 为准。
+AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。
 
 客户端提供 Live2D 角色、WebSocket 文字聊天、流式语音播放、本地聊天历史、私人动态、设置与诊断日志。本客户端与旧 Python 客户端相互独立，不自动导入其凭据或聊天记录（可在“缓存与导入”页按需只读导入语音和图片缓存）。
 
@@ -57,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ### 生成单文件 EXE
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version 0.2.0.16
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version <版本>
 ```
 
 脚本将已有的 `dist/agentluo-<版本>` 打包为自解压 EXE（默认输出到桌面），首次启动时解压到 `%LOCALAPPDATA%\AgentLuo-Single\<启动器版本>` 再启动 `agentluo.exe`，用户数据仍写入 `%APPDATA%\AgentLuo-Godot`。常用参数包括 `-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>` 和 `-SkipRunCheck`。

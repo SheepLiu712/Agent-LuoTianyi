@@ -1,8 +1,8 @@
 # AgentLuo Windows 客户端使用说明
 
-## 0.2.0.16 当前源码
+## 当前源码
 
-当前源码版本为 `0.2.0.16`，版本以 `release.json` 和窗口标题为准。本文描述当前源码行为，发布使用前请通过构建脚本重新打包。
+本文描述当前源码行为，发布使用前请通过构建脚本重新打包。
 
 客户端为便携式 Windows x64 程序，运行无需安装 Godot、Python 或 .NET。解压发布包后保留同目录的 `agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/` 及三个 DLL，双击 `agentluo.exe` 即可启动。
 
