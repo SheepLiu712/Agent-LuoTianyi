@@ -1,0 +1,16 @@
+{
+  "llm_service": {
+    "available_decision_models": {
+      "singing_request": {
+        "api_type": "bailian-systemone",
+        "endpoint": "$BAILIAN_DECISION_ENDPOINT",
+        "api_key": "$QWEN_API_KEY",
+        "model": "decision-model",
+        "timeout_seconds": 30
+      }
+    }
+  },
+  "singing_decision": {
+    "decision": {"name": "singing_request"}
+  }
+}
