@@ -99,7 +99,7 @@
 
 - 检索采用 QwenRAG 的向量与 BM25 双路召回、排名融合，并增加管理员公共别名库；画像保留现有存储与维护语义。具体边界见[记忆技术选型](记忆系统第一版重构-记忆模块设计.md#记忆技术选型)。
 - 保留独立 Memory 模块，统一写入与读取；采用 SQL 规范正本、可重建索引和少量确定关系。第一版不引入独立记忆进程或图数据库。
-- 演唱决策选用阿里云百炼正式版 `decision-model`，通过专用 `/compatible-mode/v1/systemone` 接口提交业务状态 `state` 和 `choice` 问题，从“请求演唱／未请求演唱”两个选项中选择，并转换为 wants_singing 布尔值。它不是普通聊天补全接口；供应商适配放在 `infrastructure` 模型访问层，演唱决策技能负责构造问题和解析结果。官方提供选择、是否判断及评分能力，本版请求识别只需要 `choice`。接口依据为[百炼决策模型 API](https://help.aliyun.com/zh/model-studio/decision-model-api)及[正式版模型说明](https://docs.bailian.console.aliyun.com/zh/model-studio/decision-model-stable)，选型核对日期为 2026-12-02。
+- 演唱决策选用阿里云百炼正式版 `decision-model`，通过专用 `/compatible-mode/v1/systemone` 接口提交业务状态 `state` 和 `choice` 问题，从“请求演唱／未请求演唱”两个选项中选择，并转换为 wants_singing 布尔值。它不是普通聊天补全接口；供应商适配放在 `infrastructure` 模型访问层，由 LLMService 注册并返回 DecisionModule，采用与 EmbeddingModule 一致的注册结构，演唱决策技能负责构造问题和解析结果。官方提供选择、是否判断及评分能力，本版请求识别只需要 `choice`。接口依据为[百炼决策模型 API](https://help.aliyun.com/zh/model-studio/decision-model-api)及[正式版模型说明](https://docs.bailian.console.aliyun.com/zh/model-studio/decision-model-stable)，选型核对日期为 2026-12-02。
 - 第一版先使用决策模型零样本调用，不实施微调或本地部署。专用模型仅识别用户演唱请求；具体歌曲、情感及唱段选择归 Reply，实际能力与音频执行归演唱技能。接入前验证目标业务空间、地域和凭据可用性，记录真实延迟、费用及识别准确性；官方支持不等于当前账号已完成接入。概率和置信度仅用于诊断，不引入自动回退策略。
 - 图片／音频消息使用现有预处理确认的文本描述及原消息身份，不把二进制文件直接当文本索引；普通语音消息不等于实时通话。
 - 用户画像生成及提交通过 Memory 兼容接口保留；详细语义见[用户画像兼容](记忆系统第一版重构-记忆模块设计.md#用户画像兼容的具体实现)。已记录的事实与可重建投影分开，错误在产生位置记录后传播。
