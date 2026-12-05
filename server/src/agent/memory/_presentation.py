@@ -1,0 +1,106 @@
+"""将内部内容映射为公开正文，并按序列化容量截断。"""
+
+import json
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
+from typing import Callable
+
+from .contracts import MemoryCandidate, MemoryCandidates, MemoryContentView, MemoryNodeRef, MemoryObjectView
+
+
+@dataclass(frozen=True)
+class MemorySearchConfig:
+    """count_tokens 由回复链分词器提供，计量统一候选序列化文本。"""
+
+    count_tokens: Callable[[str], int]
+    max_candidates_limit: int = 100
+    max_returned_nodes: int = 200
+    max_returned_tokens: int = 16000
+    pool_size: int = 40
+
+    def __post_init__(self) -> None:
+        if not callable(self.count_tokens):
+            raise TypeError("count_tokens must be callable")
+        for value in (self.max_candidates_limit, self.max_returned_nodes, self.max_returned_tokens, self.pool_size):
+            if type(value) is not int or value <= 0:
+                raise ValueError("search capacities must be positive integers")
+
+
+def serialize_candidates(result: MemoryCandidates) -> str:
+    """回复编排可复用的 JSON 文本；计数包含身份标签、作者与截断标记。"""
+    return json.dumps(asdict(result), ensure_ascii=False, separators=(",", ":"), default=lambda d: d.isoformat())
+
+
+def candidate(node: dict, obj: dict) -> MemoryCandidate:
+    """按原始消息映射恢复正文顺序、作者和时间，不公开材料位置。"""
+    materials = tuple(
+        MemoryContentView(
+            MemoryNodeRef("content", node["id"]),
+            node["content"][m["start"] : m["end"]],
+            m["speaker"],
+            m["speaker_id"],
+            datetime.fromisoformat(m["occurred_at"]) if m["occurred_at"] else None,
+        )
+        for m in node["material_map"]
+    )
+    if not materials or any(not m.text for m in materials):
+        raise ValueError("invalid stored material mapping")
+    return MemoryCandidate(
+        MemoryObjectView(
+            MemoryNodeRef("object", obj["id"]),
+            obj["kind"],
+            None,
+            datetime.fromisoformat(obj["occurred_at"]) if obj["occurred_at"] else None,
+        ),
+        node["content_kind"],
+        materials,
+    )
+
+
+def token_count(result: MemoryCandidates, config: MemorySearchConfig) -> int:
+    """使用回复链提供的分词器计量实际返回信封。"""
+    size = config.count_tokens(serialize_candidates(result))
+    if type(size) is not int or size < 0:
+        raise ValueError("token counter must return a nonnegative integer")
+    return size
+
+
+def prefix(item: MemoryCandidate, length: int) -> MemoryCandidate:
+    """保留跨消息的原文前缀，不生成新正文或丢失说话者。"""
+    kept = []
+    for material in item.materials:
+        if length <= 0:
+            break
+        text = material.text[:length]
+        kept.append(replace(material, text=text))
+        length -= len(text)
+    return replace(item, materials=tuple(kept), truncated=True)
+
+
+def limit_candidates(items: list[MemoryCandidate], config: MemorySearchConfig, association: str) -> MemoryCandidates:
+    """按确定顺序裁剪，计数包含实际返回标签、作者与截断标记。"""
+    node_limited = len(items) > config.max_returned_nodes
+    capped = items[: config.max_returned_nodes]
+    result = MemoryCandidates(tuple(capped), node_limited, ("node_limit",) if node_limited else ())
+    if token_count(result, config) <= config.max_returned_tokens:
+        if node_limited and association == "none":
+            raise ValueError("search return node capacity exceeded")
+        return result
+    if association == "none":
+        raise ValueError("search return token capacity exceeded")
+    reasons = ("token_limit", "node_limit") if node_limited else ("token_limit",)
+    kept: list[MemoryCandidate] = []
+    for item in capped:
+        if token_count(MemoryCandidates(tuple(kept + [item]), True, reasons), config) <= config.max_returned_tokens:
+            kept.append(item)
+            continue
+        # 分词计数不保证随前缀长度单调；倒序检查确保最长可容纳原文。
+        for length in range(sum(len(m.text) for m in item.materials) - 1, 0, -1):
+            cut = prefix(item, length)
+            result = MemoryCandidates(tuple(kept + [cut]), True, reasons)
+            if token_count(result, config) <= config.max_returned_tokens:
+                kept.append(cut)
+                break
+        break
+    # 极小预算连信封也放不下时仍保留空结果及截断原因；正文不超过额度。
+    return MemoryCandidates(tuple(kept), True, reasons)

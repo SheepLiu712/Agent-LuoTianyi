@@ -1,0 +1,179 @@
+"""统一记忆存储入口：协调 SQL、Chroma、嵌入调用及关键词投影。"""
+
+import asyncio
+from uuid import NAMESPACE_URL, uuid5
+
+from sqlalchemy import Engine
+
+from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.utils.logger import get_logger
+
+from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
+from ._sql import SqlMemoryStore
+from .bm25_index import BM25Index
+from .chroma_index import ChromaMemoryIndex
+from .errors import IndexConfigurationConflict
+from .records import ChunkRow, ContentRow, KeywordHit, MemorySnapshot, MemoryWriteBatch, StoredWriteResult, VectorHit
+
+logger = get_logger(__name__)
+
+
+class MemoryStore:
+    """Memory 唯一的存储依赖；完整写入成功后才返回。
+
+    业务结构、权限及分片策略由 Memory 决定。本类管理正本事务、嵌入、向量
+    写入、关键词投影及就绪状态，不决定关联范围、排名融合或回复预算。
+    SQL 与 Chroma 不构成原子事务；失败保留已提交正本，由相同批次显式重试。
+    连接和客户端由装配方创建并管理生命周期，本类不创建或迁移 SQL 表。
+    """
+
+    def __init__(self, *, engine: Engine, embeddings: EmbeddingModule, vector_index: ChromaMemoryIndex) -> None:
+        """绑定已初始化的存储和嵌入客户端，并核对索引配置。
+
+        Args:
+            engine: 已完成四表初始化／迁移的 SQLite 引擎。
+            embeddings: 支持异步 aembed_documents 的嵌入客户端。
+            vector_index: 已打开并核对持久清单的 Chroma 适配器。
+
+        Raises:
+            TypeError: 嵌入客户端缺少调用方法。
+            IndexConfigurationConflict: 分词／分片配置、模型或 SQL 索引配置不兼容。
+            RuntimeError: SQL 结构未初始化或需要显式迁移。
+        """
+        config = vector_index.config
+        if not callable(getattr(embeddings, "aembed_documents", None)):
+            raise TypeError("embeddings must implement aembed_documents")
+        if config.tokenizer_version != TOKENIZER_VERSION or config.chunker_version != "whole-content-v1":
+            raise IndexConfigurationConflict("unsupported tokenizer or chunker")
+        if embeddings.model != config.embedding_model:
+            raise IndexConfigurationConflict("embedding model differs from index manifest")
+        self._sql = SqlMemoryStore(engine, config.config_hash)
+        self._embeddings = embeddings
+        self._vector_index = vector_index
+        self._config = config
+
+    async def write(self, batch: MemoryWriteBatch) -> StoredWriteResult:
+        """接纳完整批次并完成所有必要索引，或核对已完成的相同批次。
+
+        Args:
+            batch: 对象、接纳记录、非空内容和切片；上游已校验业务及访问规则。
+                新内容为 pending，切片只含正文范围，不含向量和索引配置。
+
+        Returns:
+            稳定对象／内容标识及是否新建接纳记录。created=False 表示重复接纳，
+            仍保证本次全部索引已完成，不表示跳过失败批次的恢复。
+
+        Raises:
+            ValueError: 批次切片或引用不完整；相同接纳不同输入由 AcceptanceConflict 表示。
+            IndexConfigurationConflict: 所需索引缺失或配置不匹配。
+
+        模型、Chroma 和 SQL 异常原样传播，不回退到单路索引；取消也不报告成功。
+        Chroma 已成功但 SQL 最终提交失败时，重复写入相同片段 ID 后完成提交。
+        """
+        if not isinstance(batch, MemoryWriteBatch):
+            raise TypeError("write requires MemoryWriteBatch")
+        try:
+            fragments = self._fragment_rows(batch)
+            created, nodes, fragments = await asyncio.to_thread(
+                self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments
+            )
+            ready = all(n["index_state"] == "ready" for n in nodes) and all(
+                f["index_state"] == "ready" for f in fragments
+            )
+            if ready:
+                await asyncio.to_thread(self._vector_index.verify, fragments, nodes)
+            else:
+                await self._index(batch.acceptance["id"], nodes, fragments)
+            return StoredWriteResult(batch.obj["id"], tuple(n["id"] for n in nodes), created)
+        except (Exception, asyncio.CancelledError) as exc:
+            logger.error(
+                "memory storage write failed acceptance_id=%s config_hash=%s error=%s",
+                batch.acceptance["id"],
+                self._config.config_hash,
+                type(exc).__name__,
+            )
+            raise
+
+    def _fragment_rows(self, batch: MemoryWriteBatch) -> list[ChunkRow]:
+        """根据配置派生稳定片段身份；验证上游切片完整性后交给 SQL。"""
+        if not batch.nodes or not batch.fragments:
+            raise ValueError("memory batch must contain content and fragments")
+        nodes = {n["id"]: n for n in batch.nodes}
+        if len(nodes) != len(batch.nodes) or {f["content_id"] for f in batch.fragments} != set(nodes):
+            raise ValueError("fragment coverage does not match content")
+        rows: list[ChunkRow] = []
+        for fragment in batch.fragments:
+            node = nodes[fragment["content_id"]]
+            if node["object_id"] != batch.obj["id"] or node["acceptance_id"] != batch.acceptance["id"]:
+                raise ValueError("content does not belong to batch")
+            # 当前 whole-content-v1 每个内容仅一个片段，后续歌词切片规则另行接入。
+            expected = (0, 0, len(node["content"]), node["content"])
+            actual = (fragment["position"], fragment["start_offset"], fragment["end_offset"], fragment["chunk_text"])
+            if actual != expected:
+                raise ValueError("fragment does not match whole-content-v1")
+            key = f"{node['id']}:{self._config.config_hash}:{fragment['position']}"
+            rows.append(
+                {
+                    **fragment,
+                    "id": str(uuid5(NAMESPACE_URL, key)),
+                    "term_counts": {},
+                    "token_count": 0,
+                    "index_config_hash": self._config.config_hash,
+                    "index_state": "pending",
+                }
+            )
+        if len({row["id"] for row in rows}) != len(rows):
+            raise ValueError("duplicate fragment position")
+        return rows
+
+    async def _index(self, acceptance_id: str, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
+        """依次完成嵌入、Chroma 写入核对及 SQL 就绪提交；失败交由 write 记录。"""
+        response = await self._embeddings.aembed_documents([f["chunk_text"] for f in fragments])
+        vectors = normalized_vectors(fragments, response, self._config.dimensions)
+        terms = lexical_rows(fragments)
+        await asyncio.to_thread(self._vector_index.upsert, fragments, vectors, nodes)
+        await asyncio.to_thread(self._sql.finish_index, acceptance_id, terms)
+
+    async def snapshot(self) -> MemorySnapshot:
+        """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
+        return await asyncio.to_thread(self._sql.snapshot)
+
+    async def recall(
+        self,
+        query: str,
+        allowed_chunk_ids: set[str],
+        vector_limit: int,
+        keyword_limit: int,
+    ) -> tuple[list[VectorHit], list[KeywordHit]]:
+        """核验所需索引后执行双路召回；不在存储层融合名次。"""
+        snapshot = await self.snapshot()
+        rows = [r for r in snapshot.chunks if r["id"] in allowed_chunk_ids]
+        nodes = [n for n in snapshot.contents if n["id"] in {r["content_id"] for r in rows}]
+        if {r["id"] for r in rows} != allowed_chunk_ids or any(r["index_state"] != "ready" for r in rows):
+            raise IndexConfigurationConflict("requested projection is not ready")
+        if any(n["index_state"] != "ready" for n in nodes):
+            raise IndexConfigurationConflict("requested content is not ready")
+        if not rows:
+            return [], []
+        await asyncio.to_thread(self._vector_index.verify, rows, nodes)
+        response = await self._embeddings.aembed_documents([query])
+        if len(response) != 1:
+            raise ValueError("query embedding response must contain exactly one vector")
+        vector = normalize(response[0], self._config.dimensions)
+        hits = await asyncio.to_thread(self._vector_index.query, vector, allowed_chunk_ids, vector_limit)
+        ready = [r for r in snapshot.chunks if r["index_state"] == "ready"]
+        lexical = BM25Index(ready).search(query, allowed_chunk_ids, keyword_limit)
+        return hits, lexical
+
+    async def verify_contents(self, content_ids: set[str]) -> None:
+        """核验将交付正文的向量存在性；关联读取也不掩盖投影损坏。"""
+        if not content_ids:
+            return
+        snapshot = await self.snapshot()
+        nodes = [n for n in snapshot.contents if n["id"] in content_ids]
+        rows = [r for r in snapshot.chunks if r["content_id"] in content_ids]
+        if {n["id"] for n in nodes} != content_ids or {r["content_id"] for r in rows} != content_ids:
+            raise IndexConfigurationConflict("content or projection missing")
+        if any(n["index_state"] != "ready" for n in nodes) or any(r["index_state"] != "ready" for r in rows):
+            raise IndexConfigurationConflict("content or projection pending")
+        await asyncio.to_thread(self._vector_index.verify, rows, nodes)

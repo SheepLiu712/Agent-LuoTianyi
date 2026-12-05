@@ -3,6 +3,8 @@ from typing import Dict, Optional
 from src.infrastructure.models.audio.interface import AudioModelAPIFactory, AudioModelAPIInterface
 from src.infrastructure.models.audio.module import AudioModelModule
 from src.infrastructure.models.client_execution import ClientModelExecutor
+from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory, EmbeddingClient
+from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.llm.interface import LLMAPIFactory, LLMAPIInterface
 from src.infrastructure.models.llm.module import LLMModule
 from src.infrastructure.models.llm.prompts import PromptManager
@@ -26,6 +28,9 @@ class LLMService:
         self.vlm_interfaces: Dict[str, VLMAPIInterface] = self._create_vlm_interfaces()
         self.audio_model_interfaces: Dict[str, AudioModelAPIInterface] = self._create_audio_model_interfaces()
 
+        self.embedding_interfaces: dict[str, EmbeddingClient] = self._create_embedding_interfaces()
+        self.embedding_modules: dict[str, EmbeddingModule] = {}
+
         self.llm_modules: Dict[str, LLMModule] = {}
         self.vlm_modules: Dict[str, VLMModule] = {}
         self.audio_model_modules: Dict[str, AudioModelModule] = {}
@@ -33,6 +38,8 @@ class LLMService:
     def ensure_dependencies(self) -> None:
         """检查 LLM 服务的基础依赖已经初始化。"""
         required = {
+            "embedding_interfaces": self.embedding_interfaces,
+            "embedding_modules": self.embedding_modules,
             "prompt_manager": self.prompt_manager,
             "llm_interfaces": self.llm_interfaces,
             "vlm_interfaces": self.vlm_interfaces,
@@ -182,3 +189,29 @@ class LLMService:
             except Exception as exc:
                 self.logger.error(f"创建音频模型接口失败: {name}, 错误: {exc}")
         return interfaces
+
+    def _create_embedding_interfaces(self) -> dict[str, EmbeddingClient]:
+        """读取 available_embeddings；配置失败记录后传播，不跳过错误条目。"""
+        interfaces: dict[str, EmbeddingClient] = {}
+        for name, config in self.config.get("available_embeddings", {}).items():
+            try:
+                interfaces[name] = EmbeddingAPIFactory.create_interface(config)
+            except Exception as exc:
+                self.logger.error("创建嵌入接口失败 name=%s error=%s", name, type(exc).__name__)
+                raise
+        return interfaces
+
+    def register_embedding_module(self, module_name: str, module_config: Dict) -> EmbeddingModule:
+        """按 embedding.name 选择已配置接口，注册并返回嵌入模块。
+
+        不需要提示模板。未知接口或重复模块名直接报错；不会替换已有存储实例的模型。
+        """
+        interface_name = module_config.get("embedding", {}).get("name", "")
+        interface = self.embedding_interfaces.get(interface_name)
+        if interface is None:
+            raise ValueError(f"嵌入接口未找到: {interface_name}")
+        if module_name in self.embedding_modules:
+            raise ValueError(f"嵌入模块已注册: {module_name}")
+        module = EmbeddingModule(module_name, interface)
+        self.embedding_modules[module_name] = module
+        return module

@@ -1,0 +1,246 @@
+"""公开写入／检索、权限、容量和显式恢复的真实 SQLite／Chroma 验证。"""
+
+from dataclasses import replace
+from datetime import date
+
+import pytest
+from sqlalchemy import create_engine, delete, select, update
+
+from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
+from src.agent.memory.contracts import MemoryAccess, MemoryIndexNotReadyError, MemoryQuery, MemorySourceRef
+from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
+from src.infrastructure.persistence.memory.rebuild import rebuild_index
+from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
+from src.infrastructure.persistence.memory.store import MemoryStore
+from tests.integration.persistence import test_memory_v1_write as write_cases
+from tests.integration.persistence.test_memory_v1_write import (
+    ACCESS,
+    CONFIG,
+    NOW,
+    round_input,
+)  # noqa: F401
+
+
+@pytest.fixture
+def setup(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'memory.sqlite'}")
+    write_cases.initialize_schema(engine)
+    write_cases.initialize_index(tmp_path / "index", CONFIG)
+    embedder = write_cases.Embeddings()
+    yield write_cases.build(engine, embedder), engine, embedder
+    engine.dispose()
+
+
+def reader(memory, **limits):
+    return Memory(
+        store=memory._store,
+        character_ids=frozenset({"luotianyi", "other"}),
+        search_config=MemorySearchConfig(count_tokens=len, **limits),
+    )
+
+
+def query(text="答辩", **filters):
+    return MemoryQuery(text, NOW, "Asia/Shanghai", ("public", "character", "user"), **filters)
+
+
+def texts(result):
+    return [m.text for item in result.items for m in item.materials]
+
+
+def fact(key, text, visibility="user_character_private", user="user-1", character="luotianyi"):
+    src = MemorySourceRef("accepted_fact", key)
+    material = replace(round_input().materials[0], source_ref=src, speaker=None, speaker_id=None, text=text)
+    return replace(
+        round_input(),
+        kind="accepted_fact",
+        source_ref=src,
+        owner_character_id=character,
+        subject_user_id=user,
+        visibility=visibility,
+        materials=(material,),
+    )
+
+
+@pytest.mark.asyncio
+async def test_round_search_none_context_and_reopen(setup):
+    memory, engine, embedder = setup
+    created = await memory.write(ACCESS, round_input())
+    memory = reader(memory)
+    result = await memory.search(ACCESS, query(), max_candidates=1)
+    assert set(texts(result)) == {"周五答辩", "帮我检查讲稿", "好", "到时候一起检查"}
+    assert {m.speaker for i in result.items for m in i.materials} == {"user", "character"}
+    one = await memory.search(ACCESS, query(), max_candidates=1, association="none")
+    assert len(one.items) == 1
+    index = ChromaMemoryIndex(memory._store._vector_index.directory, CONFIG)
+    reopened = MemoryStore(engine=engine, embeddings=EmbeddingModule("Reopened", embedder), vector_index=index)
+    again = await reader(Memory(store=reopened, character_ids=frozenset({"luotianyi"}))).search(
+        ACCESS, query(), max_candidates=1
+    )
+    assert result == again
+    assert result.items[0].object.ref == created.object_ref
+
+
+@pytest.mark.asyncio
+async def test_empty_does_not_call_embedding_and_required_parameters(setup):
+    memory, _, embedder = setup
+    memory = reader(memory)
+    assert not (await memory.search(ACCESS, query(), max_candidates=5)).items
+    assert not embedder.calls
+    for value in (None, 0, -1, True, 101, "5"):
+        with pytest.raises(ValueError):
+            await memory.search(ACCESS, query(), max_candidates=value)
+    with pytest.raises(ValueError):
+        await memory.search(ACCESS, query(), max_candidates=1, association="complete_object")
+
+
+@pytest.mark.asyncio
+async def test_four_visibility_modes_and_topk_with_invisible_neighbors(setup):
+    memory, _, _ = setup
+    for key, mode, owner, user in (
+        ("pair", "user_character_private", "luotianyi", "user-1"),
+        ("shared", "user_private", "luotianyi", "user-1"),
+        ("role", "character_private", "luotianyi", None),
+        ("public", "public", "luotianyi", None),
+        ("foreign", "user_character_private", "other", "user-2"),
+    ):
+        await memory.write(MemoryAccess(owner, user), fact(key, "答辩 " + key, mode, user, owner))
+    memory = reader(memory)
+    for access, expected in (
+        (ACCESS, {"pair", "shared", "role", "public"}),
+        (MemoryAccess("other", "user-1"), {"shared", "public"}),
+        (MemoryAccess("other", "user-2"), {"foreign", "public"}),
+    ):
+        result = await memory.search(access, query(), max_candidates=40)
+        assert {t.split()[-1] for t in texts(result)} == expected
+    one = await memory.search(MemoryAccess("other", "user-1"), query("pair"), max_candidates=1)
+    assert texts(one)[0].split()[-1] in {"shared", "public"}
+    with pytest.raises(ValueError):
+        await memory.search(MemoryAccess("other", None), query(), max_candidates=1)
+
+
+@pytest.mark.asyncio
+async def test_capacity_marks_only_truncated_content_and_keeps_prefix(setup):
+    memory, _, _ = setup
+    await memory.write(ACCESS, round_input())
+    full = await reader(memory).search(ACCESS, query(), max_candidates=1)
+    limited = await reader(memory, max_returned_nodes=1).search(ACCESS, query(), max_candidates=1)
+    assert limited.truncated and limited.truncation_reasons == ("node_limit",)
+    assert not limited.items[0].truncated
+    budget = len(serialize_candidates(full)) - 10
+    clipped = await reader(memory, max_returned_tokens=budget).search(ACCESS, query(), max_candidates=1)
+    assert clipped.truncated and len(serialize_candidates(clipped)) <= budget
+    assert texts(clipped) == texts(full)[: len(texts(clipped))] or clipped.items[-1].truncated
+    empty = await reader(memory, max_returned_tokens=1).search(ACCESS, query(), max_candidates=1)
+    assert empty.truncated and not empty.items
+    with pytest.raises(ValueError):
+        await reader(memory, max_returned_tokens=1).search(ACCESS, query(), max_candidates=1, association="none")
+
+
+@pytest.mark.asyncio
+async def test_max_candidates_five_and_forty(setup):
+    memory, _, _ = setup
+    for i in range(42):
+        await memory.write(ACCESS, fact(str(i), f"答辩安排第{i}项"))
+    memory = reader(memory, max_returned_tokens=100000)
+    for limit in (5, 40):
+        result = await memory.search(ACCESS, query(), max_candidates=limit, association="none")
+        assert len(result.items) == limit
+        assert not result.truncated
+
+
+@pytest.mark.asyncio
+async def test_pending_or_missing_vector_fails_and_offline_rebuild_restores(setup):
+    memory, engine, embedder = setup
+    expected = await memory.write(ACCESS, round_input())
+    index = memory._store._vector_index
+    index.collection.delete(ids=index.collection.get()["ids"][:1])
+    with pytest.raises(MemoryIndexNotReadyError):
+        await reader(memory).search(ACCESS, query(), max_candidates=1)
+    module = EmbeddingModule("Rebuild", embedder)
+    with pytest.raises(ValueError, match="stop"):
+        await rebuild_index(engine=engine, directory=index.directory, config=CONFIG, embeddings=module, offline=False)
+    embedder.failure = RuntimeError("provider offline")
+    with pytest.raises(RuntimeError, match="provider offline"):
+        await rebuild_index(engine=engine, directory=index.directory, config=CONFIG, embeddings=module, offline=True)
+    with engine.connect() as db:
+        assert {r.index_state for r in db.execute(select(contents))} == {"pending"}
+    with pytest.raises(MemoryIndexNotReadyError):
+        await reader(memory).search(ACCESS, query(), max_candidates=1)
+    embedder.failure = None
+    assert (
+        await rebuild_index(engine=engine, directory=index.directory, config=CONFIG, embeddings=module, offline=True)
+        == 2
+    )
+    new_store = MemoryStore(engine=engine, embeddings=module, vector_index=ChromaMemoryIndex(index.directory, CONFIG))
+    restored = await reader(Memory(store=new_store, character_ids=frozenset({"luotianyi"}))).search(
+        ACCESS, query(), max_candidates=1
+    )
+    assert {m.content_ref.node_id for i in restored.items for m in i.materials} == set(expected.memory_ids)
+    assert {i.object.ref for i in restored.items} == {expected.object_ref}
+
+
+@pytest.mark.asyncio
+async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup):
+    memory, _, _ = setup
+    user_only = replace(round_input(), materials=round_input().materials[:2])
+    await memory.write(ACCESS, user_only)
+    proactive = replace(round_input(), kind="proactive", source_ref=None, materials=round_input().materials[2:])
+    written = await memory.write(ACCESS, proactive)
+    assert (await memory.write(ACCESS, proactive)).status == "unchanged"
+    result = await reader(memory).search(ACCESS, query("", object_ref=written.object_ref), max_candidates=1)
+    assert texts(result) == ["好", "到时候一起检查"]
+
+
+@pytest.mark.asyncio
+async def test_date_scope_and_object_read_authorization(setup):
+    memory, _, _ = setup
+    written = await memory.write(ACCESS, round_input())
+    memory = reader(memory)
+    assert not (await memory.search(ACCESS, query(date_from=date(2027, 1, 1)), max_candidates=1)).items
+    with pytest.raises(LookupError):
+        await memory.search(MemoryAccess("other", "user-2"), query("", object_ref=written.object_ref), max_candidates=1)
+
+
+@pytest.mark.asyncio
+async def test_keyword_snapshot_addition_and_deletion_changes_results(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, fact("rare", "代号 ZXQ904"))
+    memory = reader(memory)
+    assert texts(await memory.search(ACCESS, query("ZXQ904"), max_candidates=1)) == ["代号 ZXQ904"]
+    await memory.write(ACCESS, fact("new", "新代号 XYK991"))
+    assert texts(await memory.search(ACCESS, query("XYK991"), max_candidates=1)) == ["新代号 XYK991"]
+
+
+@pytest.mark.asyncio
+async def test_foreign_pending_does_not_block_authorized_scope(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, round_input())
+    await memory.write(MemoryAccess("other", "user-2"), fact("foreign", "答辩", user="user-2", character="other"))
+    with engine.begin() as db:
+        db.execute(update(contents).where(contents.c.owner_character_id == "other").values(index_state="pending"))
+    assert (await reader(memory).search(ACCESS, query(), max_candidates=1)).items
+
+
+@pytest.mark.asyncio
+async def test_deleted_projection_no_longer_contributes_candidates(setup):
+    memory, engine, _ = setup
+    original = await memory.write(ACCESS, fact("deleted", "ZXQ904"))
+    await memory.write(ACCESS, fact("kept", "保留事实"))
+    with engine.begin() as db:
+        db.execute(delete(chunks).where(chunks.c.content_id.in_(original.memory_ids)))
+        db.execute(delete(contents).where(contents.c.id.in_(original.memory_ids)))
+        db.execute(delete(acceptances).where(acceptances.c.object_id == original.object_ref.node_id))
+        db.execute(delete(objects).where(objects.c.id == original.object_ref.node_id))
+    result = await reader(memory).search(ACCESS, query("ZXQ904"), max_candidates=5)
+    assert texts(result) == ["保留事实"]
+
+
+@pytest.mark.asyncio
+async def test_keyword_corruption_is_not_silently_single_channel(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, fact("fact", "答辩"))
+    with engine.begin() as db:
+        db.execute(update(chunks).values(term_counts={}, token_count=0))
+    with pytest.raises(MemoryIndexNotReadyError, match="keyword projection"):
+        await reader(memory).search(ACCESS, query(), max_candidates=1)
