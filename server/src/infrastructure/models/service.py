@@ -10,6 +10,9 @@ from src.infrastructure.models.vlm.interface import VLMAPIFactory, VLMAPIInterfa
 from src.infrastructure.models.vlm.module import VLMModule
 from src.utils.logger import get_logger
 
+from .decision.interface import DecisionAPIFactory, DecisionAPIInterface
+from .decision.module import DecisionModule
+
 
 class LLMService:
     def __init__(self, config: Dict, client_llm_executor: Optional[ClientModelExecutor] = None):
@@ -29,6 +32,8 @@ class LLMService:
         self.llm_modules: Dict[str, LLMModule] = {}
         self.vlm_modules: Dict[str, VLMModule] = {}
         self.audio_model_modules: Dict[str, AudioModelModule] = {}
+        self.decision_interfaces: dict[str, DecisionAPIInterface] = self._create_decision_interfaces()
+        self.decision_modules: dict[str, DecisionModule] = {}
 
     def ensure_dependencies(self) -> None:
         """检查 LLM 服务的基础依赖已经初始化。"""
@@ -40,6 +45,8 @@ class LLMService:
             "vlm_modules": self.vlm_modules,
             "audio_model_interfaces": self.audio_model_interfaces,
             "audio_model_modules": self.audio_model_modules,
+            "decision_interfaces": self.decision_interfaces,
+            "decision_modules": self.decision_modules,
         }
         missing = [name for name, value in required.items() if value is None]
         if missing:
@@ -113,6 +120,28 @@ class LLMService:
             client_llm_executor=self.client_llm_executor,
         )
         self.audio_model_modules[module_name] = module
+        return module
+
+    def _create_decision_interfaces(self) -> dict[str, DecisionAPIInterface]:
+        """配置有误记录后立即失败，不跳过接口或静默换供应商。"""
+        interfaces = {}
+        for name, config in self.config.get("available_decision_models", {}).items():
+            try:
+                interfaces[name] = DecisionAPIFactory.create_interface(config)
+            except Exception as exc:
+                self.logger.error("创建决策接口失败 name=%s error=%s", name, type(exc).__name__)
+                raise
+        return interfaces
+
+    def register_decision_module(self, module_name: str, module_config: Dict) -> DecisionModule:
+        """通过 decision.name 引用供应商接口，返回独立决策模块，无提示模板要求。"""
+        name = module_config.get("decision", {}).get("name", "")
+        if name not in self.decision_interfaces:
+            raise ValueError(f"决策接口未找到: {name}")
+        if module_name in self.decision_modules:
+            raise ValueError(f"决策模块已注册: {module_name}")
+        module = DecisionModule(module_name, self.decision_interfaces[name])
+        self.decision_modules[module_name] = module
         return module
 
     def get_llm_interface_info(self) -> Dict[str, Dict]:
