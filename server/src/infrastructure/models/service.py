@@ -3,14 +3,15 @@ from typing import Dict, Optional
 from src.infrastructure.models.audio.interface import AudioModelAPIFactory, AudioModelAPIInterface
 from src.infrastructure.models.audio.module import AudioModelModule
 from src.infrastructure.models.client_execution import ClientModelExecutor
-from src.infrastructure.models.decision.interface import DecisionAPIFactory, DecisionAPIInterface
-from src.infrastructure.models.decision.module import DecisionModule
 from src.infrastructure.models.llm.interface import LLMAPIFactory, LLMAPIInterface
 from src.infrastructure.models.llm.module import LLMModule
 from src.infrastructure.models.llm.prompts import PromptManager
 from src.infrastructure.models.vlm.interface import VLMAPIFactory, VLMAPIInterface
 from src.infrastructure.models.vlm.module import VLMModule
 from src.utils.logger import get_logger
+
+from .decision.interface import DecisionAPIFactory, DecisionAPIInterface
+from .decision.module import DecisionModule
 
 
 class LLMService:
