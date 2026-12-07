@@ -131,6 +131,7 @@ type LlmConfigInfo = {
   available_vlms: Record<string, LlmInterfaceConfig>;
   available_audio_models: Record<string, LlmInterfaceConfig>;
   available_embeddings: Record<string, LlmInterfaceConfig>;
+  available_decision_models: Record<string, LlmInterfaceConfig>;
   call_transport: { enabled?: boolean; realtime_speech?: Record<string, unknown>; [key: string]: unknown };
   call_setup_timeout: number | string;
   client_model_types: ClientModelType[];
@@ -147,8 +148,8 @@ const modelPanels = [
   {
     title: '模型 Interface（供应商接口）',
     Editor: LlmInterfacesDraftEditor,
-    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings }: LlmConfigInfo) =>
-      ({ available_llms, available_vlms, available_audio_models, available_embeddings }),
+    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_decision_models }: LlmConfigInfo) =>
+      ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_decision_models }),
   },
   {
     title: '用户自填写 Interface',
@@ -1727,6 +1728,7 @@ function LlmInterfacesDraftEditor({
       <InterfaceEditor title="文本模型 Interface" kind="available_llms" rows={currentDraft.available_llms} onChange={updateInterfaces} />
       <InterfaceEditor title="视觉模型 Interface" kind="available_vlms" rows={currentDraft.available_vlms} onChange={updateInterfaces} />
       <InterfaceEditor title="音频模型 Interface" kind="available_audio_models" rows={currentDraft.available_audio_models} onChange={updateInterfaces} />
+      <InterfaceEditor title="决策模型 Interface" kind="available_decision_models" rows={currentDraft.available_decision_models ?? {}} onChange={updateInterfaces} />
       <InterfaceEditor title="嵌入模型 Interface" kind="available_embeddings" rows={currentDraft.available_embeddings ?? {}} onChange={updateInterfaces} />
     </div>
   );
@@ -1951,7 +1953,7 @@ function LlmModuleBindingDraftEditor({
         llmNames={llmNames}
         vlmNames={vlmNames}
         audioNames={audioNames}
-        serverNames={{ embedding: Object.keys(currentDraft.available_embeddings ?? {}) }}
+        serverNames={{ embedding: Object.keys(currentDraft.available_embeddings ?? {}), decision: Object.keys(currentDraft.available_decision_models ?? {}) }}
         clientTypes={currentDraft.client_model_types}
         clientEnabled={currentDraft.client_interfaces_enabled ?? true}
         onChange={updateBindings}
