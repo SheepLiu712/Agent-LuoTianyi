@@ -14,6 +14,7 @@ const ImageSource = preload("res://src/storage/history_image_source.gd")
 const MessageDelivery = preload("res://src/session/message_delivery.gd")
 const MessageAudio = preload("res://src/ui/message_audio.gd")
 const UiStyleController = preload("res://src/application/ui_style_controller.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const AppearancePreview = preload("res://src/ui/appearance_preview.gd")
@@ -331,7 +332,7 @@ func _apply_personalization_typography() -> bool:
 
 
 func _apply_bubble_text_colors(background: Color) -> void:
-	if background.get_luminance() < 0.42:
+	if AppearanceTheme.relative_luminance(background) < 0.42:
 		_text.add_theme_color_override("default_color", Color.WHITE if _is_own else Color("e3edf3"))
 		_time_text.add_theme_color_override("font_color", Color("9fb2bf"))
 	else:

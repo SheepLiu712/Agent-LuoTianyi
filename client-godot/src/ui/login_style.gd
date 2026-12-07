@@ -2,6 +2,7 @@ extends RefCounted
 ## 登录专用主题覆盖器：复制共享主题样式，并复用 Token 中的表面与阴影规则。
 
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const THEME := preload("res://theme/app_theme.tres")
 const STATES: Array[String] = ["normal", "hover", "pressed", "disabled", "focus"]
 
@@ -53,7 +54,7 @@ static func apply_dialog(
 	if panel != null:
 		var box := _copy("panel", "SettingsDialogSurface")
 		if box != null:
-			var dark_surface := is_dark or box.bg_color.get_luminance() < 0.4
+			var dark_surface := is_dark
 			if dark_surface:
 				box.bg_color = Tokens.NIGHT_SURFACE
 				box.border_color = Color(0, 0, 0, 0)
@@ -61,8 +62,8 @@ static func apply_dialog(
 				Tokens.apply_popup_shadow(box, is_crystal, DIALOG_SHADOW)
 			else:
 				Tokens.apply_modal_surface(box, Tokens.get_login_radius(is_crystal), DIALOG_SHADOW)
-				if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00")):
-					box.border_color = Color("6e5c00")
+				if AppearanceTheme.needs_outline(_accent(palette), box.bg_color, 3.0):
+					box.border_color = AppearanceTheme.ensure_contrast(_accent_deep(palette), box.bg_color, 3.0)
 					box.set_border_width_all(1)
 			box.set_corner_radius_all(Tokens.get_login_radius(is_crystal))
 			panel.add_theme_stylebox_override("panel", box)
@@ -153,14 +154,14 @@ static func _field_surface(is_dark: bool) -> Color:
 
 static func _field_border(palette: Dictionary, is_dark: bool, focused: bool) -> Color:
 	if focused:
-		return _accent(palette)
+		return AppearanceTheme.ensure_contrast(_accent(palette), _field_surface(is_dark), 3.0)
 	if is_dark:
 		return Color(0, 0, 0, 0)
 	return Color(_accent(palette).r, _accent(palette).g, _accent(palette).b, 0.35)
 
 
 static func _contrast_ink(color: Color) -> Color:
-	return Color("0b1a24") if color.get_luminance() > 0.55 else Color.WHITE
+	return AppearanceTheme.contrast_ink(color, Color("0b1a24"), Color.WHITE)
 
 
 static func _apply_texts(page: Control, palette: Dictionary, is_dark: bool) -> void:
@@ -214,11 +215,15 @@ static func style_field_frame(
 
 
 static func _apply_field_colors(field: LineEdit, palette: Dictionary, is_dark: bool) -> void:
+	var accent := _accent(palette)
+	var selection := Color(accent.r, accent.g, accent.b, 0.30)
+	var selected_surface := _field_surface(is_dark).blend(selection)
 	field.add_theme_color_override("caret_color", _accent(palette))
 	field.add_theme_color_override("font_color", _ink(is_dark))
 	field.add_theme_color_override("font_placeholder_color", _muted(is_dark))
 	field.add_theme_color_override("font_uneditable_color", _muted(is_dark))
-	field.add_theme_color_override("selection_color", Color(_accent(palette).r, _accent(palette).g, _accent(palette).b, 0.30))
+	field.add_theme_color_override("selection_color", selection)
+	field.add_theme_color_override("font_selected_color", _contrast_ink(selected_surface))
 
 
 static func _apply_server_field(field: LineEdit, palette: Dictionary, is_dark: bool) -> void:
@@ -233,7 +238,7 @@ static func _apply_server_field(field: LineEdit, palette: Dictionary, is_dark: b
 	var focus := _copy("focus", "LoginServerField")
 	if focus != null:
 		focus.bg_color = _field_surface(is_dark)
-		focus.border_color = _accent(palette)
+		focus.border_color = _field_border(palette, is_dark, true)
 		focus.set_border_width_all(2)
 		field.add_theme_stylebox_override("focus", focus)
 
@@ -243,7 +248,6 @@ static func _apply_primary(page: Control, palette: Dictionary, is_dark: bool) ->
 	if button == null:
 		return
 	var accent := _accent(palette)
-	var text_ink := _contrast_ink(accent)
 	var fills := {
 		"normal": accent,
 		"hover": _accent_hover(palette),
@@ -258,28 +262,53 @@ static func _apply_primary(page: Control, palette: Dictionary, is_dark: bool) ->
 		button.add_theme_stylebox_override(state, box)
 	var focus := _copy("focus", "LoginPrimary")
 	if focus != null:
-		focus.border_color = accent
+		var surface := Tokens.NIGHT_CHAT if is_dark else SURFACE_COLOR
+		focus.border_color = AppearanceTheme.ensure_contrast(accent, surface, 3.0)
 		button.add_theme_stylebox_override("focus", focus)
-	for color_name: String in [
-		"font_color", "font_focus_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"
-	]:
-		button.add_theme_color_override(color_name, text_ink)
+	button.add_theme_color_override("font_color", AppearanceTheme.palette_ink(accent))
+	button.add_theme_color_override("font_focus_color", AppearanceTheme.palette_ink(accent))
+	button.add_theme_color_override("font_hover_color", AppearanceTheme.palette_ink(fills["hover"]))
+	button.add_theme_color_override("font_pressed_color", AppearanceTheme.palette_ink(fills["pressed"]))
+	button.add_theme_color_override("font_hover_pressed_color", AppearanceTheme.palette_ink(fills["pressed"]))
 	button.add_theme_color_override("font_disabled_color", _muted(is_dark))
 
 
 static func _apply_links(page: Control, palette: Dictionary, is_dark: bool) -> void:
-	var link := _accent(palette) if is_dark else _accent_deep(palette)
 	for button: Button in page.find_children("*", "Button", true, false):
 		var variation := String(button.theme_type_variation)
-		if variation == "LoginLink":
-			button.add_theme_color_override("font_color", link)
-			button.add_theme_color_override("font_hover_color", _accent(palette))
-			button.add_theme_color_override("font_pressed_color", _accent_deep(palette))
-			button.add_theme_color_override("font_disabled_color", _muted(is_dark))
-		elif variation == "LoginMenuItem":
-			button.add_theme_color_override("font_color", _ink(is_dark))
-			button.add_theme_color_override("font_hover_color", _accent(palette))
-			button.add_theme_color_override("font_pressed_color", _accent(palette))
+		if variation in ["LoginLink", "LoginMenuItem"]:
+			_apply_link(button, palette, is_dark)
+
+
+static func _apply_link(button: Button, palette: Dictionary, is_dark: bool) -> void:
+	var surface := Tokens.NIGHT_CHAT if is_dark else SURFACE_COLOR
+	var link := _accent(palette) if is_dark else _accent_deep(palette)
+	var variation := String(button.theme_type_variation)
+	var normal_ink := _ink(is_dark) if variation == "LoginMenuItem" else link
+	button.add_theme_color_override("font_color", AppearanceTheme.ensure_contrast(normal_ink, surface))
+	button.add_theme_color_override("font_focus_color", AppearanceTheme.ensure_contrast(normal_ink, surface))
+	button.add_theme_color_override("font_disabled_color", _muted(is_dark))
+	_apply_control_focus(button, variation, palette, is_dark)
+	for state: String in ["hover", "pressed"]:
+		var box := _copy(state, "LoginLink")
+		if box == null:
+			continue
+		if is_dark:
+			box.bg_color = Tokens.NIGHT_RAISED
+		button.add_theme_stylebox_override(state, box)
+		var ink := AppearanceTheme.ensure_contrast(link, surface.blend(box.bg_color))
+		button.add_theme_color_override("font_" + state + "_color", ink)
+		if state == "pressed":
+			button.add_theme_color_override("font_hover_pressed_color", ink)
+
+
+static func _apply_control_focus(control: Control, variation: String, palette: Dictionary, is_dark: bool) -> void:
+	var focus := _copy("focus", variation)
+	if focus == null:
+		return
+	var surface := Tokens.NIGHT_CHAT if is_dark else SURFACE_COLOR
+	focus.border_color = AppearanceTheme.ensure_contrast(_accent(palette), surface, 3.0)
+	control.add_theme_stylebox_override("focus", focus)
 
 
 static func _apply_checks(page: Control, palette: Dictionary, is_dark: bool) -> void:
@@ -296,8 +325,13 @@ static func _apply_checks(page: Control, palette: Dictionary, is_dark: bool) -> 
 			check.add_theme_icon_override("unchecked_disabled", unchecked_icon)
 		check.add_theme_color_override("checkbox_checked_color", Color.WHITE)
 		check.add_theme_color_override("checkbox_unchecked_color", Color.WHITE)
+		var surface := Tokens.NIGHT_CHAT if is_dark else SURFACE_COLOR
+		var hover_ink := AppearanceTheme.ensure_contrast(_accent(palette), surface)
+		_apply_control_focus(check, "LoginCheck", palette, is_dark)
 		check.add_theme_color_override("font_color", _ink(is_dark))
-		check.add_theme_color_override("font_hover_color", _accent(palette))
+		check.add_theme_color_override("font_focus_color", _ink(is_dark))
+		check.add_theme_color_override("font_hover_color", hover_ink)
+		check.add_theme_color_override("font_hover_pressed_color", hover_ink)
 		check.add_theme_color_override("font_pressed_color", _ink(is_dark))
 		check.add_theme_color_override("font_disabled_color", _muted(is_dark))
 
@@ -306,8 +340,8 @@ static func _make_check_icon(checked: bool, palette: Dictionary, is_dark: bool) 
 	var fill: Color = _accent(palette) if checked else _field_surface(is_dark)
 	var border: Color = _accent(palette) if checked else _muted(is_dark)
 	var mark := (
-		'<path d="m4.8 9.2 2.8 2.8 5.6-6.2" fill="none" stroke="#FFFFFF" stroke-width="2.1" '
-		+ 'stroke-linecap="round" stroke-linejoin="round"/>'
+		('<path d="m4.8 9.2 2.8 2.8 5.6-6.2" fill="none" stroke="#%s" stroke-width="2.1" '
+		+ 'stroke-linecap="round" stroke-linejoin="round"/>') % _contrast_ink(fill).to_html(false)
 		if checked else ""
 	)
 	var rect := (
@@ -346,8 +380,8 @@ static func _apply_popup(popup: PopupPanel, is_crystal: bool, is_dark: bool, pal
 		box.set_border_width_all(0)
 	else:
 		box.border_color = (
-			palette.get("deep", Tokens.ACCENT_DEEP)
-			if palette.get("deep", Tokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
+			AppearanceTheme.ensure_contrast(_accent_deep(palette), box.bg_color, 3.0)
+			if AppearanceTheme.needs_outline(_accent(palette), box.bg_color, 3.0)
 			else (POPUP_BORDER_CRYSTAL if is_crystal else POPUP_BORDER_FLAT)
 		)
 		box.set_border_width_all(1)

@@ -3,6 +3,7 @@ extends RefCounted
 
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
 const SegmentedControl = preload("res://src/ui/segmented_control.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 
 const BADGE_LOCAL := "local"
 const BADGE_CLOUD := "cloud"
@@ -145,21 +146,32 @@ static func _style_dark_card(card: PanelContainer, is_dark: bool, palette: Dicti
 	var style := _ensure_own_panel_style(card)
 	if style == null:
 		return
-	style.bg_color = DesignTokens.SETTINGS_CARD_BG_DARK if is_dark else DesignTokens.SETTINGS_CARD_BG
+	# Preserve scene padding, but refresh alpha from SettingsCard after every theme change.
+	card.remove_theme_stylebox_override("panel")
+	var inherited := card.get_theme_stylebox("panel", "SettingsCard") as StyleBoxFlat
+	var accent: Color = palette.get("accent", DesignTokens.ACCENT)
+	var surface := DesignTokens.SETTINGS_CARD_BG_DARK if is_dark else AppearanceTheme.mix_surface(
+		DesignTokens.SETTINGS_CARD_BG, accent, "card"
+	)
+	surface.a = inherited.bg_color.a if inherited != null else 1.0
+	style.bg_color = surface
+	card.add_theme_stylebox_override("panel", style)
 	if is_dark:
 		style.border_color = Color(0, 0, 0, 0)
 		style.set_border_width_all(0)
 		return
 	var is_danger := card.has_meta(META_DANGER) and bool(card.get_meta(META_DANGER))
 	var deep: Color = palette.get("deep", DesignTokens.ACCENT_DEEP)
-	style.border_color = _card_light_border(is_danger, deep)
+	style.border_color = _card_light_border(is_danger, accent, deep, surface)
 	style.set_border_width_all(1)
 
 
-static func _card_light_border(is_danger: bool, deep: Color) -> Color:
+static func _card_light_border(is_danger: bool, accent: Color, deep: Color, surface: Color) -> Color:
 	if is_danger:
 		return DesignTokens.SETTINGS_DANGER_BORDER
-	return deep if deep.is_equal_approx(Color("6e5c00")) else DesignTokens.BORDER_FLAT
+	if AppearanceTheme.needs_outline(accent, surface, 3.0):
+		return AppearanceTheme.ensure_contrast(deep, surface, 3.0)
+	return DesignTokens.BORDER_FLAT
 
 
 static func _style_dark_label(label: Label, is_dark: bool) -> void:

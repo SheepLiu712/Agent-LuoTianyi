@@ -15,7 +15,6 @@ const DYNAMIC_DETAIL_SCENE = preload("res://scenes/ui/dynamics/dynamic_detail.ts
 const POST_ROW_SCENE = preload("res://scenes/ui/dynamics/dynamic_post_row.tscn")
 const PUBLISH_OVERLAY_SCENE = preload("res://scenes/ui/dynamics/publish_overlay.tscn")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
-const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
@@ -488,7 +487,7 @@ func _on_theme_transition_starting(
 ) -> void:
 	if not visible:
 		return
-	ThemeTransition.begin_on_viewport(self, expand_new, ThemeTransition.NO_ORIGIN, _ui_style)
+	_ui_style.begin_appearance_transition(self, expand_new)
 
 
 func _on_controller_changed() -> void:

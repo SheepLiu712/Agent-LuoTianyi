@@ -4,6 +4,7 @@ extends PanelContainer
 signal segment_selected(id: Variant)
 
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 
 const BUTTON_HEIGHT := 28.0
 const TRACK_PADDING := 2.0
@@ -125,15 +126,16 @@ func _on_button_pressed(id: Variant) -> void:
 
 
 func _apply_palette_colors() -> void:
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	_track_style.bg_color = DesignTokens.CONTROL_TRACK_DARK if _is_dark else DesignTokens.CONTROL_TRACK
 	_normal_style.bg_color = Color.TRANSPARENT
 	_hover_style.bg_color = DesignTokens.CONTROL_HOVER_DARK if _is_dark else DesignTokens.CONTROL_HOVER
 	_active_style.bg_color = DesignTokens.CONTROL_ACTIVE_BG_DARK if _is_dark else DesignTokens.SURFACE_WHITE
+	var accent := get_theme_color("accent", "Appearance") if has_theme_color("accent", "Appearance") else _accent_deep
+	var needs_outline := AppearanceTheme.needs_outline(accent, _active_style.bg_color, 3.0)
 	_active_style.set_border_width_all(0 if _is_dark else 1)
 	_active_style.border_color = (
 		Color(0, 0, 0, 0) if _is_dark
-		else (_accent_deep if yellow else DesignTokens.CONTROL_BORDER)
+		else (AppearanceTheme.ensure_contrast(_accent_deep, _active_style.bg_color, 3.0) if needs_outline else DesignTokens.CONTROL_BORDER)
 	)
 
 

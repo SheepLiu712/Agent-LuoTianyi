@@ -96,15 +96,29 @@ func setup(logger: ClientLog, runtime: RuntimeEnvironment = null) -> void:
 func set_ui_style(style: UiStyleController) -> void:
 	_disconnect_ui_style()
 	_ui_style = style
-	if _ui_style != null and not _ui_style.style_changed.is_connected(_apply_log_theme):
-		_ui_style.style_changed.connect(_apply_log_theme)
+	if _ui_style != null:
+		if not _ui_style.style_changed.is_connected(_apply_log_theme):
+			_ui_style.style_changed.connect(_apply_log_theme)
+		if not _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
+			_ui_style.appearance_transition_starting.connect(_on_theme_transition_starting)
 	if is_node_ready():
 		_apply_log_theme()
 
 
 func _disconnect_ui_style() -> void:
-	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_log_theme):
+	if _ui_style == null:
+		return
+	if _ui_style.style_changed.is_connected(_apply_log_theme):
 		_ui_style.style_changed.disconnect(_apply_log_theme)
+	if _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
+		_ui_style.appearance_transition_starting.disconnect(_on_theme_transition_starting)
+
+
+func _on_theme_transition_starting(
+	expand_new: bool, _origin_viewport: Viewport, _origin_pos: Vector2
+) -> void:
+	if visible and _ui_style != null:
+		_ui_style.begin_appearance_transition(self, expand_new)
 
 
 func set_logger(logger: ClientLog) -> void:

@@ -3,6 +3,7 @@ extends HBoxContainer
 
 const ClientPreferences = preload("res://src/application/client_preferences.gd")
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const DEFAULT_LAYOUT_ID := ClientPreferences.WORKSPACE_AVATAR_LEFT
 const LAYOUT_IDS: PackedStringArray = [
 	ClientPreferences.WORKSPACE_AVATAR_LEFT,
@@ -37,7 +38,6 @@ const BLOCK_RADIUS := 3
 const AVATAR_STRETCH_RATIO := 0.52
 const CARD_RADIUS := 8
 const HOVER_ALPHA := 0.0
-const YELLOW_ACCENT_DEEP := Color("6e5c00")
 
 signal layout_selected(layout_id: String)
 
@@ -192,8 +192,8 @@ func _resolve_label_ink(is_active: bool) -> Color:
 	return Tokens.CONTROL_INK_DARK if _is_dark else Tokens.CONTROL_INK
 
 
-func _is_yellow_outline() -> bool:
-	return not _is_dark and _accent_deep.is_equal_approx(YELLOW_ACCENT_DEEP)
+func _needs_accent_outline(surface: Color) -> bool:
+	return not _is_dark and AppearanceTheme.needs_outline(_accent, surface, 3.0)
 
 
 func _update_card_style(box: StyleBoxFlat, is_active: bool, is_hovered: bool) -> void:
@@ -211,7 +211,10 @@ func _apply_active_card_style(box: StyleBoxFlat) -> void:
 		box.border_color = Color(0, 0, 0, 0)
 		return
 	box.bg_color = _accent_soft
-	box.border_color = _accent_deep if _is_yellow_outline() else _accent
+	box.border_color = (
+		AppearanceTheme.ensure_contrast(_accent_deep, box.bg_color, 3.0)
+		if _needs_accent_outline(box.bg_color) else _accent
+	)
 
 
 func _apply_inactive_card_style(box: StyleBoxFlat, is_hovered: bool) -> void:
@@ -252,4 +255,6 @@ func _refresh_wireframe_blocks(entry: LayoutCardEntry, border: Color, width: int
 func _resolve_wireframe_border() -> Color:
 	if _is_dark:
 		return Color(0, 0, 0, 0)
-	return _accent_deep if _is_yellow_outline() else Tokens.BORDER_FLAT
+	if _needs_accent_outline(Tokens.WINDOW_BG_FLAT):
+		return AppearanceTheme.ensure_contrast(_accent_deep, Tokens.WINDOW_BG_FLAT, 3.0)
+	return Tokens.BORDER_FLAT

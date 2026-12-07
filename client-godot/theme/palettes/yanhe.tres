@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "yanhe"
+accent = Color(0, 1, 0.8, 1.0)
+hover = Color(0, 0.87843137, 0.70588235, 1.0)
+deep = Color(0, 0.47843137, 0.36862745, 1.0)
+soft = Color(0.90196078, 1, 0.97647059, 1.0)
+tint = Color(0.8, 1, 0.95294118, 1.0)

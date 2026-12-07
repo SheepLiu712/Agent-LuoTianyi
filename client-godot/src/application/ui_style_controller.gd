@@ -6,12 +6,14 @@ signal style_changed
 signal appearance_transition_starting(expand_new: bool, origin_viewport: Viewport, origin_pos: Vector2)
 
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
+const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const Preferences = preload("res://src/application/client_preferences.gd")
-const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
 const THEME_PATH := "res://theme/app_theme.tres"
 const AppTheme: Theme = preload(THEME_PATH)
+const NO_TRANSITION_ORIGIN := Vector2(-1.0, -1.0)
 const THEME_AFFECTING_KEYS: Array[String] = [
-	"ui_style", "theme_mode", "crystal_alpha", "accent_preset",
+	"ui_style", "theme_mode", "crystal_alpha", "accent_preset", "dark_accent_preset",
 	"font_family", "chat_font_size", "chat_density", "image_thumb_max",
 	"chat_wallpaper_enabled", "chat_wallpaper_path", "chat_wallpaper_blur", "chat_wallpaper_mask",
 	"reduced_motion", "default_preview_image",
@@ -74,6 +76,12 @@ var _pending_origin_pos := Vector2(-1.0, -1.0)
 var _has_pending_origin := false
 var _applied_font_family := ""
 var _applied_chat_font_size := -1
+var _system_theme_poll_elapsed := 0.0
+var _applied_appearance_signature: Dictionary = {}
+var _transition_generation := 0
+var _active_transition_viewports: Dictionary[int, WeakRef] = {}
+var _transition_watchers: Dictionary[int, Dictionary] = {}
+var _queued_appearance_change := false
 static var _system_font_cache: Dictionary = {}
 
 
@@ -117,6 +125,10 @@ func set_transition_origin(origin_viewport: Viewport, origin_pos: Vector2) -> vo
 	_has_pending_origin = true
 
 
+func clear_transition_origin() -> void:
+	_consume_transition_origin()
+
+
 func _consume_transition_origin() -> Dictionary:
 	var vp: Viewport = null
 	if _pending_origin_vp != null:
@@ -131,7 +143,7 @@ func _consume_transition_origin() -> Dictionary:
 
 
 func _appearance_signature() -> Dictionary:
-	return {"dark": is_dark(), "accent": get_active_theme_id()}
+	return {"dark": is_dark(), "accent": get_active_theme_id(), "revision": AppearanceTheme.get_revision()}
 
 
 func _notify_appearance_transition(previous: Dictionary) -> void:
@@ -147,13 +159,34 @@ func _notify_appearance_transition(previous: Dictionary) -> void:
 
 
 func set_window_system(ws: WindowSystem) -> void:
-	var previous := _appearance_signature()
+	var previous := _applied_appearance_signature.duplicate()
+	if previous.is_empty():
+		previous = _appearance_signature()
 	_window_system = ws
 	var next := _appearance_signature()
 	_notify_appearance_transition(previous)
 	if next != previous:
 		_apply_theme()
 		style_changed.emit()
+	else:
+		_applied_appearance_signature = next
+
+
+func poll_system_theme(delta: float) -> void:
+	# Registry revisions can change even when the mode and palette ID stay fixed.
+	_system_theme_poll_elapsed += delta
+	if _system_theme_poll_elapsed < AppearanceTheme.Config.system_theme_poll_seconds:
+		return
+	_system_theme_poll_elapsed = 0.0
+	var next := _appearance_signature()
+	if next == _applied_appearance_signature:
+		return
+	if not _active_transition_viewports.is_empty():
+		_queued_appearance_change = true
+		return
+	_notify_appearance_transition(_applied_appearance_signature)
+	_apply_theme()
+	style_changed.emit()
 
 
 func set_preferences(prefs: Preferences) -> void:
@@ -168,11 +201,25 @@ func set_preferences(prefs: Preferences) -> void:
 
 
 func sync_from_preferences(prefs: Preferences) -> void:
+	sync_from_preference_change(prefs, [])
+
+
+func sync_from_preference_change(prefs: Preferences, changed_keys: Array[String]) -> void:
 	if prefs == null:
 		return
-	var previous := _appearance_signature()
+	var play_transition := true
+	if not _active_transition_viewports.is_empty():
+		if _is_appearance_only_change(changed_keys):
+			_queued_appearance_change = true
+			return
+		_cancel_active_transitions()
+		play_transition = false
+	var previous := _applied_appearance_signature.duplicate()
 	_read_preferences(prefs)
-	_notify_appearance_transition(previous)
+	if play_transition:
+		_notify_appearance_transition(previous)
+	else:
+		_consume_transition_origin()
 	_apply_theme()
 	style_changed.emit()
 
@@ -187,8 +234,111 @@ func _read_preferences(prefs: Preferences) -> void:
 func _on_preferences_changed(keys: Array[String]) -> void:
 	for key: String in keys:
 		if THEME_AFFECTING_KEYS.has(key):
-			sync_from_preferences(_preferences)
+			sync_from_preference_change(_preferences, keys)
 			return
+
+
+func _is_appearance_only_change(keys: Array[String]) -> bool:
+	if keys.is_empty():
+		return false
+	for key: String in keys:
+		if key not in ["theme_mode", "accent_preset", "dark_accent_preset"]:
+			return false
+	return true
+
+
+func register_appearance_transition(vp: Viewport) -> int:
+	if not is_instance_valid(vp):
+		return -1
+	var viewport_id := vp.get_instance_id()
+	if _active_transition_viewports.has(viewport_id):
+		return -1
+	var token := _transition_generation
+	_active_transition_viewports[viewport_id] = weakref(vp)
+	var invalidated := _on_transition_viewport_invalidated.bind(token, viewport_id)
+	_transition_watchers[viewport_id] = {"viewport": weakref(vp), "callback": invalidated}
+	for signal_name in [&"visibility_changed", &"size_changed", &"close_requested", &"tree_exiting"]:
+		if vp.has_signal(signal_name):
+			vp.connect(signal_name, invalidated)
+	return token
+
+
+func finish_appearance_transition(token: int, viewport_id: int) -> void:
+	if token != _transition_generation:
+		return
+	_disconnect_transition_viewport(viewport_id)
+	_active_transition_viewports.erase(viewport_id)
+	if _active_transition_viewports.is_empty() and _queued_appearance_change:
+		_apply_queued_appearance.call_deferred()
+
+
+func begin_appearance_transition(
+	vp: Viewport, expand_new: bool, origin: Vector2 = NO_TRANSITION_ORIGIN
+) -> void:
+	var token := register_appearance_transition(vp)
+	if token < 0:
+		return
+	var viewport_id := vp.get_instance_id()
+	var completed := finish_appearance_transition.bind(token, viewport_id)
+	if ThemeTransition.begin_on_viewport(
+		vp, expand_new, origin, self, AppearanceTheme.Config.transition_duration, completed
+	) == null:
+		finish_appearance_transition(token, viewport_id)
+
+
+func _on_transition_viewport_invalidated(token: int, viewport_id: int) -> void:
+	if token != _transition_generation:
+		return
+	var apply_latest := _queued_appearance_change
+	_cancel_active_transitions()
+	if apply_latest:
+		_apply_latest_queued_appearance(false)
+
+
+func _disconnect_transition_viewport(viewport_id: int) -> void:
+	var watcher: Dictionary = _transition_watchers.get(viewport_id, {})
+	var reference: WeakRef = watcher.get("viewport")
+	var vp := reference.get_ref() as Viewport if reference != null else null
+	var callback: Callable = watcher.get("callback", Callable())
+	if is_instance_valid(vp) and callback.is_valid():
+		for signal_name in [&"visibility_changed", &"size_changed", &"close_requested", &"tree_exiting"]:
+			if vp.has_signal(signal_name) and vp.is_connected(signal_name, callback):
+				vp.disconnect(signal_name, callback)
+	_transition_watchers.erase(viewport_id)
+
+
+func _apply_queued_appearance() -> void:
+	if not _queued_appearance_change or not _active_transition_viewports.is_empty():
+		return
+	_apply_latest_queued_appearance(true)
+
+
+func _apply_latest_queued_appearance(animate: bool) -> void:
+	_queued_appearance_change = false
+	var previous := _applied_appearance_signature.duplicate()
+	if _preferences != null:
+		_read_preferences(_preferences)
+	if _appearance_signature() == previous:
+		_consume_transition_origin()
+		return
+	if animate:
+		_notify_appearance_transition(previous)
+	else:
+		_consume_transition_origin()
+	_apply_theme()
+	style_changed.emit()
+
+
+func _cancel_active_transitions() -> void:
+	_transition_generation += 1
+	for viewport_id: int in _active_transition_viewports:
+		var reference: WeakRef = _active_transition_viewports[viewport_id]
+		var viewport := reference.get_ref() as Viewport
+		_disconnect_transition_viewport(viewport_id)
+		if is_instance_valid(viewport):
+			ThemeTransition.cancel(viewport)
+	_active_transition_viewports.clear()
+	_queued_appearance_change = false
 
 
 func is_dark() -> bool:
@@ -210,17 +360,30 @@ func get_accent_preset() -> String:
 
 
 func get_active_theme_id() -> String:
-	return Preferences.THEME_NIGHT_ACCENT if is_dark() else get_accent_preset()
+	var dark := is_dark()
+	var active_id := get_accent_preset()
+	if dark:
+		var dark_id := str(_extended_values.get("dark_accent_preset", Preferences.THEME_NIGHT_ACCENT))
+		active_id = active_id if dark_id == "follow" else dark_id
+	if not AppearanceTheme.has_palette(active_id):
+		return Preferences.THEME_NIGHT_ACCENT if dark else AppearanceTheme.DEFAULT_PRESET
+	return active_id
 
 
 func get_accent_palette() -> Dictionary[String, Color]:
-	if is_dark():
-		return Preferences.get_night_accent_palette()
-	return Preferences.get_accent_palette(get_accent_preset())
+	return AppearanceTheme.palette(get_active_theme_id())
+
+
+func get_resolved_palette() -> Dictionary:
+	return AppearanceTheme.resolve_palette(get_active_theme_id(), is_dark())
+
+
+func get_semantic_color(role: String) -> Color:
+	return AppearanceTheme.role_color(role, is_dark(), get_resolved_palette())
 
 
 func is_yellow_accent() -> bool:
-	return not is_dark() and get_accent_preset() == "qingxian"
+	return bool(get_resolved_palette().get("needs_outline", false))
 
 
 ## 登录页彩蛋：等概率随机切换七套主题之一，排除当前生效主题，保证点一次必变。
@@ -238,6 +401,7 @@ func randomize_accent_theme(origin_viewport: Viewport, origin_pos: Vector2) -> b
 	var updates: Dictionary[String, Variant] = {}
 	if picked == Preferences.THEME_NIGHT_ACCENT:
 		updates["theme_mode"] = Preferences.THEME_DARK
+		updates["dark_accent_preset"] = Preferences.THEME_NIGHT_ACCENT
 	else:
 		updates["accent_preset"] = picked
 		updates["theme_mode"] = Preferences.THEME_LIGHT
@@ -269,15 +433,18 @@ static func compute_sidebar_palette(palette: Dictionary, dark: bool) -> Dictiona
 	var surface_base := Tokens.NIGHT_SURFACE if dark else Color("e8f2f8")
 	var border_base := Tokens.NIGHT_BORDER if dark else Color("dbe7f0")
 	var search_base := Tokens.NIGHT_RAISED if dark else Tokens.SURFACE_WHITE
+	var surface := AppearanceTheme.mix_surface(surface_base, accent, "sidebar")
+	var selected_block := Color(accent.r, accent.g, accent.b, 0.20 if dark else 0.16)
+	var selected_ink: Color = palette.get("text_accent", accent if dark else deep)
 	var result: Dictionary[String, Color] = {
-		"surface": surface_base.lerp(accent, 0.04 if dark else 0.08),
+		"surface": surface,
 		"border": border_base.lerp(accent, 0.18),
 		"hover": Color(accent.r, accent.g, accent.b, 0.12 if dark else 0.09),
 		"selected": Color(accent.r, accent.g, accent.b, 0.18 if dark else 0.14),
 		"selected_border": Color(accent.r, accent.g, accent.b, 0.55),
-		"selected_block": Color(accent.r, accent.g, accent.b, 0.20 if dark else 0.16),
+		"selected_block": selected_block,
 		"selected_block_border": Color(accent.r, accent.g, accent.b, 0.48),
-		"selected_ink": accent if dark else deep,
+		"selected_ink": AppearanceTheme.ensure_contrast(selected_ink, surface.blend(selected_block)),
 		"normal_ink": Tokens.CONTROL_INK_DARK if dark else Color("3f5563"),
 		"title_ink": Tokens.SETTINGS_INK_DARK if dark else Color("3f5563"),
 		"muted_ink": Tokens.SETTINGS_MUTED_DARK if dark else Tokens.SETTINGS_MUTED,
@@ -290,11 +457,11 @@ static func compute_sidebar_palette(palette: Dictionary, dark: bool) -> Dictiona
 
 
 static func get_contrast_ink(color: Color) -> Color:
-	return Color("0b1a24") if color.get_luminance() > 0.45 else Color.WHITE
+	return AppearanceTheme.palette_ink(color)
 
 
 func get_sidebar_palette() -> Dictionary[String, Color]:
-	return compute_sidebar_palette(get_accent_palette(), is_dark())
+	return compute_sidebar_palette(get_resolved_palette(), is_dark())
 
 
 func get_font_family() -> String:
@@ -320,8 +487,43 @@ func get_wallpaper_config() -> Dictionary:
 		"mask": _extended_values.get("chat_wallpaper_mask", 35)}
 
 
-func _crystal_opacity(legacy: float) -> float:
-	return legacy if _preferences == null else get_crystal_alpha()
+func _surface_alpha(stylebox: StyleBoxFlat, role: String = "") -> float:
+	return get_crystal_alpha() if is_crystal() and _is_transparent_surface(stylebox, role) else 1.0
+
+
+func _is_transparent_surface(stylebox: StyleBoxFlat, role: String = "") -> bool:
+	if not role.is_empty() and AppearanceTheme.Config.transparent_style_slots.has(role):
+		return true
+	return _matches_surface_slot(stylebox, AppearanceTheme.Config.transparent_style_slots)
+
+
+func _find_surface_category(stylebox: StyleBoxFlat, slots: PackedStringArray) -> String:
+	for category: String in AppearanceTheme.Config.surface_mix_slots:
+		if _matches_surface_slot(stylebox, AppearanceTheme.Config.surface_mix_slots[category]):
+			return category
+	return "transparent" if _matches_surface_slot(stylebox, slots) else ""
+
+
+func _matches_surface_slot(stylebox: StyleBoxFlat, slots: PackedStringArray) -> bool:
+	for slot: String in slots:
+		var parts := slot.split(".")
+		if parts.size() == 2 and _theme.has_stylebox(parts[1], parts[0]):
+			if _theme.get_stylebox(parts[1], parts[0]) == stylebox:
+				return true
+	return false
+
+
+func _configured_surface_color(stylebox: StyleBoxFlat, color: Color, role: String = "") -> Color:
+	var category := _find_surface_category(stylebox, PackedStringArray())
+	if category.is_empty() and not role.is_empty():
+		for key: String in AppearanceTheme.Config.surface_mix_slots:
+			if role in AppearanceTheme.Config.surface_mix_slots[key]:
+				category = key
+				break
+	if not is_dark() and not category.is_empty() and category != "transparent":
+		color = AppearanceTheme.mix_surface(color, get_accent_palette().get("accent", Tokens.ACCENT), category)
+	color.a = _surface_alpha(stylebox, role)
+	return color
 
 
 func apply_view(view: Node, icons: Dictionary = {}) -> void:
@@ -357,7 +559,7 @@ func _apply_icon(button: Button, icon_name: String) -> void:
 	button.icon = load(Tokens.build_icon_path(icon_name, is_dark())) as Texture2D
 	button.expand_icon = false
 	button.add_theme_constant_override("icon_max_width", Tokens.ICON_SIZE)
-	button.add_theme_color_override("icon_disabled_color", Color(0.43, 0.51, 0.55, 0.68))
+	button.remove_theme_color_override("icon_disabled_color")
 
 
 static func get_status_palette(kind: String) -> Dictionary[String, Color]:
@@ -369,7 +571,7 @@ static func apply_banner_box(stylebox: StyleBoxFlat, kind: String, crystal: bool
 		return
 	var palette: Dictionary[String, Color] = get_status_palette(kind)
 	var bg: Color = palette.get("bg", Tokens.SURFACE_WHITE)
-	bg.a = 0.92 if crystal else 1.0
+	bg.a = 1.0
 	stylebox.bg_color = bg
 	stylebox.border_color = palette.get("border", Tokens.BORDER_FLAT)
 	stylebox.set_border_width_all(1)
@@ -387,7 +589,7 @@ func apply_banner_palette(stylebox: StyleBoxFlat, kind: String) -> void:
 	apply_banner_box(stylebox, kind, is_crystal())
 	if is_dark():
 		var surface: Color = Tokens.NIGHT_RAISED.lerp(palette.get("border", Tokens.NIGHT_BORDER), 0.08)
-		surface.a = _crystal_opacity(1.0) if is_crystal() else 1.0
+		surface.a = 1.0
 		stylebox.bg_color = surface
 		stylebox.border_color = Color(0, 0, 0, 0)
 		stylebox.set_border_width_all(0)
@@ -398,7 +600,7 @@ func apply_banner_palette(stylebox: StyleBoxFlat, kind: String) -> void:
 		stylebox.set_border_width_all(1)
 	else:
 		stylebox.bg_color = _surface_color(palette.get("bg", Tokens.SURFACE_WHITE))
-		stylebox.border_color = _appearance_color(palette.get("border", Tokens.BORDER_FLAT), false)
+		stylebox.border_color = palette.get("border", Tokens.BORDER_FLAT)
 		stylebox.set_border_width_all(1)
 
 
@@ -406,7 +608,7 @@ func get_status_text_color(kind: String) -> Color:
 	var text: Color = get_status_palette(kind).get("text", Tokens.SETTINGS_INK)
 	if is_dark():
 		return text.lightened(0.52)
-	return _appearance_color(text, true)
+	return text
 
 
 static func compute_bubble_visual(
@@ -435,15 +637,15 @@ func get_bubble_color(own: bool, base: Color) -> Color:
 	var visual := get_bubble_visual(own)
 	var color: Color = visual.get("bg", base)
 	if is_crystal():
-		color.a = _crystal_opacity(color.a)
+		color.a = 1.0
 	return color
 
 
 func get_time_chip_color(base: Color) -> Color:
-	var color: Color = Tokens.TIME_CHIP_CRYSTAL if is_crystal() else base
-	color = _appearance_color(color, false)
-	if is_crystal():
-		color.a = _crystal_opacity(color.a)
+	var color: Color = Tokens.NIGHT_TIME_CHIP if is_dark() else (
+		Tokens.TIME_CHIP_CRYSTAL if is_crystal() else base
+	)
+	color.a = 1.0
 	return color
 
 
@@ -453,7 +655,7 @@ func apply_bubble_style(stylebox: StyleBoxFlat, own: bool) -> void:
 	stylebox.border_color = visual.get("border", Color(0, 0, 0, 0))
 	stylebox.set_border_width_all(int(visual.get("border_width", 1)))
 	var color := stylebox.bg_color
-	color.a = minf(color.a, _crystal_opacity(0.94)) if is_crystal() else 1.0
+	color.a = 1.0
 	stylebox.bg_color = color
 	if is_crystal() and not is_dark():
 		stylebox.shadow_color = Tokens.SHADOW_BUBBLE
@@ -463,12 +665,14 @@ func apply_bubble_style(stylebox: StyleBoxFlat, own: bool) -> void:
 		_clear_shadow(stylebox)
 
 
-func apply_surface_style(stylebox: StyleBoxFlat) -> void:
+func apply_surface_style(
+	stylebox: StyleBoxFlat, role: String = "", base_color: Color = Color.TRANSPARENT
+) -> void:
 	stylebox.set_corner_radius_all(Tokens.get_surface_radius(is_crystal()))
+	var light_surface := stylebox.bg_color if base_color.a == 0.0 else base_color
 	if is_dark():
 		var color := Tokens.NIGHT_SURFACE
-		color.a = _crystal_opacity(1.0) if is_crystal() else 1.0
-		stylebox.bg_color = color
+		stylebox.bg_color = _configured_surface_color(stylebox, color, role)
 		stylebox.border_color = Color(0, 0, 0, 0)
 		stylebox.set_border_width_all(0)
 	else:
@@ -477,9 +681,7 @@ func apply_surface_style(stylebox: StyleBoxFlat) -> void:
 			stylebox.border_color = get_accent_palette().get("deep", Tokens.ACCENT_DEEP)
 		else:
 			stylebox.border_color = Tokens.BORDER_CRYSTAL if is_crystal() else Tokens.BORDER_FLAT
-		var color := stylebox.bg_color
-		color.a = _crystal_opacity(0.92) if is_crystal() else 1.0
-		stylebox.bg_color = _appearance_color(color, false)
+		stylebox.bg_color = _configured_surface_color(stylebox, light_surface, role)
 	_apply_shadow(stylebox)
 
 
@@ -504,7 +706,7 @@ func apply_input_style(stylebox: StyleBoxFlat) -> void:
 	stylebox.set_corner_radius_all(Tokens.get_surface_radius(is_crystal()))
 	if is_dark():
 		var color := Tokens.NIGHT_RAISED
-		color.a = _crystal_opacity(1.0) if is_crystal() else 1.0
+		color.a = 1.0
 		stylebox.bg_color = color
 		stylebox.border_color = Color(0, 0, 0, 0)
 		stylebox.set_border_width_all(0)
@@ -516,8 +718,8 @@ func apply_input_style(stylebox: StyleBoxFlat) -> void:
 			else (Tokens.BORDER_CRYSTAL_INPUT if is_crystal() else Tokens.BORDER_FLAT)
 		)
 		var color := stylebox.bg_color
-		color.a = _crystal_opacity(0.90) if is_crystal() else 1.0
-		stylebox.bg_color = _appearance_color(color, false)
+		color.a = 1.0
+		stylebox.bg_color = color
 	stylebox.shadow_color = Tokens.SHADOW_CARD if is_crystal() else Tokens.SHADOW_CLEAR
 	stylebox.shadow_size = 3 if is_crystal() else 0
 	stylebox.shadow_offset = Vector2(0, 1) if is_crystal() else Vector2.ZERO
@@ -539,23 +741,19 @@ func apply_toast_style(stylebox: StyleBoxFlat, kind: String) -> void:
 	stylebox.set_corner_radius_all(Tokens.get_surface_radius(is_crystal()))
 	if is_dark():
 		var background := Tokens.NIGHT_RAISED.lerp(semantic_border, 0.10)
-		background.a = _crystal_opacity(1.0) if is_crystal() else 1.0
+		background.a = 1.0
 		stylebox.bg_color = background
 		stylebox.border_color = Color(0, 0, 0, 0)
 		stylebox.set_border_width_all(0)
 	else:
 		var background: Color = palette.get("bg", Color.WHITE)
-		if is_crystal():
-			var opacity := _crystal_opacity(0.94)
-			background.a = maxf(opacity, 0.72) if opacity < 0.55 else opacity
-		else:
-			background.a = 1.0
+		background.a = 1.0
 		stylebox.bg_color = _surface_color(background)
 		if is_yellow_accent():
 			var keep_semantic := kind in [StatusKind.SUCCESS, StatusKind.WARNING, StatusKind.ERROR]
 			stylebox.border_color = semantic_border if keep_semantic else get_accent_palette().get("deep", Tokens.ACCENT_DEEP)
 		else:
-			stylebox.border_color = _appearance_color(semantic_border, false)
+			stylebox.border_color = semantic_border
 		stylebox.set_border_width_all(1)
 
 
@@ -563,7 +761,7 @@ func apply_action_style(stylebox: StyleBoxFlat, state: String) -> void:
 	stylebox.set_corner_radius_all(Tokens.get_surface_radius(is_crystal()))
 	if state != "focus":
 		var color := stylebox.bg_color
-		color.a = minf(color.a, _crystal_opacity(0.94)) if is_crystal() else 1.0
+		color.a = 1.0
 		stylebox.bg_color = color
 	if is_crystal() and state in ["normal", "hover", "pressed"]:
 		Tokens.apply_action_shadow(stylebox)
@@ -574,13 +772,17 @@ func apply_action_style(stylebox: StyleBoxFlat, state: String) -> void:
 func apply_primary_button(button: Button, palette: Dictionary = {}) -> void:
 	if button == null:
 		return
-	var colors := palette if not palette.is_empty() else get_accent_palette()
+	var colors := palette if not palette.is_empty() else get_resolved_palette()
 	var accent: Color = colors.get("accent", Tokens.ACCENT)
 	var hover: Color = colors.get("hover", Tokens.ACCENT_HOVER)
 	var pressed: Color = colors.get("deep", Tokens.ACCENT_DEEP)
 	var fills := {"normal": accent, "hover": hover, "pressed": pressed, "hover_pressed": pressed}
+	var variation := str(button.theme_type_variation)
 	for state: String in fills:
-		var box := button.get_theme_stylebox(state).duplicate() as StyleBoxFlat
+		var source: StyleBox = _original_theme.get_stylebox(state, variation) if not variation.is_empty() else null
+		if source == null:
+			source = _original_theme.get_stylebox(state, "Button")
+		var box := source.duplicate(true) as StyleBoxFlat if source != null else null
 		if box == null:
 			continue
 		box.bg_color = fills[state]
@@ -591,16 +793,27 @@ func apply_primary_button(button: Button, palette: Dictionary = {}) -> void:
 			box.border_color = Color(0, 0, 0, 0)
 			box.set_border_width_all(0)
 		button.add_theme_stylebox_override(state, box)
-	var ink := get_contrast_ink(accent)
-	for color_name: String in [
-		"font_color", "font_focus_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"
-	]:
-		button.add_theme_color_override(color_name, ink)
-	for color_name: String in [
-		"icon_normal_color", "icon_focus_color", "icon_hover_color",
-		"icon_pressed_color", "icon_hover_pressed_color"
-	]:
-		button.add_theme_color_override(color_name, ink)
+	var inks := _primary_state_inks(colors)
+	for state: String in inks:
+		for slot: String in _button_ink_slots(state):
+			button.add_theme_color_override(slot, inks[state])
+
+
+static func _primary_state_inks(palette: Dictionary) -> Dictionary[String, Color]:
+	var normal: Color = palette.get("normal_ink", get_contrast_ink(palette.get("accent", Tokens.ACCENT)))
+	var hover: Color = palette.get("hover_ink", get_contrast_ink(palette.get("hover", Tokens.ACCENT_HOVER)))
+	var pressed: Color = palette.get("pressed_ink", get_contrast_ink(palette.get("deep", Tokens.ACCENT_DEEP)))
+	return {"normal": normal, "focus": normal, "hover": hover, "pressed": pressed, "hover_pressed": pressed}
+
+
+static func _button_ink_slots(state: String) -> PackedStringArray:
+	var font_slot := "font_color" if state == "normal" else "font_" + state + "_color"
+	return PackedStringArray([font_slot, "icon_" + state + "_color"])
+
+
+func _set_button_theme_ink(kind: String, state: String, ink: Color) -> void:
+	for slot: String in _button_ink_slots(state):
+		_theme.set_color(slot, kind, ink)
 
 
 func apply_navigation_rail_style(stylebox: StyleBoxFlat) -> void:
@@ -608,8 +821,8 @@ func apply_navigation_rail_style(stylebox: StyleBoxFlat) -> void:
 		return
 	var palette := get_sidebar_palette()
 	var surface: Color = palette.get("surface", Tokens.NAV_RAIL_BG_FLAT)
-	if is_crystal():
-		surface.a = _crystal_opacity(0.72)
+	# compute_sidebar_palette already applied the configured 8% tint.
+	surface.a = _surface_alpha(stylebox, "NavigationRail.panel")
 	stylebox.bg_color = surface
 	stylebox.border_color = palette.get("border", Tokens.NAV_RAIL_BORDER_FLAT)
 
@@ -625,14 +838,13 @@ func get_backdrop_gradient_colors() -> PackedColorArray:
 func apply_chat_card_style(stylebox: StyleBoxFlat) -> void:
 	if stylebox == null:
 		return
-	apply_surface_style(stylebox)
+	apply_surface_style(stylebox, "ChatSurface.panel")
 	if is_dark():
 		var color := Tokens.NIGHT_CHAT
-		color.a = _crystal_opacity(0.94) if is_crystal() else 1.0
-		stylebox.bg_color = color
+		stylebox.bg_color = _configured_surface_color(stylebox, color, "ChatSurface.panel")
 	else:
-		stylebox.bg_color = Tokens.CHAT_SURFACE_CRYSTAL if is_crystal() else Tokens.SURFACE_WHITE
-		stylebox.bg_color = _surface_color(stylebox.bg_color)
+		var color := Tokens.CHAT_SURFACE_CRYSTAL if is_crystal() else Tokens.SURFACE_WHITE
+		stylebox.bg_color = _configured_surface_color(stylebox, color, "ChatSurface.panel")
 	if not is_crystal():
 		_clear_shadow(stylebox)
 
@@ -649,7 +861,7 @@ func apply_composer_box_style(stylebox: StyleBoxFlat) -> void:
 		return
 	if is_dark():
 		var color := Tokens.NIGHT_RAISED
-		color.a = _crystal_opacity(0.96) if is_crystal() else 1.0
+		color.a = 1.0
 		stylebox.bg_color = color
 		stylebox.set_border_width_all(0)
 		stylebox.border_color = Color(0, 0, 0, 0)
@@ -669,97 +881,71 @@ func apply_composer_box_style(stylebox: StyleBoxFlat) -> void:
 func _apply_theme() -> void:
 	var signal_guard := ThemeSignalGuard.new(_theme)
 	_restore_theme_colors()
+	_apply_extended_theme()
 	_apply_panel_themes()
 	_apply_nested_input_styles()
 	_apply_dropdown_styles()
 	_apply_action_styles()
+	_apply_primary_button_inks()
+	_apply_dark_button_styles()
 	_apply_chat_icon_styles()
-	_apply_extended_theme()
 	_apply_navigation_styles()
-	var accent_palette := get_accent_palette()
-	ToggleSwitch.set_theme_accent(
-		accent_palette.get("accent", Tokens.ACCENT),
-		accent_palette.get("hover", Tokens.ACCENT_HOVER),
-		is_dark()
-	)
 	signal_guard.restore()
 	_theme.emit_changed()
 	_refresh_icons()
+	_applied_appearance_signature = _appearance_signature()
 
 
 func _restore_theme_colors() -> void:
+	# Drop runtime-only slots too, so dark-state additions cannot leak into light mode.
+	for kind in _theme.get_type_list():
+		for name in _theme.get_color_list(kind):
+			_theme.clear_color(name, kind)
+		for name in _theme.get_stylebox_list(kind):
+			if not _original_theme.get_stylebox_list(kind).has(name):
+				_theme.clear_stylebox(name, kind)
 	for kind in _original_theme.get_type_list():
 		for name in _original_theme.get_color_list(kind):
 			_theme.set_color(name, kind, _original_theme.get_color(name, kind))
 		for name in _original_theme.get_stylebox_list(kind):
-			var original := _original_theme.get_stylebox(name, kind) as StyleBoxFlat
-			var current := _stylebox_or_null(name, kind)
-			if original != null and current != null:
-				current.bg_color = original.bg_color
-				current.border_color = original.border_color
-				_copy_border_width(current, original)
-
-
-static func _copy_border_width(target: StyleBoxFlat, source: StyleBoxFlat) -> void:
-	target.border_width_left = source.border_width_left
-	target.border_width_top = source.border_width_top
-	target.border_width_right = source.border_width_right
-	target.border_width_bottom = source.border_width_bottom
+			var original := _original_theme.get_stylebox(name, kind)
+			if original != null:
+				_theme.set_stylebox(name, kind, original.duplicate(true))
 
 
 func _apply_extended_theme() -> void:
-	var visited: Array[int] = []
+	var palette := get_resolved_palette()
 	for kind in _theme.get_type_list():
 		for name in _theme.get_color_list(kind):
-			_theme.set_color(name, kind, _appearance_color(_theme.get_color(name, kind), true))
-		for name in _theme.get_stylebox_list(kind):
-			var box := _stylebox_or_null(name, kind)
-			if box == null or visited.has(box.get_instance_id()):
-				continue
-			visited.append(box.get_instance_id())
-			box.bg_color = _surface_color(box.bg_color)
-			if _has_visible_border(box):
-				box.border_color = _appearance_color(box.border_color, false)
+			var role := AppearanceTheme.role_for_slot(kind, name)
+			if not role.is_empty():
+				_theme.set_color(name, kind, AppearanceTheme.role_color(role, is_dark(), palette))
+	_apply_slot_overrides(palette)
+	_theme.set_color("accent", "Appearance", palette.get("accent", Tokens.ACCENT))
+	_theme.set_color("accent_hover", "Appearance", palette.get("hover", Tokens.ACCENT_HOVER))
+	_theme.set_color("accent_deep", "Appearance", palette.get("deep", Tokens.ACCENT_DEEP))
+	_theme.set_color("accent_ink", "Appearance", get_contrast_ink(palette.get("accent", Tokens.ACCENT)))
+	_theme.set_constant("is_dark", "Appearance", 1 if is_dark() else 0)
 	_apply_font_preferences()
 
 
-static func _has_visible_border(box: StyleBoxFlat) -> bool:
-	return (
-		box.border_width_left > 0
-		or box.border_width_top > 0
-		or box.border_width_right > 0
-		or box.border_width_bottom > 0
-	)
+func _apply_slot_overrides(palette: Dictionary) -> void:
+	for key: String in AppearanceTheme.Config.slot_overrides:
+		var parts := key.split(".")
+		if parts.size() != 2:
+			continue
+		var role: String = AppearanceTheme.Config.slot_overrides[key]
+		_theme.set_color(parts[1], parts[0], AppearanceTheme.role_color(role, is_dark(), palette))
+
+
+func _apply_primary_button_inks() -> void:
+	var inks := _primary_state_inks(get_resolved_palette())
+	for kind in ["PrimaryButton", "SettingsPrimaryButton"]:
+		for state: String in inks:
+			_set_button_theme_ink(kind, state, inks[state])
 
 
 func _surface_color(color: Color) -> Color:
-	color = _appearance_color(color, false)
-	if is_crystal() and color.a > 0.0:
-		color.a = _crystal_opacity(color.a)
-	return color
-
-
-func _appearance_color(color: Color, text: bool) -> Color:
-	var result := color
-	var active_theme := get_active_theme_id()
-	if (
-		active_theme not in ["tianyi", Preferences.THEME_NIGHT_ACCENT]
-		and color.h > 0.48
-		and color.h < 0.65
-	):
-		result = Color.from_hsv(get_accent_palette().get("accent", Tokens.ACCENT).h, color.s, color.v, color.a)
-	if is_dark():
-		result = _dark_color(result, text)
-	return result
-
-
-func _dark_color(color: Color, text: bool) -> Color:
-	if text and color.get_luminance() < 0.5:
-		return Color(0.84, 0.89, 0.93, color.a)
-	if not text and color.get_luminance() > 0.5:
-		var shade := Color("202e3b").lerp(Color("334a5d"), 1.0 - color.get_luminance())
-		shade.a = color.a
-		return shade
 	return color
 
 
@@ -786,12 +972,10 @@ func _apply_font_preferences() -> void:
 
 
 func _apply_navigation_styles() -> void:
+	apply_navigation_rail_style(_stylebox_or_null("panel", "NavigationRail"))
 	var palette := get_sidebar_palette()
 	var hover: Color = palette.get("hover", Tokens.NAV_HOVER_RGB)
 	var pressed: Color = palette.get("selected_block", Tokens.NAV_PRESSED_RGB)
-	if is_crystal():
-		hover.a = minf(hover.a, _crystal_opacity(0.72))
-		pressed.a = minf(pressed.a, _crystal_opacity(0.72))
 	var colors := {"normal": Color(0, 0, 0, 0), "hover": hover, "pressed": pressed, "hover_pressed": pressed}
 	for state in colors:
 		var navigation := _theme.get_stylebox(state, "NavigationButton") as StyleBoxFlat
@@ -814,7 +998,10 @@ func _apply_navigation_styles() -> void:
 	_theme.set_font_size("font_size", "NavigationButton", 12)
 	_theme.set_constant("h_separation", "NavigationButton", 8)
 	var normal_ink: Color = palette.get("normal_ink", Tokens.CONTROL_INK)
-	var selected_ink: Color = palette.get("selected_ink", Tokens.ACCENT_DEEP)
+	var surface: Color = palette.get("surface", Tokens.NAV_RAIL_BG_FLAT)
+	var selected_ink := AppearanceTheme.ensure_contrast(
+		palette.get("selected_ink", Tokens.ACCENT_DEEP), surface.blend(pressed)
+	)
 	_theme.set_color("font_color", "NavigationButton", normal_ink)
 	_theme.set_color("font_focus_color", "NavigationButton", selected_ink)
 	_theme.set_color("font_hover_color", "NavigationButton", selected_ink)
@@ -1040,10 +1227,11 @@ func _apply_action_styles() -> void:
 	var accent: Color = get_accent_palette().get("accent", Tokens.ACCENT)
 	var deep: Color = get_accent_palette().get("deep", Tokens.ACCENT_DEEP)
 	for variant in ["PrimaryButton", "SettingsButton", "SettingsPrimaryButton", "SettingsDangerButton", "ChatPillButton"]:
-		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
 			var style := _stylebox_or_null(state, variant)
 			if style == null:
 				continue
+			_apply_primary_action_fill(style, variant, state, accent, deep)
 			apply_action_style(style, state)
 			if is_dark():
 				if state == "focus":
@@ -1062,6 +1250,65 @@ func _apply_action_styles() -> void:
 			link.set_corner_radius_all(link_radius)
 
 
+func _apply_primary_action_fill(
+	style: StyleBoxFlat, variant: String, state: String, accent: Color, deep: Color
+) -> void:
+	if variant not in ["PrimaryButton", "SettingsPrimaryButton"]:
+		return
+	var palette := get_accent_palette()
+	style.bg_color = {
+		"normal": accent,
+		"hover": palette.get("hover", Tokens.ACCENT_HOVER),
+		"pressed": deep,
+		"hover_pressed": deep,
+	}.get(state, style.bg_color)
+
+
+func _apply_dark_button_styles() -> void:
+	if not is_dark():
+		return
+	var resolved := get_resolved_palette()
+	for kind in ["SettingsButton", "ChatPillButton", "SettingsDangerButton", "DropdownTrigger", "DropdownItemSelected"]:
+		for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+			_apply_dark_button_state(kind, state, resolved)
+
+
+func _apply_dark_button_state(kind: String, state: String, resolved: Dictionary) -> void:
+	var box := _stylebox_or_null(state, kind)
+	if box == null:
+		var source_state := "pressed" if state == "hover_pressed" else state
+		var source := _stylebox_or_null(source_state, kind)
+		if source == null:
+			source = _stylebox_or_null(source_state, str(_theme.get_type_variation_base(kind)))
+		if source != null:
+			box = source.duplicate(true) as StyleBoxFlat
+			_theme.set_stylebox(state, kind, box)
+	if box == null:
+		return
+	var background := _dark_button_fill(kind, "normal" if state == "focus" else state)
+	box.bg_color = Color.TRANSPARENT if state == "focus" else background
+	var role := "error" if kind == "SettingsDangerButton" else "text"
+	var ink := AppearanceTheme.role_color(role, true, resolved)
+	if kind == "DropdownItemSelected":
+		ink = resolved["text_accent"]
+	if state == "disabled":
+		ink = AppearanceTheme.role_color("disabled", true, resolved)
+	_set_button_theme_ink(kind, state, AppearanceTheme.ensure_contrast(ink, background))
+
+
+static func _dark_button_fill(kind: String, state: String) -> Color:
+	if kind == "SettingsDangerButton":
+		return {
+			"hover": Color("423033"), "pressed": Color("4b3437"),
+			"hover_pressed": Color("4b3437"), "disabled": Tokens.NIGHT_SURFACE,
+		}.get(state, Color("34272a"))
+	var normal := Tokens.CONTROL_ACTIVE_BG_DARK if kind == "DropdownItemSelected" else Tokens.NIGHT_RAISED
+	return {
+		"hover": Color("32363a"), "pressed": Color("3a3e42"),
+		"hover_pressed": Color("3a3e42"), "disabled": Tokens.NIGHT_SURFACE,
+	}.get(state, normal)
+
+
 func _apply_chat_icon_styles() -> void:
 	if not _theme.has_stylebox("hover", "ChatIconButton"):
 		return
@@ -1077,7 +1324,7 @@ func _apply_chat_icon_styles() -> void:
 		style.content_margin_bottom = 0
 		if state in ["hover", "pressed", "focus"]:
 			var color := style.bg_color
-			color.a = (0.84 if state == "pressed" else 0.72) if is_crystal() else 1.0
+			color.a = 1.0
 			style.bg_color = color
 		if is_crystal() and state in ["hover", "pressed"]:
 			style.shadow_color = Tokens.SHADOW_ICON
@@ -1094,8 +1341,7 @@ func _apply_chat_surface() -> void:
 	chat.set_corner_radius_all(12 if is_crystal() else 10)
 	if is_dark():
 		var color := Tokens.NIGHT_CHAT
-		color.a = _crystal_opacity(0.94) if is_crystal() else 1.0
-		chat.bg_color = color
+		chat.bg_color = _configured_surface_color(chat, color, "ChatSurface.panel")
 		chat.border_color = Color(0, 0, 0, 0)
 		chat.set_border_width_all(0)
 	else:
@@ -1105,9 +1351,7 @@ func _apply_chat_surface() -> void:
 			if is_yellow_accent()
 			else (Tokens.BORDER_CRYSTAL if is_crystal() else Tokens.BORDER_FLAT)
 		)
-		var color := chat.bg_color
-		color.a = 0.92 if is_crystal() else 1.0
-		chat.bg_color = color
+		chat.bg_color = _configured_surface_color(chat, chat.bg_color, "ChatSurface.panel")
 	_clear_shadow(chat)
 
 

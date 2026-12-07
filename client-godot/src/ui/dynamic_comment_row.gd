@@ -1,8 +1,8 @@
 extends PanelContainer
 ## 动态的一条评论：头像、作者（含作者徽标）、时间、正文与右侧回复入口。
 
-const REPLY_MENTION_COLOR := Color("1278ad")
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const COMMENT_CORNER_RADIUS := 6
 
 @export var highlight_style: StyleBox
@@ -19,6 +19,7 @@ var _is_post_author := false
 var _reply_action := Callable()
 var _normal_style: StyleBox
 var _is_dark := false
+var _uses_accent_outline := false
 var _is_highlighted := false
 var _palette: Dictionary = {}
 
@@ -88,10 +89,12 @@ func set_highlighted(is_active: bool) -> void:
 	var style := _highlight_for_theme() if is_active else _normal_style
 	if style != null:
 		add_theme_stylebox_override("panel", style)
+	_apply_author_badge()
 
 
-func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
+func apply_theme(dark: bool, palette: Dictionary = {}, outlined_accent: bool = false) -> void:
 	_is_dark = dark
+	_uses_accent_outline = not dark and outlined_accent
 	if not palette.is_empty():
 		_palette = palette
 	if not is_node_ready():
@@ -103,26 +106,37 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 		if dark
 		else _palette.get("deep", DesignTokens.ACCENT_DEEP)
 	)
-	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
-	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
 	_author.add_theme_color_override("font_color", ink)
 	_time.add_theme_color_override("font_color", muted)
 	_body.add_theme_color_override("default_color", ink)
 	_reply.add_theme_color_override("font_color", accent)
 	_reply.add_theme_color_override("font_hover_color", accent)
 	_reply.add_theme_color_override("font_pressed_color", accent)
-	var badge := _author_badge.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
-	if badge != null:
-		badge.bg_color = Color(accent.r, accent.g, accent.b, 0.12) if dark else soft
-		badge.border_color = (
-			Color(0, 0, 0, 0) if dark
-			else (_palette.get("deep", DesignTokens.ACCENT_DEEP) if yellow else Color(accent.r, accent.g, accent.b, 0.28))
-		)
-		badge.set_border_width_all(0 if dark else 1)
-		_author_badge.add_theme_stylebox_override("panel", badge)
+	_apply_author_badge()
 	var normal := _build_panel_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0)
 	_normal_style = normal
 	add_theme_stylebox_override("panel", _highlight_for_theme() if _is_highlighted else normal)
+	if _is_configured:
+		_apply()
+
+
+func _apply_author_badge() -> void:
+	var accent: Color = _palette.get("accent", DesignTokens.ACCENT) if _is_dark else _palette.get("deep", DesignTokens.ACCENT_DEEP)
+	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
+	var badge := _author_badge.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	if badge != null:
+		badge.bg_color = Color(accent.r, accent.g, accent.b, 0.12) if _is_dark else soft
+		badge.border_color = (
+			Color(0, 0, 0, 0) if _is_dark
+			else (_palette.get("deep", DesignTokens.ACCENT_DEEP) if _uses_accent_outline else Color(accent.r, accent.g, accent.b, 0.28))
+		)
+		badge.set_border_width_all(0 if _is_dark else 1)
+		_author_badge.add_theme_stylebox_override("panel", badge)
+		var surface := DesignTokens.NIGHT_SURFACE if _is_dark else DesignTokens.SURFACE_WHITE
+		if _is_highlighted:
+			surface = surface.blend(_highlight_for_theme().bg_color)
+		var badge_text := _author_badge.get_node("BadgeText") as Label
+		badge_text.add_theme_color_override("font_color", AppearanceTheme.ensure_contrast(accent, surface.blend(badge.bg_color)))
 
 
 func _highlight_for_theme() -> StyleBoxFlat:
@@ -132,12 +146,11 @@ func _highlight_for_theme() -> StyleBoxFlat:
 		else _palette.get("deep", DesignTokens.ACCENT_DEEP)
 	)
 	var soft: Color = _palette.get("soft", DesignTokens.ACCENT_SOFT)
-	var yellow: bool = not _is_dark and _palette.get("deep", DesignTokens.ACCENT_DEEP).is_equal_approx(Color("6e5c00"))
 	return _build_panel_style(
 		Color(accent.r, accent.g, accent.b, 0.10) if _is_dark else soft,
 		Color(0, 0, 0, 0) if _is_dark else (
 			_palette.get("deep", DesignTokens.ACCENT_DEEP)
-			if yellow
+			if _uses_accent_outline
 			else Color(accent.r, accent.g, accent.b, 0.28)
 		),
 		0 if _is_dark else 1
@@ -160,11 +173,11 @@ func _build_panel_style(background: Color, border: Color, border_width: int) -> 
 
 func _mention_color() -> Color:
 	if _palette.is_empty():
-		return REPLY_MENTION_COLOR
+		return AppearanceTheme.role_color("accent_link", _is_dark, {})
 	return (
-		_palette.get("accent", REPLY_MENTION_COLOR)
+		_palette.get("accent", AppearanceTheme.role_color("accent_link", _is_dark, _palette))
 		if _is_dark
-		else _palette.get("deep", REPLY_MENTION_COLOR)
+		else _palette.get("deep", AppearanceTheme.role_color("accent_link", _is_dark, _palette))
 	)
 
 

@@ -8,6 +8,7 @@ const HistorySyncPolicy = preload("res://src/session/history_sync_policy.gd")
 const AvatarDriver = preload("res://src/avatar/avatar_driver.gd")
 const SettingsStore = preload("res://src/storage/settings_store.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 
 const THEME_LIGHT := "light"
 const THEME_DARK := "dark"
@@ -40,7 +41,7 @@ const RESULT_VALUE := "value"
 const SECTIONS := {
 	"appearance": {
 		KEY_THEME_MODE: THEME_LIGHT, "ui_style": "flat", "crystal_alpha": 0.72,
-		"accent_preset": "tianyi",
+		"accent_preset": "tianyi", "dark_accent_preset": THEME_NIGHT_ACCENT,
 		"chat_wallpaper_enabled": false, "chat_wallpaper_path": "",
 		"chat_wallpaper_blur": 6, "chat_wallpaper_mask": 35,
 		"font_family": "default", "chat_font_size": 14, "chat_density": CHAT_DENSITY_STANDARD,
@@ -98,15 +99,6 @@ const RANGES := {"crystal_alpha": [0.40, 0.95], "chat_wallpaper_blur": [0, 20], 
 const LEGACY_KEYS := {
 	"ui_style": "style", "reduced_motion": "reduced_motion",
 	"default_preview_image": "default_preview_image", "cache_limit_mib": "cache_limit_mib", "media_root": "media_root",
-}
-const PALETTES := {
-	"tianyi": ["66ccff", "4dc2ff", "1278ad", "e6f6ff", "d3ecfa"],
-	"aling": ["ee0000", "d40000", "b30000", "ffebeb", "ffd6d6"],
-	"yanhe": ["00ffcc", "00e0b4", "007a5e", "e6fff9", "ccfff3"],
-	"longya": ["006666", "005252", "004d4d", "e6f4f4", "cce6e6"],
-	"moke": ["0080ff", "006ee6", "0059b3", "e6f2ff", "cce5ff"],
-	"qingxian": ["ffff00", "e6d900", "6e5c00", "fffde6", "fff9c4"],
-	"night": ["8cd8ff", "a6e2ff", "4fa8c9", "1e3442", "243c4c"],
 }
 var _store: SettingsStore
 var _logger: ClientLog
@@ -240,9 +232,7 @@ static func find_section(key: String) -> String:
 
 
 static func get_accent_palette(preset: String) -> Dictionary[String, Color]:
-	var colors: Array = PALETTES.get(preset, PALETTES["tianyi"])
-	return {"accent": Color(colors[0]), "hover": Color(colors[1]), "deep": Color(colors[2]),
-		"soft": Color(colors[3]), "tint": Color(colors[4])}
+	return AppearanceTheme.palette(preset)
 
 
 static func get_night_accent_palette() -> Dictionary[String, Color]:
@@ -252,7 +242,7 @@ static func get_night_accent_palette() -> Dictionary[String, Color]:
 static func get_accent_swatch_color(preset: String) -> Color:
 	if preset == THEME_NIGHT_ACCENT:
 		return NIGHT_ACCENT_SWATCH
-	return get_accent_palette(preset).get("accent", Color("66ccff"))
+	return get_accent_palette(preset).get("accent", Color.TRANSPARENT)
 
 
 static func has_option(key: String, value: Variant) -> bool:
@@ -277,13 +267,21 @@ func normalize_value(key: String, value: Variant, reading: bool = false) -> Dict
 		return {RESULT_OK: false}
 	if reading and key == KEY_CACHE_LIMIT_MIB and value == LEGACY_CACHE_LIMIT_MIB:
 		return {RESULT_OK: true, RESULT_VALUE: LEGACY_CACHE_LIMIT_MIB}
-	if OPTIONS.has(key) and not OPTIONS[key].has(value):
+	if not _valid_option(key, value):
 		return {RESULT_OK: false}
 	if RANGES.has(key):
 		value = clampf(float(value), RANGES[key][0], RANGES[key][1])
 	if fallback is int:
 		value = int(value)
 	return {RESULT_OK: true, RESULT_VALUE: _normalize_content(key, value)}
+
+
+static func _valid_option(key: String, value: Variant) -> bool:
+	if key == "accent_preset":
+		return value != THEME_NIGHT_ACCENT and AppearanceTheme.has_palette(str(value))
+	if key == "dark_accent_preset":
+		return value == "follow" or AppearanceTheme.has_palette(str(value))
+	return not OPTIONS.has(key) or OPTIONS[key].has(value)
 
 
 static func _compatible_type(value: Variant, fallback: Variant) -> bool:

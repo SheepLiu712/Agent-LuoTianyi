@@ -331,6 +331,7 @@ func _on_theme_mode_selected(mode: String) -> void:
 	if _ui_style != null and _theme_seg != null:
 		_ui_style.set_transition_origin(get_viewport(), _theme_seg.get_global_rect().get_center())
 	_set_draft(PreferenceKey.THEME_MODE, mode)
+	_clear_origin_if_unchanged()
 	if _has_built_ui and not _is_syncing_controls:
 		_sync_dependencies_and_preview()
 
@@ -348,8 +349,14 @@ func _on_accent_selected(id: String) -> void:
 		updates[PreferenceKey.ACCENT_PRESET] = id
 		updates[PreferenceKey.THEME_MODE] = THEME_LIGHT
 	_set_drafts(updates)
+	_clear_origin_if_unchanged()
 	if _has_built_ui and not _is_syncing_controls:
 		_sync_dependencies_and_preview()
+
+
+func _clear_origin_if_unchanged() -> void:
+	if _ui_style != null and not is_dirty():
+		_ui_style.clear_transition_origin()
 
 
 func _on_slider_value_changed(value: float, key: String, scale: float) -> void:

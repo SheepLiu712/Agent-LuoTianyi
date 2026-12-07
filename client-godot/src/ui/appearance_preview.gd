@@ -5,6 +5,7 @@ const USER_ICON := preload("res://assets/ui/user_icon.png")
 const BLUR_SHADER := preload("res://assets/ui/wallpaper_blur.gdshader")
 const Tokens = preload("res://src/ui/design_tokens.gd")
 const UiStyleController = preload("res://src/application/ui_style_controller.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 
 const UI_STYLE_CRYSTAL := "crystal"
 const CHAT_DENSITY_COMPACT := "compact"
@@ -18,7 +19,7 @@ const WALLPAPER_BLUR_MIN := 0.0
 const WALLPAPER_BLUR_MAX := 20.0
 const WALLPAPER_MASK_MIN := -60
 const WALLPAPER_MASK_MAX := 60
-const WALLPAPER_BRIGHTNESS_DARK := 0.52
+const WALLPAPER_BRIGHTNESS_DARK := 0.55
 const PERCENT_SCALE := 100.0
 const DENSITY_GAP_COMPACT := 6
 const DENSITY_GAP_STANDARD := 10
@@ -164,7 +165,7 @@ func update_preview(settings: Dictionary, accent_palette: Dictionary, is_dark: b
 
 func _apply_preview(settings: Dictionary, accent_palette: Dictionary, is_dark: bool) -> void:
 	var is_crystal := str(settings.get("ui_style", "flat")) == UI_STYLE_CRYSTAL
-	var yellow_outline := not is_dark and str(settings.get("accent_preset", "")) == "qingxian"
+	var yellow_outline := not is_dark and AppearanceTheme.outlined_accent(str(settings.get("accent_preset", "")))
 	var alpha := clampf(
 		float(settings.get("crystal_alpha", CRYSTAL_ALPHA_DEFAULT)),
 		CRYSTAL_ALPHA_MIN,
@@ -173,15 +174,17 @@ func _apply_preview(settings: Dictionary, accent_palette: Dictionary, is_dark: b
 	var accent_deep: Color = accent_palette.get("deep", Tokens.ACCENT_DEEP)
 	var accent: Color = accent_palette.get("accent", Tokens.ACCENT)
 	var accent_soft: Color = accent_palette.get("soft", Tokens.ACCENT_SOFT)
-	_apply_frame(accent_deep, is_dark, yellow_outline)
+	_apply_frame(accent, accent_deep, is_dark, yellow_outline, alpha if is_crystal else 1.0)
 	_apply_header(alpha if is_crystal else HEAD_ALPHA_FLAT, accent_deep, accent_soft, is_dark)
 	_apply_bubbles(accent, accent_deep, is_dark, yellow_outline)
 	_apply_wallpaper(settings, is_dark)
 	_apply_typography(settings)
 
 
-func _apply_frame(accent_deep: Color, is_dark: bool, yellow_outline: bool) -> void:
-	_frame_style.bg_color = Tokens.NIGHT_CHAT if is_dark else Tokens.SURFACE_WHITE
+func _apply_frame(accent: Color, accent_deep: Color, is_dark: bool, yellow_outline: bool, alpha: float) -> void:
+	var surface := Tokens.NIGHT_CHAT if is_dark else AppearanceTheme.mix_surface(Tokens.SURFACE_WHITE, accent, "window")
+	surface.a = alpha
+	_frame_style.bg_color = surface
 	if is_dark:
 		_frame_style.border_color = Color(0, 0, 0, 0)
 		_frame_style.set_border_width_all(0)

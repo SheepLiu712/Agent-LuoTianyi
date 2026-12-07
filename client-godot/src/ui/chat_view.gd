@@ -350,6 +350,7 @@ func _apply_ui_style() -> void:
 	var style := _ui_style if _ui_style != null else UiStyleController.new()
 	if _ui_style != null:
 		_ui_style.apply_view(self, VIEW_ICONS)
+		_ui_style.apply_primary_button(_send_button)
 	_scroll.set_ui_style(_ui_style)
 	style.apply_chat_card_style(_card_style)
 	if _card_style != null and not style.is_crystal():

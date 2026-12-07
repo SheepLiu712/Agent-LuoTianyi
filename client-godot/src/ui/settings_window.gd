@@ -17,7 +17,6 @@ const ToastOverlay = preload("res://src/ui/toast_overlay.gd")
 const AgreementDialog = preload("res://src/ui/agreement_dialog.gd")
 const AgreementDialogScene = preload("res://scenes/ui/windows/agreement_dialog.tscn")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
-const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const ModelPage = preload("res://src/ui/model_page.gd")
 const PreferencesPage = preload("res://src/ui/preferences_page.gd")
@@ -235,8 +234,8 @@ func _disconnect_ui_style(style: UiStyleController) -> void:
 func _on_theme_transition_starting(expand_new: bool, origin_vp: Viewport, origin_pos: Vector2) -> void:
 	if not visible:
 		return
-	var origin := origin_pos if origin_vp == self else ThemeTransition.NO_ORIGIN
-	ThemeTransition.begin_on_viewport(self, expand_new, origin, _ui_style)
+	var origin := origin_pos if origin_vp == self else UiStyleController.NO_TRANSITION_ORIGIN
+	_ui_style.begin_appearance_transition(self, expand_new, origin)
 
 
 ## 注入本机偏好、会话与设置子页需要的个性化服务。
@@ -429,10 +428,7 @@ func _apply_window_theme() -> void:
 	var palette := _active_palette()
 	_apply_shell_and_sidebar_theme(is_dark_mode)
 	_apply_pages_theme(palette, is_dark_mode)
-	if (
-		_appearance_page != null
-		and _appearance_page.is_node_ready()
-	):
+	if _appearance_page != null and _appearance_page.is_node_ready() and not _appearance_page.is_appearance_dirty():
 		_appearance_page.refresh_from_preferences()
 	_update_tabs(_current_page_key)
 

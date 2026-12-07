@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "night"
+accent = Color(0.54901961, 0.84705882, 1, 1.0)
+hover = Color(0.65098039, 0.88627451, 1, 1.0)
+deep = Color(0.30980392, 0.65882353, 0.78823529, 1.0)
+soft = Color(0.11764706, 0.20392157, 0.25882353, 1.0)
+tint = Color(0.14117647, 0.23529412, 0.29803922, 1.0)

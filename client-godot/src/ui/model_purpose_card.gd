@@ -8,7 +8,6 @@ signal test_requested(id: String, draft: Dictionary)
 
 const SettingsUiFactory = preload("res://src/ui/settings_ui_factory.gd")
 const UnifiedDropdown = preload("res://src/ui/unified_dropdown.gd")
-const DARK_TEXT_LUMINANCE_THRESHOLD := 0.5
 
 var _purpose: Dictionary
 var _draft: Dictionary
@@ -60,8 +59,7 @@ func _ready() -> void:
 	_copy_button.pressed.connect(_on_copy_button_pressed)
 	_test_button.visible = _can_test
 	_test_button.pressed.connect(_on_test_button_pressed)
-	theme_changed.connect(_on_theme_changed)
-	_on_theme_changed()
+	apply_theme(_is_dark)
 
 
 ## 加入场景树前配置；draft 保留宿主的完整配置，并以 params_text 承载未解析 JSON。
@@ -174,15 +172,10 @@ func _on_test_button_pressed() -> void:
 		test_requested.emit(str(_purpose.get("id", "")), _draft.duplicate(true))
 
 
-func _on_theme_changed() -> void:
+func apply_theme(is_dark: bool) -> void:
+	_is_dark = is_dark
 	if not is_node_ready():
 		return
-	var is_dark := (
-		get_theme_color("font_color", "SettingsFieldLabel").get_luminance() > DARK_TEXT_LUMINANCE_THRESHOLD
-	)
-	if _is_dark == is_dark:
-		return
-	_is_dark = is_dark
 	SettingsUiFactory.apply_dark_surfaces(_chips_row, is_dark)
 
 

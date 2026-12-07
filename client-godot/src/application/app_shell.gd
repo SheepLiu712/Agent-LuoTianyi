@@ -163,6 +163,8 @@ func _exit_tree() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _services != null and _services.ui_style != null:
+		_services.ui_style.poll_system_theme(_delta)
 	if _log != null:
 		_log.drain()
 	if _engine_log != null:

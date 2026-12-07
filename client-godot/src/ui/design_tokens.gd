@@ -22,7 +22,7 @@ const ICON_SIZE := 20
 # Brand & Ink
 const ACCENT := Color("66ccff")
 const ACCENT_HOVER := Color("52beff")
-const ACCENT_DEEP := Color("168ac2")
+const ACCENT_DEEP := Color(0.07058824, 0.47058824, 0.67843137, 1.0)
 const ACCENT_SOFT := Color("e6f6ff")
 
 const INK_DISABLED := Color("6d7f8a")

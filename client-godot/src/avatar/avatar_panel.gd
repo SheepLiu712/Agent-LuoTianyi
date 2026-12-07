@@ -206,12 +206,13 @@ func _apply_ui_style() -> void:
 	if _heading_style == null:
 		_heading_style = _duplicate_flat_style(%Heading.get_theme_stylebox("panel"))
 		%Heading.add_theme_stylebox_override("panel", _heading_style)
-	_ui_style.apply_surface_style(_heading_style)
-	_heading_style.bg_color = (
+	var heading_color := (
 		Tokens.NIGHT_SURFACE
 		if _ui_style.is_dark()
 		else (Tokens.AVATAR_HEADING_CRYSTAL if is_crystal else Tokens.AVATAR_HEADING_FLAT)
 	)
+	_ui_style.apply_surface_style(_heading_style, "AvatarHeadingSurface.panel", heading_color)
+	_companion.add_theme_color_override("font_color", _ui_style.get_semantic_color("muted"))
 	_apply_border_overlay_style(is_crystal, card_radius)
 	_apply_stage_clip_style(card_radius)
 

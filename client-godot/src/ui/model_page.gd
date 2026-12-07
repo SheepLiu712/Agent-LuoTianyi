@@ -292,6 +292,7 @@ func _build_cards(types: Array[Dictionary]) -> void:
 		card.commit_requested.connect(_on_card_commit_requested.bind(card))
 		card.copy_requested.connect(_on_card_copy_requested.bind(card))
 		card.test_requested.connect(_on_card_test_requested.bind(card))
+		card.apply_theme(_ui_style != null and _ui_style.is_dark())
 		_cards_container.add_child(card)
 		_cards[id] = card
 
@@ -332,6 +333,9 @@ func _set_status(text: String, kind: String) -> void:
 
 func _on_style_changed() -> void:
 	StatusBanner.apply_surface_status(null, _status, _status_kind, _ui_style)
+	var is_dark := _ui_style != null and _ui_style.is_dark()
+	for card: ModelPurposeCard in _cards.values():
+		card.apply_theme(is_dark)
 
 
 func _set_editable() -> void:

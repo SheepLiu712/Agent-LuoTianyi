@@ -25,7 +25,6 @@ const LogEvents = preload("res://src/logging/log_events.gd")
 const LogSchema = preload("res://src/logging/log_schema.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const ExpressionFallback = preload("res://src/avatar/expression_fallback.gd")
-const ThemeTransition = preload("res://src/ui/theme_transition.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const Tokens = preload("res://src/ui/design_tokens.gd")
 const SplitLayout = preload("res://src/ui/workspace_split_layout.gd")
@@ -418,6 +417,7 @@ func _on_theme_toggle_pressed() -> void:
 	_ui_style.set_transition_origin(get_viewport(), _nav_theme.get_global_rect().get_center())
 	var error := _prefs.save_values({ClientPreferences.KEY_THEME_MODE: next_mode})
 	if error != OK:
+		_ui_style.clear_transition_origin()
 		_report_settings_save_failure("主题模式保存失败", error)
 
 
@@ -425,8 +425,8 @@ func _on_theme_transition_starting(expand_new: bool, origin_vp: Viewport, origin
 	if not is_visible_in_tree():
 		return
 	var viewport := get_viewport()
-	var origin := origin_pos if origin_vp == viewport else ThemeTransition.NO_ORIGIN
-	ThemeTransition.begin_on_viewport(viewport, expand_new, origin, _ui_style)
+	var origin := origin_pos if origin_vp == viewport else UiStyleController.NO_TRANSITION_ORIGIN
+	_ui_style.begin_appearance_transition(viewport, expand_new, origin)
 
 
 func _on_nav_chat_pressed() -> void:

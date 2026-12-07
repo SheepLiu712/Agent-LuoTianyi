@@ -50,6 +50,7 @@ const WindowGeometryStore = preload("res://src/storage/window_geometry_store.gd"
 
 # 会话与窗口。
 const AccountSession = preload("res://src/session/account_session.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const AvatarSync = preload("res://src/session/avatar_sync.gd")
 const CacheSettingsController = preload("res://src/session/cache_settings_controller.gd")
 const ChatSession = preload("res://src/session/chat_session.gd")
@@ -104,6 +105,7 @@ var drafts: DraftStore
 var settings: SettingsStore
 var dynamics_settings: SettingsStore
 var ui_style: UiStyleController
+var custom_palettes_path: String = ""
 
 var _runtime: RuntimeEnvironment
 var _data_root := ""
@@ -118,6 +120,10 @@ func _init(layout_path: String, runtime: RuntimeEnvironment, log_directory: Stri
 	settings = GodotSettingsStore.new(layout_path)
 	dynamics_settings = GodotSettingsStore.new(layout_path.get_base_dir().path_join("dynamics-window.cfg"))
 	log = ClientLog.new(log_directory, ClientLog.DEFAULT_MAX_BYTES, runtime)
+	custom_palettes_path = layout_path.get_base_dir().path_join("custom_palettes.json")
+	# 每次启动先清理共享注册表，避免其他数据目录的自定义色板残留。
+	AppearanceTheme.registry().clear_custom()
+	AppearanceTheme.load_custom_palettes(custom_palettes_path)
 	client_preferences = ClientPreferences.new()
 	client_preferences.set_logger(log)
 	client_preferences.configure(settings)

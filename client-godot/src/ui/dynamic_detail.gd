@@ -226,7 +226,7 @@ func apply_theme(dark: bool, palette: Dictionary = {}) -> void:
 	_apply_detail_composer(dark, theme)
 	var palette_use: Dictionary = theme["palette"]
 	for row: CommentRow in _rows.values():
-		row.apply_theme(dark, palette_use)
+		row.apply_theme(dark, palette_use, theme["yellow"])
 
 
 func _detail_theme(dark: bool, palette: Dictionary) -> Dictionary:
@@ -679,7 +679,7 @@ func _sync_row(item: Dictionary, index: int, names: Dictionary[String, String]) 
 		is_post_author,
 		reply_to_name
 	)
-	row.apply_theme(_is_dark, _detail_palette())
+	row.apply_theme(_is_dark, _detail_palette(), _ui_style != null and _ui_style.is_yellow_accent())
 	row.set_highlighted(comment_id == _reply_target_id)
 	_comments.move_child(row, index)
 

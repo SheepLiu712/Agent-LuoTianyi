@@ -2,6 +2,7 @@ extends HBoxContainer
 ## Radio card selector for shortcut options (Enter vs Ctrl+Enter) matching mockup (.rcards).
 
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const CARD_SIZE := Vector2(158, 56)
 const CARD_RADIUS := 8
 const CARD_GAP := 8
@@ -146,11 +147,7 @@ func _refresh() -> void:
 		dot_style.set_corner_radius_all(DOT_RADIUS)
 		dot_style.bg_color = Tokens.SETTINGS_CARD_BG_DARK if _is_dark else Tokens.SURFACE_WHITE
 		dot_style.set_border_width_all(DOT_ACTIVE_BORDER if is_active else DOT_INACTIVE_BORDER)
-		dot_style.border_color = _accent_deep if is_active else (
-			Tokens.CONTROL_BORDER_DARK if _is_dark else (
-				_accent_deep if _accent_deep.is_equal_approx(Color("6e5c00")) else Tokens.CONTROL_BORDER
-			)
-		)
+		dot_style.border_color = _dot_border(is_active, dot_style.bg_color)
 		entry.dot.add_theme_stylebox_override("panel", dot_style)
 		entry.primary.add_theme_color_override("font_color", Tokens.SETTINGS_INK_DARK if _is_dark else Tokens.SETTINGS_INK)
 		entry.secondary.add_theme_color_override(
@@ -158,21 +155,35 @@ func _refresh() -> void:
 		)
 
 
+func _dot_border(is_active: bool, surface: Color) -> Color:
+	if is_active:
+		return AppearanceTheme.ensure_contrast(_accent_deep, surface, 3.0)
+	if _is_dark:
+		return Tokens.CONTROL_BORDER_DARK
+	if AppearanceTheme.needs_outline(_accent, surface, 3.0):
+		return AppearanceTheme.ensure_contrast(_accent_deep, surface, 3.0)
+	return Tokens.CONTROL_BORDER
+
+
 func _card_style(is_active: bool, is_hovered: bool) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.set_corner_radius_all(CARD_RADIUS)
-	var yellow := not _is_dark and _accent_deep.is_equal_approx(Color("6e5c00"))
 	box.set_border_width_all(0 if _is_dark else 1)
 	if is_active:
 		box.bg_color = Color(_accent_deep.r, _accent_deep.g, _accent_deep.b, 0.22) if _is_dark else _accent_soft
-		box.border_color = Color(0, 0, 0, 0) if _is_dark else (_accent_deep if yellow else _accent)
 	else:
 		box.bg_color = (
 			Tokens.CONTROL_ACTIVE_BG_DARK if is_hovered else Tokens.SETTINGS_CARD_BG_DARK
 		) if _is_dark else (
 			Tokens.WINDOW_BG_FLAT if is_hovered else Tokens.SURFACE_WHITE
 		)
-		box.border_color = Color(0, 0, 0, 0) if _is_dark else (
-			_accent_deep if yellow else Tokens.BORDER_FLAT
-		)
+	box.border_color = _card_border(is_active, box.bg_color)
 	return box
+
+
+func _card_border(is_active: bool, surface: Color) -> Color:
+	if _is_dark:
+		return Color.TRANSPARENT
+	if AppearanceTheme.needs_outline(_accent, surface, 3.0):
+		return AppearanceTheme.ensure_contrast(_accent_deep, surface, 3.0)
+	return _accent if is_active else Tokens.BORDER_FLAT

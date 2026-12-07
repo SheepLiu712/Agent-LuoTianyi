@@ -147,7 +147,7 @@ func _sync_account_connection() -> void:
 	if not _is_ui_ready:
 		return
 	var has_account := _account_session != null
-	_server_input.editable = has_account
+	_server_input.editable = false
 	_probe_btn.disabled = not has_account or _is_probing
 	_remember_toggle.disabled = not has_account
 	_set_probe_status(CONNECTION_HELP, StatusBanner.StatusKind.MUTED)

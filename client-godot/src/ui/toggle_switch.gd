@@ -2,6 +2,7 @@ extends BaseButton
 ## Pill toggle switch (34x20) matching the flat cyan desktop design.
 
 const DesignTokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 
 const TRACK_SIZE := Vector2(34.0, 20.0)
 const THUMB_SIZE := Vector2(16.0, 16.0)
@@ -10,11 +11,6 @@ const ANIM_DURATION := 0.16
 const DISABLED_THUMB_ALPHA := 0.88
 const FOCUS_RING_EXPAND := 2.0
 const FOCUS_RING_WIDTH := 2
-
-static var _accent := DesignTokens.ACCENT
-static var _accent_hover := DesignTokens.ACCENT_HOVER
-static var _is_dark := false
-static var _instances: Array[WeakRef] = []
 
 var _thumb_t := 0.0
 var _is_animating := false
@@ -41,25 +37,13 @@ func _init() -> void:
 	_focus_box.border_color = DesignTokens.CONTROL_FOCUS_RING
 	_focus_box.set_corner_radius_all(int(TRACK_SIZE.y * 0.5 + FOCUS_RING_EXPAND))
 	_focus_box.anti_aliasing = true
+	focus_entered.connect(queue_redraw)
+	focus_exited.connect(queue_redraw)
 
 
 func _ready() -> void:
 	_thumb_t = 1.0 if button_pressed else 0.0
 	toggled.connect(_on_switch_toggled)
-	_instances.append(weakref(self))
-
-
-static func set_theme_accent(accent: Color, hover: Color, dark: bool = false) -> void:
-	_accent = accent
-	_accent_hover = hover
-	_is_dark = dark
-	var alive: Array[WeakRef] = []
-	for ref in _instances:
-		var node := ref.get_ref() as BaseButton
-		if node != null:
-			node.queue_redraw()
-			alive.append(ref)
-	_instances = alive
 
 
 func _exit_tree() -> void:
@@ -67,12 +51,6 @@ func _exit_tree() -> void:
 		_tween.kill()
 	_is_animating = false
 	_set_thumb_t(1.0 if button_pressed else 0.0)
-	var alive: Array[WeakRef] = []
-	for ref in _instances:
-		var node = ref.get_ref()
-		if node != null and node != self:
-			alive.append(ref)
-	_instances = alive
 
 
 func _draw() -> void:
@@ -87,7 +65,13 @@ func _draw() -> void:
 	_thumb_box.bg_color.a = DISABLED_THUMB_ALPHA if disabled else 1.0
 	draw_style_box(_thumb_box, Rect2(Vector2(thumb_x, thumb_y), THUMB_SIZE))
 	if has_focus():
-		_focus_box.border_color = _accent
+		var dark := get_theme_constant("is_dark", "Appearance") == 1
+		var surface := DesignTokens.SETTINGS_CARD_BG_DARK if dark else AppearanceTheme.mix_surface(
+			DesignTokens.SETTINGS_CARD_BG, _appearance_color("accent", DesignTokens.ACCENT), "card"
+		)
+		_focus_box.border_color = AppearanceTheme.ensure_contrast(
+			_appearance_color("accent", DesignTokens.ACCENT), surface, 3.0
+		)
 		var ring_expand := Vector2.ONE * FOCUS_RING_EXPAND
 		draw_style_box(_focus_box, Rect2(origin - ring_expand, TRACK_SIZE + ring_expand * 2.0))
 
@@ -113,10 +97,17 @@ func _set_thumb_t(value: float) -> void:
 
 
 func _resolve_track_color() -> Color:
+	var dark := get_theme_constant("is_dark", "Appearance") == 1
+	var accent := _appearance_color("accent", DesignTokens.ACCENT)
+	var hover := _appearance_color("accent_hover", DesignTokens.ACCENT_HOVER)
 	if disabled:
-		return DesignTokens.NIGHT_BORDER if _is_dark else DesignTokens.SWITCH_TRACK_DISABLED
+		return DesignTokens.NIGHT_BORDER if dark else DesignTokens.SWITCH_TRACK_DISABLED
 	if button_pressed:
-		return _accent_hover if is_hovered() else _accent
-	if _is_dark:
+		return hover if is_hovered() else accent
+	if dark:
 		return DesignTokens.NIGHT_RAISED if is_hovered() else DesignTokens.NIGHT_TOGGLE_TRACK
 	return DesignTokens.SWITCH_TRACK_OFF_HOVER if is_hovered() else DesignTokens.SWITCH_TRACK_OFF
+
+
+func _appearance_color(role: String, fallback: Color) -> Color:
+	return get_theme_color(role, "Appearance") if has_theme_color(role, "Appearance") else fallback

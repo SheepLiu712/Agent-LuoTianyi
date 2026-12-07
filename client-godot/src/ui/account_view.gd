@@ -25,7 +25,7 @@ const EYE_ICON := preload("res://assets/ui/icons/ui_eye.svg")
 const EYE_OFF_ICON := preload("res://assets/ui/icons/ui_eye_off.svg")
 const ERROR_MESSAGES: Dictionary[String, String] = {
 	"OK": "登录成功。",
-	"LOGGED_OUT": "已退出登录。",
+	"LOGGED_OUT": "",
 	"PENDING": "正在处理…",
 	"CANCELLED": "请求已取消。",
 	"REGISTRATION_RESULT_UNKNOWN": "无法确认上次注册是否成功。请使用原用户名、密码和邀请码重试，或先尝试登录确认。",
@@ -164,6 +164,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	request_ready()
+	_disconnect_ui_style(_ui_style)
 	_session_generation += 1
 	if is_instance_valid(_session) and _session.account_state_changed.is_connected(_on_session_account_state_changed):
 		_session.account_state_changed.disconnect(_on_session_account_state_changed)
@@ -256,11 +257,13 @@ func setup(session: Session, ui_style: UiStyleController = null) -> void:
 		_is_busy = false
 		_is_checking_server = false
 		_is_probing = false
-	if _ui_style != null and _ui_style.style_changed.is_connected(_apply_login_style):
-		_ui_style.style_changed.disconnect(_apply_login_style)
+	_disconnect_ui_style(_ui_style)
 	_ui_style = ui_style
-	if _ui_style != null and not _ui_style.style_changed.is_connected(_apply_login_style):
-		_ui_style.style_changed.connect(_apply_login_style)
+	if _ui_style != null:
+		if not _ui_style.style_changed.is_connected(_apply_login_style):
+			_ui_style.style_changed.connect(_apply_login_style)
+		if not _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
+			_ui_style.appearance_transition_starting.connect(_on_theme_transition_starting)
 	if is_node_ready():
 		_apply_login_style()
 		_initialize()
@@ -306,6 +309,24 @@ func _apply_login_style() -> void:
 	var palette: Dictionary = _ui_style.get_accent_palette() if _ui_style != null else {}
 	var is_dark: bool = _ui_style != null and _ui_style.is_dark()
 	LoginStyle.apply_account_view(self, palette, is_dark, crystal)
+
+
+func _disconnect_ui_style(style: UiStyleController) -> void:
+	if style == null:
+		return
+	if style.style_changed.is_connected(_apply_login_style):
+		style.style_changed.disconnect(_apply_login_style)
+	if style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
+		style.appearance_transition_starting.disconnect(_on_theme_transition_starting)
+
+
+func _on_theme_transition_starting(
+	expand_new: bool, origin_viewport: Viewport, origin_pos: Vector2
+) -> void:
+	if not is_visible_in_tree():
+		return
+	var origin := origin_pos if origin_viewport == get_viewport() else UiStyleController.NO_TRANSITION_ORIGIN
+	_ui_style.begin_appearance_transition(get_viewport(), expand_new, origin)
 
 
 func _on_avatar_gui_input(event: InputEvent) -> void:

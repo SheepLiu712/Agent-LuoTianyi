@@ -170,6 +170,7 @@ func _before_save_changes() -> Dictionary:
 
 
 func _on_save_failed() -> void:
+	super._on_save_failed()
 	if _should_restore_device and _audio_devices != null:
 		_audio_devices.set_output_device(_device_before_save)
 	_should_restore_device = false

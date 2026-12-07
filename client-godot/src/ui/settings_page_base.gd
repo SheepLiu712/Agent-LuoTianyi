@@ -206,7 +206,8 @@ func _apply_saved_changes() -> Dictionary:
 
 
 func _on_save_failed() -> void:
-	pass
+	if _ui_style != null:
+		_ui_style.clear_transition_origin()
 
 
 func _has_additional_changes() -> bool:

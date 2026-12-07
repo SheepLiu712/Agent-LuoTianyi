@@ -2,6 +2,7 @@ extends HBoxContainer
 ## Circular color swatch selector matching the desktop personalization mockup (.sws).
 
 const Tokens = preload("res://src/ui/design_tokens.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const SWATCH_SIZE := 26.0
 const SWATCH_RADIUS := 13.0
 const SWATCH_HOVER_RADIUS := 13.0
@@ -23,6 +24,7 @@ class SwatchButton extends BaseButton:
 	const INACTIVE_RING_INSET := 1.5
 	const HOVER_RADIUS := 13.0
 	const NORMAL_RADIUS := 12.0
+	const FOCUS_RING_RADIUS := SWATCH_RADIUS + 3.0
 
 	var _swatch_id := ""
 	var _fill_color := Color.WHITE
@@ -39,6 +41,8 @@ class SwatchButton extends BaseButton:
 		_outer.anti_aliasing = true
 		_inner.set_corner_radius_all(SWATCH_RADIUS - COLOR_INSET * 1.5)
 		_inner.anti_aliasing = true
+		focus_entered.connect(queue_redraw)
+		focus_exited.connect(queue_redraw)
 
 	func configure(swatch_id: String, fill_color: Color, label: String) -> void:
 		_swatch_id = swatch_id
@@ -68,7 +72,8 @@ class SwatchButton extends BaseButton:
 		)
 		var ring_inset := ACTIVE_RING_INSET if _is_active else INACTIVE_RING_INSET
 		var inner_radius := ring_radius - ring_inset
-		_inner.bg_color = Tokens.NIGHT_RAISED if _is_dark else Tokens.SURFACE_WHITE
+		var surface := Tokens.NIGHT_RAISED if _is_dark else Tokens.SURFACE_WHITE
+		_inner.bg_color = surface
 		draw_style_box(
 			_inner,
 			Rect2(center - Vector2(inner_radius, inner_radius), Vector2(inner_radius * 2.0, inner_radius * 2.0)),
@@ -79,8 +84,12 @@ class SwatchButton extends BaseButton:
 			_inner,
 			Rect2(center - Vector2(fill_radius, fill_radius), Vector2(fill_radius * 2.0, fill_radius * 2.0)),
 		)
-		if _fill_color.get_luminance() < 0.12:
-			draw_arc(center, fill_radius, 0.0, TAU, 32, Color(1, 1, 1, 0.38), 1.0, true)
+		if AppearanceTheme.needs_outline(_fill_color, surface, 3.0):
+			var outline := AppearanceTheme.ensure_contrast(active_ring_color, surface, 3.0)
+			draw_arc(center, fill_radius, 0.0, TAU, 48, outline, 1.0, true)
+		if has_focus():
+			var focus_ink := AppearanceTheme.ensure_contrast(active_ring_color, surface, 3.0)
+			draw_arc(center, FOCUS_RING_RADIUS, 0.0, TAU, 48, focus_ink, 2.0, true)
 
 
 var _buttons: Array[SwatchButton] = []

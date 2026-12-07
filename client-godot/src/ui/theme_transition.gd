@@ -3,8 +3,9 @@ extends RefCounted
 ## 全窗口主题转场保留 450ms，作为 UiMotion 普通交互 <300ms 预算的明确例外。
 
 const UiMotion = preload("res://src/ui/ui_motion.gd")
+const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
 const REVEAL_SHADER := preload("res://assets/ui/theme_reveal.gdshader")
-const DEFAULT_DURATION := 0.45
+const DEFAULT_DURATION := AppearanceTheme.Config.transition_duration
 const MIN_TRANSITION_DURATION := 0.01
 const EDGE_FEATHER := 1.5
 const LAYER_INDEX := 128
@@ -25,7 +26,8 @@ static func begin_on_viewport(
 	should_expand_new: bool,
 	origin: Vector2 = NO_ORIGIN,
 	ui_style: Variant = null,
-	duration: float = DEFAULT_DURATION
+	duration: float = DEFAULT_DURATION,
+	on_complete: Callable = Callable()
 ) -> CanvasLayer:
 	if not is_instance_valid(vp) or not vp.is_inside_tree():
 		return null
@@ -34,24 +36,21 @@ static func begin_on_viewport(
 	if UiMotion.should_reduce_motion(ui_style):
 		cancel(vp)
 		return null
-	var texture := vp.get_texture()
-	if texture == null:
+	var snapshot := _capture_viewport(vp)
+	if snapshot == null:
+		cancel(vp)
 		return null
-	var texture_size := Vector2i(texture.get_size())
-	if texture_size.x <= 1 or texture_size.y <= 1:
-		texture_size = Vector2i(vp.get_visible_rect().size)
-	if texture_size.x <= 1 or texture_size.y <= 1:
+	return play_with_snapshot(vp, snapshot, should_expand_new, origin, ui_style, duration, on_complete)
+
+
+static func _capture_viewport(vp: Viewport) -> Texture2D:
+	var viewport_texture := vp.get_texture()
+	if viewport_texture == null or viewport_texture.get_width() <= 1 or viewport_texture.get_height() <= 1:
 		return null
-	var snapshot := _create_snapshot_viewport(texture, texture_size)
-	# ViewportTexture 需要已入树的 SubViewport；不能在这里提前读取未绑定纹理。
-	vp.add_child(snapshot)
-	var layer := play_with_snapshot(vp, snapshot.get_texture(), should_expand_new, origin, ui_style, duration)
-	if layer == null:
-		vp.remove_child(snapshot)
-		snapshot.queue_free()
+	var image := viewport_texture.get_image()
+	if image == null or image.is_empty():
 		return null
-	snapshot.reparent(layer)
-	return layer
+	return ImageTexture.create_from_image(image)
 
 
 static func play_with_snapshot(
@@ -60,15 +59,20 @@ static func play_with_snapshot(
 	should_expand_new: bool,
 	origin: Vector2 = NO_ORIGIN,
 	ui_style: Variant = null,
-	duration: float = DEFAULT_DURATION
+	duration: float = DEFAULT_DURATION,
+	on_complete: Callable = Callable()
 ) -> CanvasLayer:
-	if not is_instance_valid(vp) or snapshot == null or not vp.is_inside_tree():
+	if not is_instance_valid(vp) or not vp.is_inside_tree():
+		return null
+	if snapshot == null:
+		cancel(vp)
 		return null
 	if UiMotion.should_reduce_motion(ui_style):
 		cancel(vp)
 		return null
 	var vp_size := vp.get_visible_rect().size
 	if vp_size.x <= 1.0 or vp_size.y <= 1.0:
+		cancel(vp)
 		return null
 	cancel(vp)
 	var resolved_origin := vp_size * 0.5
@@ -92,7 +96,7 @@ static func play_with_snapshot(
 	rect.material = material
 	layer.add_child(rect)
 	vp.add_child(layer)
-	var state: Dictionary = {"layer": layer, "tween": null}
+	var state: Dictionary = {"layer": layer, "tween": null, "on_complete": on_complete}
 	vp.set_meta(META_KEY, state)
 	var total_duration := maxf(duration, MIN_TRANSITION_DURATION)
 	# 独立闭包让同一 SceneTree 中的多个窗口各有自己的待启动回调。
@@ -124,26 +128,9 @@ static func cancel(vp: Viewport) -> void:
 		if parent != null:
 			parent.remove_child(layer)
 		layer.queue_free()
-
-
-static func _create_snapshot_viewport(texture: Texture2D, texture_size: Vector2i) -> SubViewport:
-	var snapshot := SubViewport.new()
-	snapshot.name = &"ThemeSnapshotViewport"
-	snapshot.size = texture_size
-	snapshot.disable_3d = true
-	snapshot.transparent_bg = false
-	snapshot.gui_disable_input = true
-	snapshot.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	snapshot.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var copy_rect := TextureRect.new()
-	copy_rect.name = &"SourceCopy"
-	copy_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	copy_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	copy_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	copy_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	copy_rect.texture = texture
-	snapshot.add_child(copy_rect)
-	return snapshot
+	var completion: Callable = state.get("on_complete", Callable())
+	if completion.is_valid():
+		completion.call()
 
 
 static func _create_material(vp_size: Vector2, origin: Vector2, should_expand_new: bool) -> ShaderMaterial:
@@ -183,7 +170,12 @@ static func _apply_radius(radius: float, material: ShaderMaterial) -> void:
 
 
 static func _on_tween_finished(vp: Viewport, layer: CanvasLayer) -> void:
+	var completion := Callable()
 	if _is_current_layer(vp, layer):
+		var state: Dictionary = vp.get_meta(META_KEY)
+		completion = state.get("on_complete", Callable())
 		vp.remove_meta(META_KEY)
 	if is_instance_valid(layer):
 		layer.queue_free()
+	if completion.is_valid():
+		completion.call()

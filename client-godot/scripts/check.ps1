@@ -32,6 +32,9 @@ try {
         }
         if ($ImportOnly) { return }
 
+        & $py (Join-Path $PSScriptRoot 'check_gdscript_complexity.py')
+        if ($LASTEXITCODE -ne 0) { throw 'GDScript complexity check failed.' }
+
         $previousErrorAction = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
