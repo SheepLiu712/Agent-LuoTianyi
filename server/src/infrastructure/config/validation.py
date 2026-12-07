@@ -220,6 +220,8 @@ class RuntimeConfigValidator:
                 continue
             for name, item in interfaces.items():
                 missing = [field for field in ("api_type", "model", "base_url") if not item.get(field)]
+                if llm_service.get("client_interfaces_enabled", True) is False and not item.get("api_key"):
+                    missing.append("api_key（用户接口已关闭）")
                 unresolved = str(item.get("api_key", "")).startswith("$")
                 if missing or unresolved:
                     msg = f"{name} 配置不完整"
@@ -264,6 +266,11 @@ class RuntimeConfigValidator:
         """校验客户端委托需求及其模块绑定。"""
         result: list[ValidationItem] = []
         llm_service = config.get("llm_service", {})
+        enabled = llm_service.get("client_interfaces_enabled", True)
+        if type(enabled) is not bool:
+            return [ValidationItem("core", "client_interfaces_enabled", "error", "用户接口开关必须是布尔值")]
+        if not enabled:
+            return []
         raw = llm_service.get("client_model_types")
         if not isinstance(raw, list) or not raw:
             result.append(

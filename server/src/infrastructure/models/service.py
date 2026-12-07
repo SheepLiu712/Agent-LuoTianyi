@@ -16,7 +16,10 @@ from src.utils.logger import get_logger
 class LLMService:
     def __init__(self, config: Dict, client_llm_executor: Optional[ClientModelExecutor] = None):
         self.config = config
-        self.client_llm_executor = client_llm_executor
+        enabled = config.get("client_interfaces_enabled", True)
+        if type(enabled) is not bool:
+            raise ValueError("client_interfaces_enabled 必须是布尔值")
+        self.client_llm_executor = client_llm_executor if enabled else None
         self.logger = get_logger(__name__)
         self.prompt_manager = PromptManager(config.get("prompt_manager", {}))
 
@@ -136,6 +139,8 @@ class LLMService:
 
     def get_client_model_types(self) -> list:
         """返回客户端委托需求；不包含服务商、地址、模型或密钥。"""
+        if not self.config.get("client_interfaces_enabled", True):
+            return []
         raw = (self.config or {}).get("client_model_types") or []
         types = []
         for item in raw:

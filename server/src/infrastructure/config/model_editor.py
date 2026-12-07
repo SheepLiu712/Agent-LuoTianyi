@@ -20,6 +20,7 @@ def build_llm_config_view(config: dict[str, Any]) -> dict[str, Any]:
         },
         "call_setup_timeout": config.get("stage_manager", {}).get("call_setup_timeout", 10.0),
         "client_model_types": llm_service.get("client_model_types", []),
+        "client_interfaces_enabled": llm_service.get("client_interfaces_enabled", True),
         "module_bindings": collect_module_bindings(config),
     }
 
@@ -63,6 +64,10 @@ def apply_llm_config_draft(config: dict[str, Any], payload: dict[str, Any]) -> d
     next_config = copy.deepcopy(config)
     _apply_component_startup(next_config, payload)
     llm_service = next_config.setdefault("llm_service", {})
+    if "client_interfaces_enabled" in payload:
+        if type(payload["client_interfaces_enabled"]) is not bool:
+            raise ServerModelDraftError("client_interfaces_enabled 必须是布尔值")
+        llm_service["client_interfaces_enabled"] = payload["client_interfaces_enabled"]
     for key in ("available_llms", "available_vlms", "available_audio_models", *SERVER_MODEL_COLLECTIONS.values()):
         if key in payload:
             llm_service[key] = _normalize_interfaces(payload[key], server_only=key in SERVER_MODEL_COLLECTIONS.values())
