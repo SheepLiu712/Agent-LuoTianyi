@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.infrastructure.config.model_editor import collect_module_bindings
 from src.infrastructure.config.secrets import SecretStore
+from src.infrastructure.config.server_models import SERVER_MODEL_COLLECTIONS, validate_server_model
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.models.realtime_speech.config import AliyunRealtimeSpeechConfig, RealtimeSpeechConfigError
 from src.infrastructure.persistence.database.utils import (
@@ -84,6 +86,7 @@ class RuntimeConfigValidator:
         items.extend(self._validate_security_config(config))
         items.extend(self._validate_user_agreement_config(config))
         items.extend(self._validate_llm_interfaces(config))
+        items.extend(self._validate_server_models(config))
         items.extend(self._validate_call_setup_timeout(config))
         items.extend(self._validate_realtime_speech(config))
         items.extend(self._validate_client_model_types(config))
@@ -232,6 +235,29 @@ class RuntimeConfigValidator:
                     else:
                         msg = "配置完整，当前接口已启用兼容模式（客户端可回退使用服务端api_key）"
                     result.append(ValidationItem("core", f"{kind}.{name}", "ok", msg))
+        return result
+
+    def _validate_server_models(self, config: dict[str, Any]) -> list[ValidationItem]:
+        """新类别未配置时不影响旧部署；接口和模块引用一旦配置就必须合法。"""
+        result = []
+        service = config.get("llm_service", {})
+        for kind, collection in SERVER_MODEL_COLLECTIONS.items():
+            interfaces = service.get(collection, {})
+            if not isinstance(interfaces, dict):
+                result.append(ValidationItem("core", collection, "error", "接口集合必须是对象"))
+                continue
+            for name, item in interfaces.items():
+                try:
+                    if not isinstance(name, str) or not name.strip() or not isinstance(item, dict):
+                        raise ValueError("接口名称和配置对象非法")
+                    validate_server_model(kind, item)
+                except ValueError as exc:
+                    result.append(ValidationItem("core", f"{kind}.{name}", "error", str(exc)))
+                else:
+                    result.append(ValidationItem("core", f"{kind}.{name}", "ok", "服务端模型配置完整"))
+            for binding in collect_module_bindings(config):
+                if binding["kind"] == kind:
+                    result.append(self._module_item(kind, binding["path"], binding["interface_name"], set(interfaces)))
         return result
 
     def _validate_client_model_types(self, config: dict[str, Any]) -> list[ValidationItem]:

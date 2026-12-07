@@ -1,3 +1,4 @@
+import { ServerModelEditor, type ServerModelKind } from './server-models';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
@@ -98,7 +99,7 @@ type InterfaceKind = 'available_llms' | 'available_vlms' | 'available_audio_mode
 
 type ModuleBinding = {
   path: string;
-  kind: ModelKind;
+  kind: ModelKind | ServerModelKind;
   interface_name: string;
   prompt_name?: string;
   enable_thinking?: boolean;
@@ -130,6 +131,7 @@ type LlmConfigInfo = {
   available_llms: Record<string, LlmInterfaceConfig>;
   available_vlms: Record<string, LlmInterfaceConfig>;
   available_audio_models: Record<string, LlmInterfaceConfig>;
+  available_embeddings: Record<string, LlmInterfaceConfig>;
   call_transport: { enabled?: boolean; realtime_speech?: Record<string, unknown>; [key: string]: unknown };
   call_setup_timeout: number | string;
   client_model_types: ClientModelType[];
@@ -145,8 +147,8 @@ const modelPanels = [
   {
     title: '模型 Interface（供应商接口）',
     Editor: LlmInterfacesDraftEditor,
-    select: ({ available_llms, available_vlms, available_audio_models }: LlmConfigInfo) =>
-      ({ available_llms, available_vlms, available_audio_models }),
+    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings }: LlmConfigInfo) =>
+      ({ available_llms, available_vlms, available_audio_models, available_embeddings }),
   },
   {
     title: '客户端模型需求',
@@ -1725,6 +1727,7 @@ function LlmInterfacesDraftEditor({
       <InterfaceEditor title="LLM Interfaces" kind="available_llms" rows={currentDraft.available_llms} onChange={updateInterfaces} />
       <InterfaceEditor title="VLM Interfaces" kind="available_vlms" rows={currentDraft.available_vlms} onChange={updateInterfaces} />
       <InterfaceEditor title="音频模型 Interface" kind="available_audio_models" rows={currentDraft.available_audio_models} onChange={updateInterfaces} />
+      <ServerModelEditor kind="embedding" rows={currentDraft.available_embeddings ?? {}} onChange={rows => onChange({ ...currentDraft, available_embeddings: rows })} />
     </div>
   );
 }
@@ -1944,6 +1947,7 @@ function LlmModuleBindingDraftEditor({
         llmNames={llmNames}
         vlmNames={vlmNames}
         audioNames={audioNames}
+        serverNames={{ embedding: Object.keys(currentDraft.available_embeddings ?? {}) }}
         clientTypes={currentDraft.client_model_types}
         onChange={updateBindings}
       />
@@ -2054,6 +2058,7 @@ function ModuleBindingEditor({
   llmNames,
   vlmNames,
   audioNames,
+  serverNames,
   clientTypes,
   onChange,
 }: {
@@ -2061,6 +2066,7 @@ function ModuleBindingEditor({
   llmNames: string[];
   vlmNames: string[];
   audioNames: string[];
+  serverNames: Record<ServerModelKind, string[]>;
   clientTypes: ClientModelType[];
   onChange: (bindings: ModuleBinding[]) => void;
 }) {
@@ -2078,7 +2084,7 @@ function ModuleBindingEditor({
 
   return (
     <div className="module-binding-editor">
-      <h3>文本、视觉与音频模型模块绑定</h3>
+      <h3>模型模块绑定</h3>
       <div className="module-binding-table">
       <table>
         <thead>
@@ -2095,7 +2101,8 @@ function ModuleBindingEditor({
         </thead>
         <tbody>
           {bindings.map((binding, index) => {
-            const names = { llm: llmNames, vlm: vlmNames, audio: audioNames }[binding.kind];
+            const serverOnly = binding.kind in serverNames;
+            const names = { llm: llmNames, vlm: vlmNames, audio: audioNames, ...serverNames }[binding.kind];
             const clientTypeNames = clientTypes.filter((item) => item.model_kind === binding.kind).map((item) => item.id);
             const options = names.includes(binding.interface_name) ? names : [binding.interface_name, ...names].filter(Boolean);
             return (
@@ -2109,22 +2116,22 @@ function ModuleBindingEditor({
                   </select>
                 </td>
                 <td className="module-check-cell">
-                  <input
+                  {serverOnly ? '—' : <input
                     type="checkbox"
                     disabled={binding.kind === 'audio'}
                     checked={Boolean(binding.enable_thinking)}
                     onChange={(event) => updateBinding(index, { enable_thinking: event.target.checked })}
-                  />
+                  />}
                 </td>
                 <td className="module-check-cell">
-                  <input
+                  {serverOnly ? '—' : <input
                     type="checkbox"
                     checked={Boolean(binding.use_json)}
                     onChange={(event) => updateBinding(index, { use_json: event.target.checked })}
-                  />
+                  />}
                 </td>
                 <td>
-                  <select
+                  {serverOnly ? '不适用' : <select
                     value={binding.client_model_type || ''}
                     onChange={(event) =>
                       updateBinding(index, { client_model_type: event.target.value })
@@ -2136,15 +2143,15 @@ function ModuleBindingEditor({
                         {name}
                       </option>
                     ))}
-                  </select>
+                  </select>}
                 </td>
                 <td className="module-params-cell">
-                  <textarea
+                  {serverOnly ? '—' : <textarea
                     className={binding.params_text !== undefined ? 'json-invalid' : undefined}
                     value={binding.params_text ?? JSON.stringify(binding.params || {}, null, 2)}
                     onChange={(event) => updateParams(index, event.target.value)}
                     placeholder='{"temperature": 0.7}'
-                  />
+                  />}
                 </td>
               </tr>
             );
