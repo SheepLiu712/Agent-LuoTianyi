@@ -20,7 +20,7 @@ from src.agent.skills.adapters.memory.operations import MemoryOperationsMixin
 from src.domain.agent.maintenance import MaintenanceCandidate, MaintenanceMemoryType, MemoryWriteResult
 from src.domain.memory_record import MemoryRecord as DomainMemoryRecord
 from src.domain.memory_record import MemoryType, MemoryVisibility
-from src.infrastructure.models.llm.embedding import EmbeddingUnavailable
+from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable
 from src.infrastructure.models.llm.module import LLMModule
 from src.infrastructure.persistence.database.vector_store import Document, VectorStore
 from src.utils.logger import get_logger

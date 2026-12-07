@@ -1,6 +1,6 @@
-import asyncio
 """授权范围内的排序去重与当前歌曲资源查询。"""
 
+import asyncio
 import logging
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -235,7 +235,7 @@ async def test_real_vector_search_reuses_embedding_and_reports_retrieval_details
     from datetime import datetime, timezone
     from uuid import uuid4
 
-    from src.infrastructure.models.llm.embedding import SiliconFlowEmbeddings
+    from src.infrastructure.models.embedding.siliconflow import SiliconFlowEmbeddings
     from src.infrastructure.observability.call_reply_timing import CallReplyTiming, reply_timing_scope
 
     calls = []

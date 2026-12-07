@@ -1,0 +1,116 @@
+"""记忆写入契约；本次仅实现轮次、主动发言和已接纳事实。"""
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Literal
+
+MemoryVisibility = Literal["user_character_private", "user_private", "character_private", "public"]
+MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact"]
+
+
+class MemoryConflictError(ValueError):
+    """同一来源被用于不同内容。"""
+
+
+class MemoryIndexNotReadyError(RuntimeError):
+    """索引配置不匹配或索引尚未完成。"""
+
+
+@dataclass(frozen=True)
+class MemoryAccess:
+    character_id: str
+    user_id: str | None
+
+
+@dataclass(frozen=True)
+class MemorySourceRef:
+    namespace: Literal["chat_message", "chat_round", "accepted_fact", "legacy_memory"]
+    record_id: str
+
+
+@dataclass(frozen=True)
+class TextMemoryMaterial:
+    source_ref: MemorySourceRef
+    speaker: Literal["user", "character"] | None
+    speaker_id: str | None
+    text: str
+    occurred_at: datetime | None
+    citywalk_role: Literal["summary", "observation"] | None
+
+
+@dataclass(frozen=True)
+class MemoryInput:
+    kind: MemoryInputKind
+    source_ref: MemorySourceRef | None
+    owner_character_id: str
+    subject_user_id: str | None
+    visibility: MemoryVisibility
+    occurred_at: datetime | None
+    materials: tuple[TextMemoryMaterial, ...]
+    event_id: None
+    dynamic_link: None
+
+
+@dataclass(frozen=True)
+class MemoryNodeRef:
+    node_type: Literal["object", "content"]
+    node_id: str
+
+
+@dataclass(frozen=True)
+class MemoryWriteResult:
+    object_ref: MemoryNodeRef
+    memory_ids: tuple[str, ...]
+    status: Literal["created", "unchanged"]
+
+
+MemoryObjectKind = Literal["chat_round", "proactive", "fact"]
+MemoryContentKind = Literal["user_turn", "character_turn", "statement"]
+
+
+@dataclass(frozen=True)
+class MemoryQuery:
+    """查询范围只缩小访问集合；本工单不提供歌曲或漫步接入。"""
+
+    text: str
+    now: datetime
+    timezone: str
+    scopes: tuple[Literal["public", "character", "user"], ...]
+    kinds: tuple[MemoryObjectKind, ...] = ()
+    object_ref: MemoryNodeRef | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    song_id: str | None = None
+    event_id: str | None = None
+
+
+@dataclass(frozen=True)
+class MemoryObjectView:
+    ref: MemoryNodeRef
+    kind: MemoryObjectKind
+    title: str | None
+    occurred_at: datetime | None
+
+
+@dataclass(frozen=True)
+class MemoryContentView:
+    content_ref: MemoryNodeRef
+    text: str
+    speaker: Literal["user", "character"] | None
+    speaker_id: str | None
+    occurred_at: datetime | None
+
+
+@dataclass(frozen=True)
+class MemoryCandidate:
+    object: MemoryObjectView
+    content_kind: MemoryContentKind
+    materials: tuple[MemoryContentView, ...]
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class MemoryCandidates:
+    items: tuple[MemoryCandidate, ...]
+    truncated: bool = False
+    truncation_reasons: tuple[Literal["node_limit", "token_limit"], ...] = ()

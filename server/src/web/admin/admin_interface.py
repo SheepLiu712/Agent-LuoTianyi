@@ -17,6 +17,7 @@ from src.infrastructure.config.model_editor import (
     apply_llm_config_draft,
     build_llm_config_view,
 )
+from src.infrastructure.config.server_models import SERVER_MODEL_COLLECTIONS, ServerModelDraftError
 from src.utils.helpers import apply_env_variables
 from src.web.http.rate_limits import enforce_rate_limit
 
@@ -69,7 +70,12 @@ def _extract_env_name(value: Any) -> str | None:
 def _collect_llm_api_key_names(config: dict[str, Any]) -> set[str]:
     llm_service = config.get("llm_service", {}) or {}
     names: set[str] = set()
-    for collection_name in ("available_llms", "available_vlms", "available_audio_models"):
+    for collection_name in (
+        "available_llms",
+        "available_vlms",
+        "available_audio_models",
+        *SERVER_MODEL_COLLECTIONS.values(),
+    ):
         collection = llm_service.get(collection_name, {}) or {}
         for item in collection.values():
             if not isinstance(item, dict):
@@ -314,7 +320,7 @@ async def apply_llm_config(payload: dict[str, Any] = Body(default_factory=dict))
         raise config_read_http_error(exc) from exc
     try:
         next_raw_config = apply_llm_config_draft(raw_config, payload)
-    except ComponentStartupDraftError as exc:
+    except (ComponentStartupDraftError, ServerModelDraftError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     shell.secret_store.load_into_environment()
     validation = shell.validator.validate(apply_env_variables(copy.deepcopy(next_raw_config)))
