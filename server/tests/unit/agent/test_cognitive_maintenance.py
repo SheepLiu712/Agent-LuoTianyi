@@ -438,7 +438,7 @@ async def test_parallel_generation_failure_drains_siblings_without_freezing(fail
 @pytest.mark.asyncio
 async def test_embedding_outage_skips_memory_but_commits_profile_summary_and_progress():
     from src.agent.skills.adapters.memory.writer import MemoryWriter
-    from src.infrastructure.models.llm.embedding import EmbeddingUnavailable
+    from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable
 
     async def unavailable(texts):
         raise EmbeddingUnavailable("total_timeout")

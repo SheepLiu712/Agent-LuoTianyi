@@ -529,7 +529,7 @@ async def test_unified_call_maintenance_reports_skipped_and_processed_scope(setu
 @pytest.mark.asyncio
 async def test_call_embedding_outage_keeps_threshold_summary_profile_and_ending_progress(setup):
     from src.agent.skills.adapters.memory.writer import MemoryWriter
-    from src.infrastructure.models.llm.embedding import EmbeddingUnavailable
+    from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable
 
     async def unavailable(texts):
         raise EmbeddingUnavailable("total_timeout")

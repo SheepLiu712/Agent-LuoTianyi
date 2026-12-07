@@ -2,7 +2,7 @@
 
 from typing import Any, Protocol
 
-from src.infrastructure.models.llm.embedding import SiliconFlowEmbeddings
+from src.infrastructure.models.embedding.siliconflow import SiliconFlowEmbeddings
 
 
 class EmbeddingClient(Protocol):

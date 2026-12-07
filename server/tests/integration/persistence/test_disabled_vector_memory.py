@@ -72,7 +72,7 @@ async def test_disabled_fact_is_retrievable_from_sql_and_redelivery_is_idempoten
 
 
 async def test_reenabling_real_vector_backend_does_not_backfill_sql_only_records(memory_state, tmp_path, monkeypatch):
-    from src.infrastructure.models.llm.embedding import SiliconFlowEmbeddings
+    from src.infrastructure.models.embedding.siliconflow import SiliconFlowEmbeddings
 
     state = memory_state
     result = await state.skill.commit_fact(invocation(), fact=memory_fact())
