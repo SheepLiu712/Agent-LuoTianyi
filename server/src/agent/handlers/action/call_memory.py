@@ -64,7 +64,11 @@ class LookupCallMemoryHandler:
             error_code=None,
             irreversible_effect_committed=False,
             effect_ref=None,
-            value=MemoryLookupResult(_hits(selected)),
+            value=MemoryLookupResult(
+                _hits(selected),
+                source_truncated=selected.source_truncated,
+                budget_omitted=any(item.reason == "budget" for item in selected.excluded),
+            ),
         )
 
 

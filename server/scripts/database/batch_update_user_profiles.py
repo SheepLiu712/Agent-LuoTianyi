@@ -4,18 +4,20 @@ import os
 import sys
 from pathlib import Path
 
+SERVER_ROOT = Path(__file__).resolve().parents[2]
+if str(SERVER_ROOT) not in sys.path:
+    sys.path.append(str(SERVER_ROOT))
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-os.chdir(REPO_ROOT)
-if str(REPO_ROOT) not in sys.path:
-    sys.path.append(str(REPO_ROOT))
-
-from sqlalchemy.orm import Session
-
-from src.infrastructure.persistence.database.sql_database import Conversation, User, get_sql_session, init_sql_db
-from src.agent.skills.adapters.memory.profile_updater import UserProfileUpdater
-from src.infrastructure.models.service import LLMService
-from src.utils.helpers import load_config
+# 直接执行脚本时，先将服务端目录加入模块搜索路径。
+from src.agent.memory import Memory  # noqa: E402
+from src.agent.memory._profile import UserProfileUpdater  # noqa: E402
+from src.agent.memory.contracts import MemoryAccess, ProfileHistory  # noqa: E402
+from src.agent_runtime.character_registry import CharacterRegistry  # noqa: E402
+from src.infrastructure.models.service import LLMService  # noqa: E402
+from src.infrastructure.persistence.database.redis_buffer import RedisBuffer  # noqa: E402
+from src.infrastructure.persistence.database.services.user_store import UserStore  # noqa: E402
+from src.infrastructure.persistence.database.sql_database import Conversation, User, init_sql_db  # noqa: E402
+from src.utils.helpers import load_config  # noqa: E402
 
 
 def _chunk_items(items, chunk_size: int):
@@ -31,90 +33,90 @@ def _format_conversation(conversation: Conversation) -> str:
     return f"[{timestamp}] {source}/{conv_type}: {content}"
 
 
-def _build_history(conversations: list[Conversation], batch_index: int, batch_count: int) -> dict:
-    return {
-        "summary": f"第 {batch_index}/{batch_count} 组用户对话，共 {len(conversations)} 条。",
-        "recent_conversation": [_format_conversation(conversation) for conversation in conversations],
-    }
+def _build_history(conversations: list[Conversation], batch_index: int, batch_count: int) -> ProfileHistory:
+    return ProfileHistory(
+        summary=f"第 {batch_index}/{batch_count} 组用户对话，共 {len(conversations)} 条。",
+        recent_conversation=tuple(_format_conversation(conversation) for conversation in conversations),
+    )
 
 
 async def _update_one_user(
-    session: Session,
-    updater: UserProfileUpdater,
-    user: User,
+    sessions,
+    memory: Memory,
+    access: MemoryAccess,
+    username: str,
     batch_size: int,
 ) -> bool:
-    conversations = (
-        session.query(Conversation)
-        .filter(Conversation.user_id == user.uuid)
-        .order_by(Conversation.timestamp.asc(), Conversation.uuid.asc())
-        .all()
-    )
+    with sessions() as session:
+        conversations = (
+            session.query(Conversation)
+            .filter(Conversation.user_id == access.user_id)
+            .order_by(Conversation.timestamp.asc(), Conversation.uuid.asc())
+            .all()
+        )
 
     if not conversations:
-        print(f"[{user.username}] no conversations, skip")
+        print(f"[{username}] no conversations, skip")
         return False
 
     batch_count = (len(conversations) + batch_size - 1) // batch_size
-    current_profile = user.description or ""
+    current_profile = await memory.get_user_profile(access)
     updated = False
 
-    print(f"[{user.username}] conversations={len(conversations)}, batches={batch_count}")
+    print(f"[{username}] conversations={len(conversations)}, batches={batch_count}")
     for batch_index, batch in enumerate(_chunk_items(conversations, batch_size), start=1):
         history = _build_history(batch, batch_index, batch_count)
-        new_profile = await updater.update_profile(history=history, current_profile=current_profile)
-        if not new_profile:
-            print(f"[{user.username}] batch {batch_index}/{batch_count}: no update")
+        proposal = await memory.propose_user_profile(access, history, current_profile)
+        if proposal is None:
+            print(f"[{username}] batch {batch_index}/{batch_count}: no update")
             continue
 
-        current_profile = new_profile.strip()
-        user.description = current_profile
-        session.commit()
-        updated = True
-        print(f"[{user.username}] batch {batch_index}/{batch_count}: updated")
+        committed = await memory.commit_user_profile(access, proposal)
+        current_profile = committed.profile
+        updated = updated or committed.status == "updated"
+        print(f"[{username}] batch {batch_index}/{batch_count}: {committed.status}")
 
-    if not updated and current_profile != (user.description or ""):
-        user.description = current_profile
-        session.commit()
-        updated = True
-
-    print(f"[{user.username}] final description length={len(current_profile)}")
+    print(f"[{username}] final description length={len(current_profile.description)}")
     return updated
 
 
-async def main() -> None:
+async def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Batch update user descriptions from conversation history.")
     parser.add_argument("--batch-size", type=int, default=200, help="Number of conversations per update batch.")
     parser.add_argument("--username", type=str, default=None, help="Only update a single username.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     config = load_config("config/config.json", default_config={})
-    init_sql_db(config.get("database", {}).get("sql_db_folder", "data/database"), config.get("database", {}).get("sql_db_file", "luotianyi.db"))
-
-    profile_config = config.get("agent_runtime", {}).get("skills", {}).get("cognitive_maintenance", {}).get("user_profile", {})
+    database = config.get("database", {})
+    sessions = init_sql_db(database.get("sql_db_folder", "data/database"), database.get("sql_db_file", "luotianyi.db"))
+    runtime = config.get("agent_runtime", {})
+    character_id = CharacterRegistry(runtime.get("character_registry", {})).default_character_id
+    profile_config = runtime.get("skills", {}).get("cognitive_maintenance", {}).get("user_profile", {})
     llm_service = LLMService(config.get("llm_service", {}))
     llm_module = llm_service.register_llm_module("batch_user_profile_update", profile_config.get("llm_module", {}))
-    updater = UserProfileUpdater(profile_config, llm_module)
+    memory = Memory(
+        character_ids=frozenset({character_id}),
+        profile_store=UserStore(database.get("user_store", {}), sessions, RedisBuffer()),
+        profile_updaters={character_id: UserProfileUpdater(llm_module)},
+    )
 
-    session = get_sql_session()
-    try:
-        query = session.query(User).order_by(User.username.asc())
+    with sessions() as session:
+        query = session.query(User.uuid, User.username).order_by(User.username.asc())
         if args.username:
             query = query.filter(User.username == args.username)
-
         users = query.all()
-        print(f"Found {len(users)} users to process.")
+    print(f"Found {len(users)} users to process.")
 
-        for index, user in enumerate(users, start=1):
-            print(f"\n[{index}/{len(users)}] processing {user.username}")
-            try:
-                await _update_one_user(session, updater, user, max(1, args.batch_size))
-            except Exception as exc:
-                session.rollback()
-                print(f"[{user.username}] failed: {exc}")
-    finally:
-        session.close()
+    for index, (user_id, username) in enumerate(users, start=1):
+        print(f"\n[{index}/{len(users)}] processing {username}")
+        try:
+            await _update_one_user(
+                sessions, memory, MemoryAccess(character_id, user_id), username, max(1, args.batch_size)
+            )
+        except Exception as exc:
+            print(f"[{username}] failed: {exc}")
 
 
 if __name__ == "__main__":
+    os.chdir(SERVER_ROOT)
     asyncio.run(main())

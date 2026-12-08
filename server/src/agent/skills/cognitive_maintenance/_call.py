@@ -90,9 +90,11 @@ class _CallMaintenance:
 
     async def maintain_window(self, invocation, context, snapshot, *, compaction) -> bool:
         """Maintain and compact one settled prefix without shared interaction state."""
+        profile_updates: list[bool] = []
         for attempt in range(2):
             try:
-                return await self._maintain_window_once(invocation, context, snapshot, compaction)
+                await self._maintain_window_once(invocation, context, snapshot, compaction, profile_updates)
+                return any(profile_updates)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "Call threshold maintenance failed call_id=%s attempt=%s", snapshot.call_id, attempt + 1
@@ -101,20 +103,20 @@ class _CallMaintenance:
                     raise
         raise AssertionError("通话阈值维护没有完成")
 
-    async def _maintain_window_once(self, invocation, context, snapshot, compaction):
+    async def _maintain_window_once(self, invocation, context, snapshot, compaction, profile_updates):
         self._check_cancelled(invocation)
         call_id = snapshot.call_id
         window = context.conversation.read_working()
         bounded = _WorkingConversation(window)
         if not compaction.requires_compaction(bounded):
-            return False
+            return
         planned = compaction.planned_covered_entries(bounded)
         covered = {entry.entry_id for entry in planned}
         covered_turns = {_entry_turn(entry.entry_id) for entry in window.entries if entry.entry_id in covered}
         covered_turns.discard(None)
         settled = {turn.turn_seq for turn in snapshot.completed_turns}
         if not covered_turns.issubset(settled):
-            return False
+            return
         partial = {_entry_turn(entry.entry_id) for entry in window.entries if entry.entry_id not in covered}
         whole = covered_turns - partial
         progress = context.conversation.read_call_maintenance_progress()
@@ -135,7 +137,7 @@ class _CallMaintenance:
             if (turn_seq := _entry_turn(entry.entry_id)) is not None and turn_seq <= target
         )
         if not safe_ids:
-            return False
+            return
         result = await compaction.compact_prefix(bounded, safe_ids)
         maintenance = CallMaintenanceSnapshot(
             call_id,
@@ -143,21 +145,20 @@ class _CallMaintenance:
             progress,
         )
         digest = _maintenance_digest(maintenance)
-        profile_updated = await self._apply_pending(invocation, context, maintenance, digest)
+        await self._apply_pending(invocation, context, maintenance, digest, profile_updates)
         self._check_cancelled(invocation)
         await context.conversation.compact(result)
-        return profile_updated
 
     @staticmethod
     def _read_progress(context):
         return context.conversation.read_call_maintenance_progress()
 
-    async def _apply_pending(self, invocation, context, snapshot, digest):
+    async def _apply_pending(self, invocation, context, snapshot, digest, profile_updates: list[bool]) -> None:
         self._check_cancelled(invocation)
         previous = snapshot.maintenance_turn_seq
         target = snapshot.completed_turns[-1].turn_seq if snapshot.completed_turns else previous
         if target <= self._read_progress(context):
-            return False
+            return
         turn_seq, profile = await self.maintain(
             invocation,
             snapshot,
@@ -165,14 +166,13 @@ class _CallMaintenance:
             settlement_input_digest=digest,
         )
         self._check_cancelled(invocation)
-        profile_updated = await apply_frozen_profile(self._memory, invocation, context.user, profile)
+        profile_updates.append(await apply_frozen_profile(self._memory, invocation, context.user, profile))
         self._check_cancelled(invocation)
         if self._batches is not None:
             maintenance_id = _maintenance_id(snapshot, turn_seq)
             await complete_owned(asyncio.to_thread(self._batches.mark_completed, maintenance_id))
         if not context.conversation.advance_call_maintenance_progress(expected=previous, new=turn_seq):
             raise RuntimeError("call maintenance progress conflict")
-        return profile_updated
 
     async def maintain_ending(self, invocation, context, snapshot):
         """Finish an interrupted threshold batch before processing the final tail."""
@@ -202,13 +202,13 @@ class _CallMaintenance:
                     raise ValueError("SETTLEMENT_INPUT_CONFLICT")
                 pending = (bounded, digest)
                 break
-        profile_updated = False
+        profile_updates: list[bool] = []
         if pending is not None:
             bounded, digest = pending
-            profile_updated = await self._apply_pending(invocation, context, bounded, digest)
+            await self._apply_pending(invocation, context, bounded, digest, profile_updates)
         bounded = replace(snapshot, maintenance_turn_seq=self._read_progress(context))
-        tail_updated = await self._apply_pending(invocation, context, bounded, _maintenance_digest(bounded))
-        return profile_updated or tail_updated
+        await self._apply_pending(invocation, context, bounded, _maintenance_digest(bounded), profile_updates)
+        return any(profile_updates)
 
     @staticmethod
     def _check_cancelled(invocation):

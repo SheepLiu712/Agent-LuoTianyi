@@ -1,6 +1,7 @@
 """可观察的实时通话行为：单会话、流式朗读、插话、工具与挂断全文。"""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
@@ -8,6 +9,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, update
 from support.aliyun_realtime_speech import FakeAliyunWebSocket
+from support.call_memory import candidate
 from support.call_omni import (
     Retrieval,
     _eventually,
@@ -23,7 +25,9 @@ import src.domain.agent as d
 from src.agent.context import ContextFactory, ConversationMode
 from src.agent.facade import Agent
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
+from src.agent.ledgers._execution_codec import ActionFact, decode_facts, encode_facts
 from src.agent.memory._prepare import prepare
+from src.agent.memory.contracts import ExcludedMemory, MemoryCandidates, SelectedMemories, SelectedMemory
 from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.skills.cognitive.call_settlement import render_call_turns
 from src.agent.skills.contracts import CharacterNarrative
@@ -109,6 +113,10 @@ async def test_memory_action_returns_typed_value_without_presentation_outputs(ca
         assert report.output_started is False
         expected = (MemoryLookupHit("memory-1", "用户喜欢音乐"),) if found else ()
         assert report.action_results[0].value == MemoryLookupResult(expected)
+        facts = [ActionFact(started=True, result=report.action_results[0])]
+        encoded = encode_facts(facts)
+        assert set(json.loads(encoded)[0]["result"]["value"]) == {"hits", "error"}
+        assert decode_facts(encoded, plan) == facts
     finally:
         await finish_call(stage)
 
@@ -318,6 +326,64 @@ async def test_authorized_tool_returns_all_hits_and_audio_continues(call_setup, 
         results = [e for e in socket.sent if e.get("item", {}).get("type") == "function_call_output"]
         assert len(results) == 1
         assert len([e for e in socket.sent if e["type"] == "response.create"]) == 2  # opening + tool continuation
+    finally:
+        await finish_call(stage)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_truncated", "budget_omitted", "has_hit"),
+    [(False, False, False), (False, True, False), (True, False, False), (True, False, True)],
+    ids=["empty", "budget-empty", "truncated-empty", "partial-hit"],
+)
+async def test_memory_tool_output_reports_capacity_limits(call_setup, source_truncated, budget_omitted, has_hit):
+    item = candidate("memory-1", "用户喜欢", truncated=has_hit)
+
+    class LimitedRetrieval(Retrieval):
+        async def search_memory(self, invocation, *, query, max_candidates, association):
+            return MemoryCandidates(
+                (item,) if has_hit or budget_omitted else (),
+                source_truncated,
+                ("token_limit",) if source_truncated else (),
+            )
+
+        async def select_memory(self, invocation, batches, context, budget):
+            return SelectedMemories(
+                (SelectedMemory(item.object, item.materials, True),) if has_hit else (),
+                (ExcludedMemory(item.materials[0].content_ref, "budget"),) if budget_omitted else (),
+                1 if has_hit else 0,
+                batches[0].truncated,
+            )
+
+    stage, socket, _, _ = await create_stage(call_setup, retrieval=LimitedRetrieval())
+
+    def outputs():
+        return [
+            event["item"]["output"]
+            for event in socket.sent
+            if event.get("item", {}).get("type") == "function_call_output"
+        ]
+
+    try:
+        await send_reply(socket, response_id="lookup", text="", done=False)
+        await socket.server_event(
+            {
+                "type": "response.function_call_arguments.done",
+                "response_id": "lookup",
+                "call_id": "limited-tool",
+                "name": "lookup_call_memory",
+                "arguments": '{"query":"用户偏好"}',
+            }
+        )
+        await socket.server_event({"type": "response.done", "response": {"id": "lookup", "status": "completed"}})
+        await _eventually(outputs)
+        [output] = outputs()
+        assert json.loads(output) == {
+            "hits": [{"memory_id": "memory-1", "content": "用户喜欢"}] if has_hit else [],
+            "error": None,
+            "source_truncated": source_truncated,
+            "budget_omitted": budget_omitted,
+        }
     finally:
         await finish_call(stage)
 

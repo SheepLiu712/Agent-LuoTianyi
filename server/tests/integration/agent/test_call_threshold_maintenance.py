@@ -236,6 +236,37 @@ async def test_threshold_compacts_ephemeral_only_and_ending_maintains_tail(setup
 
 
 @pytest.mark.asyncio
+async def test_threshold_report_keeps_profile_update_after_batch_completion_retry(setup, monkeypatch):
+    context, turns = await context_with_turns()
+    completed = []
+    mark_completed = setup.batches.mark_completed
+
+    def fail_once(maintenance_id):
+        completed.append(maintenance_id)
+        if len(completed) == 1:
+            raise RuntimeError("batch completion unavailable")
+        return mark_completed(maintenance_id)
+
+    monkeypatch.setattr(setup.batches, "mark_completed", fail_once)
+    report = await setup.skill.maintain(
+        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        request=MaintenanceRequest(
+            reason=d.MaintenanceReason.COMPACTION_THRESHOLD,
+            context=context,
+            call_snapshot=CallMaintenanceSnapshot(setup.record.call_id, turns),
+        ),
+    )
+
+    assert report.status is d.MaintenanceStatus.COMPLETED
+    assert report.new_progress == context.conversation.read_call_maintenance_progress() == 17
+    assert context.user.read().profile.description == setup.memory.description == "safe profile"
+    assert report.profile_updated is True
+    assert len(completed) == 2 and completed[0] == completed[1]
+    assert len(setup.memory.profile_inputs) == 1
+    assert len(setup.memory.commits) == 2
+
+
+@pytest.mark.asyncio
 async def test_failed_threshold_is_frozen_and_recovered_before_new_ending_tail(setup):
     context, turns = await context_with_turns()
     setup.memory.failures = 2

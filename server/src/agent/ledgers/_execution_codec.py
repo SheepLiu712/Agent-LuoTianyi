@@ -33,10 +33,20 @@ class ActionFact:
 
 
 def encode_facts(facts):
-    values = [asdict(item) for item in facts]
-    for value in values:
-        if value["result"] is not None and value["result"]["value"] is None:
-            value["result"].pop("value")
+    values = []
+    for fact in facts:
+        value = asdict(fact)
+        values.append(value)
+        result = value["result"]
+        if result is None:
+            continue
+        if result["value"] is None:
+            result.pop("value")
+        elif isinstance(fact.result.value, MemoryLookupResult):
+            # 保持既有未截断结果的持久编码，供旧行动结算重投。
+            for key in ("source_truncated", "budget_omitted"):
+                if result["value"][key] is False:
+                    result["value"].pop(key)
     return json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
