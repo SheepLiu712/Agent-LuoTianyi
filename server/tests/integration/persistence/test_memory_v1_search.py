@@ -131,10 +131,13 @@ async def test_capacity_marks_only_truncated_content_and_keeps_prefix(setup):
     clipped = await reader(memory, max_returned_tokens=budget).search(ACCESS, query(), max_candidates=1)
     assert clipped.truncated and len(serialize_candidates(clipped)) <= budget
     assert texts(clipped) == texts(full)[: len(texts(clipped))] or clipped.items[-1].truncated
-    empty = await reader(memory, max_returned_tokens=1).search(ACCESS, query(), max_candidates=1)
+    empty = await reader(memory, max_returned_tokens=100).search(ACCESS, query(), max_candidates=1)
     assert empty.truncated and not empty.items
+    assert len(serialize_candidates(empty)) <= 100
+    with pytest.raises(ValueError, match="empty result envelope"):
+        reader(memory, max_returned_tokens=1)
     with pytest.raises(ValueError):
-        await reader(memory, max_returned_tokens=1).search(ACCESS, query(), max_candidates=1, association="none")
+        await reader(memory, max_returned_tokens=100).search(ACCESS, query(), max_candidates=1, association="none")
 
 
 @pytest.mark.asyncio

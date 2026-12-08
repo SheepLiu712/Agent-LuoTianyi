@@ -74,9 +74,10 @@ def test_admin_switch_roundtrip_preserves_bindings(admin_client):
         assert persisted["llm_service"]["client_model_types"] == config["llm_service"]["client_model_types"]
 
 
-def test_disabling_without_server_key_rejects_save(admin_client):
+@pytest.mark.parametrize("key", ["", "   ", None, 123])
+def test_disabling_without_server_key_rejects_save(admin_client, key):
     config = admin_client.shell.config_store.read_raw()
-    config["llm_service"]["available_llms"]["main"]["api_key"] = ""
+    config["llm_service"]["available_llms"]["main"]["api_key"] = key
     admin_client.shell.config_store.write_raw(config)
     response = admin_client.client.post(
         "/admin/api/llm/config/apply", headers=admin_client.headers, json={"client_interfaces_enabled": False}
