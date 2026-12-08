@@ -12,6 +12,7 @@ from .recalled_memory_context import RecalledMemoryContext
 from .user_context import UserContext
 
 if TYPE_CHECKING:
+    from src.agent.memory.contracts import UserProfileSnapshot
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -24,6 +25,7 @@ class InteractionContext:
         identity: ContextIdentity,
         database: "ConversationService",
         _conversation_store: ConversationStore | None = None,
+        _profile: "UserProfileSnapshot | None" = None,
     ) -> None:
         """从 database 同步加载 identity 的资料及对话，并建立空召回缓存。
 
@@ -32,7 +34,7 @@ class InteractionContext:
         self._identity = identity
         self._state = _Lifecycle()
         storage = _Storage(database, identity)
-        user_snapshot = storage.load_user()
+        user_snapshot = storage.load_user(_profile)
         conversation_store = _conversation_store or DatabaseConversationStore(database, identity)
         conversation_snapshot, _ = conversation_store.load()
         self._user = UserContext(snapshot=user_snapshot, identity=identity, database=database)

@@ -89,6 +89,8 @@ class MemoryLookupHit:
 class MemoryLookupResult:
     hits: tuple[MemoryLookupHit, ...]
     error: Literal["lookup_failed"] | None = None
+    source_truncated: bool = False
+    budget_omitted: bool = False
 
 
 OmniEvent = (

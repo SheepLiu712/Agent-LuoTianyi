@@ -559,3 +559,20 @@ async def test_cancelled_preview_finishes_file_read_before_caller_cleanup(transf
         await task
     assert observed == [True]
     assert not data.path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a12_external_extraction_excludes_call_rows_before_batching(transfer):
+    from unittest.mock import AsyncMock
+
+    chat = {"uuid": "chat", "character_id": "luotianyi", "source": "user", "type": "text", "content": "聊天事实"}
+    call = {**chat, "uuid": "call", "type": "call", "content": "通话独有事实与概要"}
+    extract = AsyncMock(return_value=1)
+    transfer.service._extract = extract
+    report = await transfer.service._extraction(
+        "bob", {"source_format": "external", "conversations": [call, chat]}, requested=True
+    )
+
+    assert report == {"status": "succeeded", "memories": 1}
+    extract.assert_awaited_once()
+    assert extract.await_args.args[3] == [{"uuid": "chat", "source": "user", "content": "聊天事实"}]

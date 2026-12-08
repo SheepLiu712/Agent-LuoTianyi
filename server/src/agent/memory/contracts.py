@@ -23,6 +23,30 @@ class MemoryAccess:
 
 
 @dataclass(frozen=True)
+class UserProfileSnapshot:
+    user_id: str
+    description: str
+
+
+@dataclass(frozen=True)
+class ProfileHistory:
+    summary: str
+    recent_conversation: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProfileProposal:
+    user_id: str
+    description: str
+
+
+@dataclass(frozen=True)
+class ProfileCommitResult:
+    status: Literal["updated", "unchanged"]
+    profile: UserProfileSnapshot
+
+
+@dataclass(frozen=True)
 class MemorySourceRef:
     namespace: Literal["chat_message", "chat_round", "accepted_fact", "legacy_memory"]
     record_id: str

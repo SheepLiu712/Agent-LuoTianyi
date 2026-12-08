@@ -104,7 +104,7 @@ async def test_model_ready_at_fifteen_seconds_uses_manager_total_budget(monkeypa
 
 
 def _manager_for(provider, loop, clock, began, setup_timeout):
-    maintenance = CognitiveMaintenanceSkill({}, llm_service=object(), memories={"luotianyi": object()})
+    maintenance = CognitiveMaintenanceSkill({}, llm_service=object(), memory=object())
     summary = CallSummarySkill({}, llm_service=object(), characters={})
     agent = Agent(
         character_id="luotianyi",

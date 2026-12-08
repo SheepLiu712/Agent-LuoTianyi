@@ -286,7 +286,8 @@ class UserDataTransferService:
             return {"status": "unavailable", "memories": 0}
         by_character = defaultdict(list)
         for row in payload["conversations"]:
-            by_character[row["character_id"]].append(row)
+            if row["type"] != "call":
+                by_character[row["character_id"]].append(row)
         count = 0
         try:
             for character_id, rows in by_character.items():

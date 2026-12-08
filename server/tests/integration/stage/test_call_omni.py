@@ -1,41 +1,37 @@
 """可观察的实时通话行为：单会话、流式朗读、插话、工具与挂断全文。"""
 
 import asyncio
-from types import SimpleNamespace
+import json
+from dataclasses import replace
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
-from support.aliyun_realtime_speech import FakeAliyunConnector, FakeAliyunWebSocket
+from sqlalchemy import delete, update
+from support.aliyun_realtime_speech import FakeAliyunWebSocket
+from support.call_memory import candidate
 from support.call_omni import (
     Retrieval,
     _eventually,
     _receipt,
-    call_setup,
+    call_setup,  # noqa: F401
     create_stage,
     factory,
     send_reply,
 )
-from support.call_output import output_sink
-from support.stage_lifecycle import finish_call, observe_release, wait_call_finished
+from support.stage_lifecycle import finish_call, wait_call_finished
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory
+from src.agent.context import ContextFactory, ConversationMode
 from src.agent.facade import Agent
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
-from src.agent.handlers.action.router import ActionRouter
-from src.agent.handlers.stimulus.call import (
-    CallAnswerRequestedHandler,
-    CallEndingHandler,
-    CallMemoryLookupRequestedHandler,
-    CallReplyConfirmedHandler,
-    CallReplySegmentReadyHandler,
-    CallTimeLimitWarningHandler,
-    CallTurnCompletedHandler,
-)
-from src.agent.handlers.stimulus.router import StimulusRouter
+from src.agent.ledgers._execution_codec import ActionFact, decode_facts, encode_facts
+from src.agent.memory._prepare import prepare
+from src.agent.memory.contracts import ExcludedMemory, MemoryCandidates, SelectedMemories, SelectedMemory
+from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.skills.cognitive.call_settlement import render_call_turns
 from src.agent.skills.contracts import CharacterNarrative
-from src.agent.skills.memory_retrieval import MemorySearchResult
+from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.domain import MemoryHit
 from src.domain.call import CallEndReason, CallState
 from src.domain.call.omni import (
@@ -51,9 +47,10 @@ from src.domain.call.omni import (
     SpeechStopped,
     TranscriptFinal,
 )
-from src.infrastructure.models.realtime_speech.config import AliyunRealtimeSpeechConfig
-from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
+from src.infrastructure.persistence.memory.schema import chunks, contents
 from src.stage.call.call_stage import CallStage
+from tests.integration.persistence.test_memory_v1_select import backend, database  # noqa: F401
+from tests.integration.persistence.test_memory_v1_write import ACCESS, round_input
 
 
 async def _open_owned_session(socket):
@@ -116,6 +113,10 @@ async def test_memory_action_returns_typed_value_without_presentation_outputs(ca
         assert report.output_started is False
         expected = (MemoryLookupHit("memory-1", "用户喜欢音乐"),) if found else ()
         assert report.action_results[0].value == MemoryLookupResult(expected)
+        facts = [ActionFact(started=True, result=report.action_results[0])]
+        encoded = encode_facts(facts)
+        assert set(json.loads(encoded)[0]["result"]["value"]) == {"hits", "error"}
+        assert decode_facts(encoded, plan) == facts
     finally:
         await finish_call(stage)
 
@@ -330,6 +331,64 @@ async def test_authorized_tool_returns_all_hits_and_audio_continues(call_setup, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_truncated", "budget_omitted", "has_hit"),
+    [(False, False, False), (False, True, False), (True, False, False), (True, False, True)],
+    ids=["empty", "budget-empty", "truncated-empty", "partial-hit"],
+)
+async def test_memory_tool_output_reports_capacity_limits(call_setup, source_truncated, budget_omitted, has_hit):
+    item = candidate("memory-1", "用户喜欢", truncated=has_hit)
+
+    class LimitedRetrieval(Retrieval):
+        async def search_memory(self, invocation, *, query, max_candidates, association):
+            return MemoryCandidates(
+                (item,) if has_hit or budget_omitted else (),
+                source_truncated,
+                ("token_limit",) if source_truncated else (),
+            )
+
+        async def select_memory(self, invocation, batches, context, budget):
+            return SelectedMemories(
+                (SelectedMemory(item.object, item.materials, True),) if has_hit else (),
+                (ExcludedMemory(item.materials[0].content_ref, "budget"),) if budget_omitted else (),
+                1 if has_hit else 0,
+                batches[0].truncated,
+            )
+
+    stage, socket, _, _ = await create_stage(call_setup, retrieval=LimitedRetrieval())
+
+    def outputs():
+        return [
+            event["item"]["output"]
+            for event in socket.sent
+            if event.get("item", {}).get("type") == "function_call_output"
+        ]
+
+    try:
+        await send_reply(socket, response_id="lookup", text="", done=False)
+        await socket.server_event(
+            {
+                "type": "response.function_call_arguments.done",
+                "response_id": "lookup",
+                "call_id": "limited-tool",
+                "name": "lookup_call_memory",
+                "arguments": '{"query":"用户偏好"}',
+            }
+        )
+        await socket.server_event({"type": "response.done", "response": {"id": "lookup", "status": "completed"}})
+        await _eventually(outputs)
+        [output] = outputs()
+        assert json.loads(output) == {
+            "hits": [{"memory_id": "memory-1", "content": "用户喜欢"}] if has_hit else [],
+            "error": None,
+            "source_truncated": source_truncated,
+            "budget_omitted": budget_omitted,
+        }
+    finally:
+        await finish_call(stage)
+
+
+@pytest.mark.asyncio
 async def test_hangup_does_not_wait_for_memory_query(call_setup):
     stage, socket, _, retrieval = await create_stage(call_setup, retrieval=Retrieval(block=True))
     await send_reply(socket, text="", done=False)
@@ -385,7 +444,7 @@ async def test_decline_closes_without_opening_or_user_history(call_setup):
 @pytest.mark.asyncio
 async def test_lookup_failure_is_reported_and_releases_wait_without_ending_call(call_setup):
     class BrokenRetrieval(Retrieval):
-        async def search(self, invocation, *, query):
+        async def search_memory(self, invocation, *, query, max_candidates, association):
             raise RuntimeError("查询失败")
 
     stage, socket, _, _ = await create_stage(call_setup, retrieval=BrokenRetrieval())
@@ -700,3 +759,95 @@ async def test_late_final_transcript_still_arms_proactive_after_reply_realized(c
         await _eventually(lambda: len([e for e in socket.sent if e["type"] == "response.create"]) == 2)
     finally:
         await finish_call(stage)
+
+
+def _lookup_execution(context):
+    return d.ExecutionContext(
+        execution_id=str(uuid4()),
+        interaction_id=context.identity.interaction_id,
+        current_interaction_revision=0,
+        cancellation=d.CancellationToken(),
+        interaction_context=context,
+    )
+
+
+async def _add_object_member(memory, original_input, original):
+    # 新成员模拟后续接入来源的独立接纳，保留既有对象及节点原样。
+    value = round_input()
+    value = replace(value, source_ref=replace(value.source_ref, record_id="new-source"))
+    additional = prepare(value)
+    original_object = prepare(original_input).obj
+    member = {**additional.nodes[1], "object_id": original.object_ref.node_id}
+    await memory._store.write(
+        replace(
+            additional,
+            obj=original_object,
+            acceptance={**additional.acceptance, "object_id": original.object_ref.node_id},
+            nodes=[member],
+            fragments=[additional.fragments[1]],
+        )
+    )
+    return member["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True], ids=["revoke", "delete"])
+async def test_a30_omni_reverifies_pool_and_requires_fresh_search_for_new_object_member(backend, remove):  # noqa: F811
+    configure, engine, rerank = backend
+    memory = configure()
+    value = round_input()
+    first = replace(value, materials=value.materials[:2])
+    original = await memory.write(ACCESS, first)
+    [old_id] = original.memory_ids
+    call_id = uuid4()
+    from tests.integration.stage.test_call_stage import _ContextDatabase
+
+    context = await ContextFactory(character_id=ACCESS.character_id, database=_ContextDatabase()).create(
+        str(call_id), user_id=ACCESS.user_id, mode=ConversationMode.CALL, requested_at=datetime(2026, 11, 1)
+    )
+    retrieval = MemoryRetrievalSkill({}, memories={}, singing=None, knowledge=None, memory=memory)
+    lookup = LookupCallMemoryHandler(retrieval)
+    action = d.LookupCallMemory(action_id="lookup", response_id="r1", tool_call_id="t1", query="周五答辩")
+
+    def make_agent(socket):
+        return Agent(
+            character_id=ACCESS.character_id,
+            omni_factory=factory(socket),
+            narrative=CharacterNarrative("洛天依", "虚拟歌手", "自然"),
+            omni_prompt=CallSessionPrompt("res/agent/prompts/realtime_call_prompt.json"),
+            call_memory=lookup,
+        )
+
+    opened = []
+
+    async def background():
+        socket = FakeAliyunWebSocket()
+        await make_agent(socket).open_omni_session(
+            context, call_id, remaining_setup_time=lambda: 10.0, on_session_created=opened.append
+        )
+        return socket.sent[0]["session"]["instructions"]
+
+    try:
+        first_result = await lookup.realize(action, _lookup_execution(context), None)
+        assert [hit.memory_id for hit in first_result.value.hits] == [old_id]
+        new_id = await _add_object_member(memory, first, original)
+        prompt = await background()
+        assert "周五答辩" in prompt and "到时候一起检查" not in prompt
+        assert [item.content_ref.node_id for item in context.call_memory.snapshot()] == [old_id]
+
+        fresh = await lookup.realize(action, _lookup_execution(context), None)
+        assert {hit.memory_id for hit in fresh.value.hits} == {old_id, new_id}
+        with engine.begin() as conn:
+            if remove:
+                conn.execute(delete(chunks).where(chunks.c.content_id == old_id))
+                conn.execute(delete(contents).where(contents.c.id == old_id))
+            else:
+                conn.execute(update(contents).where(contents.c.id == old_id).values(subject_user_id="different-user"))
+        rendered = await background()
+        assert "周五答辩" not in rendered and "到时候一起检查" in rendered
+        assert [item.content_ref.node_id for item in context.call_memory.snapshot()] == [new_id]
+        assert rerank.await_count == 4
+    finally:
+        for session in opened:
+            await session.close()
+        await context.close()

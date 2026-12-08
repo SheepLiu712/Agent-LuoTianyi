@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
@@ -164,6 +165,33 @@ class UserStore:
         if user is None:
             return ""
         return user.description or ""
+
+    def read_profile_description(self, user_id: str) -> str:
+        """从 SQLite 正本读取，绕过用户描述缓存。"""
+        with self._get_session() as db:
+            return self._profile_user(db, user_id).description or ""
+
+    def replace_profile_description(
+        self, user_id: str, description: str
+    ) -> tuple[Literal["updated", "unchanged"], str]:
+        """在同一 SQLite 写事务内比较并替换画像。"""
+        with self._get_session() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            user = self._profile_user(db, user_id)
+            previous = user.description or ""
+            if previous == description:
+                return "unchanged", previous
+            user.description = description
+            db.commit()
+        self.redis.delete(f"user_description:{user_id}")
+        return "updated", description
+
+    @staticmethod
+    def _profile_user(db: Session, user_id: str) -> User:
+        user = db.query(User).filter(User.uuid == user_id).one_or_none()
+        if user is None:
+            raise PermissionError("画像所属用户不存在")
+        return user
 
     def reset_user_profile(self, user_id: str) -> int:
         """Clear learned profile fields while preserving account credentials and preferences."""

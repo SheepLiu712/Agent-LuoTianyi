@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -13,16 +12,14 @@ from src.agent.context import (
     ConversationEntry,
     ConversationSnapshot,
     ConversationSummary,
-    UserProfile,
 )
+from src.agent.memory import Memory
+from src.agent.memory.contracts import ProfileHistory
 from src.agent.skills.contracts import SkillInvocation
 from src.domain.agent.maintenance import (
-    MaintenanceCandidate,
-    MaintenanceMemoryType,
     MaintenanceReason,
     MaintenanceReport,
     MaintenanceStatus,
-    MemoryWriteResult,
 )
 from src.domain.call import CallFinalSnapshot
 from src.domain.call.contracts import CallMaintenanceSnapshot
@@ -35,6 +32,7 @@ from src.infrastructure.persistence.cognitive_maintenance import (
 from ._call import _CallMaintenance
 from ._compaction import _ConversationCompaction
 from ._parallel import parallel_results
+from ._profile import apply_frozen_profile, propose_profile
 
 
 class _Conversation(Protocol):
@@ -73,18 +71,6 @@ class _Compaction(Protocol):
     async def compact(self, conversation_context: _Conversation) -> ConversationCompaction | None: ...
 
 
-class _Memory(Protocol):
-    async def extract_maintenance_candidates(
-        self, *, history: str, current_dialogue: str
-    ) -> tuple[MaintenanceCandidate, ...]: ...
-
-    async def write_maintenance_candidates(
-        self, *, user_id: str, maintenance_id: str, candidates: tuple[MaintenanceCandidate, ...]
-    ) -> MemoryWriteResult: ...
-
-    async def propose_user_profile(self, *, history: dict[str, Any], current_profile: str) -> str | None: ...
-
-
 class _BoundedConversation:
     """Expose one immutable conversation snapshot to a compaction skill."""
 
@@ -107,14 +93,12 @@ MaintenanceResult = MaintenanceReport
 
 
 class CognitiveMaintenanceSkill:
-    """统一选择维护策略；冻结输出后收敛长期记忆、画像与进度。"""
+    """统一选择维护策略；冻结输出后提交画像、摘要与进度。"""
 
-    def __init__(self, config: dict, *, llm_service, memories: Mapping[str, _Memory], batches=None) -> None:
-        if not memories:
-            raise ValueError("认知维护至少需要一个角色记忆适配器")
-        self._memories = dict(memories)
+    def __init__(self, config: dict, *, llm_service, memory: Memory, batches=None) -> None:
+        self._memory = memory
         self._compaction = _ConversationCompaction(config.get("conversation_compaction", {}), llm_service)
-        self._call_maintenance = _CallMaintenance(dict(memories), batches)
+        self._call_maintenance = _CallMaintenance(memory, batches)
 
     async def maintain(self, invocation: SkillInvocation, *, request: MaintenanceRequest) -> MaintenanceResult:
         with stage_timing(
@@ -129,8 +113,6 @@ class CognitiveMaintenanceSkill:
         ) as timing:
             result = await self._maintain(invocation, request=request)
             timing["result"] = result.status.value
-            if result.memory_skipped_count is not None:
-                timing["memory_skipped_count"] = result.memory_skipped_count
             if result.status is MaintenanceStatus.CONFLICT:
                 timing["status"] = "error"
             return result
@@ -150,15 +132,16 @@ class CognitiveMaintenanceSkill:
         context, snapshot, reason = request.context, request.call_snapshot, request.reason
         previous = context.conversation.read_call_maintenance_progress()
         before = context.conversation.read_working()
-        profile_before = context.user.read().profile.description
         if reason is MaintenanceReason.COMPACTION_THRESHOLD:
             if not isinstance(snapshot, CallMaintenanceSnapshot):
                 raise TypeError("通话阈值维护需要 CallMaintenanceSnapshot")
-            await self._call_maintenance.maintain_window(invocation, context, snapshot, compaction=self._compaction)
+            profile_updated = await self._call_maintenance.maintain_window(
+                invocation, context, snapshot, compaction=self._compaction
+            )
         else:
             if not isinstance(snapshot, CallFinalSnapshot):
                 raise TypeError("通话结束维护需要 CallFinalSnapshot")
-            await self._call_maintenance.maintain_ending(invocation, context, snapshot)
+            profile_updated = await self._call_maintenance.maintain_ending(invocation, context, snapshot)
         progress = context.conversation.read_call_maintenance_progress()
         after_ids = {entry.entry_id for entry in context.conversation.read_working().entries}
         covered = tuple(entry.entry_id for entry in before.entries if entry.entry_id not in after_ids)
@@ -173,7 +156,7 @@ class CognitiveMaintenanceSkill:
                 for turn in snapshot.completed_turns
                 if previous < turn.turn_seq <= progress
             ),
-            profile_updated=profile_before != context.user.read().profile.description,
+            profile_updated=profile_updated,
             compacted=bool(covered),
         )
 
@@ -183,14 +166,12 @@ class CognitiveMaintenanceSkill:
         """模型调用不占用生命周期锁，持久化前驱决定批次胜者。"""
         initial_snapshot = context.conversation.read()
         ending_boundary = boundary or (initial_snapshot.entries[-1].entry_id if initial_snapshot.entries else None)
-        memory = self._memory_for(invocation.character_id)
         reports = []
         while True:
             report = await self._maintain_batch(
                 invocation,
                 context,
                 reason=reason,
-                memory=memory,
                 ending_boundary=ending_boundary,
                 bounded=boundary is not None or reason is MaintenanceReason.INTERACTION_ENDING,
             )
@@ -203,9 +184,7 @@ class CognitiveMaintenanceSkill:
                 return self._combine_reports(reports, reason)
             self._check_cancelled(invocation)
 
-    async def _maintain_batch(
-        self, invocation, context, *, reason, memory, ending_boundary, bounded
-    ) -> MaintenanceReport:
+    async def _maintain_batch(self, invocation, context, *, reason, ending_boundary, bounded) -> MaintenanceReport:
         current_snapshot = context.conversation.read()
         previous = await context.conversation.read_maintenance_progress()
         entries = self._entries_through_boundary(current_snapshot.entries, ending_boundary, bounded=bounded)
@@ -249,17 +228,13 @@ class CognitiveMaintenanceSkill:
                     previous,
                     covered_entry_ids=tuple(item.entry_id for item in covered),
                 )
-            compaction, candidates, proposed = await parallel_results(
+            compaction, proposed = await parallel_results(
                 self._prepare_compaction(bounded_conversation, reason),
-                memory.extract_maintenance_candidates(
-                    history=snapshot.summary.text, current_dialogue=self._render_entries(maintained)
-                ),
-                memory.propose_user_profile(
-                    history={
-                        "summary": snapshot.summary.text,
-                        "recent_conversation": self._render_entry_lines(maintained),
-                    },
-                    current_profile=context.user.read().profile.description,
+                propose_profile(
+                    self._memory,
+                    invocation,
+                    context.user.read().profile.description,
+                    ProfileHistory(snapshot.summary.text, self._render_entry_lines(maintained)),
                 ),
                 cancellation=invocation.cancellation,
             )
@@ -270,8 +245,8 @@ class CognitiveMaintenanceSkill:
                 target_entry_id=maintained[-1].entry_id,
                 covered_entry_ids=tuple(item.entry_id for item in covered),
                 maintained_entry_ids=tuple(item.entry_id for item in maintained),
-                candidates=self._serialize_candidates(candidates),
-                proposed_profile=self._normalize_profile(proposed),
+                candidates=[],
+                proposed_profile=proposed,
                 input_digest=self._input_digest(snapshot.summary.text, maintained),
                 compaction_previous_summary=compaction.previous_summary.text if compaction else None,
                 compaction_covered_entry_ids=compaction.covered_entry_ids if compaction else (),
@@ -283,12 +258,8 @@ class CognitiveMaintenanceSkill:
             )
 
         # A concurrent winner may differ from the local model output. Only its frozen payload is usable.
-        candidates = self._deserialize_candidates(batch.candidates)
-        memory_result = await memory.write_maintenance_candidates(
-            user_id=invocation.require_user_id(), maintenance_id=batch.maintenance_id, candidates=candidates
-        )
         self._check_cancelled(invocation)
-        profile_updated = await self._apply_frozen_profile(context, batch.proposed_profile)
+        profile_updated = await apply_frozen_profile(self._memory, invocation, context.user, batch.proposed_profile)
         self._check_cancelled(invocation)
         committed = await context.conversation.commit_cognitive_maintenance(
             compaction=self._compaction_from_batch(batch),
@@ -304,8 +275,6 @@ class CognitiveMaintenanceSkill:
                 None,
                 covered_entry_ids=batch.covered_entry_ids,
                 maintained_entry_ids=batch.maintained_entry_ids,
-                memory_skipped_count=(len(candidates) if memory_result is MemoryWriteResult.SKIPPED_EMBEDDING else 0),
-                memory_candidate_count=len(candidates),
                 profile_updated=profile_updated,
             )
         return MaintenanceReport(
@@ -315,8 +284,6 @@ class CognitiveMaintenanceSkill:
             batch.target_entry_id,
             covered_entry_ids=batch.covered_entry_ids,
             maintained_entry_ids=batch.maintained_entry_ids,
-            memory_skipped_count=(len(candidates) if memory_result is MemoryWriteResult.SKIPPED_EMBEDDING else 0),
-            memory_candidate_count=len(candidates),
             profile_updated=profile_updated,
             compacted=batch.compaction_expected_count is not None,
         )
@@ -332,8 +299,6 @@ class CognitiveMaintenanceSkill:
             reports[-1].new_progress,
             covered_entry_ids=tuple(entry_id for report in reports for entry_id in report.covered_entry_ids),
             maintained_entry_ids=tuple(entry_id for report in reports for entry_id in report.maintained_entry_ids),
-            memory_candidate_count=sum(report.memory_candidate_count for report in reports),
-            memory_skipped_count=sum(report.memory_skipped_count or 0 for report in reports),
             profile_updated=any(report.profile_updated for report in reports),
             compacted=any(report.compacted for report in reports),
         )
@@ -366,29 +331,6 @@ class CognitiveMaintenanceSkill:
         return None
 
     @staticmethod
-    def _serialize_candidates(candidates):
-        return [{"memory_type": item.memory_type.value, "content": item.content} for item in candidates]
-
-    @staticmethod
-    def _deserialize_candidates(payload: Any) -> tuple[MaintenanceCandidate, ...]:
-        if not isinstance(payload, list):
-            raise ValueError("冻结维护候选格式无效")
-        return tuple(
-            MaintenanceCandidate(MaintenanceMemoryType(item["memory_type"]), item["content"]) for item in payload
-        )
-
-    @staticmethod
-    def _normalize_profile(profile: str | None) -> str | None:
-        value = (profile or "").strip()
-        return value or None
-
-    async def _apply_frozen_profile(self, context: _Context, proposed: str | None) -> bool:
-        if not proposed or context.user.read().profile.description.strip() == proposed:
-            return False
-        await context.user.update_profile(UserProfile(proposed))
-        return True
-
-    @staticmethod
     def _compaction_from_batch(batch: CognitiveMaintenanceBatch) -> ConversationCompaction | None:
         if batch.compaction_expected_count is None:
             return None
@@ -407,17 +349,7 @@ class CognitiveMaintenanceSkill:
 
     @staticmethod
     def _render_entry_lines(entries):
-        return [f"{entry.source}: {entry.content.text}" for entry in entries]
-
-    @classmethod
-    def _render_entries(cls, entries):
-        return "\n".join(cls._render_entry_lines(entries))
-
-    def _memory_for(self, character_id: str) -> _Memory:
-        try:
-            return self._memories[character_id]
-        except KeyError as error:
-            raise KeyError(f"角色 {character_id} 未配置记忆") from error
+        return tuple(f"{entry.source}: {entry.content.text}" for entry in entries)
 
     @staticmethod
     def _check_cancelled(invocation: SkillInvocation) -> None:

@@ -10,7 +10,6 @@ from src.domain.memory_record import MemoryType, MemoryVisibility
 from src.infrastructure.observability.retrieval_timing import measure_retrieval, retrieval_phase
 from src.infrastructure.persistence.database.vector_store import VectorStore
 
-from .profile_updater import UserProfileUpdater
 from .writer import MemoryWriter
 
 if TYPE_CHECKING:
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class AgentMemory:
-    """Agent 的长期记忆适配入口，负责召回、写入和用户画像更新。
+    """Agent 的长期记忆适配入口，负责召回和写入。
 
     这一层只接收业务参数，不再接收 db/redis/session。底层数据库连接和
     缓存生命周期交给 DatabaseManager 与 MemoryStore 统一管理。
@@ -44,12 +43,6 @@ class AgentMemory:
                 f"skill.cognitive_maintenance.extract.{owner_character_id}", config["memory_writer"]["llm_module"]
             ),
         )
-        self.user_profile_updater = UserProfileUpdater(
-            config["user_profile"],
-            llm_service.register_llm_module(
-                f"skill.cognitive_maintenance.profile.{owner_character_id}", config["user_profile"]["llm_module"]
-            ),
-        )
 
     def ensure_dependencies(self) -> None:
         """检查 Agent 记忆适配器依赖已经初始化。"""
@@ -57,7 +50,6 @@ class AgentMemory:
             "database_manager": self.database_manager,
             "vector_store": self.vector_store,
             "memory_writer": self.memory_writer,
-            "user_profile_updater": self.user_profile_updater,
         }
         missing = [name for name, value in required.items() if value is None]
         if missing:
@@ -286,10 +278,6 @@ class AgentMemory:
             candidates=candidates,
         )
 
-    async def propose_user_profile(self, *, history: dict[str, Any], current_profile: str) -> str | None:
-        proposed = await self.user_profile_updater.update_profile(history=history, current_profile=current_profile)
-        return proposed or None
-
     async def write_user_memory(
         self,
         user_id: str,
@@ -321,29 +309,6 @@ class AgentMemory:
             owner_character_id=self.owner_character_id,
             commit=commit,
         )
-
-    async def update_user_profile_by_context(
-        self,
-        user_id: str,
-        context: Dict[str, Any],
-        commit: bool = True,
-    ) -> str | None:
-        """根据长期上下文更新用户画像。"""
-        current_profile = self.database_manager.conversation_service.get_user_description(user_id) or ""
-        new_profile = await self.user_profile_updater.update_profile(
-            history=context,
-            current_profile=current_profile,
-        )
-        if not new_profile:
-            return None
-
-        await asyncio.to_thread(
-            self.database_manager.conversation_service.update_user_description,
-            user_id,
-            new_profile,
-            commit,
-        )
-        return new_profile
 
     def _render_memory_hit(self, record, fallback_content: str, doc) -> str:
         """将规范记忆或旧向量文档渲染成可进入提示词的文本。"""

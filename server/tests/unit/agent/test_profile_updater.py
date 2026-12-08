@@ -1,6 +1,7 @@
 import pytest
 
-from src.agent.skills.adapters.memory.profile_updater import UserProfileUpdater
+from src.agent.memory._profile import UserProfileUpdater
+from src.agent.memory.contracts import ProfileHistory
 
 
 class Model:
@@ -20,10 +21,10 @@ class Model:
 async def test_profile_model_failure_warns_once_and_preserves_profile(caplog, capture_project_log):
     capture_project_log("UserProfileUpdater")
     model = Model(error=RuntimeError("model unavailable"))
-    updater = UserProfileUpdater({}, model)
+    updater = UserProfileUpdater(model)
 
     with caplog.at_level("WARNING"):
-        result = await updater.update_profile({"summary": "", "recent_conversation": []}, "既有画像")
+        result = await updater.update_profile(ProfileHistory("", ()), "既有画像")
 
     assert result == ""
     assert model.calls == 1
@@ -36,10 +37,10 @@ async def test_profile_model_failure_warns_once_and_preserves_profile(caplog, ca
 async def test_profile_no_update_is_not_reported_as_model_failure(caplog, capture_project_log):
     capture_project_log("UserProfileUpdater")
     model = Model(result="no_update")
-    updater = UserProfileUpdater({}, model)
+    updater = UserProfileUpdater(model)
 
     with caplog.at_level("WARNING"):
-        result = await updater.update_profile({"summary": "", "recent_conversation": []}, "既有画像")
+        result = await updater.update_profile(ProfileHistory("", ()), "既有画像")
 
     assert result == ""
     assert model.calls == 1

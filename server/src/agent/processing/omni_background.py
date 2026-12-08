@@ -20,7 +20,7 @@ class CallSessionPrompt:
         resource = json.loads(path.read_text(encoding="utf-8"))
         self._template = PromptTemplate("\n".join(resource["template"]), resource["variables"], resource["name"])
 
-    def render(self, context, narrative) -> str:
+    def render(self, context, narrative, *, memories: list[str]) -> str:
         user = context.user.read()
         return self._template.render(
             call_started_at=datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S"),
@@ -30,5 +30,5 @@ class CallSessionPrompt:
             user_profile=user.profile.description,
             user_preferences=asdict(user.preferences),
             conversation_history=render_conversation_history(context.conversation.read()),
-            memory_pool="\n".join(item.content for item in context.call_memory.snapshot()),
+            memory_pool="\n".join(memories),
         )

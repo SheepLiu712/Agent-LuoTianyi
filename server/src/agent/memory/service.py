@@ -1,6 +1,10 @@
-"""记忆写入、检索和选择的统一入口。"""
+"""记忆写入、检索、选择和画像维护的统一入口。"""
+
+import asyncio
+from collections.abc import Mapping
 
 from src.infrastructure.models.rerank import RerankModule
+from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.memory.errors import AcceptanceConflict, IndexConfigurationConflict
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
@@ -8,6 +12,7 @@ from src.utils.logger import get_logger
 from ._input import identifier, validate
 from ._prepare import prepare
 from ._presentation import MemorySearchConfig
+from ._profile import UserProfileUpdater, validate_profile_history
 from ._query import validate_query
 from ._retrieval import retrieve
 from ._selection import select, validate_selection
@@ -22,7 +27,11 @@ from .contracts import (
     MemoryQuery,
     MemorySelectionContext,
     MemoryWriteResult,
+    ProfileCommitResult,
+    ProfileHistory,
+    ProfileProposal,
     SelectedMemories,
+    UserProfileSnapshot,
 )
 
 logger = get_logger(__name__)
@@ -34,10 +43,12 @@ class Memory:
     def __init__(
         self,
         *,
-        store: MemoryStore,
+        store: MemoryStore | None = None,
         character_ids: frozenset[str],
         search_config: MemorySearchConfig | None = None,
         reranker: RerankModule | None = None,
+        profile_store: UserStore | None = None,
+        profile_updaters: Mapping[str, UserProfileUpdater] | None = None,
     ) -> None:
         """注入统一存储入口和已配置角色；不创建连接、索引或数据库表。"""
         if not isinstance(character_ids, frozenset) or not character_ids:
@@ -46,8 +57,65 @@ class Memory:
             identifier(character_id, "character_id")
         self._search_config = search_config
         self._reranker = reranker
-        self._store = store
+        self._record_store = store
         self._character_ids = character_ids
+        self._profile_store = profile_store
+        self._profile_updaters = dict(profile_updaters or {})
+
+    @property
+    def _store(self) -> MemoryStore:
+        if self._record_store is None:
+            raise RuntimeError("未配置记忆正本和索引")
+        return self._record_store
+
+    def _profile_user(self, access: MemoryAccess) -> str:
+        if not isinstance(access, MemoryAccess):
+            raise TypeError("profile access requires MemoryAccess")
+        identifier(access.character_id, "character_id")
+        if access.user_id is None:
+            raise ValueError("profile access requires user_id")
+        identifier(access.user_id, "user_id")
+        if access.character_id not in self._character_ids:
+            raise PermissionError("unknown character")
+        return access.user_id
+
+    async def get_user_profile(self, access: MemoryAccess) -> UserProfileSnapshot:
+        user_id = self._profile_user(access)
+        if self._profile_store is None:
+            raise RuntimeError("未配置用户画像存储")
+        description = await asyncio.to_thread(self._profile_store.read_profile_description, user_id)
+        return UserProfileSnapshot(user_id, description)
+
+    async def propose_user_profile(
+        self, access: MemoryAccess, history: ProfileHistory, current_profile: UserProfileSnapshot
+    ) -> ProfileProposal | None:
+        user_id = self._profile_user(access)
+        if not isinstance(current_profile, UserProfileSnapshot):
+            raise TypeError("current_profile must be UserProfileSnapshot")
+        if current_profile.user_id != user_id:
+            raise PermissionError("mismatched profile user")
+        if not isinstance(current_profile.description, str):
+            raise TypeError("profile description must be a string")
+        validate_profile_history(history)
+        updater = self._profile_updaters.get(access.character_id)
+        if updater is None:
+            raise RuntimeError("当前角色未配置画像生成模型")
+        description = await updater.update_profile(history, current_profile.description)
+        return ProfileProposal(user_id, description) if description else None
+
+    async def commit_user_profile(self, access: MemoryAccess, proposal: ProfileProposal) -> ProfileCommitResult:
+        user_id = self._profile_user(access)
+        if not isinstance(proposal, ProfileProposal):
+            raise TypeError("proposal must be ProfileProposal")
+        if proposal.user_id != user_id:
+            raise PermissionError("mismatched profile user")
+        identifier(proposal.description, "description")
+        if self._profile_store is None:
+            raise RuntimeError("未配置用户画像存储")
+        status, description = await asyncio.to_thread(
+            self._profile_store.replace_profile_description, user_id, proposal.description.strip()
+        )
+        return ProfileCommitResult(status, UserProfileSnapshot(user_id, description))
 
     async def write(self, access: MemoryAccess, memory_input: MemoryInput) -> MemoryWriteResult:
         """校验访问及输入、组织内容和切片，再委托 Store 完成整个写入。

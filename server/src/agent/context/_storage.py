@@ -26,6 +26,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from src.agent.memory.contracts import UserProfileSnapshot
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -40,11 +41,11 @@ class _Storage:
             raise ValueError("无用户的交互不能写入用户资料或正式对话")
         return self.identity.user_id
 
-    def load_user(self) -> UserContextSnapshot:
+    def load_user(self, profile: "UserProfileSnapshot | None" = None) -> UserContextSnapshot:
         if self.identity.user_id is None:
             return UserContextSnapshot()
         user_id = self.identity.user_id
-        description = self.database.get_user_description(user_id)
+        description = profile.description if profile is not None else self.database.get_user_description(user_id)
         if description is None:
             raise LookupError("上下文所属用户不存在")
         return UserContextSnapshot(UserProfile(description), self.load_preferences())

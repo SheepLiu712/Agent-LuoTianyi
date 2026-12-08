@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from support.retrieval import stub_retrieval
+from support.call_memory import pooled
 
 from src.agent.context import (
     ContextFactory,
@@ -516,32 +516,18 @@ async def test_same_user_call_windows_are_independent_and_close_preserves_chat(d
 
 @pytest.mark.asyncio
 async def test_context_owns_call_memory_and_close_rejects_late_recall(database):
-    from types import SimpleNamespace
-
-    from src.agent.context.memory_pool import CallMemory
-
     contexts = factory(database)
     first = await contexts.create("a", mode=ConversationMode.CALL, user_id="u", requested_at=datetime(2026, 10, 10))
     second = await contexts.create("b", mode=ConversationMode.CALL, user_id="u", requested_at=datetime(2026, 10, 10))
     pool = first.call_memory
-    pool.remember(CallMemory("one", "private memory"))
+    pool.remember(pooled("one", "private memory"))
     assert second.call_memory.snapshot() == ()
     entered, release = asyncio.Event(), asyncio.Event()
 
-    class Memory:
-        async def search_memory_context_for_topic(self, user_id, queries):
-            entered.set()
-            await release.wait()
-            return SimpleNamespace(hits=(SimpleNamespace(rendered_text="late", memory_record_id="late"),))
-
-    skill = stub_retrieval({"luotianyi": Memory()})
-
     async def retrieve():
-        result = await skill.search(
-            SimpleNamespace(character_id="luotianyi", require_user_id=lambda: "u"),
-            query=SimpleNamespace(clues=("query",)),
-        )
-        pool.remember_hits(result.hits)
+        entered.set()
+        await release.wait()
+        pool.remember(pooled("late", "late private memory"))
 
     recall = asyncio.create_task(retrieve())
     await entered.wait()

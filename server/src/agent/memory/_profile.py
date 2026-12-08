@@ -1,26 +1,22 @@
-"""
-User Profile Updater
---------------------
-负责根据单个话题相关对话，判断并更新用户画像（user.description）。
-"""
+"""沿用已有模型与规范化规则生成完整用户画像。"""
 
 import re
-from typing import Any, Dict
 
 from src.infrastructure.models.llm.module import LLMModule
 from src.utils.logger import get_logger
+
+from .contracts import ProfileHistory
 
 logger = get_logger("UserProfileUpdater")
 
 
 class UserProfileUpdater:
-    def __init__(self, config: Dict[str, Any], llm_module: LLMModule):
-        self.config = config or {}
+    def __init__(self, llm_module: LLMModule):
         self.llm = llm_module
 
     async def update_profile(
         self,
-        history: Dict[str, Any],
+        history: ProfileHistory,
         current_profile: str,
     ) -> str:
         """
@@ -29,12 +25,7 @@ class UserProfileUpdater:
         - 非空字符串：新的完整用户画像描述。
         """
         try:
-            history_str = (
-                "更早对话总结"
-                + history.get("summary", "")
-                + "\n最近对话：\n"
-                + "\n".join(history.get("recent_conversation", []))
-            )
+            history_str = "更早对话总结" + history.summary + "\n最近对话：\n" + "\n".join(history.recent_conversation)
             response = await self.llm.generate_response(
                 history=history_str or "无",
                 current_profile=current_profile or "",
@@ -81,3 +72,12 @@ class UserProfileUpdater:
 
         # 归一化空白
         return "\n".join([line.rstrip() for line in text.splitlines()]).strip()
+
+
+def validate_profile_history(history: ProfileHistory) -> None:
+    if not isinstance(history, ProfileHistory) or not isinstance(history.summary, str):
+        raise TypeError("history must be ProfileHistory with a string summary")
+    if not isinstance(history.recent_conversation, tuple) or any(
+        not isinstance(line, str) for line in history.recent_conversation
+    ):
+        raise TypeError("recent_conversation must be a tuple of strings")

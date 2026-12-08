@@ -64,7 +64,7 @@ class FinalizeCallHandler:
             action_id=action.action_id,
             status=d.ActionExecutionStatus.COMPLETED,
             error_code=None,
-            # 维护失败也可能已经写入部分记忆，禁止把整个行动作为无副作用重试。
+            # 维护失败之前可能已提交画像，禁止把整个行动作为无副作用重试。
             irreversible_effect_committed=True,
             effect_ref=None,
             value=result,

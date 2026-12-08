@@ -42,7 +42,6 @@ class SharedSkills:
         memory_config = {
             **config.get("memory_retrieval"),
             "memory_writer": config.get("memory_write"),
-            "user_profile": config.get("cognitive_maintenance").get("user_profile", {}),
         }
         memories = {
             key: AgentMemory(
@@ -92,7 +91,7 @@ class SharedSkills:
         self.cognitive_maintenance = CognitiveMaintenanceSkill(
             config.get("cognitive_maintenance"),
             llm_service=llm_service,
-            memories=memories,
+            memory=resources.chat_memory,
             batches=getattr(database_manager, "call_maintenance_batches", None),
         )
         self.memory_write = MemoryWriteSkill(
