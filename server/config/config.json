@@ -21,6 +21,7 @@
         },
         "available_embeddings": {
             "chat-memory-embedding": {
+                "api_type": "siliconflow",
                 "model": "text-embedding-v4",
                 "api_key": "$QWEN_API_KEY",
                 "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -235,7 +236,8 @@
                 "max_candidates_limit": 100,
                 "max_returned_nodes": 80,
                 "max_returned_tokens": 16000,
-                "pool_size": 40
+                "pool_size": 40,
+                "max_rerank_input_tokens": 32000
             },
             "budget": {
                 "max_items": 10,

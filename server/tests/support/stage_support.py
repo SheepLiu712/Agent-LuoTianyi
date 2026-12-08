@@ -11,6 +11,7 @@ from src.agent.context import ConversationMode, ConversationSnapshot, RecalledMe
 from src.agent.facade import Agent
 from src.domain.stage.lifecycle import StageEndReason
 from src.stage import ChatStage
+
 from support.chat_connection import StubChatConnection
 
 
@@ -164,18 +165,18 @@ class StageContextFactory:
         return context
 
 
-async def setup(agent=None, config=None):
+async def setup(agent=None, config=None, *, user_id="user", context_factory=None):
     socket = Socket()
-    connection = StubChatConnection(socket, "user", "用户")
+    connection = StubChatConnection(socket, user_id, "用户")
     adapter = WebSocketAdapter()
     agent = agent or RecordingAgent()
     stage = await ChatStage.create(
-        user_id="user",
+        user_id=user_id,
         character_id="luotianyi",
         agent=agent,
         output_sink=adapter.output_sink,
         config={"response_wait": 0.02, **(config or {})},
-        context_factory=StageContextFactory(),
+        context_factory=context_factory or StageContextFactory(),
     )
     await adapter._bind(stage, connection)
     return stage, agent, adapter, connection, socket

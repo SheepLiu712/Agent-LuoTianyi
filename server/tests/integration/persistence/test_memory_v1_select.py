@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import delete, update
-
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
 from src.agent.memory.contracts import (
     ExcludedMemory,
@@ -98,6 +97,46 @@ async def test_context_already_has_entire_side_or_round(backend):
     result = await memory.select(ACCESS, (batch,), full, BUDGET)
     assert not result.items and result.token_count == 0
     assert [entry.reason for entry in result.excluded] == ["already_in_context", "already_in_context"]
+    rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_duplicate_prefix_merges_before_present_sources_in_either_batch_order(backend, reverse):
+    configure, _, rerank = backend
+    memory = configure()
+    value = round_input()
+    await memory.write(ACCESS, value)
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    full = next(item for item in batch.items if item.content_kind == "user_turn")
+    prefix = MemoryCandidates((replace(full, materials=full.materials[:1], truncated=True),), True, ("token_limit",))
+    batches = (prefix, MemoryCandidates((full,)))
+    context = replace(CONTEXT, present_source_refs=(value.materials[0].source_ref,))
+    result = await memory.select(ACCESS, batches[::-1] if reverse else batches, context, BUDGET)
+    assert texts(result) == [value.materials[1].text]
+    assert result.excluded == (ExcludedMemory(full.materials[0].content_ref, "duplicate"),)
+    assert result.source_truncated and not result.items[0].source_truncated
+    assert [entry["text"] for entry in json.loads(rerank.call_args.args[1][0])] == [value.materials[1].text]
+
+
+@pytest.mark.asyncio
+async def test_merged_rerank_payload_is_bounded_before_calling_model(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    for key in ("one", "two"):
+        await memory.write(ACCESS, fact(key, f"答辩材料 {key} " + "保留全部正文" * 30))
+    found = await memory.search(ACCESS, query(), max_candidates=5, association="none")
+    left, right = (MemoryCandidates((item,)) for item in found.items)
+    await memory.select(ACCESS, (left, right), CONTEXT, BUDGET)
+    model_query, docs = rerank.call_args.args
+    single_limit = len(model_query) + max(map(len, docs))
+    bounded = configure(max_rerank_input_tokens=single_limit)
+    rerank.reset_mock()
+    await bounded.select(ACCESS, (left,), CONTEXT, BUDGET)
+    rerank.assert_awaited_once()
+    rerank.reset_mock()
+    with pytest.raises(ValueError, match="max_rerank_input_tokens"):
+        await bounded.select(ACCESS, (left, right), CONTEXT, BUDGET)
     rerank.assert_not_awaited()
 
 

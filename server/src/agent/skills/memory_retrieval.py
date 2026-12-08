@@ -104,6 +104,8 @@ class MemoryRetrievalSkill:
         lines = []
         if selected.source_truncated:
             lines.append("本次记忆召回有截断或缺项，仅提供可用片段；不要声称内容完整或据此断定没有相关记忆。")
+        if any(item.reason == "budget" for item in selected.excluded):
+            lines.append("回复记忆预算省略了部分相关材料。请勿据此断定没有相关记忆或宣称材料完整。")
         if selected.items:
             lines.append(
                 json.dumps(

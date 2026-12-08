@@ -20,7 +20,7 @@ from src.agent.memory.contracts import (
 from src.agent.skills.contracts import SkillInvocation
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
-from src.domain.agent import CancellationToken, PreprocessedInput
+from src.domain.agent import CancellationReason, CancellationToken, PreprocessedInput
 from src.domain.agent.interaction_snapshot import ChatInteractionSnapshot
 from src.infrastructure.persistence.chat_rounds import (
     ChatRoundStore,
@@ -37,6 +37,23 @@ from src.utils.owned_operation import complete_owned
 class PreparedMemory:
     candidates: MemoryCandidates
     message: FormalRoundMessage
+
+
+def chat_search_text(entry: ConversationEntry, snapshot: ConversationSnapshot) -> str:
+    """原样保留当前输入，并补充至多四条、共四百字符的近期对话。"""
+    pivot = next((i for i, item in enumerate(snapshot.entries) if item.entry_id == entry.entry_id), None)
+    preceding = (
+        snapshot.entries[:pivot]
+        if pivot is not None
+        else (item for item in snapshot.entries if item.timestamp < entry.timestamp)
+    )
+    recent = [
+        item.content.text.strip()[-400:]
+        for item in preceding
+        if item.source in (ConversationSource.USER.value, ConversationSource.AGENT.value)
+    ]
+    context = "\n".join(recent[-4:])[-400:].strip()
+    return "\n".join(part for part in (entry.content.text, context) if part)
 
 
 class PreprocessedMemoryBuffer:
@@ -121,6 +138,21 @@ class ChatMemoryPipeline:
         )
         return self.retrieval.render_selected(selected)
 
+    async def unsettled_inputs(
+        self, invocation: SkillInvocation, prepared: tuple[PreparedMemory, ...]
+    ) -> tuple[PreparedMemory, ...]:
+        settled = await asyncio.to_thread(
+            self.rounds.settled_chat_rounds,
+            character_id=invocation.character_id,
+            user_id=invocation.require_user_id(),
+            message_ids=tuple(item.message.message_id for item in prepared),
+        )
+        for frozen, pending in settled:
+            if pending:
+                await complete_owned(self._write(invocation, frozen))
+        used = {message.message_id for frozen, _ in settled for message in frozen.materials}
+        return tuple(item for item in prepared if item.message.message_id not in used)
+
     @asynccontextmanager
     async def round(
         self,
@@ -149,13 +181,17 @@ class ChatMemoryPipeline:
         try:
             await complete_owned(open_round())
             yield round_id
-            if not invocation.cancellation.is_cancelled:
-                status = "completed"
+            status = "completed"
         finally:
             if status is not None:
                 await complete_owned(self._settle(invocation, round_id, status))
 
     async def _settle(self, invocation: SkillInvocation, round_id: str, status: FinalStatus) -> None:
+        if invocation.cancellation.is_cancelled:
+            status = "interrupted"
+        if invocation.cancellation.reason is CancellationReason.SUPERSEDED:
+            if await asyncio.to_thread(self.rounds.discard_unreplied, round_id=round_id):
+                return
         frozen = await asyncio.to_thread(self.rounds.finalize_and_register_write, round_id=round_id, status=status)
         if frozen is not None:
             await self._write(invocation, frozen)

@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-
 from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.models.rerank import BailianRerankInterface, RerankHit, RerankModule

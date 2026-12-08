@@ -1,14 +1,47 @@
 """管理端保存模型接口、绑定及旧配置兼容性。"""
 
 import copy
+import json
+import re
+from pathlib import Path
 
 import pytest
-
 from src.infrastructure.config.model_editor import apply_llm_config_draft, build_llm_config_view
+from src.infrastructure.config.secrets import SecretStore
+from src.infrastructure.config.store import ConfigStore
+from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.models.service import LLMService
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 
 pytest_plugins = ("tests.integration.system.test_component_startup_admin",)
+
+
+@pytest.mark.parametrize("filename", ["config.json", "config.json.template"])
+def test_checked_in_configs_pass_runtime_admin_validation(filename, tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    raw = (root / "config" / filename).read_text(encoding="utf-8")
+    for key in {*re.findall(r"\$([A-Z][A-Z_0-9]*)", raw), "JWT_SECRET", "AMAP_KEY"}:
+        monkeypatch.setenv(key, "test-only")
+    monkeypatch.setenv("BAILIAN_DECISION_ENDPOINT", "https://example.test/compatible-mode/v1/systemone")
+    # CI 配置校验需要占位资源路径，无需安装语音模型和歌曲数据。
+    data, assets = tmp_path / "data", tmp_path / "assets"
+    monkeypatch.setenv("AGENTLUO_DATA_DIR", str(data))
+    monkeypatch.setenv("AGENTLUO_ASSET_DIR", str(assets))
+    (data / "singing/luotianyi").mkdir(parents=True)
+    knowledge = data / "knowledge"
+    knowledge.mkdir()
+    for name in ("knowledge_db.db", "song_name_keywords.txt", "song_lyric_keywords.txt"):
+        (knowledge / name).touch()
+    tts = assets / "tts/luotianyi"
+    (tts / "reference_audio").mkdir(parents=True)
+    for name in ("reference_audio/lrc.json", "tts_infer.yaml", "tts_interface_config.json"):
+        (tts / name).touch()
+    config = ConfigStore(root / "config" / filename, root_dir=root).read_resolved()
+    validation = RuntimeConfigValidator(root_dir=root, secret_store=SecretStore(tmp_path / "secrets.env")).validate(
+        config
+    )
+    errors = [item for item in validation["items"] if item["status"] == "error"]
+    assert validation["core_ok"], json.dumps(errors, ensure_ascii=False, indent=2)
 
 
 def embedding_config():

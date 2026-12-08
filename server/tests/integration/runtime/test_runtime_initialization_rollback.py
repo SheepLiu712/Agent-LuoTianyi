@@ -223,7 +223,10 @@ async def test_late_initialization_failure_rolls_back_resources_and_globals(monk
 
     with pytest.raises(RuntimeError, match="late initialization failure"):
         await runtime_module.ServerRuntime.initialize(
-            {"infrastructure": {"media_resolution": {"root": str(tmp_path / "media")}}}
+            {
+                "agent_runtime": {"chat_memory": {}},
+                "infrastructure": {"media_resolution": {"root": str(tmp_path / "media")}},
+            }
         )
 
     assert calls.index("world_started") < calls.index("rsa_generation_failed")
@@ -235,6 +238,14 @@ async def test_late_initialization_failure_rolls_back_resources_and_globals(monk
 
     _assert_failed_release_did_not_archive(SessionLocal, tmp_path)
     engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [{}, {"agent_runtime": {}}, {"agent_runtime": {"chat_memory": None}}])
+async def test_server_rejects_missing_chat_memory_before_opening_database(config, monkeypatch):
+    monkeypatch.setattr(runtime_module, "DatabaseManager", lambda *_: pytest.fail("配置错误时启动了数据库"))
+    with pytest.raises(ValueError, match=r"agent_runtime\.chat_memory"):
+        await runtime_module.ServerRuntime.initialize(config)
 
 
 @pytest.mark.asyncio

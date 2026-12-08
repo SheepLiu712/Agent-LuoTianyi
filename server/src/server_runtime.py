@@ -86,6 +86,9 @@ class ServerRuntime:
         observability: ObservabilityService | None = None,
         host_context: ServerHostContext | None = None,
     ) -> ServerRuntime:
+        agent_config = config.get("agent_runtime", {})
+        if not isinstance(agent_config, dict) or not isinstance(agent_config.get("chat_memory"), dict):
+            raise ValueError("服务端启动必须配置 agent_runtime.chat_memory")
         owns_observability = observability is None
         database_manager: DatabaseManager | None = None
         media_resolver: MediaResolver | None = None
@@ -160,7 +163,6 @@ class ServerRuntime:
             )
             # 5. 初始化 Agent 运行时
             SkillsConfig.reject_legacy_summary(config)
-            agent_config = dict(config.get("agent_runtime", {}))
             agent_runtime = AgentRuntime(
                 agent_config,
                 llm_service,

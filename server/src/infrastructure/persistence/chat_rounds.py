@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.infrastructure.persistence.chat_history import begin_write
@@ -94,6 +94,47 @@ class ChatRoundStore:
         with self._sessions() as db, db.begin():
             begin_write(db)
             self.append_formal_reply_in_transaction(db, round_id=round_id, messages=messages)
+
+    def discard_unreplied(self, *, round_id: str) -> bool:
+        """撤销被新输入取代的空回复尝试。正式角色消息已成立时保留轮次。"""
+        with self._sessions() as db, db.begin():
+            begin_write(db)
+            row = _require_round(db, round_id)
+            if (
+                row.kind != "chat_round"
+                or row.status != "open"
+                or any(message.speaker == "character" for message in _decode_messages(row))
+            ):
+                return False
+            db.delete(row)
+            return True
+
+    def settled_chat_rounds(
+        self, *, character_id: str, user_id: str, message_ids: tuple[str, ...]
+    ) -> tuple[tuple[FrozenRoundWrite, bool], ...]:
+        """按正式用户消息查询已结束的轮次，并标明是否仍需重试写入。"""
+        if not message_ids:
+            return ()
+        material = func.json_each(ChatRound.materials_json).table_valued("value")
+        contains_message = (
+            select(1)
+            .select_from(material)
+            .where(
+                func.json_extract(material.c.value, "$.speaker") == "user",
+                func.json_extract(material.c.value, "$.message_id").in_(message_ids),
+            )
+            .exists()
+        )
+        query = select(ChatRound).where(
+            ChatRound.character_id == character_id,
+            ChatRound.user_id == user_id,
+            ChatRound.kind == "chat_round",
+            ChatRound.memory_write_state.in_(("pending", "written")),
+            contains_message,
+        )
+        with self._sessions() as db:
+            rounds = [(_frozen_write(row), row.memory_write_state == "pending") for row in db.scalars(query)]
+        return tuple(sorted(rounds, key=lambda item: _recovery_order(item[0])))
 
     @staticmethod
     def append_formal_reply_in_transaction(

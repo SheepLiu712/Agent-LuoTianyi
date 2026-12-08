@@ -92,25 +92,33 @@ def _validate_batch(batch: MemoryCandidates) -> None:
         _check_candidate(item)
 
 
-def _material_subset(
-    supplied: MemoryCandidate, stored: MemoryCandidate, row: ContentRow, present: set[tuple[str, str]]
-) -> tuple[MemoryContentView, ...]:
-    entries = stored.materials
-    if supplied.truncated:
-        if len(supplied.materials) > len(entries):
-            raise ValueError("truncated candidate exceeds stored material count")
-        # 召回截短的是整个节点的前缀，按原位置绑定来源并使用收到的文本。
-        kept = []
-        for actual, clipped in zip(entries[: len(supplied.materials)], supplied.materials, strict=True):
-            if not clipped.text or not actual.text.startswith(clipped.text):
-                raise ValueError("truncated candidate text is not a stored prefix")
-            kept.append(replace(actual, text=clipped.text))
-        entries = tuple(kept)
-    return tuple(
+def _supplied_prefix(supplied: MemoryCandidate, stored: MemoryCandidate) -> tuple[MemoryContentView, ...]:
+    size = len(supplied.materials)
+    if size > len(stored.materials) or (not supplied.truncated and size != len(stored.materials)):
+        raise ValueError("candidate material count does not match the stored prefix")
+    kept = []
+    for index, (actual, received) in enumerate(zip(stored.materials, supplied.materials)):
+        if supplied.truncated and index == size - 1:
+            matches = bool(received.text) and actual.text.startswith(received.text)
+        else:
+            matches = actual.text == received.text
+        if not matches:
+            raise ValueError("candidate text does not match the stored prefix")
+        kept.append(replace(actual, text=received.text))
+    return tuple(kept)
+
+
+def _merge_supplied(
+    items: list[MemoryCandidate], stored: MemoryCandidate, row: ContentRow, present: set[tuple[str, str]]
+) -> MemoryCandidate:
+    prefixes = [_supplied_prefix(item, stored) for item in items]
+    longest = max(prefixes, key=lambda prefix: (len(prefix), len(prefix[-1].text)))
+    materials = tuple(
         entry
-        for entry, mapping in zip(entries, row["material_map"])
+        for entry, mapping in zip(longest, row["material_map"])
         if (mapping["source_namespace"], mapping["source_record_id"]) not in present
     )
+    return replace(stored, materials=materials, truncated=all(item.truncated for item in items))
 
 
 def _group(
@@ -123,7 +131,7 @@ def _group(
     contents = {row["id"]: row for row in snapshot.contents}
     scopes = ("public", "character", "user")
     grouped: dict[MemoryNodeRef, list[tuple[int, MemoryCandidate]]] = {}
-    seen: set[MemoryNodeRef] = set()
+    by_content: dict[MemoryNodeRef, list[MemoryCandidate]] = {}
     excluded = []
     for item in items:
         ref = item.materials[0].content_ref
@@ -141,16 +149,18 @@ def _group(
         if not visible(row, access, scopes) or not visible(obj, access, scopes):
             excluded.append(ExcludedMemory(ref, "access_revoked"))
             continue
-        if ref in seen:
+        duplicates = by_content.setdefault(ref, [])
+        if duplicates:
             excluded.append(ExcludedMemory(ref, "duplicate"))
-            continue
-        seen.add(ref)
+        duplicates.append(item)
+    for ref, supplied in by_content.items():
+        row = contents[ref.node_id]
+        obj = objects[row["object_id"]]
         stored = candidate(row, obj)
-        materials = _material_subset(item, stored, row, present)
-        if not materials:
+        kept = _merge_supplied(supplied, stored, row, present)
+        if not kept.materials:
             excluded.append(ExcludedMemory(ref, "already_in_context"))
             continue
-        kept = replace(stored, materials=materials, truncated=item.truncated)
         grouped.setdefault(stored.object.ref, []).append((row["position"], kept))
     return tuple(_merge(group) for group in grouped.values()), excluded
 
@@ -171,6 +181,10 @@ def _json(value) -> str:
 def _count(items: list[SelectedMemory], source_truncated: bool, config: MemorySearchConfig) -> int:
     # 预算计量进入回复的正文、标签和截断状态，排除诊断与派生计数不占回复预算。
     body = _json({"items": [asdict(item) for item in items], "source_truncated": source_truncated})
+    return _token_count(body, config)
+
+
+def _token_count(body: str, config: MemorySearchConfig) -> int:
     count = config.count_tokens(body)
     if type(count) is not int or count < 0:
         raise ValueError("token counter must return a nonnegative integer")
@@ -216,8 +230,8 @@ async def select(
     context: MemorySelectionContext,
     budget: MemoryBudget,
 ) -> SelectedMemories:
-    source_truncated = any(batch.truncated for batch in candidates)
     items = tuple(item for batch in candidates for item in batch.items)
+    source_truncated = any(batch.truncated for batch in candidates) or any(item.truncated for item in items)
     if not items:
         return SelectedMemories((), (), 0, source_truncated)
     present = {(ref.namespace, ref.record_id) for ref in context.present_source_refs}
@@ -234,5 +248,7 @@ async def select(
         }
     )
     texts = tuple(_json([{"speaker": entry.speaker, "text": entry.text} for entry in unit.materials]) for unit in units)
+    if sum(_token_count(part, config) for part in (query, *texts)) > config.max_rerank_input_tokens:
+        raise ValueError("assembled rerank input exceeds max_rerank_input_tokens")
     hits = await reranker.rerank(query, texts)
     return _apply_budget(units, hits, excluded, source_truncated, budget, config)

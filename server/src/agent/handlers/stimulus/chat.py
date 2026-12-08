@@ -15,7 +15,13 @@ from src.agent.context.models import (
     SongContent,
     TextContent,
 )
-from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreparedMemory, PreprocessedMemoryBuffer, round_message
+from src.agent.handlers.chat_memory import (
+    ChatMemoryPipeline,
+    PreparedMemory,
+    PreprocessedMemoryBuffer,
+    chat_search_text,
+    round_message,
+)
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.processing.reply_delivery import render_conversation_history
@@ -165,7 +171,8 @@ class ChatPreprocessingHandler:
             return
         invocation = handling_invocation(request, plans.context)
         message = round_message(entry, "user", invocation.require_user_id())
-        candidates = await self._memory.search(invocation, message.text, request.interaction)
+        query = chat_search_text(entry, plans.context.conversation.read())
+        candidates = await self._memory.search(invocation, query, request.interaction)
         self._buffer.put(plans.context, request.stimulus.stimulus_id, PreparedMemory(candidates, message))
 
 
@@ -271,6 +278,8 @@ class ChatReplyHandler:
         if reply_topic:
             await self._reply_to_batch(request, plans, pending, reply_topic)
         await self._emit_maintenance(plans, request, pending)
+        if self._buffer is not None and not request.cancellation.is_cancelled:
+            self._buffer.discard(plans.context, request.prepared_inputs)
         return replace(_report(request, consume=True), emitted_plan_ids=tuple(plans.accepted_ids))
 
     @staticmethod
@@ -299,6 +308,11 @@ class ChatReplyHandler:
         user = plans.context.user.read()
         memory = self._skills.memory
         prepared = self._buffer.collect(plans.context, request.prepared_inputs) if self._buffer is not None else ()
+        if memory is not None:
+            prepared = await memory.unsettled_inputs(invocation, prepared)
+            if not prepared:
+                return
+            reply_topic = "\n".join(item.message.text.strip() for item in prepared)
         round_scope = (
             memory.round(
                 invocation,
@@ -341,5 +355,3 @@ class ChatReplyHandler:
             )
             await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
             await self._reply.request_learning(request, plans, learning_requests, sources=pending)
-        if self._buffer is not None and not invocation.cancellation.is_cancelled:
-            self._buffer.discard(plans.context, request.prepared_inputs)

@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-
 from src.infrastructure.persistence.chat_rounds import FormalRoundMessage, FrozenRoundWrite
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 
