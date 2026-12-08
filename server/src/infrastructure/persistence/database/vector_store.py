@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import chromadb
 from chromadb.config import Settings
 
-from src.infrastructure.models.llm.embedding import SiliconFlowEmbeddings
+from src.infrastructure.models.embedding.siliconflow import SiliconFlowEmbeddings
 from src.infrastructure.observability.retrieval_timing import record_retrieval_phase, retrieval_phase
 from src.utils.logger import get_logger
 from src.utils.server_paths import resolve_server_path
