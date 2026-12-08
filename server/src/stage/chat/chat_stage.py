@@ -637,7 +637,9 @@ class ChatStage:
                 self._pending[sid].status = _InputStatus.READY
                 self._pending[sid].ready_at = datetime.now(timezone.utc)
         self._reply = None
-        self._scheduling = success and bool(self._pending)
+        # 失败的旧回复只等新输入再重试。已入队的新输入继续遵循原有等待策略。
+        newer_input_waiting = self._scheduling and any(sid not in attempt.input_ids for sid in self._pending)
+        self._scheduling = (success or newer_input_waiting) and bool(self._pending)
         self._finish_attempt(attempt)
         self._refresh_deadline()
 

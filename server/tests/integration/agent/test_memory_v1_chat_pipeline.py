@@ -387,13 +387,33 @@ async def test_stage_superseded_unreplied_attempt_merges_both_messages_into_the_
         await cleanup(stage, adapter)
 
 
-@pytest.mark.parametrize("failure", ["mark_written", "maintenance"])
-async def test_stage_retries_failed_settlement_with_new_input_without_duplicate_round(setup, monkeypatch, failure):
+@pytest.mark.parametrize(
+    ("failure", "overlap"),
+    [
+        pytest.param("mark_written", False, id="mark_written"),
+        pytest.param("maintenance", False, id="maintenance"),
+        pytest.param("mark_written", True, id="mark_written-new-input-before-settlement"),
+    ],
+)
+async def test_stage_retries_failed_settlement_with_new_input_without_duplicate_round(
+    setup, monkeypatch, failure, overlap
+):
     configure, _ = setup
     env, engine = configure()
     stage, adapter = await open_stage(env)
     failed = False
     mark_written, enqueue_plan = env.rounds.mark_written, stage._enqueue_plan
+    handle = stage._handle
+    replies = asyncio.Queue()
+    finish_first_reply = asyncio.Event()
+
+    async def observe_reply(request):
+        report = await handle(request)
+        if isinstance(request.stimulus, d.InteractionDeadline):
+            replies.put_nowait(report)
+            if overlap:
+                await finish_first_reply.wait()
+        return report
 
     def fail_first_marker(*, round_id):
         nonlocal failed
@@ -411,14 +431,25 @@ async def test_stage_retries_failed_settlement_with_new_input_without_duplicate_
 
     monkeypatch.setattr(env.rounds, "mark_written", fail_first_marker)
     monkeypatch.setattr(stage, "_enqueue_plan", fail_first_maintenance)
+    monkeypatch.setattr(stage, "_handle", observe_reply)
     try:
         first, second = [stimulus(user_id=USER, text=text, message_uuid=str(uuid4())) for text in QUESTION]
-        stage.stimulus_input_sink.submit(first)
-        await until(lambda: failed and not stage._handles)
+        assert stage.stimulus_input_sink.submit(first)
+        first_report = await asyncio.wait_for(replies.get(), 10)
+        assert first_report.request_status is d.HandlingRequestStatus.FAILED
+        assert failed
         [original] = stage_rounds(env)
         assert original.memory_write_state == ("pending" if failure == "mark_written" else "written")
-        stage.stimulus_input_sink.submit(second)
-        await until(lambda: len(env.model.prompts) == 2 and not stage._pending)
+        if overlap:
+            # 新输入在失败报告返回给 Stage 结算前入队，固定生产竞态的事件顺序。
+            assert stage._reply is not None
+        else:
+            assert stage._reply is None
+        assert stage.stimulus_input_sink.submit(second)
+        finish_first_reply.set()
+        second_report = await asyncio.wait_for(replies.get(), 10)
+        assert second_report.request_status is d.HandlingRequestStatus.COMPLETED
+        assert len(env.model.prompts) == 2 and not stage._pending
         rounds = stage_rounds(env)
         ids = [m.message_id for round_state in rounds for m in round_state.materials if m.speaker == "user"]
         assert sorted(ids) == sorted([first.message_uuid, second.message_uuid])
@@ -430,6 +461,7 @@ async def test_stage_retries_failed_settlement_with_new_input_without_duplicate_
         ]
         assert prior_writes == [prior_writes[0]] * (2 if failure == "mark_written" else 1)
     finally:
+        finish_first_reply.set()
         await cleanup(stage, adapter)
 
 
