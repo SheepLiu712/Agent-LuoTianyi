@@ -5,13 +5,9 @@ from importlib.resources import files
 from types import SimpleNamespace
 
 import pytest
+import src.server_runtime as runtime_module
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from support.chat_connection import StubChatConnection
-from support.stage_manager import make_stage_manager
-from support.stage_support import RecordingAgent, StageContextFactory, report
-
-import src.server_runtime as runtime_module
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.agent_runtime import agent_runtime as agent_runtime_module
 from src.agent_runtime.agent_runtime import AgentRuntime
@@ -21,6 +17,9 @@ from src.infrastructure.persistence.chat_history import ChatHistoryStore
 from src.infrastructure.persistence.database import vector_store as vector_store_module
 from src.infrastructure.persistence.database.sql_database import AgreementVersion, Base
 from src.infrastructure.persistence.database.vector_store import ChromaVectorStore
+from support.chat_connection import StubChatConnection
+from support.stage_manager import make_stage_manager
+from support.stage_support import RecordingAgent, StageContextFactory, report
 
 
 class FakeLLM:
@@ -70,6 +69,9 @@ class FakeAgentRuntime:
         self.vector_store = object()
         self.call_tts_character_ids = ()
         self.call_summary_character_ids = ()
+
+    async def recover_pending_memory_writes(self):
+        pass
 
     async def extract_imported_memories(self, *_args):
         pytest.fail("runtime initialization must not extract imported memories")

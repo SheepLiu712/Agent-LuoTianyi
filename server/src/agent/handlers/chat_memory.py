@@ -1,0 +1,171 @@
+"""聊天和主动发言的候选交接、轮次结算及待写入恢复。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+from weakref import WeakKeyDictionary
+
+from src.agent.context import InteractionContext
+from src.agent.context.models import ConversationEntry, ConversationSnapshot, UserContextSnapshot
+from src.agent.memory.contracts import (
+    MemoryBudget,
+    MemoryCandidates,
+    MemoryQuery,
+    MemorySelectionContext,
+    MemorySourceRef,
+    TextMemoryMaterial,
+)
+from src.agent.skills.contracts import SkillInvocation
+from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
+from src.agent.skills.memory_write import MemoryWriteSkill
+from src.domain.agent import CancellationToken, PreprocessedInput
+from src.domain.agent.interaction_snapshot import ChatInteractionSnapshot
+from src.infrastructure.persistence.chat_rounds import (
+    ChatRoundStore,
+    FinalStatus,
+    FormalRoundMessage,
+    FrozenRoundWrite,
+    RoundKind,
+)
+from src.utils.enum_type import ConversationSource
+from src.utils.owned_operation import complete_owned
+
+
+@dataclass(frozen=True)
+class PreparedMemory:
+    candidates: MemoryCandidates
+    message: FormalRoundMessage
+
+
+class PreprocessedMemoryBuffer:
+    """候选按交互隔离，以刺激标识保存；未消费输入可随下一批一起回复。"""
+
+    def __init__(self) -> None:
+        self._entries: WeakKeyDictionary[InteractionContext, dict[str, PreparedMemory]] = WeakKeyDictionary()
+
+    def put(self, context: InteractionContext, stimulus_id: str, prepared: PreparedMemory) -> None:
+        self._entries.setdefault(context, {})[stimulus_id] = prepared
+
+    def collect(self, context: InteractionContext, inputs: tuple[PreprocessedInput, ...]) -> tuple[PreparedMemory, ...]:
+        entries = self._entries.get(context, {})
+        return tuple(entries[item.stimulus_id] for item in inputs if item.conversation_entry_ids)
+
+    def discard(self, context: InteractionContext, inputs: tuple[PreprocessedInput, ...]) -> None:
+        entries = self._entries.get(context, {})
+        for item in inputs:
+            entries.pop(item.stimulus_id, None)
+
+
+def round_message(
+    entry: ConversationEntry, speaker: Literal["user", "character"], speaker_id: str
+) -> FormalRoundMessage:
+    # 聊天历史使用服务器本地时间，冻结材料保留对应的带时区时间。
+    return FormalRoundMessage(entry.entry_id, speaker, speaker_id, entry.content.text, entry.timestamp.astimezone())
+
+
+def _selection_context(
+    invocation: SkillInvocation, topic: str, snapshot: ConversationSnapshot, user: UserContextSnapshot
+) -> MemorySelectionContext:
+    speakers = {
+        ConversationSource.USER.value: ("user", invocation.require_user_id()),
+        ConversationSource.AGENT.value: ("character", invocation.character_id),
+    }
+    recent = tuple(
+        TextMemoryMaterial(
+            MemorySourceRef("chat_message", entry.entry_id),
+            speakers[entry.source][0],
+            speakers[entry.source][1],
+            entry.content.text,
+            entry.timestamp.astimezone(),
+            None,
+        )
+        for entry in snapshot.entries
+        if entry.source in speakers and entry.content.text.strip()
+    )
+    return MemorySelectionContext(topic, recent, tuple(entry.source_ref for entry in recent), user.profile.description)
+
+
+@dataclass(frozen=True)
+class ChatMemoryPipeline:
+    retrieval: MemoryRetrievalSkill
+    writer: MemoryWriteSkill
+    rounds: ChatRoundStore
+    max_candidates: int
+    budget: MemoryBudget
+
+    def __post_init__(self) -> None:
+        for value in (self.budget.max_items, self.budget.max_tokens):
+            if type(value) is not int or value <= 0:
+                raise ValueError("聊天记忆整理预算必须为正整数")
+
+    async def search(
+        self, invocation: SkillInvocation, text: str, interaction: ChatInteractionSnapshot
+    ) -> MemoryCandidates:
+        query = MemoryQuery(text, interaction.now, interaction.timezone.key, ("public", "character", "user"))
+        return await self.retrieval.search_memory(
+            invocation, query=query, max_candidates=self.max_candidates, association="context"
+        )
+
+    async def select(
+        self,
+        invocation: SkillInvocation,
+        candidates: tuple[MemoryCandidates, ...],
+        topic: str,
+        snapshot: ConversationSnapshot,
+        user: UserContextSnapshot,
+    ) -> list[str]:
+        selected = await self.retrieval.select_memory(
+            invocation, candidates, _selection_context(invocation, topic, snapshot, user), self.budget
+        )
+        return self.retrieval.render_selected(selected)
+
+    @asynccontextmanager
+    async def round(
+        self,
+        invocation: SkillInvocation,
+        round_id: str,
+        *,
+        kind: RoundKind,
+        occurred_at: datetime,
+        user_messages: tuple[FormalRoundMessage, ...] = (),
+    ):
+        status: FinalStatus | None = None
+
+        async def open_round() -> None:
+            nonlocal status
+            await asyncio.to_thread(
+                self.rounds.open_round,
+                round_id=round_id,
+                character_id=invocation.character_id,
+                user_id=invocation.require_user_id(),
+                kind=kind,
+                user_messages=user_messages,
+                occurred_at=occurred_at,
+            )
+            status = "interrupted"
+
+        try:
+            await complete_owned(open_round())
+            yield round_id
+            if not invocation.cancellation.is_cancelled:
+                status = "completed"
+        finally:
+            if status is not None:
+                await complete_owned(self._settle(invocation, round_id, status))
+
+    async def _settle(self, invocation: SkillInvocation, round_id: str, status: FinalStatus) -> None:
+        frozen = await asyncio.to_thread(self.rounds.finalize_and_register_write, round_id=round_id, status=status)
+        if frozen is not None:
+            await self._write(invocation, frozen)
+
+    async def _write(self, invocation: SkillInvocation, frozen: FrozenRoundWrite) -> None:
+        await self.writer.write_round(invocation, frozen)
+        await asyncio.to_thread(self.rounds.mark_written, round_id=frozen.round_id)
+
+    async def recover_pending_memory_writes(self, character_id: str) -> None:
+        pending = await asyncio.to_thread(self.rounds.recover_pending_writes, character_id=character_id)
+        for frozen in pending:
+            invocation = SkillInvocation(frozen.character_id, frozen.user_id, frozen.round_id, CancellationToken())
+            await complete_owned(self._write(invocation, frozen))

@@ -3,14 +3,8 @@
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
-from support.reply_skill import make_reply_skill
-from support.retrieval import stub_retrieval, stub_singing
-from support.routing_support import Sink, request
-from support.skill_support import invocation
-
 import src.domain.agent as d
 from src.agent import Agent
 from src.agent.context import UserContextSnapshot
@@ -24,6 +18,10 @@ from src.agent.skills.cognitive._reply_resources import ReplyResources
 from src.agent.skills.cognitive._response_parser import StructuredResponseParser
 from src.agent.skills.cognitive.topic_extraction import TopicExtractionSkill
 from src.agent.skills.contracts import ReplyDraft
+from support.reply_skill import make_reply_skill
+from support.retrieval import stub_retrieval, stub_singing
+from support.routing_support import Sink, request
+from support.skill_support import invocation
 
 
 def pipeline(
@@ -122,20 +120,20 @@ async def run_handler(composition, mode="chat"):
                 d.PreprocessedInput(stimulus_id="m1", text="请唱权御天下"),
             ),
         )
-        handler = ChatReplyHandler(
-            composition,
-            memory_intent=SimpleNamespace(detect=lambda text: text if text.startswith("请记住") else None),
-            memory_commit=SimpleNamespace(
-                commit_fact=AsyncMock(return_value=SimpleNamespace(memory_ids=("revision",), retrieval_enabled=True))
-            ),
-        )
     if mode == "proactive":
         stimulus = d.ProactiveSpeechDue(
-            stimulus_id="proactive", schema_version=1, occurred_at=req.interaction.now,
-            source=d.StimulusSource.AGENT, target_character_ids=("luotianyi",), user_id="u",
-            ephemeral=True, generation=1,
+            stimulus_id="proactive",
+            schema_version=1,
+            occurred_at=req.interaction.now,
+            source=d.StimulusSource.AGENT,
+            target_character_ids=("luotianyi",),
+            user_id="u",
+            ephemeral=True,
+            generation=1,
         )
-        req = replace(req, stimulus=stimulus, prepared_inputs=(), interaction=replace(req.interaction, pending_stimuli=()))
+        req = replace(
+            req, stimulus=stimulus, prepared_inputs=(), interaction=replace(req.interaction, pending_stimuli=())
+        )
         handler = ProactiveSpeechHandler(skills=composition, events=SimpleNamespace(list_due=lambda **kwargs: ()))
     agent = Agent(character_id="luotianyi", stimulus_router=StimulusRouter([(req.stimulus.kind, handler)]))
     sink = Sink()
@@ -155,18 +153,19 @@ async def test_unavailable_requested_song_becomes_an_explicit_learning_action(mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["chat", "memory"])
-async def test_extract_recall_song_then_replier_produces_ordered_say_sing_actions(mode):
+async def test_extract_singing_then_replier_produces_ordered_say_sing_actions(mode):
     composition, events, calls = pipeline()
     report, actions, ctx = await run_handler(composition, mode)
     assert report.request_status is d.HandlingRequestStatus.COMPLETED
-    assert events == ["topic_extract", "recall", "songs", "replier"]
+    assert events == ["topic_extract", "songs", "replier"]
     replies = [action for action in actions if isinstance(action, (d.Say, d.Sing))]
     assert [action.kind for action in replies] == [d.ActionKind.SAY, d.ActionKind.SING, d.ActionKind.SAY]
     assert replies[1].song_id == "权御天下" and replies[1].segment_id == "副歌"
     assert "歌词" in replies[1].content
-    assert calls["recall"] == ("u", ["用户喜欢的歌"])
+    assert "recall" not in calls
     assert calls["songs"][2]["confirmed_intent"] is True
-    assert "用户喜欢古风" in calls["replier"]["extra_knowledge"]
+    # SPEC A03、A23 将检索移到输入预处理；旧模型的关键词不进入回复。
+    assert "用户喜欢古风" not in calls["replier"]["extra_knowledge"]
     assert "权御天下" in calls["replier"]["sing_requirement"]
     assert calls["extract"]["conversation_history"] == "以前讨论过歌曲"
     assert len(ctx.conversation.entries) == 3
@@ -187,7 +186,7 @@ async def test_no_singing_decision_never_queries_song_catalog_or_emits_sing(mode
 async def test_unavailable_song_does_not_create_invalid_sing_action():
     composition, events, calls = pipeline(available=False)
     _, actions, _ = await run_handler(composition)
-    assert events == ["topic_extract", "recall", "songs", "replier"]
+    assert events == ["topic_extract", "songs", "replier"]
     assert not any(isinstance(action, d.Sing) for action in actions)
     assert calls["replier"]["sing_requirement"] == "在回复中你不需要为用户唱歌"
 

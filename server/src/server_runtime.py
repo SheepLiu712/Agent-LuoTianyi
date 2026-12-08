@@ -284,6 +284,7 @@ class ServerRuntime:
                 extract=agent_runtime.extract_imported_memories,
             )
             runtime._wire_dependencies()
+            await agent_runtime.recover_pending_memory_writes()
             # No new call admission until all previous-runtime candidates converge.
             await runtime.stage_manager.initialize()
             await runtime.user_data_transfer_service.start()

@@ -1,37 +1,21 @@
 """所有 Agent 共用 Skill 实例，同时按调用身份隔离角色和用户。"""
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
-from support.reply_skill import make_reply_skill
-from support.retrieval import stub_retrieval, stub_singing
-
 import src.domain.agent as d
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.chat import ChatReplyHandler
+from src.agent.memory.contracts import MemoryAccess, MemoryCandidates, MemoryQuery
 from src.agent.skills.cognitive import ReplyDraft
 from src.agent.skills.contracts import SkillInvocation, TopicExtraction
+from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent_runtime.agent_runtime import AgentRuntime
-
-
-class Memory:
-    def __init__(self, label: str) -> None:
-        self.label = label
-        self.calls: list[tuple[str, tuple[str, ...]]] = []
-
-    async def search_memory_context_for_topic(self, user_id: str, queries: list[str]):
-        self.calls.append((user_id, tuple(queries)))
-        label = self.label
-
-        class Recall:
-            hits = ()
-
-            def render_for_prompt(self):
-                return [f"{label}:memory"]
-
-        return Recall()
+from support.reply_skill import make_reply_skill
+from support.retrieval import stub_singing
 
 
 class Generator:
@@ -77,7 +61,10 @@ def invocation(character_id: str, user_id: str) -> SkillInvocation:
 @pytest.mark.asyncio
 async def test_shared_composition_keeps_two_agents_and_users_isolated():
     gate = asyncio.Event()
-    memories = {"agent-a": Memory("a"), "agent-b": Memory("b")}
+    search = AsyncMock(return_value=MemoryCandidates(()))
+    retrieval = MemoryRetrievalSkill(
+        {}, memory=SimpleNamespace(search=search), memories={}, singing=None, knowledge=None
+    )
     generators = {
         "agent-a": Generator("a", gate),
         "agent-b": Generator("b", gate),
@@ -92,35 +79,36 @@ async def test_shared_composition_keeps_two_agents_and_users_isolated():
                 ]
             )
         ),
-        retrieval=stub_retrieval(memories),
+        retrieval=retrieval,
         singing=stub_singing(singing),
         reply=make_reply_skill(generators),
     )
 
+    now = datetime.now(timezone.utc)
+    query_a = MemoryQuery("query-a", now, "UTC", ("user",))
+    query_b = MemoryQuery("query-b", now, "UTC", ("user",))
+
+    async def run(actor, query):
+        # SPEC A23 在回复前分别按身份召回，旧主题模型只用于演唱。
+        await retrieval.search_memory(actor, query=query, association="context", max_candidates=5)
+        return await ChatReplyHandler(skill)._generate_reply(
+            actor, user_context=SimpleNamespace(), reply_topic=f"topic-{actor.user_id[-1]}", conversation_history=""
+        )
+
     tasks = (
-        asyncio.create_task(
-            ChatReplyHandler(skill)._generate_reply(
-                invocation("agent-a", "user-a"),
-                user_context=type("User", (), {})(),
-                reply_topic="topic-a",
-                conversation_history="",
-            )
-        ),
-        asyncio.create_task(
-            ChatReplyHandler(skill)._generate_reply(
-                invocation("agent-b", "user-b"),
-                user_context=type("User", (), {})(),
-                reply_topic="topic-b",
-                conversation_history="",
-            )
-        ),
+        asyncio.create_task(run(invocation("agent-a", "user-a"), query_a)),
+        asyncio.create_task(run(invocation("agent-b", "user-b"), query_b)),
     )
     await asyncio.sleep(0)
     gate.set()
     replies_a, replies_b = await asyncio.gather(*tasks)
-
-    assert memories["agent-a"].calls == [("user-a", ("query-a",))]
-    assert memories["agent-b"].calls == [("user-b", ("query-b",))]
+    search.assert_has_awaits(
+        [
+            call(MemoryAccess("agent-a", "user-a"), query_a, max_candidates=5, association="context"),
+            call(MemoryAccess("agent-b", "user-b"), query_b, max_candidates=5, association="context"),
+        ],
+        any_order=True,
+    )
     assert sorted(singing.calls) == ["agent-a", "agent-b"]
     assert replies_a.drafts[0].content == "a:topic-a"
     assert replies_b.drafts[0].content == "b:topic-b"

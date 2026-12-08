@@ -6,10 +6,18 @@ from src.agent.processing.reply_delivery import build_reply_delivery
 from src.domain.call import CallAudioRoute, CallSpeechDelivery
 
 
+async def save_formal_entries(conversation, entries, round_id):
+    """正式轮次的历史和材料在同一个 SQLite 事务中提交。"""
+    if round_id is None:
+        await conversation.append(entries)
+    else:
+        await conversation.append(entries, round_id=round_id)
+
+
 class ReplyDelivery:
     """共享无状态交付流程；不调用模型或生成回复。"""
 
-    async def deliver(self, request, plans, generate, *, prefix, sources, call=False):
+    async def deliver(self, request, plans, generate, *, prefix, sources, call=False, round_id=None):
         delivered = 0
         basis = request.interaction.interaction_revision
 
@@ -29,7 +37,7 @@ class ReplyDelivery:
                 entries, actions = build_reply_delivery(request, tuple(drafts), prefix=f"{prefix}-{offset}-")
                 if actions:
                     plans.set_interruptible(False)
-                    await plans.context.conversation.append(entries)
+                    await save_formal_entries(plans.context.conversation, entries, round_id)
             if actions:
                 await plans.emit(ActionPlanDraft(source_stimulus_ids=sources, actions=actions))
 

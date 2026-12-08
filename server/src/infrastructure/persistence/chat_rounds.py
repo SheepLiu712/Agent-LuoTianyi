@@ -93,19 +93,32 @@ class ChatRoundStore:
     def append_formal_reply(self, *, round_id: str, messages: tuple[FormalRoundMessage, ...]) -> None:
         with self._sessions() as db, db.begin():
             begin_write(db)
-            row = _require_round(db, round_id)
-            if row.status != "open":
-                raise ValueError(f"Round {round_id!r} is finalized")
-            materials = _decode_messages(row)
-            by_id = {message.message_id: message for message in materials}
-            for message in messages:
-                if message.speaker != "character":
-                    raise ValueError(f"Expected character messages for round {round_id!r}")
-                previous = by_id.setdefault(message.message_id, message)
-                if previous != message:
-                    raise ValueError(f"Conflicting message {message.message_id!r} in round {round_id!r}")
-            if len(by_id) != len(materials):
-                row.materials_json = _encode_messages(tuple(by_id.values()))
+            self.append_formal_reply_in_transaction(db, round_id=round_id, messages=messages)
+
+    @staticmethod
+    def append_formal_reply_in_transaction(
+        db: Session,
+        *,
+        round_id: str,
+        messages: tuple[FormalRoundMessage, ...],
+        owner: tuple[str, str] | None = None,
+    ) -> None:
+        """在保存对话正本的事务内登记正式角色消息。"""
+        row = _require_round(db, round_id)
+        if owner is not None and owner != (row.character_id, row.user_id):
+            raise PermissionError(f"Round {round_id!r} has a different owner")
+        if row.status != "open":
+            raise ValueError(f"Round {round_id!r} is finalized")
+        materials = _decode_messages(row)
+        by_id = {message.message_id: message for message in materials}
+        for message in messages:
+            if message.speaker != "character":
+                raise ValueError(f"Expected character messages for round {round_id!r}")
+            previous = by_id.setdefault(message.message_id, message)
+            if previous != message:
+                raise ValueError(f"Conflicting message {message.message_id!r} in round {round_id!r}")
+        if len(by_id) != len(materials):
+            row.materials_json = _encode_messages(tuple(by_id.values()))
 
     def finalize_and_register_write(self, *, round_id: str, status: FinalStatus) -> FrozenRoundWrite | None:
         if status not in ("completed", "interrupted"):

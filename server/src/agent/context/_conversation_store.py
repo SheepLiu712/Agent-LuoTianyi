@@ -24,6 +24,9 @@ class ConversationStore(Protocol):
     def append(self, entries: tuple[ConversationEntry, ...]) -> None:
         """追加正式对话条目。"""
 
+    def append_round_reply(self, entries: tuple[ConversationEntry, ...], *, round_id: str) -> None:
+        """在正式聊天事务中保存角色消息和轮次关系。"""
+
     def compact(self, compaction: ConversationCompaction) -> None:
         """仅当 compaction 覆盖当前连续前缀时替换总结。"""
 
@@ -42,6 +45,9 @@ class DatabaseConversationStore:
 
     def append(self, entries: tuple[ConversationEntry, ...]) -> None:
         self._storage.append(entries)
+
+    def append_round_reply(self, entries: tuple[ConversationEntry, ...], *, round_id: str) -> None:
+        self._storage.append(entries, round_id=round_id)
 
     def compact(self, compaction: ConversationCompaction) -> None:
         snapshot, count = self.load()
@@ -122,6 +128,9 @@ class EphemeralCallConversationStore:
         merged = (*self._snapshot.entries, *entries)
         ordered_entries = tuple(sorted(merged, key=lambda entry: entry.sort_key))
         self._snapshot = ConversationSnapshot(self._snapshot.summary, ordered_entries)
+
+    def append_round_reply(self, entries: tuple[ConversationEntry, ...], *, round_id: str) -> None:
+        raise RuntimeError("通话工作窗口不能写入聊天轮次")
 
     def compact(self, compaction: ConversationCompaction) -> None:
         snapshot, count = self._snapshot, len(self._snapshot.entries)

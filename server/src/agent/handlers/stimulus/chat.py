@@ -3,7 +3,6 @@
 from contextlib import aclosing, nullcontext
 from dataclasses import replace
 from datetime import timedelta
-from typing import Final
 from uuid import uuid4
 
 from typing_extensions import assert_never
@@ -13,10 +12,10 @@ from src.agent.context.models import (
     AudioContent,
     ConversationEntry,
     ImageContent,
-    RecallEntry,
     SongContent,
     TextContent,
 )
+from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreparedMemory, PreprocessedMemoryBuffer, round_message
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.processing.reply_delivery import render_conversation_history
@@ -24,18 +23,13 @@ from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.processing.reply_materials import ReplyGenerationResult, enrich_reply_drafts, resolve_song_selection
 from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
-    ExplicitMemoryIntentSkill,
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
 )
 from src.agent.skills.invocation import handling_invocation
-from src.agent.skills.memory_retrieval import MemoryQuery
-from src.agent.skills.memory_write import MemoryBasis, MemoryFact, MemoryScope, MemoryWriteSkill
 from src.infrastructure.observability.reply_metrics import chat_phase
 from src.infrastructure.observability.stage_timing import stage_timing
 from src.utils.enum_type import ConversationSource
-
-_MEMORY_ACK_REPLY_TOPIC_PREFIX: Final = "刚刚已经把这条用户长期记忆提交完成，请用角色口吻简短确认"
 
 
 def _report(
@@ -65,11 +59,17 @@ class ChatPreprocessingHandler:
         text_understanding: JargonRecognitionSkill,
         image_understanding: ImageUnderstandingSkill | None = None,
         audio_understanding: AudioUnderstandingSkill | None = None,
+        *,
+        memory: ChatMemoryPipeline | None = None,
+        buffer: PreprocessedMemoryBuffer | None = None,
     ) -> None:
         """注入文本线索提取与可选的受控图片理解技能。"""
         self._text_understanding = text_understanding
         self._image_understanding = image_understanding
         self._audio_understanding = audio_understanding
+        if (memory is None) != (buffer is None):
+            raise ValueError("聊天预处理必须同时注入记忆链和候选缓存")
+        self._memory, self._buffer = memory, buffer
 
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
         """文本先理解并落库，再返回 READY 结果；不交付计划，不消费本批输入。"""
@@ -95,12 +95,6 @@ class ChatPreprocessingHandler:
                     source=ConversationSource.USER.value,
                     content=TextContent(stimulus.text, terms),
                 )
-                await plans.context.conversation.append((entry,))
-                prepared = d.PreprocessedInput(
-                    stimulus_id=stimulus.stimulus_id,
-                    text=stimulus.text,
-                    conversation_entry_ids=(entry.entry_id,),
-                )
             case d.ImageMessage():
                 if self._image_understanding is None:
                     raise RuntimeError("Image understanding skill is not configured")
@@ -113,7 +107,7 @@ class ChatPreprocessingHandler:
                 )
                 machine_text = f"[图片理解]: {description}"
                 terms = self._text_understanding.recognize(machine_text)
-                media_entry = ConversationEntry(
+                entry = ConversationEntry(
                     entry_id=stimulus.message_uuid or str(uuid4()),
                     history_epoch=stimulus.history_epoch,
                     timestamp=fact_time,
@@ -124,12 +118,6 @@ class ChatPreprocessingHandler:
                         terms=terms,
                         media_id=stimulus.media_ref.media_id,
                     ),
-                )
-                await plans.context.conversation.append((media_entry,))
-                prepared = d.PreprocessedInput(
-                    stimulus_id=stimulus.stimulus_id,
-                    text=machine_text,
-                    conversation_entry_ids=(media_entry.entry_id,),
                 )
             case d.VoiceMessage():
                 if self._audio_understanding is None:
@@ -159,17 +147,26 @@ class ChatPreprocessingHandler:
                     source=ConversationSource.USER.value,
                     content=audio,
                 )
-                await plans.context.conversation.append((entry,))
-                prepared = d.PreprocessedInput(
-                    stimulus_id=stimulus.stimulus_id,
-                    text=audio.text,
-                    conversation_entry_ids=(entry.entry_id,),
-                )
             case d.UserTyping() | d.ImageSelectionOpened() | d.ImageSelectionClosed() | d.TouchInteraction():
-                prepared = None
+                return _report(request)
             case unreachable:
                 assert_never(unreachable)
+        await plans.context.conversation.append((entry,))
+        await self._prepare_memory(request, plans, entry)
+        prepared = d.PreprocessedInput(
+            stimulus_id=stimulus.stimulus_id,
+            text=entry.content.text,
+            conversation_entry_ids=(entry.entry_id,),
+        )
         return _report(request, prepared=prepared)
+
+    async def _prepare_memory(self, request, plans, entry):
+        if self._memory is None:
+            return
+        invocation = handling_invocation(request, plans.context)
+        message = round_message(entry, "user", invocation.require_user_id())
+        candidates = await self._memory.search(invocation, message.text, request.interaction)
+        self._buffer.put(plans.context, request.stimulus.stimulus_id, PreparedMemory(candidates, message))
 
 
 def _recent_sung_segments(snapshot) -> set[tuple[str, str]]:
@@ -182,43 +179,33 @@ def _recent_sung_segments(snapshot) -> set[tuple[str, str]]:
     return sung
 
 
-def _attach_recall(plans: PlanEmitter, request: d.HandleStimulusRequest, hits) -> None:
-    """把本次召回命中挂到触发刺激上；重复标识直接跳过，不影响回复交付。"""
-    stimulus_id = request.stimulus.stimulus_id
-    entries = tuple(
-        RecallEntry(entry_id=f"{request.request_id}-recall{index}", stimulus_id=stimulus_id, content=hit)
-        for index, hit in enumerate(hits)
-    )
-    if entries:
-        plans.context.recalled_memory.append(entries)
-
-
-def _failed_memory_report(request: d.HandleStimulusRequest) -> d.HandlingReport:
-    return replace(
-        _report(request),
-        request_status=d.HandlingRequestStatus.FAILED,
-        error_code=d.HandlingErrorCode.INTERNAL_ERROR,
-    )
-
-
 class ChatReplyHandler:
     """到期批次回复：生成回复、落库并交付有序 Say/Sing 计划。"""
 
     def __init__(
         self,
         skills: ReplySkills,
-        memory_intent: ExplicitMemoryIntentSkill | None = None,
-        memory_commit: MemoryWriteSkill | None = None,
+        *,
+        buffer: PreprocessedMemoryBuffer | None = None,
         reply: ReplyDelivery | None = None,
     ) -> None:
         """注入具名回复能力以及可选的明确记忆识别与提交能力。"""
         self._skills = skills
         self._reply = reply or ReplyDelivery()
-        self._memory_intent = memory_intent
-        self._memory_commit = memory_commit
+        if (skills.memory is None) != (buffer is None):
+            raise ValueError("聊天回复必须同时注入记忆链和候选缓存")
+        self._buffer = buffer
 
     async def _generate_reply(
-        self, invocation, *, user_context, reply_topic, conversation_history, excluded_segments=None, on_drafts=None
+        self,
+        invocation,
+        *,
+        user_context,
+        reply_topic,
+        conversation_history,
+        memory_hits=None,
+        excluded_segments=None,
+        on_drafts=None,
     ) -> ReplyGenerationResult:
         invocation.require_user_id()
         if invocation.cancellation.is_cancelled:
@@ -226,14 +213,6 @@ class ChatReplyHandler:
         with chat_phase("topic"):
             decision = await self._skills.topic_extraction.extract(
                 reply_topic, conversation_history=conversation_history
-            )
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        with chat_phase("retrieval") if decision.memory_queries else nullcontext():
-            recalled = (
-                await self._skills.retrieval.search(invocation, query=MemoryQuery(decision.memory_queries))
-                if decision.memory_queries
-                else None
             )
         if invocation.cancellation.is_cancelled:
             return ReplyGenerationResult()
@@ -267,7 +246,7 @@ class ChatReplyHandler:
                 user_context=user_context,
                 reply_topic=reply_topic,
                 conversation_history=conversation_history,
-                memory_hits=recalled.render_for_prompt() if recalled is not None else [],
+                memory_hits=memory_hits or [],
                 fact_hits=[],
                 sing_plan=sing_plan,
             )
@@ -280,28 +259,19 @@ class ChatReplyHandler:
                     await on_drafts((draft,))
         return ReplyGenerationResult(
             drafts=enrich_reply_drafts(drafts, sing_plan=sing_plan, lyrics=lyrics),
-            memory_hits=tuple(recalled.hits) if recalled is not None else (),
             learning_requests=learning_requests,
         )
 
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
         """按接收顺序把整批输入作为一次回复：召回→生成→落库→交付计划，并按 ID 消费。"""
         pending = tuple(s.stimulus_id for s in request.interaction.pending_stimuli)
-        memory_items, reply_parts = self._partition_inputs(request.prepared_inputs)
-        if memory_items:
-            report = await self._handle_memory_acknowledgement(
-                request,
-                plans,
-                pending,
-                memory_items,
-                reply_parts,
-            )
-        else:
-            report = await self._handle_conversation_reply(request, plans, pending, reply_parts)
-        if report.request_status is d.HandlingRequestStatus.COMPLETED:
-            await self._emit_maintenance(plans, request, pending)
-            report = replace(report, emitted_plan_ids=tuple(plans.accepted_ids))
-        return report
+        reply_topic = "\n".join(
+            item.text.strip() for item in request.prepared_inputs if item.text and item.text.strip()
+        )
+        if reply_topic:
+            await self._reply_to_batch(request, plans, pending, reply_topic)
+        await self._emit_maintenance(plans, request, pending)
+        return replace(_report(request, consume=True), emitted_plan_ids=tuple(plans.accepted_ids))
 
     @staticmethod
     async def _emit_maintenance(
@@ -322,115 +292,54 @@ class ChatReplyHandler:
             )
         )
 
-    def _partition_inputs(
-        self,
-        prepared_inputs: tuple[d.PreprocessedInput, ...],
-    ) -> tuple[list[tuple[d.PreprocessedInput, str]], list[str]]:
-        """把明确记忆指令与普通对话文本分开，同时保留输入顺序。"""
-        prepared_texts = tuple((item, item.text.strip()) for item in prepared_inputs if item.text and item.text.strip())
-        memory_items: list[tuple[d.PreprocessedInput, str]] = []
-        reply_parts: list[str] = []
-        for item, text in prepared_texts:
-            memory_content = self._memory_intent.detect(text) if self._memory_intent is not None else None
-            if memory_content is None:
-                reply_parts.append(text)
-            else:
-                memory_items.append((item, memory_content))
-        return memory_items, reply_parts
-
-    async def _handle_memory_acknowledgement(
-        self,
-        request: d.HandleStimulusRequest,
-        plans: PlanEmitter,
-        pending: tuple[str, ...],
-        memory_items: list[tuple[d.PreprocessedInput, str]],
-        reply_parts: list[str],
-    ) -> d.HandlingReport:
-        """提交明确记忆，并把提交确认与同批普通文本合成一次回复。"""
-        identity = plans.context.identity
-        if identity.user_id is None or self._memory_commit is None:
-            return _failed_memory_report(request)
-        committed_contents: list[str] = []
-        retrieval_enabled = True
-        for item, memory_content in memory_items:
-            source = next(
-                value for value in request.interaction.pending_stimuli if value.stimulus_id == item.stimulus_id
-            )
-            revision = await self._memory_commit.commit_fact(
-                handling_invocation(request, plans.context),
-                fact=MemoryFact(
-                    source="explicit_memory",
-                    source_id=item.stimulus_id,
-                    occurred_at=source.occurred_at,
-                    content=memory_content,
-                    scope=MemoryScope.USER,
-                    basis=MemoryBasis.USER_REQUEST,
-                ),
-            )
-            if not revision.memory_ids or any(not value.strip() for value in revision.memory_ids):
-                return _failed_memory_report(request)
-            committed_contents.append(memory_content)
-            retrieval_enabled = retrieval_enabled and revision.retrieval_enabled
-        reply_topic = f"{_MEMORY_ACK_REPLY_TOPIC_PREFIX}：{'；'.join(committed_contents)}"
-        if not retrieval_enabled:
-            reply_topic += "。已保存正文；当前长期检索关闭，恢复时不自动建索引，不要承诺下次可召回"
-        normal_topic = "\n".join(reply_parts)
-        if normal_topic:
-            reply_topic = f"{reply_topic}\n{normal_topic}"
-
-        learning_requests = ()
-
-        async def generate(on_drafts):
-            nonlocal learning_requests
-            result = await self._generate_reply(
-                handling_invocation(request, plans.context),
-                user_context=plans.context.user.read(),
-                reply_topic=reply_topic,
-                conversation_history=render_conversation_history(plans.context.conversation.read()),
-                excluded_segments=_recent_sung_segments(plans.context.conversation.read()),
-                on_drafts=on_drafts,
-            )
-            learning_requests = result.learning_requests
-            return result.drafts
-
-        await self._reply.deliver(request, plans, generate, prefix="r", sources=pending)
-        await self._reply.request_learning(request, plans, learning_requests, sources=pending)
-        return replace(_report(request, consume=True), emitted_plan_ids=tuple(plans.accepted_ids))
-
-    async def _handle_conversation_reply(
-        self,
-        request: d.HandleStimulusRequest,
-        plans: PlanEmitter,
-        pending: tuple[str, ...],
-        reply_parts: list[str],
-    ) -> d.HandlingReport:
-        """等待召回完成后生成并交付一轮正式回复。"""
-        reply_topic = "\n".join(reply_parts)
-        if not reply_topic:
-            return replace(_report(request, consume=True), emitted_plan_ids=tuple(plans.accepted_ids))
-        plans.set_interruptible(True)
-        await plans.emit(
-            ActionPlanDraft(
-                source_stimulus_ids=pending, actions=(d.StartThinking(action_id=f"{request.request_id}-thinking"),)
-            )
-        )
+    async def _reply_to_batch(self, request, plans, pending, reply_topic) -> None:
+        invocation = handling_invocation(request, plans.context)
+        invocation.require_user_id()
         snapshot = plans.context.conversation.read()
+        user = plans.context.user.read()
+        memory = self._skills.memory
+        prepared = self._buffer.collect(plans.context, request.prepared_inputs) if self._buffer is not None else ()
+        round_scope = (
+            memory.round(
+                invocation,
+                request.request_id,
+                kind="chat_round",
+                occurred_at=prepared[0].message.occurred_at,
+                user_messages=tuple(item.message for item in prepared),
+            )
+            if memory is not None
+            else nullcontext()
+        )
         learning_requests = ()
 
         async def generate(on_drafts):
             nonlocal learning_requests
+            memory_hits = []
+            if memory is not None:
+                with chat_phase("retrieval"):
+                    memory_hits = await memory.select(
+                        invocation, tuple(item.candidates for item in prepared), reply_topic, snapshot, user
+                    )
             formal = await self._generate_reply(
-                handling_invocation(request, plans.context),
-                user_context=plans.context.user.read(),
+                invocation,
+                user_context=user,
                 reply_topic=reply_topic,
                 conversation_history=render_conversation_history(snapshot),
+                memory_hits=memory_hits,
                 excluded_segments=_recent_sung_segments(snapshot),
                 on_drafts=on_drafts,
             )
             learning_requests = formal.learning_requests
-            _attach_recall(plans, request, formal.memory_hits)
             return formal.drafts
 
-        await self._reply.deliver(request, plans, generate, prefix="r", sources=pending)
-        await self._reply.request_learning(request, plans, learning_requests, sources=pending)
-        return replace(_report(request, consume=True), emitted_plan_ids=tuple(plans.accepted_ids))
+        async with round_scope as round_id:
+            plans.set_interruptible(True)
+            await plans.emit(
+                ActionPlanDraft(
+                    source_stimulus_ids=pending, actions=(d.StartThinking(action_id=f"{request.request_id}-thinking"),)
+                )
+            )
+            await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
+            await self._reply.request_learning(request, plans, learning_requests, sources=pending)
+        if self._buffer is not None and not invocation.cancellation.is_cancelled:
+            self._buffer.discard(plans.context, request.prepared_inputs)

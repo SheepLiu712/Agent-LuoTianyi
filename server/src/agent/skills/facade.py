@@ -5,7 +5,6 @@ from __future__ import annotations
 from src.agent.skills.adapters.memory import AgentMemory
 from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
-    ExplicitMemoryIntentSkill,
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
     TopicExtractionSkill,
@@ -67,7 +66,6 @@ class SharedSkills:
             config.get("jargon_recognition"),
             song_names=self.singing.song_names(),
         )
-        self.explicit_memory_intent = ExplicitMemoryIntentSkill(config.get("explicit_memory_intent"))
         self.image_understanding = (
             ImageUnderstandingSkill(config.get("image_understanding"), media_resolver, llm_service)
             if media_resolver is not None
@@ -81,7 +79,11 @@ class SharedSkills:
 
         self.song_knowledge = SongKnowledgeStore(config.get("knowledge"))
         self.memory_retrieval = MemoryRetrievalSkill(
-            config.get("memory_retrieval"), memories=memories, singing=self.singing, knowledge=self.song_knowledge
+            config.get("memory_retrieval"),
+            memories=memories,
+            singing=self.singing,
+            knowledge=self.song_knowledge,
+            memory=resources.chat_memory,
         )
         self.topic_extraction = TopicExtractionSkill(
             config.get("topic_extraction"), llm_service, understanding=self.jargon_recognition
@@ -99,6 +101,7 @@ class SharedSkills:
             memory_store=database_manager.memory_store,
             vector_store=resources.vector_store,
             characters=characters,
+            memory=resources.chat_memory,
         )
 
         self.dynamic = DynamicSkill(

@@ -1,0 +1,689 @@
+"""Issue #484 聊天范围验收，使用正式对话、轮次、SQLite、Chroma 和 BM25。"""
+
+import asyncio
+import json
+from dataclasses import replace
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+import src.domain.agent as d
+from sqlalchemy import URL, create_engine, delete, update
+from src.agent.context import ContextIdentity, InteractionContext
+from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer
+from src.agent.handlers.reply_skills import ReplySkills
+from src.agent.handlers.stimulus.chat import ChatPreprocessingHandler, ChatReplyHandler
+from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
+from src.agent.memory import serialize_candidates
+from src.agent.memory.contracts import MemoryBudget, MemoryCandidates, MemoryConflictError
+from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
+from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
+from src.agent.skills.contracts import ReplyDraft, TopicExtraction
+from src.agent.skills.invocation import handling_invocation
+from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
+from src.agent.skills.memory_write import MemoryWriteSkill
+from src.agent_runtime import AgentRuntime
+from src.agent_runtime.chat_memory import build_chat_memory
+from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.models.rerank import RerankHit, RerankModule
+from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRoundMessage
+from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import User
+from src.infrastructure.persistence.memory.schema import chunks, contents, objects
+from support.reply_skill import make_reply_skill
+from support.routing_support import Sink, request
+from tests.integration.agent.test_streaming_reply import generator
+from tests.integration.persistence.test_memory_v1_search import fact, query, texts
+from tests.integration.persistence.test_memory_v1_write import records
+
+CHARACTER = "luotianyi"
+USER = "user-1"
+ANSWER = "[开心]好\n[开心]到时候一起检查"
+SAY = ("好", "到时候一起检查")
+QUESTION = ("周五答辩", "帮我检查讲稿")
+
+
+async def rank(_query, documents):
+    return tuple(RerankHit(index, 1 / (index + 1)) for index in range(len(documents)))
+
+
+class Embeddings:
+    model = "test-model"
+    failure = None
+
+    async def aembed_documents(self, texts):
+        if self.failure is not None:
+            raise self.failure
+        return [self.vector(text) for text in texts]
+
+    @staticmethod
+    def vector(text):
+        if "补充材料" in text:
+            return [-1.0, 0.5]
+        return [0.0, 1.0] if SAY[-1] in text else [1.0, 0.0]
+
+
+class ReplyModel:
+    stream = True
+    default_parameters = {}
+
+    def __init__(self, text):
+        self.text = text
+        self.prompts = []
+        self.before_reply = lambda: None
+
+    async def generate_response(self, *, on_delta, **prompt):
+        self.prompts.append(prompt)
+        self.before_reply()
+        await on_delta(self.text)
+
+
+class Pipeline:
+    def __init__(self, database, directory, embeddings, *, model_text=ANSWER, limits=None, budget=None, maximum=40):
+        self.database = database
+        self.rounds = database.chat_rounds
+        self.rerank = AsyncMock(side_effect=rank)
+        llm = SimpleNamespace(
+            register_embedding_module=lambda name, config: EmbeddingModule(name, embeddings),
+            register_rerank_module=lambda name, config: RerankModule(name, SimpleNamespace(rerank=self.rerank)),
+        )
+        self.memory = build_chat_memory(
+            {
+                "index_directory": str(directory),
+                "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+                "max_candidates": maximum,
+                "search": limits or {},
+            },
+            llm_service=llm,
+            database=database,
+            character_ids=frozenset({CHARACTER}),
+        )
+        writer = MemoryWriteSkill(
+            {},
+            llm_service=None,
+            memory_store=database.memory_store,
+            vector_store=None,
+            characters=(),
+            memory=self.memory,
+        )
+        self.retrieval = MemoryRetrievalSkill({}, memory=self.memory, memories={}, singing=None, knowledge=None)
+        self.select = AsyncMock(wraps=self.retrieval.select_memory)
+        self.search = AsyncMock(wraps=self.retrieval.search_memory)
+        self.write = AsyncMock(wraps=self.memory.write)
+        self.retrieval.select_memory = self.select
+        self.retrieval.search_memory = self.search
+        self.memory.write = self.write
+        self.workflow = ChatMemoryPipeline(
+            self.retrieval, writer, self.rounds, maximum, budget or MemoryBudget(10, 20_000)
+        )
+        self.model = ReplyModel(model_text)
+        resource = generator(self.model)
+        resource.llm = self.model
+        resource.response_parser.default_draft = ReplyDraft("", "", "normal", None)
+        skills = ReplySkills(
+            SimpleNamespace(extract=AsyncMock(return_value=TopicExtraction(memory_queries=("旧关键词",)))),
+            self.retrieval,
+            None,
+            make_reply_skill({CHARACTER: resource}),
+            self.workflow,
+        )
+        buffer = PreprocessedMemoryBuffer()
+        self.prepare = ChatPreprocessingHandler(JargonRecognitionSkill({}), memory=self.workflow, buffer=buffer)
+        self.chat = ChatReplyHandler(skills, buffer=buffer)
+        self.proactive = ProactiveSpeechHandler(
+            skills=skills,
+            events=SimpleNamespace(list_due=lambda **kwargs: ()),
+        )
+
+    def context(self):
+        return InteractionContext(
+            identity=ContextIdentity(CHARACTER, str(uuid4()), USER), database=self.database.conversation_service
+        )
+
+    async def batch(self, context, *messages):
+        req = base_request(context)
+        inputs = []
+        stimuli = []
+        for revision, text in enumerate(messages, 1):
+            stimulus = replace(
+                req.stimulus, text=text, stimulus_id=str(uuid4()), message_uuid=str(uuid4()), client_msg_id=str(uuid4())
+            )
+            stimuli.append(stimulus)
+            snapshot = replace(req.interaction, pending_stimuli=(stimulus,), interaction_revision=revision)
+            prepared = replace(req, request_id=str(uuid4()), stimulus=stimulus, interaction=snapshot)
+            report = await self.prepare.handle(prepared, plans(prepared, context))
+            inputs.append(report.preprocessed_input)
+        deadline = d.InteractionDeadline(**stimulus_fields(req))
+        return replace(
+            req,
+            stimulus=deadline,
+            prepared_inputs=tuple(inputs),
+            interaction=replace(req.interaction, pending_stimuli=tuple(stimuli)),
+        )
+
+    async def deliver(self, req, context, callback=None):
+        return await self.chat.handle(req, plans(req, context, callback))
+
+    def proactive_request(self, context):
+        req = base_request(context)
+        return replace(
+            req,
+            stimulus=d.ProactiveSpeechDue(**stimulus_fields(req), generation=1),
+            interaction=replace(req.interaction, pending_stimuli=()),
+        )
+
+
+def base_request(context):
+    req = request()
+    stimulus = replace(req.stimulus, user_id=USER)
+    return replace(
+        req,
+        request_id=str(uuid4()),
+        stimulus=stimulus,
+        interaction=replace(
+            req.interaction, user_id=USER, interaction_id=context.identity.interaction_id, pending_stimuli=(stimulus,)
+        ),
+    )
+
+
+def stimulus_fields(req):
+    return dict(
+        stimulus_id=str(uuid4()),
+        schema_version=1,
+        occurred_at=req.interaction.now,
+        source=d.StimulusSource.AGENT,
+        target_character_ids=(CHARACTER,),
+        user_id=USER,
+        ephemeral=True,
+    )
+
+
+def plans(req, context, callback=None):
+    return PlanEmitter(CHARACTER, req, Sink(callback), context=context)
+
+
+def acknowledge(plan):
+    return d.PlanReceipt(plan_id=plan.plan_id, status=d.PlanAcceptanceStatus.ACCEPTED)
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    engines = []
+    embeddings = Embeddings()
+
+    def configure(**kwargs):
+        manager = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "chat.sqlite"})
+        with manager.open_sql_session() as session:
+            engines.append(session.get_bind())
+            if session.get(User, USER) is None:
+                session.add(User(uuid=USER, username=USER, password="test"))
+                session.commit()
+        directory = tmp_path / "index"
+        pipeline = Pipeline(manager, directory, embeddings, **kwargs)
+        engine = create_engine(URL.create("sqlite", database=str(directory / "memory.sqlite")))
+        engines.append(engine)
+        return pipeline, engine
+
+    yield configure, embeddings
+    for engine in engines:
+        engine.dispose()
+
+
+async def write_round(env, messages=QUESTION):
+    ctx = env.context()
+    req = await env.batch(ctx, *messages)
+    await env.deliver(req, ctx)
+    return ctx, req
+
+
+def last_selection(env):
+    return env.select.call_args.args[1:]
+
+
+def selected_prompt(env):
+    extra = env.model.prompts[-1]["extra_knowledge"]
+    line = next((line for line in extra.splitlines() if line.startswith('{"items":')), "")
+    return json.loads(line)["items"] if line else []
+
+
+async def search(env, ctx, text, maximum, association="context"):
+    return await env.retrieval.search_memory(
+        handling_invocation(base_request(ctx), ctx),
+        query=query(text),
+        max_candidates=maximum,
+        association=association,
+    )
+
+
+async def test_configured_agent_runtime_recovers_formal_round_before_handling_input(setup, runtime_dependencies):
+    configure, embeddings = setup
+    original, engine = configure()
+    ctx = original.context()
+    req = await original.batch(ctx, "周五答辩")
+    embeddings.failure = RuntimeError("embedding unavailable")
+    with pytest.raises(RuntimeError, match="embedding unavailable"):
+        await original.deliver(req, ctx)
+    embeddings.failure = None
+
+    kwargs, _ = runtime_dependencies
+    kwargs["database_manager"] = original.database
+    kwargs["config"]["chat_memory"] = {
+        "index_directory": str(original.memory._store._vector_index.directory),
+        "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+        "max_candidates": 5,
+        "search": {},
+        "budget": {"max_items": 3, "max_tokens": 4000},
+    }
+    llm = kwargs["llm_service"]
+    llm.register_embedding_module = lambda name, config: EmbeddingModule(name, embeddings)
+    llm.register_rerank_module = lambda name, config: RerankModule(name, SimpleNamespace(rerank=rank))
+    runtime = AgentRuntime(**kwargs)
+    try:
+        await runtime.recover_pending_memory_writes()
+        assert original.rounds.get_round(req.request_id).memory_write_state == "written"
+        assert len(records(engine, objects)) == 1
+        assert len(records(engine, contents)) == 2
+        router = runtime.get_agent(CHARACTER)._stimulus_router
+        prepare = router.resolve(d.StimulusKind.TEXT_MESSAGE)
+        reply = router.resolve(d.StimulusKind.INTERACTION_DEADLINE)
+        proactive = router.resolve(d.StimulusKind.PROACTIVE_SPEECH_DUE)
+        assert prepare._memory is reply._skills.memory is proactive._skills.memory
+        assert prepare._buffer is reply._buffer
+        assert prepare._memory.retrieval is runtime.skills.memory_retrieval
+    finally:
+        await runtime.shutdown()
+
+
+async def test_a01_a23_multi_input_round_and_cross_session_select_once(setup):
+    configure, _ = setup
+    original, engine = configure(maximum=1)
+    _, first = await write_round(original)
+    assert len(records(engine, objects)) == 1
+    nodes = sorted(records(engine, contents), key=lambda row: row["position"])
+    assert [node["content"] for node in nodes] == ["\n".join(QUESTION), "\n".join(SAY)]
+    original.write.assert_awaited_once()
+
+    reopened, _ = configure(maximum=1)
+    ctx = reopened.context()
+    req = await reopened.batch(ctx, "周五答辩", "到时候一起检查")
+    snapshot = ctx.conversation.read()
+    ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-2:])
+    reopened.rerank.assert_not_awaited()
+    reopened.select.assert_not_awaited()
+    assert [call.kwargs["query"].text for call in reopened.search.call_args_list] == ["周五答辩", "到时候一起检查"]
+    # 两个输入分别以本轮的用户侧、角色侧作为直接命中来源。
+    await reopened.deliver(req, ctx)
+    reopened.select.assert_awaited_once()
+    reopened.rerank.assert_awaited_once()
+    batches, _, _ = last_selection(reopened)
+    assert [batch.items[0].content_kind for batch in batches] == ["user_turn", "character_turn"]
+    assert all(set(texts(batch)) == set(QUESTION + SAY) for batch in batches)
+    [item] = selected_prompt(reopened)
+    frozen = original.rounds.get_round(first.request_id)
+    assert [entry["text"] for entry in item["materials"]] == list(QUESTION + SAY)
+    assert [entry["speaker_id"] for entry in item["materials"]] == [USER, USER, CHARACTER, CHARACTER]
+    assert [datetime.fromisoformat(entry["occurred_at"]) for entry in item["materials"]] == [
+        m.occurred_at for m in frozen.materials
+    ]
+
+
+async def test_a23_batch_combines_same_round_and_material_found_by_only_one_input(setup):
+    configure, _ = setup
+    env, _ = configure(maximum=2)
+    ctx, _ = await write_round(env)
+    access = env.write.call_args.args[0]
+    extra = "到时候一起检查补充材料：带上打印稿"
+    await env.memory.write(access, fact("extra", extra))
+    env.select.reset_mock()
+    req = await env.batch(ctx, *("周五答辩", SAY[-1]))
+    snapshot = ctx.conversation.read()
+    ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-2:])
+    env.rerank.assert_not_awaited()
+    env.select.assert_not_awaited()
+    await env.deliver(req, ctx)
+    env.select.assert_awaited_once()
+    env.rerank.assert_awaited_once()
+    (first, second), _, _ = last_selection(env)
+    assert extra not in texts(first) and extra in texts(second)
+    materials = [[entry["text"] for entry in item["materials"]] for item in selected_prompt(env)]
+    assert materials == [list(QUESTION + SAY), [extra]]
+
+
+@pytest.mark.parametrize("keep", [(0, 1, 2, 3), (0, 1), (0,)])
+async def test_a06_a32_recent_messages_deduplicate_individually_and_keep_order(setup, keep):
+    configure, _ = setup
+    env, _ = configure()
+    ctx, _ = await write_round(env)
+    recent = ctx.conversation.read().entries
+    req = await env.batch(ctx, "再谈一下答辩")
+    newest = ctx.conversation.read().entries[-1]
+    ctx.conversation._snapshot = replace(ctx.conversation.read(), entries=tuple(recent[i] for i in keep) + (newest,))
+    await env.deliver(req, ctx)
+    expected = [entry for index, entry in enumerate(recent) if index not in keep]
+    actual = [material for item in selected_prompt(env) for material in item["materials"]]
+    assert [material["text"] for material in actual] == [entry.content.text for entry in expected]
+    assert [datetime.fromisoformat(material["occurred_at"]) for material in actual] == [
+        entry.timestamp.astimezone() for entry in expected
+    ]
+    assert [material["speaker"] for material in actual] == [
+        "user" if entry.source == "user" else "character" for entry in expected
+    ]
+    assert all(set(material) == {"content_ref", "text", "speaker", "speaker_id", "occurred_at"} for material in actual)
+
+
+async def test_a03_remember_phrase_is_plain_chat_and_frozen_retry_is_idempotent(setup, monkeypatch):
+    configure, _ = setup
+    env, engine = configure()
+    detect = AsyncMock(side_effect=AssertionError("A03 禁止显式意图调用"))
+    monkeypatch.setattr(ExplicitMemoryIntentSkill, "detect", detect)
+    monkeypatch.setattr(
+        env.workflow.writer, "commit_fact", AsyncMock(side_effect=AssertionError("A03 禁止写入独立事实"))
+    )
+    text = "请记住我周五答辩"
+    ctx, req = await write_round(env, (text,))
+    assert env.model.prompts[0]["reply_topic"] == text
+    assert ctx.conversation.read().entries[0].content.text == text
+    detect.assert_not_called()
+    assert [row["kind"] for row in records(engine, objects)] == ["chat_round"]
+    frozen = env.rounds.finalize_and_register_write(round_id=req.request_id, status="completed")
+    invocation = handling_invocation(req, ctx)
+    again = await env.workflow.writer.write_round(invocation, frozen)
+    assert again.status == "unchanged"
+    with pytest.raises(MemoryConflictError):
+        altered = replace(
+            frozen, materials=(replace(frozen.materials[0], text="请记住我周四答辩"), *frozen.materials[1:])
+        )
+        await env.workflow.writer.write_round(invocation, altered)
+    assert len(records(engine, objects)) == 1
+
+
+@pytest.mark.parametrize("formal_replies", [0, 2])
+async def test_a04_cancel_writes_only_formal_materials_after_delivery(setup, formal_replies):
+    configure, _ = setup
+    env, engine = configure(model_text=ANSWER + "\n[开心]未保存草稿")
+    ctx = env.context()
+    req = await env.batch(ctx, *QUESTION)
+    env.write.assert_not_awaited()
+    delivered = []
+
+    async def observe(plan):
+        env.write.assert_not_awaited()
+        delivered.extend(action.content for action in plan.actions if isinstance(action, d.Say))
+        if len(delivered) == formal_replies:
+            req.cancellation.cancel(d.CancellationReason.SUPERSEDED)
+        return acknowledge(plan)
+
+    with pytest.raises(_DeliveryCancelled):
+        await env.deliver(req, ctx, observe)
+    state = env.rounds.get_round(req.request_id)
+    assert (state.status, state.memory_write_state) == ("interrupted", "written")
+    assert [message.text for message in state.materials] == list(QUESTION + SAY[:formal_replies])
+    assert [entry.content.text for entry in ctx.conversation.read().entries] == list(QUESTION + SAY[:formal_replies])
+    env.write.assert_awaited_once()
+    assert [m.text for m in env.write.call_args.args[1].materials] == list(QUESTION + SAY[:formal_replies])
+    assert len(records(engine, contents)) == (2 if formal_replies else 1)
+
+
+async def test_a04_write_failure_and_restart_replay_frozen_and_close_open_round(setup):
+    configure, embeddings = setup
+    env, _ = configure()
+    ctx = env.context()
+    req = await env.batch(ctx, *QUESTION)
+    embeddings.failure = RuntimeError("embedding unavailable")
+    with pytest.raises(RuntimeError, match="embedding unavailable"):
+        await env.deliver(req, ctx)
+    attempted = env.write.call_args.args[1]
+    pending = env.rounds.get_round(req.request_id)
+    assert (pending.status, pending.memory_write_state) == ("completed", "pending")
+    crashed = str(uuid4())
+    env.rounds.open_round(
+        round_id=crashed,
+        character_id=CHARACTER,
+        user_id=USER,
+        kind="chat_round",
+        user_messages=(FormalRoundMessage(str(uuid4()), "user", USER, "重启之前", req.interaction.now),),
+        occurred_at=req.interaction.now,
+    )
+    embeddings.failure = None
+    restarted, engine = configure()
+    await restarted.workflow.recover_pending_memory_writes(CHARACTER)
+    writes = {call.args[1].source_ref.record_id: call.args[1] for call in restarted.write.call_args_list}
+    assert writes[req.request_id] == attempted
+    assert (restarted.rounds.get_round(crashed).status, restarted.rounds.get_round(crashed).memory_write_state) == (
+        "interrupted",
+        "written",
+    )
+    assert len(records(engine, objects)) == 2
+    assert len(records(engine, contents)) == 3
+    assert not restarted.model.prompts
+    await restarted.workflow.recover_pending_memory_writes(CHARACTER)
+    assert restarted.write.await_count == 2
+
+
+async def test_a04_round_registration_failure_rolls_back_the_formal_reply(setup, monkeypatch):
+    configure, _ = setup
+    env, _ = configure()
+    ctx = env.context()
+    req = await env.batch(ctx, *QUESTION)
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("round registration failed")
+
+    monkeypatch.setattr(ChatRoundStore, "append_formal_reply_in_transaction", staticmethod(fail))
+    with pytest.raises(RuntimeError, match="round registration failed"):
+        await env.deliver(req, ctx)
+    saved = env.context().conversation.read().entries
+    state = env.rounds.get_round(req.request_id)
+    assert [entry.content.text for entry in saved] == list(QUESTION)
+    assert [message.text for message in state.materials] == list(QUESTION)
+    assert state.status == "interrupted"
+
+
+async def test_a04_task_cancel_during_selection_closes_rerank_before_writing_user_side(setup):
+    configure, _ = setup
+    original, _ = configure(maximum=1)
+    await write_round(original)
+    env, _ = configure(maximum=1)
+    ctx = env.context()
+    req = await env.batch(ctx, "再聊周五答辩")
+    snapshot = ctx.conversation.read()
+    ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    async def blocked(*_args):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    env.rerank.side_effect = blocked
+    task = asyncio.create_task(env.deliver(req, ctx))
+    await asyncio.wait_for(entered.wait(), 2)
+    env.write.assert_not_awaited()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
+    assert not env.model.prompts
+    state = env.rounds.get_round(req.request_id)
+    assert (state.status, state.memory_write_state) == ("interrupted", "written")
+    assert [message.text for message in state.materials] == ["再聊周五答辩"]
+
+
+@pytest.mark.parametrize("scenario", ["formal", "empty", "cancel_before_save", "cancel_after_save", "retry"])
+async def test_a02_proactive_uses_own_event_and_only_formal_messages(setup, scenario):
+    configure, embeddings = setup
+    env, engine = configure(model_text="[开心]" if scenario == "empty" else "[开心]今天路过一家花店")
+    ctx = env.context()
+    await env.batch(ctx, "论文的数据正在整理")
+    event = SimpleNamespace(
+        reason="travel",
+        character_id=CHARACTER,
+        is_notified=False,
+        is_personal=False,
+        title="花店",
+        description="路过一家花店",
+        event_id="event",
+        trigger_key="day_of_event",
+    )
+    env.proactive._events = SimpleNamespace(list_due=lambda **kwargs: (event,))
+    req = env.proactive_request(ctx)
+
+    def cancel():
+        req.cancellation.cancel(d.CancellationReason.SUPERSEDED)
+
+    if scenario == "cancel_before_save":
+        env.model.before_reply = cancel
+
+    async def observe(plan):
+        env.write.assert_not_awaited()
+        if scenario == "cancel_after_save":
+            cancel()
+        return acknowledge(plan)
+
+    if scenario == "retry":
+        embeddings.failure = RuntimeError("embedding unavailable")
+        with pytest.raises(RuntimeError, match="embedding unavailable"):
+            await env.proactive.handle(req, plans(req, ctx, observe))
+        attempted = env.write.call_args.args[1]
+        embeddings.failure = None
+        restarted, _ = configure()
+        await restarted.workflow.recover_pending_memory_writes(CHARACTER)
+        assert restarted.write.call_args.args[1] == attempted
+        assert not restarted.model.prompts
+    elif scenario == "cancel_after_save":
+        with pytest.raises(_DeliveryCancelled):
+            await env.proactive.handle(req, plans(req, ctx, observe))
+    else:
+        await env.proactive.handle(req, plans(req, ctx, observe))
+
+    assert env.search.call_args.kwargs["query"].text == "花店：路过一家花店"
+    assert "论文" in env.model.prompts[0]["conversation_history"]
+    state = env.rounds.get_round(req.request_id)
+    assert state.status == ("interrupted" if scenario.startswith("cancel") else "completed")
+    if scenario in {"empty", "cancel_before_save"}:
+        env.write.assert_not_awaited()
+        assert state.memory_write_state == "skipped"
+        assert not records(engine, objects)
+    else:
+        env.write.assert_awaited_once()
+        assert state.memory_write_state == "written"
+        assert [entry.text for entry in state.materials] == ["今天路过一家花店"]
+        assert env.write.call_args.args[1].source_ref is None
+        assert [entry["kind"] for entry in records(engine, objects)] == ["proactive"]
+        assert texts(await search(env, ctx, "花店", 5)) == ["今天路过一家花店"]
+
+
+@pytest.mark.parametrize("limit", ["node", "single_node", "tiny_remaining", "empty", "tiny_selection"])
+async def test_a09_search_and_selection_preserve_truncation_in_reply_prompt(setup, limit):
+    configure, _ = setup
+    original, _ = configure(maximum=1)
+    prefix = "周五答辩"
+    long_text = prefix + "不能在截断后恢复的讲稿材料" * 25
+    ctx, _ = await write_round(original, (long_text,))
+    full = await search(original, ctx, prefix, 1)
+    user = full.items[0]
+    clipped = replace(user, materials=(replace(user.materials[0], text=prefix),), truncated=True)
+    clipped_size = len(serialize_candidates(MemoryCandidates((clipped,), True, ("token_limit",))).encode("utf-8"))
+    first_size = len(serialize_candidates(MemoryCandidates((user,), True, ("token_limit",))).encode("utf-8"))
+    limits = {
+        "node": {"max_returned_nodes": 1},
+        "single_node": {"max_returned_tokens": clipped_size},
+        "tiny_remaining": {"max_returned_tokens": first_size + 1},
+        "empty": {"max_returned_tokens": 100},
+        "tiny_selection": {"max_returned_nodes": 1},
+    }
+    budget = MemoryBudget(10, 1) if limit == "tiny_selection" else None
+    env, _ = configure(maximum=1, limits=limits[limit], budget=budget)
+    ctx = env.context()
+    req = await env.batch(ctx, prefix)
+    snapshot = ctx.conversation.read()
+    ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
+    await env.deliver(req, ctx)
+    (batch,), _, _ = last_selection(env)
+    assert batch.truncated
+    assert batch.truncation_reasons == (("node_limit",) if limit in {"node", "tiny_selection"} else ("token_limit",))
+    assert "不要声称内容完整" in env.model.prompts[-1]["extra_knowledge"]
+    items = selected_prompt(env)
+    if limit in {"empty", "tiny_selection"}:
+        assert items == []
+    else:
+        [item] = items
+        assert [material["text"] for material in item["materials"]] == [prefix if limit == "single_node" else long_text]
+        assert item["source_truncated"] == (limit == "single_node")
+    if limit == "single_node":
+        assert "不能在截断后恢复" not in env.model.prompts[-1]["extra_knowledge"]
+
+
+async def test_a28_a31_candidate_capacity_association_and_independent_selection_limit(setup):
+    configure, _ = setup
+    env, _ = configure(limits={"max_returned_tokens": 30_000})
+    ctx, _ = await write_round(env)
+    invocation = handling_invocation(base_request(ctx), ctx)
+    access = env.write.call_args.args[0]
+    for index in range(40):
+        await env.memory.write(access, fact(f"fact-{index}", f"公开汇报材料 {index}"))
+    env.rerank.reset_mock()
+    direct = await search(env, ctx, "周五答辩", 1, "none")
+    extended = await search(env, ctx, "周五答辩", 1)
+    assert [item.content_kind for item in direct.items] == ["user_turn"]
+    assert [item.content_kind for item in extended.items] == ["user_turn", "character_turn"]
+    five = await search(env, ctx, "周五答辩", 5, "none")
+    forty = await search(env, ctx, "周五答辩", 40, "none")
+    assert len(five.items) == 5
+    assert len(forty.items) == 40
+    assert five.items == forty.items[:5]
+    for direct_batch in (five, forty):
+        context_batch = await search(env, ctx, "周五答辩", len(direct_batch.items))
+        assert context_batch.items[: len(direct_batch.items)] == direct_batch.items
+        assert [item.content_kind for item in context_batch.items[len(direct_batch.items) :]] == ["character_turn"]
+    env.rerank.assert_not_awaited()
+    req = await env.batch(ctx, "还有哪些答辩准备需要做")
+    await env.deliver(req, ctx)
+    _, context, _ = last_selection(env)
+    selected = await env.retrieval.select_memory(invocation, (forty,), context, MemoryBudget(2, 20_000))
+    assert len(selected.items) == 2
+    assert any(item.reason == "budget" for item in selected.excluded)
+    for invalid in (None, 0, -1, 101, True, "5"):
+        with pytest.raises(ValueError, match="max_candidates"):
+            await search(env, ctx, "周五答辩", invalid)
+
+
+@pytest.mark.parametrize("remove", [True, False])
+async def test_a33_invalidated_direct_hit_keeps_associated_character_side(setup, remove):
+    configure, _ = setup
+    env, engine = configure(maximum=1)
+    await write_round(env)
+    ctx = env.context()
+    req = await env.batch(ctx, "周五答辩")
+    snapshot = ctx.conversation.read()
+    ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
+    user_node = next(row for row in records(engine, contents) if row["content_kind"] == "user_turn")
+    with engine.begin() as db:
+        if remove:
+            db.execute(delete(chunks).where(chunks.c.content_id == user_node["id"]))
+            db.execute(delete(contents).where(contents.c.id == user_node["id"]))
+        else:
+            db.execute(update(contents).where(contents.c.id == user_node["id"]).values(subject_user_id="other-user"))
+    await env.deliver(req, ctx)
+    (batch,), _, _ = last_selection(env)
+    assert [entry.content_kind for entry in batch.items] == ["user_turn", "character_turn"]
+    [item] = selected_prompt(env)
+    assert [material["text"] for material in item["materials"]] == list(SAY)
+    assert not item["source_truncated"]
+
+
+async def test_a33_omitted_association_marks_result_but_keeps_intact_item(setup):
+    configure, _ = setup
+    original, _ = configure(maximum=1)
+    await write_round(original)
+    limited, _ = configure(maximum=1, limits={"max_returned_nodes": 1})
+    batch = await search(limited, limited.context(), "周五答辩", 1)
+    assert batch.truncated
+    [item] = batch.items
+    assert not item.truncated
+    assert [material.text for material in item.materials] == list(QUESTION)

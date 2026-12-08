@@ -18,6 +18,7 @@ from src.infrastructure.persistence.chat_history import (
     publish_conversation,
     reset_history,
 )
+from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRoundMessage
 from src.infrastructure.persistence.cognitive_maintenance import (
     ORIGIN_PROGRESS_KEY,
     CognitiveMaintenanceBatch,
@@ -370,11 +371,15 @@ class ConversationService:
         conversation_data: List[ConversationItem],
         commit: bool = True,
         character_id: str = "luotianyi",
+        *,
+        round_id: str | None = None,
     ) -> List[str]:
+        if round_id is not None and not commit:
+            raise ValueError("保存正式轮次回复需要提交事务")
         with self._conversation_index_lock:
-            return self._add_conversations_locked(user_id, conversation_data, commit, character_id)
+            return self._add_conversations_locked(user_id, conversation_data, commit, character_id, round_id)
 
-    def _add_conversations_locked(self, user_id, conversation_data, commit, character_id):
+    def _add_conversations_locked(self, user_id, conversation_data, commit, character_id, round_id):
         """
         在数据库中增加对话记录，同时更新 user 的对话计数。
         在 Redis 中相应更新。
@@ -385,8 +390,15 @@ class ConversationService:
         try:
             begin_write(db)
             result_rows, new_rows, reordered = run_sql_write(
-                lambda: self._persist_conversations(db, user_id, character_id, conversation_data, commit)
+                lambda: self._persist_conversations(
+                    db, user_id, character_id, conversation_data, commit and round_id is None
+                )
             )
+            if round_id is not None:
+                if len(result_rows) != len(conversation_data):
+                    raise RuntimeError("正式轮次回复未完整保存")
+                self._register_round_reply(db, round_id, character_id, user_id, conversation_data)
+                db.commit()
             if commit and reordered:
                 # 旧缓存中的序号已失效；重建与写入共用锁，防止旧快照在提交后重新发布。
                 redis.delete(self._context_redis_key(user_id, character_id))
@@ -402,6 +414,20 @@ class ConversationService:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _register_round_reply(db, round_id, character_id, user_id, items):
+        if any(item.source != "agent" or not item.uuid for item in items):
+            raise ValueError("轮次回复必须是有标识的角色消息")
+        messages = tuple(
+            FormalRoundMessage(
+                item.uuid, "character", character_id, item.content, datetime.fromisoformat(item.timestamp).astimezone()
+            )
+            for item in items
+        )
+        ChatRoundStore.append_formal_reply_in_transaction(
+            db, round_id=round_id, messages=messages, owner=(character_id, user_id)
+        )
 
     def add_call_conversation(self, user_id: str, character_id: str, item: ConversationItem) -> str:
         with self._conversation_index_lock:
