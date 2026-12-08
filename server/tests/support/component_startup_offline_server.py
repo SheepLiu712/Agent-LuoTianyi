@@ -44,6 +44,11 @@ def _copy_locked_bundle(resource_dir: Path) -> None:
         assert target.read_bytes() == before and source.read_bytes() == before
 
 
+def _write_prompt(prompts: Path, name: str) -> None:
+    template = name + (" {{ reply_topic }}" if "reply" in name else "")
+    (prompts / f"{name}.json").write_text(json.dumps({"name": name, "template": template}), encoding="utf-8")
+
+
 def _rewrite_models(node, prompts: Path) -> None:
     if isinstance(node, dict):
         for name, value in node.items():
@@ -51,15 +56,12 @@ def _rewrite_models(node, prompts: Path) -> None:
                 node[name] = "offline-interface-placeholder"
             elif name == "client_model_type":
                 node[name] = ""
+            elif value == "$BAILIAN_DECISION_ENDPOINT":
+                node[name] = "https://offline.invalid/compatible-mode/v1/systemone"
             elif name == "base_url":
                 node[name] = "http://127.0.0.1:1/never-called"
             elif name == "prompt_name" and isinstance(value, str):
-                template = value
-                if "reply" in value:
-                    template += " {{ reply_topic }}"
-                (prompts / f"{value}.json").write_text(
-                    json.dumps({"name": value, "template": template}), encoding="utf-8"
-                )
+                _write_prompt(prompts, value)
             else:
                 _rewrite_models(value, prompts)
     elif isinstance(node, list):

@@ -61,6 +61,15 @@
                 }
             }
         },
+        "available_decision_models": {
+            "singing_request": {
+                "api_type": "bailian-systemone",
+                "endpoint": "$BAILIAN_DECISION_ENDPOINT",
+                "api_key": "$QWEN_API_KEY",
+                "model": "decision-model",
+                "timeout_seconds": 30
+            }
+        },
         "available_audio_models": {
             "qwen3.8-omni-flash": {
                 "api_type": "openai",
@@ -207,6 +216,11 @@
                         "suppress_worker_output": true,
                         "trim_startup_memory": true
                     }
+                }
+            },
+            "singing_decision": {
+                "decision": {
+                    "name": "singing_request"
                 }
             },
             "singing": {

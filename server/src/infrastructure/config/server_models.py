@@ -3,9 +3,10 @@
 from typing import Any
 from urllib.parse import urlsplit
 
+from src.infrastructure.models.decision.interface import DecisionAPIFactory
 from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory
 
-SERVER_MODEL_COLLECTIONS = {"embedding": "available_embeddings"}
+SERVER_MODEL_COLLECTIONS = {"embedding": "available_embeddings", "decision": "available_decision_models"}
 
 
 class ServerModelDraftError(ValueError):
@@ -14,6 +15,9 @@ class ServerModelDraftError(ValueError):
 
 def validate_server_model(kind: str, config: dict[str, Any]) -> None:
     """校验已解析密钥的接口配置，不发送请求，也不创建或重建索引。"""
+    if kind == "decision":
+        DecisionAPIFactory.create_interface(config)
+        return
     for field in ("api_type", "model", "api_key", "base_url"):
         value = config.get(field)
         if not isinstance(value, str) or not value.strip() or value.startswith("$"):

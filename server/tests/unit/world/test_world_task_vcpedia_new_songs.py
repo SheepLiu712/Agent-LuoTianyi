@@ -281,6 +281,9 @@ def test_template_declares_enabled_stages_and_a_resolvable_extractor(monkeypatch
     })
     monkeypatch.setattr(LLMService, "_create_vlm_interfaces", lambda self: {})
     service_config = config["llm_service"]
+    for interface in service_config.get("available_decision_models", {}).values():
+        interface["endpoint"] = "https://offline.invalid/compatible-mode/v1/systemone"
+        interface["api_key"] = "offline-decision-key"
     service_config["prompt_manager"]["template_dir"] = str(server_root / "res/agent/prompts")
     task = VCPediaNewSongTask(config["world"]["song_knowledge"])
 
