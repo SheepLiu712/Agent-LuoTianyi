@@ -75,6 +75,10 @@ def minimal_config(tmp_path: Path) -> dict:
         },
         "infrastructure": {},
         "agent_runtime": {
+            "chat_memory": {
+                "public_aliases_file": "config/public_term_aliases.json",
+                "song_database": {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"},
+            },
             "skills": {
                 "jargon_recognition": {
                     "song_entity_linker": {
@@ -89,12 +93,6 @@ def minimal_config(tmp_path: Path) -> dict:
                 },
                 "topic_extraction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 "reply": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
-                "knowledge": {
-                    "song_database": {
-                        "db_folder": str(tmp_path),
-                        "db_file": "knowledge_db.db",
-                    }
-                },
                 "singing": {
                     "song_emotion_tagger": {
                         "llm": {"name": "main"},
@@ -756,7 +754,9 @@ def test_validator_rejects_non_boolean_vector_enabled(tmp_path, monkeypatch, val
     result = validator.validate(config)
 
     assert result["core_ok"] is False
-    assert any(item["name"] == "agent_runtime.vector_store.enabled" and item["status"] == "error" for item in result["items"])
+    assert any(
+        item["name"] == "agent_runtime.vector_store.enabled" and item["status"] == "error" for item in result["items"]
+    )
 
 
 def test_validator_reports_disabled_vectors_without_embedding_configuration(tmp_path, monkeypatch):
@@ -809,7 +809,19 @@ async def test_secrets_required_status_matches_citywalk_condition(tmp_path, monk
     assert (await admin_interface.secrets_status())["AMAP_KEY"]["required"] is True
 
 
-@pytest.mark.parametrize("task,value", [("citywalk", "false"), ("auto_song_learner", 0), ("qq_music_credential_refresh", 1), ("song_knowledge", None), ("bili_dynamic_fetcher", []), ("dynamic_interaction", {}), ("diary", "false"), ("expired_event_cleanup", 1)])
+@pytest.mark.parametrize(
+    "task,value",
+    [
+        ("citywalk", "false"),
+        ("auto_song_learner", 0),
+        ("qq_music_credential_refresh", 1),
+        ("song_knowledge", None),
+        ("bili_dynamic_fetcher", []),
+        ("dynamic_interaction", {}),
+        ("diary", "false"),
+        ("expired_event_cleanup", 1),
+    ],
+)
 def test_validator_rejects_non_boolean_world_task_enabled(tmp_path, monkeypatch, task, value):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
@@ -849,10 +861,12 @@ def test_explicit_disabled_world_does_not_read_bili_or_qq_credentials(tmp_path, 
     config["world"]["bili_dynamic_fetcher"]["bili_cookie_file"] = str(tmp_path / "do-not-read-cookie")
     config["world"]["auto_song_learner"]["qq_credential_file"] = str(tmp_path / "do-not-read-qq")
     original = Path.exists
+
     def guarded(self):
         if self.name.startswith("do-not-read"):
             pytest.fail("disabled task credential path was inspected")
         return original(self)
+
     monkeypatch.setattr(Path, "exists", guarded)
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
     assert validator.validate(config)["core_ok"] is True

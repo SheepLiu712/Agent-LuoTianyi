@@ -5,9 +5,11 @@ from sqlalchemy.pool import NullPool
 
 from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory._profile import UserProfileUpdater
+from src.infrastructure.config.public_aliases import load_public_aliases
 from src.infrastructure.persistence.memory.chroma_index import IndexConfig, initialize_index
 from src.infrastructure.persistence.memory.schema import initialize_schema
 from src.infrastructure.persistence.memory.store import MemoryStore
+from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database
 from src.utils.server_paths import resolve_server_path
 
 
@@ -43,6 +45,7 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
     """配置存在时完整装配，任何依赖或索引配置错误直接传播。"""
     if not isinstance(config, dict):
         raise TypeError("agent_runtime.chat_memory 必须是对象")
+    aliases = load_public_aliases(config.get("public_aliases_file"))
     if database.chat_rounds is None:
         raise RuntimeError("正式轮次记忆需要聊天轮次存储")
     search_config = MemorySearchConfig(count_tokens=_reply_counter(config), **config["search"])
@@ -58,8 +61,10 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
     engine = create_engine(URL.create("sqlite", database=str(directory / "memory.sqlite")), poolclass=NullPool)
     initialize_schema(engine)
     vector_index = initialize_index(directory, index_config)
+    songs = SongRows(open_song_database(config.get("song_database")))
     return Memory(
-        store=MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index),
+        store=MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs),
+        public_aliases=aliases,
         character_ids=character_ids,
         search_config=search_config,
         reranker=reranker,

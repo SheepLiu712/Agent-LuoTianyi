@@ -290,7 +290,7 @@ class AgentRuntime:
                 StimulusKind.TOUCH_INTERACTION,
                 TouchInteractionHandler(self.skills.touch_reaction),
             ),
-            (StimulusKind.SONG_KNOWLEDGE_DISCOVERED, SongKnowledgeHandler(self.skills.song_knowledge)),
+            (StimulusKind.SONG_KNOWLEDGE_DISCOVERED, SongKnowledgeHandler(self.skills.memory_write)),
             (
                 StimulusKind.DYNAMIC_OBSERVED,
                 DynamicObservedHandler(
@@ -309,7 +309,7 @@ class AgentRuntime:
                     character_id,
                     self.skills.memory_write,
                     self.skills.dynamic,
-                    self.skills.memory_retrieval,
+                    self.skills.singing,
                 ),
             ),
         ]

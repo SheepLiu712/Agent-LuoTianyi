@@ -124,3 +124,25 @@ def test_failed_legacy_upgrade_keeps_backup_and_does_not_stamp(database):
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
         assert backup.execute("PRAGMA user_version").fetchone()[0] == 0
         assert "legacy_column" in {row[1] for row in backup.execute(f"PRAGMA table_info({table})")}
+
+
+def test_version_one_song_table_adds_index_state_without_replacing_existing_uuid(tmp_path):
+    from src.infrastructure.persistence.song_knowledge import open_song_database
+
+    path = tmp_path / "songs.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+        connection.execute("INSERT INTO songs VALUES ('kept', '纸飞机', '纸飞机', NULL, NULL, '简介', '歌词')")
+        connection.execute("PRAGMA user_version=1")
+    for _ in range(2):
+        open_song_database({"db_folder": str(tmp_path), "db_file": path.name}).dispose()
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT uuid, lyrics, index_state, input_hash FROM songs").fetchone() == (
+            "kept",
+            "歌词",
+            None,
+            None,
+        )

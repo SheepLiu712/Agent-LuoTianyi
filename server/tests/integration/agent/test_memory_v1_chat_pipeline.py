@@ -126,6 +126,8 @@ class Pipeline:
         self.memory = build_chat_memory(
             {
                 "index_directory": str(directory),
+                "public_aliases_file": "config/public_term_aliases.json",
+                "song_database": {"db_folder": str(directory), "db_file": "songs.sqlite"},
                 "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
                 "max_candidates": maximum,
                 "search": limits or {},
@@ -143,7 +145,7 @@ class Pipeline:
             characters=(),
             memory=self.memory,
         )
-        self.retrieval = MemoryRetrievalSkill({}, memory=self.memory, memories={}, singing=None, knowledge=None)
+        self.retrieval = MemoryRetrievalSkill({}, memory=self.memory, memories={})
         self.select = AsyncMock(wraps=self.retrieval.select_memory)
         self.search = AsyncMock(wraps=self.retrieval.search_memory)
         self.write = AsyncMock(wraps=self.memory.write)
@@ -464,6 +466,8 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
     kwargs["database_manager"] = original.database
     kwargs["config"]["chat_memory"] = {
         "index_directory": str(original.memory._store._vector_index.directory),
+        "public_aliases_file": "config/public_term_aliases.json",
+        "song_database": {"db_folder": str(original.memory._store._vector_index.directory), "db_file": "songs.sqlite"},
         "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
         "max_candidates": 5,
         "search": {},

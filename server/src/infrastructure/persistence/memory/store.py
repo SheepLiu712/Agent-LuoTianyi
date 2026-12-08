@@ -1,18 +1,22 @@
 """统一记忆存储入口：协调 SQL、Chroma、嵌入调用及关键词投影。"""
 
 import asyncio
-from uuid import NAMESPACE_URL, uuid5
+from dataclasses import replace
+from weakref import WeakValueDictionary
 
 from sqlalchemy import Engine
 
 from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.persistence.song_knowledge import SongContentConflict, SongRows
 from src.utils.logger import get_logger
+from src.utils.owned_operation import complete_owned
 
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
 from ._sql import SqlMemoryStore
 from .bm25_index import BM25Index
 from .chroma_index import ChromaMemoryIndex
-from .errors import IndexConfigurationConflict
+from .chunking import CHUNKER_VERSIONS, fragment_row, split_content
+from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import ChunkRow, ContentRow, KeywordHit, MemorySnapshot, MemoryWriteBatch, StoredWriteResult, VectorHit
 
 logger = get_logger(__name__)
@@ -27,7 +31,14 @@ class MemoryStore:
     连接和客户端由装配方创建并管理生命周期，本类不创建或迁移 SQL 表。
     """
 
-    def __init__(self, *, engine: Engine, embeddings: EmbeddingModule, vector_index: ChromaMemoryIndex) -> None:
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        embeddings: EmbeddingModule,
+        vector_index: ChromaMemoryIndex,
+        songs: SongRows | None = None,
+    ) -> None:
         """绑定已初始化的存储和嵌入客户端，并核对索引配置。
 
         Args:
@@ -43,7 +54,7 @@ class MemoryStore:
         config = vector_index.config
         if not callable(getattr(embeddings, "aembed_documents", None)):
             raise TypeError("embeddings must implement aembed_documents")
-        if config.tokenizer_version != TOKENIZER_VERSION or config.chunker_version != "whole-content-v1":
+        if config.tokenizer_version != TOKENIZER_VERSION or config.chunker_version not in CHUNKER_VERSIONS:
             raise IndexConfigurationConflict("unsupported tokenizer or chunker")
         if embeddings.model != config.embedding_model:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
@@ -51,6 +62,48 @@ class MemoryStore:
         self._embeddings = embeddings
         self._vector_index = vector_index
         self._config = config
+        self._songs = songs
+        self._song_locks = WeakValueDictionary()
+
+    @property
+    def chunker_version(self) -> str:
+        return self._config.chunker_version
+
+    async def legacy_song_id(self, name: str) -> str | None:
+        return await asyncio.to_thread(self._song_rows.legacy_id, name)
+
+    @property
+    def _song_rows(self) -> SongRows:
+        if self._songs is None:
+            raise RuntimeError("未配置歌曲正本数据库")
+        return self._songs
+
+    async def require_songs_ready(self, song_id: str | None, object_id: str | None) -> None:
+        if self._songs is not None and await asyncio.to_thread(self._songs.pending, song_id, object_id):
+            raise IndexConfigurationConflict("song index pending; retry the same song material")
+
+    async def _write_song(self, batch: MemoryWriteBatch) -> StoredWriteResult:
+        song = batch.song
+        song_id = song["uuid"]
+        try:
+            owner, created = await asyncio.to_thread(
+                self._song_rows.accept,
+                song,
+                batch.acceptance["input_hash"],
+                batch.obj["owner_character_id"],
+                batch.obj["id"],
+            )
+        except SongContentConflict as exc:
+            raise AcceptanceConflict(str(exc)) from exc
+        frozen = replace(
+            batch,
+            obj={**batch.obj, "owner_character_id": owner},
+            acceptance={**batch.acceptance, "owner_character_id": owner},
+            nodes=[{**node, "owner_character_id": owner} for node in batch.nodes],
+        )
+        result = await self._write(frozen)
+        await asyncio.to_thread(self._song_rows.mark_ready, song_id)
+        return replace(result, created=created)
 
     async def write(self, batch: MemoryWriteBatch) -> StoredWriteResult:
         """接纳完整批次并完成所有必要索引，或核对已完成的相同批次。
@@ -72,6 +125,16 @@ class MemoryStore:
         """
         if not isinstance(batch, MemoryWriteBatch):
             raise TypeError("write requires MemoryWriteBatch")
+        if batch.song is not None:
+            lock = self._song_locks.get(batch.song["uuid"])
+            if lock is None:
+                lock = asyncio.Lock()
+                self._song_locks[batch.song["uuid"]] = lock
+            async with lock:
+                return await complete_owned(self._write_song(batch))
+        return await self._write(batch)
+
+    async def _write(self, batch: MemoryWriteBatch) -> StoredWriteResult:
         try:
             fragments = self._fragment_rows(batch)
             created, nodes, fragments = await asyncio.to_thread(
@@ -96,35 +159,16 @@ class MemoryStore:
 
     def _fragment_rows(self, batch: MemoryWriteBatch) -> list[ChunkRow]:
         """根据配置派生稳定片段身份；验证上游切片完整性后交给 SQL。"""
-        if not batch.nodes or not batch.fragments:
-            raise ValueError("memory batch must contain content and fragments")
-        nodes = {n["id"]: n for n in batch.nodes}
-        if len(nodes) != len(batch.nodes) or {f["content_id"] for f in batch.fragments} != set(nodes):
-            raise ValueError("fragment coverage does not match content")
-        rows: list[ChunkRow] = []
-        for fragment in batch.fragments:
-            node = nodes[fragment["content_id"]]
+        expected = []
+        for node in batch.nodes:
             if node["object_id"] != batch.obj["id"] or node["acceptance_id"] != batch.acceptance["id"]:
                 raise ValueError("content does not belong to batch")
-            # 当前 whole-content-v1 每个内容仅一个片段，后续歌词切片规则另行接入。
-            expected = (0, 0, len(node["content"]), node["content"])
-            actual = (fragment["position"], fragment["start_offset"], fragment["end_offset"], fragment["chunk_text"])
-            if actual != expected:
-                raise ValueError("fragment does not match whole-content-v1")
-            key = f"{node['id']}:{self._config.config_hash}:{fragment['position']}"
-            rows.append(
-                {
-                    **fragment,
-                    "id": str(uuid5(NAMESPACE_URL, key)),
-                    "term_counts": {},
-                    "token_count": 0,
-                    "index_config_hash": self._config.config_hash,
-                    "index_state": "pending",
-                }
-            )
-        if len({row["id"] for row in rows}) != len(rows):
-            raise ValueError("duplicate fragment position")
-        return rows
+            expected.extend(split_content(node, self.chunker_version))
+        if not expected or batch.fragments != expected:
+            raise ValueError("fragment coverage does not match the configured chunker")
+        if len({node["id"] for node in batch.nodes}) != len(batch.nodes):
+            raise ValueError("duplicate content ID")
+        return [fragment_row(fragment, self._config.config_hash) for fragment in expected]
 
     async def _index(self, acceptance_id: str, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
         """依次完成嵌入、Chroma 写入核对及 SQL 就绪提交；失败交由 write 记录。"""

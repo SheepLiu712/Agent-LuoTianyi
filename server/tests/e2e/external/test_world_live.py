@@ -10,9 +10,7 @@ from typing import Any
 import pytest
 
 import src.world.get_new_songs.daily_new_song_fetcher as fetcher_module
-from src.agent.skills.knowledge.song_acceptance import SongAcceptanceStatus, SongKnowledgeStore
 from src.infrastructure.models.service import LLMService
-from src.infrastructure.persistence import Song, get_song_session
 from src.utils.helpers import load_config
 from src.world.bili_event_updater.task import BiliEventUpdateTask
 from src.world.get_new_songs.task import VCPediaNewSongTask
@@ -119,23 +117,7 @@ async def test_vcpedia_run_once_fetches_live_songs_and_writes_result(monkeypatch
     assert payload["rejected_count"] == 0
     assert submitted_facts, f"No song pages produced an accepted candidate; see {VCPEDIA_OUTPUT_FILE}"
 
-    # World dispatches a fact; the Agent-owned acceptance skill persists it.
-    fact = submitted_facts[0]
-    skill = SongKnowledgeStore({**task_config, "knowledge_dir": str(knowledge_dir)})
-    accepted = await skill.accept(
-        source_ref=fact.source_ref,
-        external_song_id=fact.external_song_id,
-        revision=fact.revision,
-        candidate=fact.candidate,
-    )
-    assert accepted.status is SongAcceptanceStatus.ACCEPTED
-    session = get_song_session()
-    try:
-        assert session.query(Song).filter(Song.name == fact.candidate.song_name).one()
-    finally:
-        session.close()
-    keywords = (knowledge_dir / "song_name_keywords.txt").read_text(encoding="utf-8").splitlines()
-    assert fact.candidate.song_name in keywords
+    assert submitted_facts[0].candidate.introduction.strip()
 
 
 @pytest.mark.asyncio

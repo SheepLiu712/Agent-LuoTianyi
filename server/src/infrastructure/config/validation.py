@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from src.infrastructure.config.model_editor import collect_module_bindings
+from src.infrastructure.config.public_aliases import load_public_aliases
 from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.server_models import SERVER_MODEL_COLLECTIONS, validate_server_model
 from src.infrastructure.config.skills import SkillsConfig
@@ -17,6 +18,7 @@ from src.infrastructure.persistence.database.utils import (
     MAX_MESSAGE_TOKEN_TTL_SECONDS,
     MIN_MESSAGE_TOKEN_TTL_SECONDS,
 )
+from src.infrastructure.persistence.song_knowledge import song_database_path
 from src.utils.server_paths import ServerPaths
 
 
@@ -471,6 +473,11 @@ class RuntimeConfigValidator:
             raw = self._get(config, path)
             result.append(self._path_item("core", f"resource.{name}", raw))
         result.extend(self._validate_song_knowledge_resources(config))
+        aliases_key = "agent_runtime.chat_memory.public_aliases_file"
+        try:
+            load_public_aliases(self._get(config, aliases_key))
+        except ValueError as exc:
+            result.append(ValidationItem("core", aliases_key, "error", str(exc)))
 
         result.extend(self._validate_tts_resources(config))
 
@@ -531,14 +538,13 @@ class RuntimeConfigValidator:
             linker_cfg.get("lyric_file") or linker_cfg.get("lyrics_file") or "data/knowledge/song_lyric_keywords.txt"
         )
 
-        song_db_cfg = self._get(config, "agent_runtime.skills.knowledge.song_database") or {}
-        db_folder = song_db_cfg.get("db_folder") or "data/knowledge"
-        db_file = song_db_cfg.get("db_file") or "knowledge_db.db"
-        raw_db_file = Path(str(db_file))
-        db_path = raw_db_file if raw_db_file.is_absolute() else Path(str(db_folder)) / raw_db_file
-
+        song_db_cfg = self._get(config, "agent_runtime.chat_memory.song_database")
+        try:
+            db_item = self._path_item("core", "resource.song knowledge db", song_database_path(song_db_cfg))
+        except ValueError as exc:
+            db_item = ValidationItem("core", "resource.song knowledge db", "error", str(exc))
         return [
-            self._path_item("core", "resource.song knowledge db", db_path),
+            db_item,
             self._path_item("core", "resource.song name keywords", songname_file),
             self._path_item("core", "resource.song lyric keywords", lyric_file),
         ]

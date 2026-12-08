@@ -3,12 +3,14 @@
 import asyncio
 from collections.abc import Mapping
 
+from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.memory.errors import AcceptanceConflict, IndexConfigurationConflict
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
+from ._aliases import PublicAliases
 from ._input import identifier, validate
 from ._prepare import prepare
 from ._presentation import MemorySearchConfig
@@ -47,6 +49,7 @@ class Memory:
         character_ids: frozenset[str],
         search_config: MemorySearchConfig | None = None,
         reranker: RerankModule | None = None,
+        public_aliases: tuple[PublicTermAlias, ...] = (),
         profile_store: UserStore | None = None,
         profile_updaters: Mapping[str, UserProfileUpdater] | None = None,
     ) -> None:
@@ -57,6 +60,7 @@ class Memory:
             identifier(character_id, "character_id")
         self._search_config = search_config
         self._reranker = reranker
+        self._aliases = PublicAliases(public_aliases)
         self._record_store = store
         self._character_ids = character_ids
         self._profile_store = profile_store
@@ -117,6 +121,9 @@ class Memory:
         )
         return ProfileCommitResult(status, UserProfileSnapshot(user_id, description))
 
+    async def legacy_song_id(self, name: str) -> str | None:
+        return await self._store.legacy_song_id(name)
+
     async def write(self, access: MemoryAccess, memory_input: MemoryInput) -> MemoryWriteResult:
         """校验访问及输入、组织内容和切片，再委托 Store 完成整个写入。
 
@@ -125,7 +132,7 @@ class Memory:
         """
         try:
             validate(access, memory_input, self._character_ids)
-            result = await self._store.write(prepare(memory_input))
+            result = await self._store.write(prepare(memory_input, self._store.chunker_version))
             return MemoryWriteResult(
                 object_ref=MemoryNodeRef("object", result.object_id),
                 memory_ids=result.content_ids,
@@ -159,7 +166,15 @@ class Memory:
                 self._search_config.max_candidates_limit,
                 association,
             )
-            return await retrieve(self._store, access, query, max_candidates, association, self._search_config)
+            return await retrieve(
+                self._store,
+                access,
+                query,
+                max_candidates,
+                association,
+                self._search_config,
+                self._aliases.expand(query.text),
+            )
         except IndexConfigurationConflict as exc:
             raise MemoryIndexNotReadyError(str(exc)) from exc
         except Exception as exc:

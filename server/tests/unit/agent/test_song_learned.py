@@ -1,9 +1,12 @@
 from support.retrieval import song_material
+
 """学会新歌事实的 Agent 侧经验写入、动态发布与学歌派发。"""
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+import pytest
 
 import src.domain.agent as d
 from src.agent.handlers.action.song_learning import RequestSongLearningHandler
@@ -29,7 +32,9 @@ class FakeMemory:
         if self.fail:
             raise RuntimeError("memory unavailable")
         self.calls.append((user_id, content))
-        return MemoryWriteResult(MemoryWriteStatus.CREATED if self.committed else MemoryWriteStatus.DUPLICATE, ("memory-1",), fact.source_id)
+        return MemoryWriteResult(
+            MemoryWriteStatus.CREATED if self.committed else MemoryWriteStatus.DUPLICATE, ("memory-1",), fact.source_id
+        )
 
 
 class FakeDynamics:
@@ -159,17 +164,21 @@ async def test_song_learned_handler_records_experience_and_emits_publish_plan():
     assert action.visibility is d.Visibility.GLOBAL
 
 
-async def test_song_learned_handler_keeps_publishing_when_experience_fails():
+async def test_song_learned_handler_propagates_experience_failure_before_publishing():
     memory = FakeMemory(fail=True)
     dynamics = FakeDynamics()
     fact = learned()
     request = request_for(fact)
     sink = Sink()
 
-    report = await handler(memory, dynamics).handle(request, emitter(request, sink))
+    singing = SimpleNamespace(song_information=lambda *args, **kwargs: pytest.fail("事实失败后查询了唱段"))
+    subject = handler(memory, dynamics)
+    subject._singing = singing
+    with pytest.raises(RuntimeError, match="memory unavailable"):
+        await subject.handle(request, emitter(request, sink))
 
-    assert report.request_status is d.HandlingRequestStatus.COMPLETED
-    assert len(sink.plans) == 1
+    assert not sink.plans
+    assert not dynamics.composed
 
 
 async def test_song_learned_handler_fails_without_plan_when_body_is_empty():

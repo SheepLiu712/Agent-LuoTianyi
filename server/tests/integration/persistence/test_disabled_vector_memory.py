@@ -11,8 +11,6 @@ from support.skill_support import invocation
 
 from src.agent.skills.adapters.memory import AgentMemory
 from src.agent.skills.adapters.memory.writer import MemoryWriter
-from src.agent.skills.expression.singing import SingingSkill
-from src.agent.skills.knowledge.song_acceptance import SongKnowledgeStore
 from src.agent.skills.memory_retrieval import MemoryQuery, MemoryRetrievalSkill, RetrievalScope
 from src.agent.skills.memory_write import MemoryBasis, MemoryFact, MemoryScope, MemoryWriteSkill, MemoryWriteStatus
 from src.domain.agent.maintenance import MaintenanceCandidate, MaintenanceMemoryType, MemoryWriteResult
@@ -119,7 +117,7 @@ async def test_disabled_character_fact_retains_private_owner_without_a_user(memo
     from src.domain.memory_record import MemoryVisibility
 
     fact = MemoryFact(
-        source="song_learned",
+        source="observed_character_event",
         source_id="job",
         occurred_at=datetime(2026, 11, 17),
         content="角色经历",
@@ -202,9 +200,7 @@ def retrieval_for(state, tmp_path):
         vector_store=state.vectors,
         owner_character_id="luotianyi",
     )
-    singing = SingingSkill({"characters": {"luotianyi": {"resource_path": str(tmp_path / "songs")}}})
-    knowledge = SongKnowledgeStore({"song_database": {"db_folder": str(tmp_path), "db_file": "songs.sqlite"}})
-    return MemoryRetrievalSkill({}, memories={"luotianyi": memory}, singing=singing, knowledge=knowledge), memory
+    return MemoryRetrievalSkill({}, memories={"luotianyi": memory}), memory
 
 
 async def test_disabled_retrieval_is_empty_without_embedding_after_identity_validation(memory_state, tmp_path):
@@ -227,28 +223,6 @@ async def test_disabled_retrieval_is_empty_without_embedding_after_identity_vali
             query=MemoryQuery(("/YesterdayCityWalk",), scopes=frozenset((RetrievalScope.CHARACTER,))),
         )
     ).hits == ()
-
-
-async def test_disabled_mixed_retrieval_keeps_real_public_song_sql(memory_state, tmp_path):
-    from src.infrastructure.persistence.song_knowledge import Song, get_song_session
-
-    retrieval, _ = retrieval_for(memory_state, tmp_path)
-    await retrieval.get_song(invocation(), song_id="纸飞机")
-    with get_song_session() as session:
-        session.add(
-            Song(uuid="public-song", name="纸飞机", safe_name="纸飞机", introduction="旅行与春风", lyrics="飞吧")
-        )
-        session.commit()
-
-    result = await retrieval.search(
-        invocation(),
-        query=MemoryQuery(
-            ("旅行",),
-            scopes=frozenset((RetrievalScope.USER, RetrievalScope.CHARACTER, RetrievalScope.PUBLIC_KNOWLEDGE)),
-        ),
-    )
-
-    assert [(hit.source_record_id, hit.source) for hit in result.hits] == [("public-song", "song_knowledge")]
 
 
 async def test_disabled_legacy_intentional_retries_keep_real_sql_without_links(memory_state):

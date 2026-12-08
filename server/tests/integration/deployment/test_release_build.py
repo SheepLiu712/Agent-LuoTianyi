@@ -29,6 +29,7 @@ def create_release_repo(tmp_path):
         shutil.copyfile(SERVER / path, server / path)
     for path in (
         "config/config.json.template",
+        "config/public_term_aliases.json",
         "src/utils/database_schema.json",
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
@@ -91,6 +92,8 @@ def test_build_from_commit_with_dirty_worktree_and_existing_package(repo):
         assert json.loads(archive.extractfile("config/config.json").read()) == json.loads(
             (SERVER / "config/config.json.template").read_text()
         )
+        alias_path = "config/public_term_aliases.json"
+        assert archive.extractfile(alias_path).read() == (SERVER / alias_path).read_bytes()
         assert manifest["databases"]["main"]["version"] == 1
         assert not {"data/music.wav", "res/tts/model.bin", "src/untracked.py"} & set(files)
         assert not any(path.startswith("app/") for path in files)
@@ -163,3 +166,18 @@ def test_release_contains_current_and_historical_agreement_documents(repo):
         for filename in manifest["files"].values():
             content = archive.extractfile(f"res/user_agreements/{filename}").read()
             assert json.loads(content)
+
+
+def test_seed_public_aliases_preserves_instance_file(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER / "scripts/deploy/release"))
+    from release_contract import seed_public_aliases
+
+    release = repo / "server"
+    config = repo / "instance-config"
+    config.mkdir()
+    seed_public_aliases(release, config)
+    filename = config / "public_term_aliases.json"
+    assert filename.read_bytes() == (release / "config" / filename.name).read_bytes()
+    filename.write_text("[]", encoding="utf-8")
+    seed_public_aliases(release, config)
+    assert filename.read_text(encoding="utf-8") == "[]"

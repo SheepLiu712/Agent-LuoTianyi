@@ -7,18 +7,22 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session
 
-from src.agent.memory import Memory
+from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory.contracts import (
     MemoryAccess,
     MemoryConflictError,
     MemoryIndexNotReadyError,
     MemoryInput,
+    MemoryQuery,
+    SongMemoryMaterial,
     MemorySourceRef,
     TextMemoryMaterial,
 )
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig, initialize_index
+from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.infrastructure.persistence.memory.schema import (
     acceptances,
@@ -30,6 +34,7 @@ from src.infrastructure.persistence.memory.schema import (
     chunks as fragments,
 )
 from src.infrastructure.persistence.memory.store import MemoryStore
+from src.infrastructure.persistence.song_knowledge import Song, SongRows, open_song_database
 
 NOW = datetime(2026, 12, 3, tzinfo=timezone.utc)
 ACCESS = MemoryAccess("luotianyi", "user-1")
@@ -685,3 +690,83 @@ def test_invalid_embedding_service_config_fails(config):
 
     with pytest.raises(ValueError):
         LLMService({"available_embeddings": {"memory": config}})
+
+
+def song_input(*, lyrics="枫叶飘过春风", song_id="song-1"):
+    return MemoryInput(
+        "song",
+        None,
+        "luotianyi",
+        None,
+        "public",
+        NOW,
+        (
+            SongMemoryMaterial(
+                song_id, "纸飞机", ("折纸之歌",), "ilem 的曲目", lyrics, "上传甲", ("洛天依",), ("春风",)
+            ),
+        ),
+        None,
+        None,
+    )
+
+
+@pytest.fixture
+def songs_backend(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'memory.sqlite'}")
+    initialize_schema(engine)
+    song_db = open_song_database({"db_folder": str(tmp_path), "db_file": "songs.sqlite"})
+    embedder = Embeddings()
+    config = replace(CONFIG, chunker_version=SONG_WINDOWS)
+    index = initialize_index(tmp_path / "index", config)
+    store = MemoryStore(
+        engine=engine, embeddings=EmbeddingModule("song-test", embedder), vector_index=index, songs=SongRows(song_db)
+    )
+    memory = Memory(store=store, character_ids=frozenset({"luotianyi", "other"}), search_config=MemorySearchConfig(len))
+    yield memory, engine, embedder, song_db
+    song_db.dispose()
+    engine.dispose()
+
+
+async def test_song_pending_before_memory_object_and_retry_is_idempotent(songs_backend, monkeypatch):
+    memory, engine, embedder, song_db = songs_backend
+    value = song_input(lyrics="春风吹过枫树林" * 100)
+    accept = memory._store._sql.accept
+
+    def fail(*args):
+        raise OSError("正本投影不可写")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory._store._sql, "accept", fail)
+        with pytest.raises(OSError, match="正本投影不可写"):
+            await memory.write(ACCESS, value)
+    assert records(engine, objects) == []
+    with Session(song_db) as session:
+        assert session.get(Song, "song-1").index_state == "pending"
+    for query in (
+        MemoryQuery("", NOW, "UTC", ("public",), song_id="song-1"),
+        MemoryQuery("枫树林", NOW, "UTC", ("public",), kinds=("song",)),
+    ):
+        with pytest.raises(MemoryIndexNotReadyError):
+            await memory.search(ACCESS, query, max_candidates=1)
+    assert memory._store._sql.accept == accept
+
+    embedder.failure = RuntimeError("嵌入中断")
+    with pytest.raises(RuntimeError, match="嵌入中断"):
+        await memory.write(ACCESS, value)
+    with pytest.raises(MemoryIndexNotReadyError):
+        await memory.search(ACCESS, query, max_candidates=1)
+    embedder.failure = None
+    first, repeated = await asyncio.gather(
+        memory.write(ACCESS, value),
+        memory.write(MemoryAccess("other", "user-2"), replace(value, owner_character_id="other", occurred_at=None)),
+    )
+    assert first == repeated
+    assert first.status == "unchanged"
+    assert len(embedder.calls) == 2
+    with Session(song_db) as session:
+        assert session.get(Song, "song-1").index_state == "ready"
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, song_input(lyrics="冲突正文"))
+    assert len(records(engine, acceptances)) == 1
+    assert len(records(engine, contents)) == 3
+    assert len(records(engine, fragments)) > 3

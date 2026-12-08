@@ -96,6 +96,8 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
     config = runtime_config(tmp_path)
     config["chat_memory"] = {
         "index_directory": str(tmp_path / "chat-memory"),
+        "public_aliases_file": "config/public_term_aliases.json",
+        "song_database": {"db_folder": str(tmp_path), "db_file": "songs.sqlite"},
         "index": {"dimensions": 2, "vector_collection": "call-coherent"},
         "embedding": {"name": "test"},
         "rerank": {"name": "test"},

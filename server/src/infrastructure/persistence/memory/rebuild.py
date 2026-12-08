@@ -3,13 +3,13 @@
 import asyncio
 import json
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import Engine, delete, select, update
 
 from src.infrastructure.models.embedding.module import EmbeddingModule
 
 from .chroma_index import IndexConfig, _client, initialize_index
+from .chunking import CHUNKER_VERSIONS, fragment_row, split_content
 from .schema import check_schema, chunks, contents, enable_foreign_keys
 from .store import MemoryStore
 
@@ -18,26 +18,16 @@ def reset_sql(engine: Engine, config: IndexConfig) -> list[dict]:
     """先原子标记所有内容待索引，再重建派生片段；失败不得留下 ready 假象。"""
     enable_foreign_keys(engine)
     check_schema(engine)
-    if config.chunker_version != "whole-content-v1":
+    if config.chunker_version not in CHUNKER_VERSIONS:
         raise ValueError("unsupported rebuild chunker")
     with engine.begin() as db:
         nodes = [dict(row) for row in db.execute(select(contents)).mappings()]
         db.execute(update(contents).values(index_state="pending", index_config_hash=None))
         db.execute(delete(chunks))
         rows = [
-            {
-                "id": str(uuid5(NAMESPACE_URL, f"{n['id']}:{config.config_hash}:0")),
-                "content_id": n["id"],
-                "position": 0,
-                "start_offset": 0,
-                "end_offset": len(n["content"]),
-                "chunk_text": n["content"],
-                "term_counts": {},
-                "token_count": 0,
-                "index_config_hash": config.config_hash,
-                "index_state": "pending",
-            }
-            for n in nodes
+            fragment_row(fragment, config.config_hash)
+            for node in nodes
+            for fragment in split_content(node, config.chunker_version)
         ]
         if rows:
             db.execute(chunks.insert(), rows)

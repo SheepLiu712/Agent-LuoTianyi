@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from .contracts import MemoryAccess, MemoryInput, MemorySourceRef, TextMemoryMaterial
+from .contracts import MemoryAccess, MemoryInput, MemorySourceRef, SongMemoryMaterial, TextMemoryMaterial
 
 
 def identifier(value, name, *, optional=False):
@@ -35,7 +35,9 @@ def choice(value, name, allowed):
 def source(value):
     if not isinstance(value, MemorySourceRef):
         raise TypeError("source_ref must be MemorySourceRef")
-    choice(value.namespace, "source namespace", ("chat_message", "chat_round", "accepted_fact", "legacy_memory"))
+    choice(
+        value.namespace, "source namespace", ("chat_message", "chat_round", "accepted_fact", "legacy_memory", "song")
+    )
     identifier(value.record_id, "record_id")
 
 
@@ -99,18 +101,40 @@ def check_material_kind(value):
             raise ValueError("accepted_fact materials are statements, not dialogue")
 
 
+def validate_song(value):
+    if value.source_ref is not None or value.visibility != "public":
+        raise ValueError("song derives its own source and requires public visibility")
+    if len(value.materials) != 1 or not isinstance(value.materials[0], SongMemoryMaterial):
+        raise ValueError("song requires exactly one SongMemoryMaterial")
+    song = value.materials[0]
+    for key in ("song_id", "name", "introduction"):
+        identifier(getattr(song, key), key)
+    for key in ("lyrics", "uploader"):
+        item = getattr(song, key)
+        if item is not None and not isinstance(item, str):
+            raise TypeError(f"{key} must be a string or None")
+    for key in ("aliases", "singers", "lyric_keywords"):
+        items = getattr(song, key)
+        if not isinstance(items, tuple):
+            raise TypeError(f"{key} must be a tuple")
+        for item in items:
+            identifier(item, key)
+
+
 def validate(access, value, character_ids):
     if not isinstance(access, MemoryAccess) or not isinstance(value, MemoryInput):
         raise TypeError("write requires MemoryAccess and MemoryInput")
-    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact"))
+    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact", "song"))
     access_scope(access, value, character_ids)
     timestamp(value.occurred_at)
-    if value.occurred_at is None:
+    if value.occurred_at is None and value.kind != "song":
         raise ValueError("new memory requires occurred_at")
     if value.event_id is not None or value.dynamic_link is not None:
         raise ValueError("event_id and dynamic_link must be None for this input")
     if not isinstance(value.materials, tuple):
         raise TypeError("materials must be a tuple")
+    if value.kind == "song":
+        return validate_song(value)
     if not value.materials:
         raise ValueError("materials must not be empty")
     for item in value.materials:

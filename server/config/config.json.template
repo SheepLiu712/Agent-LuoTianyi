@@ -206,6 +206,11 @@
     },
     "agent_runtime": {
         "chat_memory": {
+            "public_aliases_file": "config/public_term_aliases.json",
+            "song_database": {
+                "db_folder": "data/knowledge",
+                "db_file": "knowledge_db.db"
+            },
             "embedding": {
                 "name": "chat-memory-embedding"
             },
@@ -214,6 +219,7 @@
             },
             "index_directory": "data/database/chat_memory_index",
             "index": {
+                "chunker_version": "memory-v1-song-window-v1",
                 "dimensions": 1024,
                 "vector_collection": "chat-memory-v1"
             },
@@ -419,12 +425,6 @@
                     "prompt_name": "topic_extraction_prompt"
                 }
             },
-            "knowledge": {
-                "song_database": {
-                    "db_folder": "data/knowledge",
-                    "db_file": "knowledge_db.db"
-                }
-            },
             "prepared_speech": {
                 "characters": {
                     "luotianyi": {
@@ -601,10 +601,6 @@
                     "hour": 4,
                     "minute": 0
                 }
-            },
-            "song_database": {
-                "db_folder": "data/knowledge",
-                "db_file": "knowledge_db.db"
             },
             "crawler": {
                 "activated": true,

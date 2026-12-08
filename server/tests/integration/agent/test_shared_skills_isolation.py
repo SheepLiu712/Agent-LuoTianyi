@@ -90,9 +90,7 @@ def invocation(character_id: str, user_id: str) -> SkillInvocation:
 async def test_shared_composition_keeps_two_agents_and_users_isolated():
     gate = asyncio.Event()
     search = AsyncMock(return_value=MemoryCandidates(()))
-    retrieval = MemoryRetrievalSkill(
-        {}, memory=SimpleNamespace(search=search), memories={}, singing=None, knowledge=None
-    )
+    retrieval = MemoryRetrievalSkill({}, memory=SimpleNamespace(search=search), memories={})
     generators = {
         "agent-a": Generator("a", gate),
         "agent-b": Generator("b", gate),

@@ -23,7 +23,6 @@ _SKILL_NODES = frozenset(
         "audio_understanding",
         "touch_reaction",
         "prepared_speech",
-        "knowledge",
     }
 )
 
