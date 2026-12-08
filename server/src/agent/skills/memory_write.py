@@ -143,7 +143,6 @@ class MemoryWriteSkill:
         return await self._memory.write(
             MemoryAccess(invocation.character_id, invocation.user_id),
             MemoryInput("song", None, invocation.character_id, None, "public", None, (material,), None, None),
-            collected_song=True,
         )
 
     async def remember_event(self, invocation: SkillInvocation, *, event: MemoryEvent) -> MemoryWriteResult:

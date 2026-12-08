@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,7 +12,7 @@ from support.skill_support import invocation
 
 import src.domain.agent as d
 from src.agent.handlers.stimulus.song_knowledge import SongKnowledgeHandler
-from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
+from src.agent.memory.contracts import MemoryAccess, MemoryQuery
 from src.agent.skills.memory_write import MemoryWriteSkill
 from src.infrastructure.persistence.song_knowledge import Song
 from src.world.get_new_songs.daily_new_song_fetcher import _fetch_candidate, _song_exists
@@ -107,7 +107,7 @@ async def test_handler_commits_once_for_repeated_collection(songs_backend, tmp_p
         assert report.emitted_plan_ids == ()
     with Session(song_db) as session:
         song = session.query(Song).one()
-        assert UUID(song.uuid).version == 5
+        assert song.uuid == str(uuid5(NAMESPACE_URL, 'song:["vcpedia", "新歌"]'))
         assert song.lyrics == fact.candidate.lyrics
         assert song.lyric_keywords == list(LYRIC_KEYWORDS)
         assert _song_exists(session, fact.candidate.song_name)
@@ -115,55 +115,46 @@ async def test_handler_commits_once_for_repeated_collection(songs_backend, tmp_p
     assert not list(tmp_path.glob("song*keywords.txt"))
 
 
-async def test_existing_uuid_is_kept_and_source_key_distinguishes_new_songs(songs_backend):
+async def test_new_collection_uses_source_uuid_even_with_identical_legacy_song(songs_backend):
     memory, _, _, song_db = songs_backend
     skill = writer(memory)
+    fact = discovered()
+    material = fact.candidate
     with Session(song_db) as session:
         session.add(
             Song(
                 uuid="existing-id",
-                name=SONG_NAME,
-                safe_name=SONG_NAME,
-                introduction=candidate().introduction,
-                lyrics=candidate().lyrics,
-                uploader=candidate().uploader,
-                singers=",".join(candidate().singers),
+                name=material.song_name,
+                safe_name=material.song_name,
+                introduction=material.introduction,
+                lyrics=material.lyrics,
+                uploader=material.uploader,
+                singers=",".join(material.singers),
             )
         )
         session.commit()
-    fact = discovered()
-    with pytest.raises(MemoryConflictError):
-        await skill.write_song(invocation(user_id=None), replace(fact, candidate=candidate(introduction="变更介绍")))
-    original = await skill.write_song(invocation(user_id=None), fact)
-    assert await skill.write_song(invocation(user_id=None), replace(fact, revision=9)) == replace(
-        original, status="unchanged"
-    )
-    exact = MemoryQuery("", fact.fetched_at, "UTC", ("public",), song_id="existing-id")
-    result = await memory.search(MemoryAccess("luotianyi", "u"), exact, max_candidates=1)
-    assert result.items[0].object.ref == original.object_ref
-    with pytest.raises(MemoryConflictError):
-        await skill.write_song(invocation(user_id=None), replace(fact, candidate=candidate(introduction="变更介绍")))
-    other_source = replace(
+    trusted = invocation(user_id=None)
+    collected = await skill.write_song(trusted, fact)
+    other_fact = replace(
         fact,
         source_ref=d.SourceRef(source_id="other"),
         candidate=candidate(introduction="同名不同的作品"),
     )
-    other = await skill.write_song(invocation(user_id=None), other_source)
-    assert other.object_ref != original.object_ref
-    assert await skill.write_song(invocation(user_id=None), other_source) == replace(other, status="unchanged")
+    other = await skill.write_song(trusted, other_fact)
+    assert collected.object_ref != other.object_ref
+    assert await skill.write_song(trusted, fact) == replace(collected, status="unchanged")
+    assert await skill.write_song(trusted, other_fact) == replace(other, status="unchanged")
+
+    for source, result in (("vcpedia", collected), ("other", other)):
+        song_id = str(uuid5(NAMESPACE_URL, f'song:["{source}", "新歌"]'))
+        exact = MemoryQuery("", fact.fetched_at, "UTC", ("public",), song_id=song_id)
+        found = await memory.search(MemoryAccess("luotianyi", None), exact, max_candidates=1)
+        assert found.items[0].object.ref == result.object_ref
     with Session(song_db) as session:
-        rows = {song.uuid: (song.introduction, song.source_key) for song in session.query(Song)}
-    assert rows["existing-id"][0] == candidate().introduction
-    other_uuid = next(key for key in rows if key != "existing-id")
-    assert UUID(other_uuid).version == 5
-    assert rows[other_uuid] == ("同名不同的作品", other_uuid)
-    assert rows["existing-id"][1] not in (None, other_uuid)
-    assert await skill.write_song(invocation(user_id=None), fact) == replace(original, status="unchanged")
-    one = await skill.write_song(invocation(user_id=None), discovered("同名的新歌"))
-    two = await skill.write_song(
-        invocation(user_id=None), replace(discovered("同名的新歌"), source_ref=d.SourceRef(source_id="other"))
-    )
-    assert one.object_ref != two.object_ref
+        original = session.get(Song, "existing-id")
+        assert original.input_hash is None and original.index_state is None
+        assert original.introduction == material.introduction
+        assert session.query(Song).count() == 3
 
 
 async def test_fetcher_selected_lyrics_are_committed_through_memory(monkeypatch, tmp_path, songs_backend):

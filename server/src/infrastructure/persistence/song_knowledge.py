@@ -2,7 +2,7 @@ import uuid
 from pathlib import Path
 from typing import Dict
 
-from sqlalchemy import JSON, URL, Boolean, Column, String, Text, create_engine, or_, select, update
+from sqlalchemy import JSON, URL, Column, String, Text, create_engine, select, update
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from src.infrastructure.persistence.memory.batches import batch_identity, song_hash
@@ -22,8 +22,6 @@ class Song(Base):
     uploader = Column(String, nullable=True)  # UP主
     singers = Column(String, nullable=True)  # 演唱
     introduction = Column(Text, nullable=False)  # short_summary
-    native_id = Column(Boolean)
-    source_key = Column(String)
     occurred_at = Column(String)
     singer_names = Column(JSON)
     aliases = Column(JSON)
@@ -58,8 +56,6 @@ def open_song_database(config: dict):
         existing = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(songs)")}
         # 只补齐新增的可空字段，旧版必需列仍由版本契约校验。
         additions = (
-            "native_id",
-            "source_key",
             "occurred_at",
             "singer_names",
             "aliases",
@@ -76,10 +72,6 @@ def open_song_database(config: dict):
         connection.exec_driver_sql(
             "CREATE INDEX IF NOT EXISTS songs_pending_index ON songs (index_state, memory_object_id) "
             "WHERE index_state = 'pending'"
-        )
-        connection.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS songs_source_key_index ON songs (source_key) "
-            "WHERE source_key IS NOT NULL"
         )
         if schema_version == 0:
             stamp(connection.connection.driver_connection, "songs")
@@ -105,27 +97,22 @@ class SongRows:
     def __init__(self, database):
         self._database = database
 
-    def accept(
-        self, song: SongRecord, owner: str, occurred_at: str | None, source_key: str | None
-    ) -> tuple[AcceptedSong, bool]:
+    def accept(self, song: SongRecord, owner: str, occurred_at: str | None) -> tuple[AcceptedSong, bool]:
+        digest = song_hash(song)
         with Session(self._database) as session, session.begin():
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            row = self._resolve_row(session, song, source_key)
+            row = session.get(Song, song["uuid"])
             if row is None:
                 row = self._new_row(song)
                 session.add(row)
-            material = {**song, "uuid": row.uuid}
-            digest = song_hash(material)
-            if row.input_hash is not None:
+            elif row.input_hash is not None:
                 if row.input_hash != digest:
                     raise SongContentConflict("same song_id has different content")
-                if row.source_key is None:
-                    row.source_key = source_key
                 if row.singer_names is None:
                     row.singer_names = list(song["singers"])
                 return self._accepted(row), False
-            self._check_legacy_content(row, material)
-            row.source_key = source_key
+            else:
+                self._check_legacy_content(row, song)
             row.occurred_at = occurred_at
             row.aliases = list(song["aliases"])
             row.singer_names = list(song["singers"])
@@ -137,35 +124,9 @@ class SongRows:
             return self._accepted(row), True
 
     @staticmethod
-    def _resolve_row(session: Session, song: SongRecord, source_key: str | None) -> Song | None:
-        if source_key is None:
-            return session.get(Song, song["uuid"])
-        claimed = session.scalar(select(Song).where(Song.source_key == source_key))
-        if claimed is not None:
-            return claimed
-        native = session.get(Song, song["uuid"])
-        if native is not None:
-            if native.source_key is not None and native.source_key != source_key:
-                raise SongContentConflict("song_id belongs to a different source")
-            return native
-        name = song["name"]
-        query = (
-            select(Song)
-            .where(Song.native_id.is_(None), Song.source_key.is_(None))
-            .where(or_(Song.name == name, Song.safe_name == safe_song_name(name)))
-            .order_by((Song.name == name).desc(), Song.uuid)
-        )
-        for row in session.scalars(query):
-            # 早期接纳记录缺少来源键，只允许相同资料补登原归属。
-            if row.input_hash is None or row.input_hash == song_hash({**song, "uuid": row.uuid}):
-                return row
-        return None
-
-    @staticmethod
     def _new_row(song: SongRecord) -> Song:
         return Song(
             uuid=song["uuid"],
-            native_id=True,
             name=song["name"],
             safe_name=safe_song_name(song["name"]),
             introduction=song["introduction"],

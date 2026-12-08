@@ -89,20 +89,17 @@ class MemoryStore:
         if self._songs is not None and await asyncio.to_thread(self._songs.pending, song_id, object_id):
             raise IndexConfigurationConflict("song index pending; retry the same song material")
 
-    async def write_song(
-        self, song: SongRecord, owner: str, occurred_at: str | None, *, collected: bool
-    ) -> StoredWriteResult:
-        return await complete_owned(self._accept_and_index_song(song, owner, occurred_at, collected))
+    async def write_song(self, song: SongRecord, owner: str, occurred_at: str | None) -> StoredWriteResult:
+        lock = self._song_locks.setdefault(song["uuid"], asyncio.Lock())
+        async with lock:
+            return await complete_owned(self._accept_and_index_song(song, owner, occurred_at))
 
-    async def _accept_and_index_song(self, song, owner, occurred_at, collected) -> StoredWriteResult:
+    async def _accept_and_index_song(self, song, owner, occurred_at) -> StoredWriteResult:
         try:
-            source_key = song["uuid"] if collected else None
-            accepted, created = await asyncio.to_thread(self._song_rows.accept, song, owner, occurred_at, source_key)
+            accepted, created = await asyncio.to_thread(self._song_rows.accept, song, owner, occurred_at)
         except SongContentConflict as exc:
             raise AcceptanceConflict(str(exc)) from exc
-        lock = self._song_locks.setdefault(accepted.record["uuid"], asyncio.Lock())
-        async with lock:
-            result = await self._index_song_batch(song_batch(accepted, self.chunker_version))
+        result = await self._index_song_batch(song_batch(accepted, self.chunker_version))
         return replace(result, created=created)
 
     async def _index_song_batch(self, batch: MemoryWriteBatch) -> StoredWriteResult:

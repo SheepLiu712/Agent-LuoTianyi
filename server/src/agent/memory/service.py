@@ -122,9 +122,7 @@ class Memory:
         )
         return ProfileCommitResult(status, UserProfileSnapshot(user_id, description))
 
-    async def write(
-        self, access: MemoryAccess, memory_input: MemoryInput, *, collected_song: bool = False
-    ) -> MemoryWriteResult:
+    async def write(self, access: MemoryAccess, memory_input: MemoryInput) -> MemoryWriteResult:
         """校验访问及输入、组织内容和切片，再委托 Store 完成整个写入。
 
         调用方保证轮次结束及正式材料完整性。成功返回表示 Store 已完成索引；
@@ -139,11 +137,8 @@ class Memory:
                     song_record(memory_input.materials[0]),
                     memory_input.owner_character_id,
                     occurred_at,
-                    collected=collected_song,
                 )
             else:
-                if collected_song:
-                    raise ValueError("collected_song requires song material")
                 result = await self._store.write(prepare(memory_input, self._store.chunker_version))
             return MemoryWriteResult(
                 object_ref=MemoryNodeRef("object", result.object_id),

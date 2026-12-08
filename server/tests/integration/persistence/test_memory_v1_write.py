@@ -728,6 +728,45 @@ def songs_backend(tmp_path):
     engine.dispose()
 
 
+async def test_legacy_song_is_accepted_by_exact_uuid(songs_backend):
+    memory, engine, _, song_db = songs_backend
+    value = song_input(song_id="legacy-target")
+    material = value.materials[0]
+    with Session(song_db) as session:
+        for uuid, introduction in (("legacy-other", "同名的另一首歌"), (material.song_id, material.introduction)):
+            session.add(
+                Song(
+                    uuid=uuid,
+                    name=material.name,
+                    safe_name=material.name,
+                    introduction=introduction,
+                    lyrics=material.lyrics,
+                    uploader=material.uploader,
+                    singers=",".join(material.singers),
+                )
+            )
+        session.commit()
+
+    invalid = replace(value, materials=(replace(material, introduction="不同的简介"),))
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, invalid)
+    first = await memory.write(ACCESS, value)
+    assert first.status == "created"
+    assert await memory.write(ACCESS, value) == replace(first, status="unchanged")
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, invalid)
+
+    query = MemoryQuery("", NOW, "UTC", ("public",), song_id="legacy-target")
+    hits = await memory.search(ACCESS, query, max_candidates=1)
+    assert hits.items[0].object.ref == first.object_ref
+    assert records(engine, objects)[0]["source_record_id"] == "legacy-target"
+    with Session(song_db) as session:
+        assert session.query(Song).count() == 2
+        assert session.get(Song, "legacy-target").index_state == "ready"
+        assert session.get(Song, "legacy-other").introduction == "同名的另一首歌"
+        assert session.get(Song, "legacy-other").input_hash is None
+
+
 async def test_song_pending_before_memory_object_and_retry_is_idempotent(songs_backend, monkeypatch):
     memory, engine, embedder, song_db = songs_backend
     value = song_input(lyrics="春风吹过枫树林" * 100)
