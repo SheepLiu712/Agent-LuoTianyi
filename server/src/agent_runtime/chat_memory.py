@@ -1,6 +1,5 @@
 """从开发运行配置装配正式轮次记忆及独立索引。"""
 
-import tiktoken
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 
@@ -17,8 +16,7 @@ def _reply_counter(config):
 
         tokenizer = Tokenizer.from_file(str(resolve_server_path(config["reply_tokenizer_file"])))
         return lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids)
-    tokenizer = tiktoken.get_encoding("o200k_base")
-    return lambda text: len(tokenizer.encode_ordinary(text))
+    return len
 
 
 def build_chat_memory(config, *, llm_service, database, character_ids):

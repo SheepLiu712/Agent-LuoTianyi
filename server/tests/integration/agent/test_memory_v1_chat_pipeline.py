@@ -9,8 +9,13 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-import src.domain.agent as d
 from sqlalchemy import URL, create_engine, delete, update
+from support.reply_skill import make_reply_skill
+from support.routing_support import Sink, request
+from support.stage_support import cleanup, stimulus
+from support.stage_support import setup as setup_stage
+
+import src.domain.agent as d
 from src.agent import Agent
 from src.agent.context import ContextFactory, ContextIdentity, InteractionContext
 from src.agent.handlers.action.router import ActionRouter
@@ -36,10 +41,6 @@ from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRou
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import ChatRound, User
 from src.infrastructure.persistence.memory.schema import chunks, contents, objects
-from support.reply_skill import make_reply_skill
-from support.routing_support import Sink, request
-from support.stage_support import cleanup, stimulus
-from support.stage_support import setup as setup_stage
 from tests.integration.agent.test_streaming_reply import generator
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
 from tests.integration.persistence.test_memory_v1_write import records
@@ -716,11 +717,12 @@ async def test_a09_search_and_selection_preserve_truncation_in_reply_prompt(setu
     counter = original.memory._search_config.count_tokens
     clipped_size = counter(serialize_candidates(MemoryCandidates((clipped,), True, ("token_limit",))))
     first_size = counter(serialize_candidates(MemoryCandidates((user,), True, ("token_limit",))))
+    empty_size = counter(serialize_candidates(MemoryCandidates((), True, ("token_limit", "node_limit"))))
     limits = {
         "node": {"max_returned_nodes": 1},
         "single_node": {"max_returned_tokens": clipped_size},
         "tiny_remaining": {"max_returned_tokens": first_size + 1},
-        "empty": {"max_returned_tokens": 32},
+        "empty": {"max_returned_tokens": empty_size},
         "tiny_selection": {"max_returned_nodes": 1},
     }
     budget = MemoryBudget(10, 1) if limit == "tiny_selection" else None
@@ -765,19 +767,35 @@ async def test_budget_only_empty_selection_reaches_the_model_as_a_scope_notice(s
     assert "回复记忆预算省略了部分相关材料" in env.model.prompts[-1]["extra_knowledge"]
 
 
-async def test_default_tokenizer_keeps_chinese_memory_that_fits_token_limit(setup):
+async def test_default_counter_applies_chinese_character_limit(setup):
     configure, _ = setup
     original, _ = configure(maximum=1)
     chinese = "周五答辩需要带讲稿和学生证。" * 15
     await original.memory.write(MemoryAccess(CHARACTER, USER), fact("chinese", chinese))
     result = await search(original, original.context(), chinese, 1)
     encoded = serialize_candidates(result)
-    count = _reply_counter({})(encoded)
-    assert count < len(encoded.encode("utf-8"))
+    counter = _reply_counter({})
+    count = len(encoded)
+    assert counter(chinese) == len(chinese) < len(chinese.encode("utf-8"))
+    assert counter(encoded) == count
     fitting, _ = configure(maximum=1, limits={"max_returned_tokens": count})
     assert texts(await search(fitting, fitting.context(), chinese, 1)) == [chinese]
     narrow, _ = configure(maximum=1, limits={"max_returned_tokens": count - 1})
     assert (await search(narrow, narrow.context(), chinese, 1)).truncated
+
+
+def test_reply_counter_loads_configured_local_tokenizer(tmp_path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import WhitespaceSplit
+
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "周五答辩": 1}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = WhitespaceSplit()
+    path = tmp_path / "tokenizer.json"
+    tokenizer.save(str(path))
+
+    counter = _reply_counter({"reply_tokenizer_file": str(path)})
+    assert counter("周五答辩 周五答辩") == 2
 
 
 async def test_chat_followup_query_preserves_current_input_with_bounded_recent_dialogue(setup):
