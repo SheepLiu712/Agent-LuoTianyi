@@ -1,0 +1,238 @@
+"""复核已召回材料，按回复任务重排并分配预算。"""
+
+import json
+from dataclasses import asdict, replace
+
+from src.infrastructure.models.rerank import RerankModule, RerankResponse
+from src.infrastructure.persistence.memory.records import ContentRow, MemorySnapshot
+from src.infrastructure.persistence.memory.store import MemoryStore
+
+from ._input import identifier, material, source
+from ._presentation import MemorySearchConfig, candidate
+from ._query import visible
+from .contracts import (
+    ExcludedMemory,
+    MemoryAccess,
+    MemoryBudget,
+    MemoryCandidate,
+    MemoryCandidates,
+    MemoryContentView,
+    MemoryNodeRef,
+    MemoryObjectView,
+    MemorySelectionContext,
+    SelectedMemories,
+    SelectedMemory,
+)
+
+
+def _check_ref(ref: MemoryNodeRef, node_type: str) -> None:
+    if not isinstance(ref, MemoryNodeRef):
+        raise TypeError("candidate references must be MemoryNodeRef")
+    if ref.node_type != node_type:
+        raise ValueError(f"candidate reference must identify a {node_type} node")
+    identifier(ref.node_id, "node_id")
+
+
+def _check_candidate(item: MemoryCandidate) -> None:
+    if not isinstance(item, MemoryCandidate) or not isinstance(item.object, MemoryObjectView):
+        raise TypeError("candidates must contain MemoryCandidate with MemoryObjectView")
+    _check_ref(item.object.ref, "object")
+    if not isinstance(item.materials, tuple) or type(item.truncated) is not bool:
+        raise TypeError("candidate requires a materials tuple and a boolean truncated flag")
+    if not item.materials:
+        raise ValueError("candidate materials must not be empty")
+    for entry in item.materials:
+        if not isinstance(entry, MemoryContentView) or not isinstance(entry.text, str):
+            raise TypeError("candidate materials must be MemoryContentView with string text")
+        _check_ref(entry.content_ref, "content")
+        if entry.content_ref != item.materials[0].content_ref:
+            raise ValueError("candidate materials must reference the same content node")
+
+
+def validate_selection(
+    access: MemoryAccess,
+    candidates: tuple[MemoryCandidates, ...],
+    context: MemorySelectionContext,
+    budget: MemoryBudget,
+    character_ids: frozenset[str],
+) -> None:
+    if not isinstance(access, MemoryAccess) or not isinstance(candidates, tuple):
+        raise TypeError("select requires MemoryAccess and a tuple of candidate batches")
+    if not isinstance(context, MemorySelectionContext) or not isinstance(budget, MemoryBudget):
+        raise TypeError("select requires MemorySelectionContext and MemoryBudget")
+    identifier(access.character_id, "character_id")
+    identifier(access.user_id, "user_id", optional=True)
+    if access.character_id not in character_ids:
+        raise ValueError("unknown character")
+    _validate_context(context)
+    if any(type(limit) is not int or limit <= 0 for limit in (budget.max_items, budget.max_tokens)):
+        raise ValueError("selection budget limits must be positive integers")
+    for batch in candidates:
+        _validate_batch(batch)
+
+
+def _validate_context(context: MemorySelectionContext) -> None:
+    identifier(context.reply_text, "reply_text")
+    if not isinstance(context.user_profile, str):
+        raise TypeError("user_profile must be a string")
+    if not isinstance(context.recent_materials, tuple) or not isinstance(context.present_source_refs, tuple):
+        raise TypeError("recent_materials and present_source_refs must be tuples")
+    for entry in context.recent_materials:
+        material(entry)
+    for ref in context.present_source_refs:
+        source(ref)
+
+
+def _validate_batch(batch: MemoryCandidates) -> None:
+    if not isinstance(batch, MemoryCandidates):
+        raise TypeError("candidates must contain MemoryCandidates")
+    if not isinstance(batch.items, tuple) or type(batch.truncated) is not bool:
+        raise TypeError("candidate batch requires an items tuple and a boolean truncated flag")
+    for item in batch.items:
+        _check_candidate(item)
+
+
+def _material_subset(
+    supplied: MemoryCandidate, stored: MemoryCandidate, row: ContentRow, present: set[tuple[str, str]]
+) -> tuple[MemoryContentView, ...]:
+    entries = stored.materials
+    if supplied.truncated:
+        if len(supplied.materials) > len(entries):
+            raise ValueError("truncated candidate exceeds stored material count")
+        # 召回截短的是整个节点的前缀，按原位置绑定来源并使用收到的文本。
+        kept = []
+        for actual, clipped in zip(entries[: len(supplied.materials)], supplied.materials, strict=True):
+            if not clipped.text or not actual.text.startswith(clipped.text):
+                raise ValueError("truncated candidate text is not a stored prefix")
+            kept.append(replace(actual, text=clipped.text))
+        entries = tuple(kept)
+    return tuple(
+        entry
+        for entry, mapping in zip(entries, row["material_map"])
+        if (mapping["source_namespace"], mapping["source_record_id"]) not in present
+    )
+
+
+def _group(
+    access: MemoryAccess,
+    items: tuple[MemoryCandidate, ...],
+    snapshot: MemorySnapshot,
+    present: set[tuple[str, str]],
+) -> tuple[tuple[SelectedMemory, ...], list[ExcludedMemory]]:
+    objects = {row["id"]: row for row in snapshot.objects}
+    contents = {row["id"]: row for row in snapshot.contents}
+    scopes = ("public", "character", "user")
+    grouped: dict[MemoryNodeRef, list[tuple[int, MemoryCandidate]]] = {}
+    seen: set[MemoryNodeRef] = set()
+    excluded = []
+    for item in items:
+        ref = item.materials[0].content_ref
+        row = contents.get(ref.node_id)
+        obj = objects.get(row["object_id"]) if row is not None else None
+        if row is None or obj is None:
+            excluded.append(ExcludedMemory(ref, "unavailable"))
+            continue
+        if (row["object_id"], row["content_kind"], obj["kind"]) != (
+            item.object.ref.node_id,
+            item.content_kind,
+            item.object.kind,
+        ):
+            raise ValueError("candidate object or content kind does not match stored identity")
+        if not visible(row, access, scopes) or not visible(obj, access, scopes):
+            excluded.append(ExcludedMemory(ref, "access_revoked"))
+            continue
+        if ref in seen:
+            excluded.append(ExcludedMemory(ref, "duplicate"))
+            continue
+        seen.add(ref)
+        stored = candidate(row, obj)
+        materials = _material_subset(item, stored, row, present)
+        if not materials:
+            excluded.append(ExcludedMemory(ref, "already_in_context"))
+            continue
+        kept = replace(stored, materials=materials, truncated=item.truncated)
+        grouped.setdefault(stored.object.ref, []).append((row["position"], kept))
+    return tuple(_merge(group) for group in grouped.values()), excluded
+
+
+def _merge(group: list[tuple[int, MemoryCandidate]]) -> SelectedMemory:
+    group.sort(key=lambda entry: (entry[0], entry[1].materials[0].content_ref.node_id))
+    return SelectedMemory(
+        group[0][1].object,
+        tuple(entry for _, item in group for entry in item.materials),
+        any(item.truncated for _, item in group),
+    )
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=lambda d: d.isoformat())
+
+
+def _count(items: list[SelectedMemory], source_truncated: bool, config: MemorySearchConfig) -> int:
+    # 预算计量进入回复的正文、标签和截断状态，排除诊断与派生计数不占回复预算。
+    body = _json({"items": [asdict(item) for item in items], "source_truncated": source_truncated})
+    count = config.count_tokens(body)
+    if type(count) is not int or count < 0:
+        raise ValueError("token counter must return a nonnegative integer")
+    return count
+
+
+def _apply_budget(
+    units: tuple[SelectedMemory, ...],
+    hits: RerankResponse,
+    excluded: list[ExcludedMemory],
+    source_truncated: bool,
+    budget: MemoryBudget,
+    config: MemorySearchConfig,
+) -> SelectedMemories:
+    selected = []
+    count = 0
+    for hit in sorted(hits, key=lambda hit: hit.score, reverse=True):
+        unit = units[hit.index]
+        if len(selected) < budget.max_items:
+            size = _count([*selected, unit], source_truncated, config)
+            if size <= budget.max_tokens:
+                selected.append(unit)
+                count = size
+                continue
+        excluded.extend(ExcludedMemory(ref, "budget") for ref in _content_refs(unit))
+    ranked = {hit.index for hit in hits}
+    for index, unit in enumerate(units):
+        if index not in ranked:
+            excluded.extend(ExcludedMemory(ref, "irrelevant") for ref in _content_refs(unit))
+    return SelectedMemories(tuple(selected), tuple(excluded), count, source_truncated)
+
+
+def _content_refs(unit: SelectedMemory) -> tuple[MemoryNodeRef, ...]:
+    return tuple(dict.fromkeys(entry.content_ref for entry in unit.materials))
+
+
+async def select(
+    store: MemoryStore,
+    reranker: RerankModule | None,
+    config: MemorySearchConfig | None,
+    access: MemoryAccess,
+    candidates: tuple[MemoryCandidates, ...],
+    context: MemorySelectionContext,
+    budget: MemoryBudget,
+) -> SelectedMemories:
+    source_truncated = any(batch.truncated for batch in candidates)
+    items = tuple(item for batch in candidates for item in batch.items)
+    if not items:
+        return SelectedMemories((), (), 0, source_truncated)
+    present = {(ref.namespace, ref.record_id) for ref in context.present_source_refs}
+    units, excluded = _group(access, items, await store.snapshot(), present)
+    if not units:
+        return SelectedMemories((), tuple(excluded), 0, source_truncated)
+    if reranker is None or config is None:
+        raise RuntimeError("select requires a reranker and the reply token counter")
+    query = _json(
+        {
+            "reply_text": context.reply_text,
+            "recent_materials": [{"speaker": entry.speaker, "text": entry.text} for entry in context.recent_materials],
+            "user_profile": context.user_profile,
+        }
+    )
+    texts = tuple(_json([{"speaker": entry.speaker, "text": entry.text} for entry in unit.materials]) for unit in units)
+    hits = await reranker.rerank(query, texts)
+    return _apply_budget(units, hits, excluded, source_truncated, budget, config)

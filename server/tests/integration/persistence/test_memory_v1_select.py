@@ -1,0 +1,241 @@
+"""从真实 SQLite 正本检查回复前的独立权限复核、整理与预算。"""
+
+import json
+from dataclasses import asdict, replace
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import delete, update
+
+from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
+from src.agent.memory.contracts import (
+    ExcludedMemory,
+    MemoryAccess,
+    MemoryBudget,
+    MemoryCandidates,
+    MemoryNodeRef,
+    MemorySelectionContext,
+    MemorySourceRef,
+)
+from src.infrastructure.models.rerank import RerankHit, RerankModule
+from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
+from tests.integration.persistence.test_memory_v1_search import fact, query, texts
+from tests.integration.persistence.test_memory_v1_write import ACCESS, NOW, round_input
+from tests.integration.persistence.test_memory_v1_write import setup as database  # noqa: F401
+
+CONTEXT = MemorySelectionContext("准备回复答辩安排", (), (), "")
+BUDGET = MemoryBudget(10, 20_000)
+
+
+@pytest.fixture
+def backend(database):  # noqa: F811
+    original, engine, _ = database
+    interface = AsyncMock()
+
+    async def rank(_query, documents):
+        return tuple(RerankHit(index, 1.0 / (index + 1)) for index in range(len(documents)))
+
+    interface.rerank.side_effect = rank
+
+    def configure(**limits):
+        return Memory(
+            store=original._store,
+            character_ids=frozenset({"luotianyi", "other"}),
+            search_config=MemorySearchConfig(count_tokens=len, **limits),
+            reranker=RerankModule("Memory", interface),
+        )
+
+    return configure, engine, interface.rerank
+
+
+@pytest.mark.asyncio
+async def test_select_merges_batches_and_uses_sql_order_and_message_sources(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    value = round_input()
+    first, second, *rest = value.materials
+    second = replace(second, occurred_at=NOW + timedelta(seconds=1))
+    await memory.write(ACCESS, replace(value, materials=(first, second, *rest)))
+    other = await memory.write(ACCESS, fact("slides", "答辩幻灯片共五页"))
+    full = await memory.search(ACCESS, query(), max_candidates=5)
+    rerank.assert_not_awaited()
+    by_kind = {item.content_kind: item for item in full.items}
+    user, character, statement = (by_kind[kind] for kind in ("user_turn", "character_turn", "statement"))
+    context = MemorySelectionContext("准备回复", (first,), (first.source_ref,), "用户正在准备毕业答辩")
+    result = await memory.select(
+        ACCESS, (MemoryCandidates((character,)), MemoryCandidates((user, character, statement))), context, BUDGET
+    )
+    assert texts(result) == [second.text, *[entry.text for entry in rest], "答辩幻灯片共五页"]
+    assert result.items[0].materials[0].speaker == second.speaker
+    assert result.items[0].materials[0].speaker_id == second.speaker_id
+    assert result.items[0].materials[0].occurred_at == second.occurred_at
+    assert result.items[1].object.ref == other.object_ref
+    assert result.excluded == (ExcludedMemory(character.materials[0].content_ref, "duplicate"),)
+    rerank.assert_awaited_once()
+    model_query, documents = rerank.call_args.args
+    assert json.loads(model_query) == {
+        "reply_text": "准备回复",
+        "recent_materials": [{"speaker": "user", "text": first.text}],
+        "user_profile": "用户正在准备毕业答辩",
+    }
+    assert [item["text"] for item in json.loads(documents[0])] == [second.text, *[entry.text for entry in rest]]
+
+
+@pytest.mark.asyncio
+async def test_context_already_has_entire_side_or_round(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    value = round_input()
+    await memory.write(ACCESS, value)
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    user_only = replace(CONTEXT, present_source_refs=tuple(entry.source_ref for entry in value.materials[:2]))
+    result = await memory.select(ACCESS, (batch,), user_only, BUDGET)
+    assert texts(result) == [entry.text for entry in value.materials[2:]]
+    assert [entry.reason for entry in result.excluded] == ["already_in_context"]
+    full = replace(CONTEXT, present_source_refs=tuple(entry.source_ref for entry in value.materials))
+    rerank.reset_mock()
+    result = await memory.select(ACCESS, (batch,), full, BUDGET)
+    assert not result.items and result.token_count == 0
+    assert [entry.reason for entry in result.excluded] == ["already_in_context", "already_in_context"]
+    rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_search_truncation_is_not_restored_after_context_dedup(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    await memory.write(ACCESS, round_input())
+    full = await memory.search(ACCESS, query(), max_candidates=1)
+    user = next(item for item in full.items if item.content_kind == "user_turn")
+    first, second = user.materials
+    cut_user = replace(user, materials=(first, replace(second, text="帮我")), truncated=True)
+    limit = len(serialize_candidates(MemoryCandidates((cut_user,), True, ("token_limit",))))
+    clipped = await configure(max_returned_tokens=limit).search(ACCESS, query(), max_candidates=1)
+    assert clipped.items == (cut_user,)
+    context = replace(CONTEXT, present_source_refs=(MemorySourceRef("chat_message", "u1"),))
+    result = await memory.select(ACCESS, (clipped,), context, BUDGET)
+    assert texts(result) == ["帮我"]
+    assert result.source_truncated and result.items[0].source_truncated
+    assert "检查讲稿" not in rerank.call_args.args[1][0]
+    node_limited = await configure(max_returned_nodes=1).search(ACCESS, query(), max_candidates=1)
+    result = await memory.select(ACCESS, (node_limited,), CONTEXT, BUDGET)
+    assert result.source_truncated and not result.items[0].source_truncated
+    empty = await configure(max_returned_tokens=100).search(ACCESS, query(), max_candidates=1)
+    rerank.reset_mock()
+    result = await memory.select(ACCESS, (empty,), CONTEXT, BUDGET)
+    assert empty.truncated and result.source_truncated and not result.items and result.token_count == 0
+    rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rank_then_apply_independent_whole_unit_budgets(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    round_result = await memory.write(ACCESS, round_input())
+    short = await memory.write(ACCESS, fact("short", "答辩"))
+    irrelevant = await memory.write(ACCESS, fact("irrelevant", "答辩文档测试"))
+    batch = await memory.search(ACCESS, query(), max_candidates=5, association="none")
+    order = list(dict.fromkeys(item.object.ref for item in batch.items))
+    rerank.side_effect = None
+    rerank.return_value = (
+        RerankHit(order.index(short.object_ref), 0.2),
+        RerankHit(order.index(round_result.object_ref), 0.9),
+    )
+    roomy = await memory.select(ACCESS, (batch,), CONTEXT, BUDGET)
+    assert [item.object.ref for item in roomy.items] == [round_result.object_ref, short.object_ref]
+    assert roomy.excluded == (ExcludedMemory(MemoryNodeRef("content", irrelevant.memory_ids[0]), "irrelevant"),)
+    item_limited = await memory.select(ACCESS, (batch,), CONTEXT, MemoryBudget(1, BUDGET.max_tokens))
+    assert item_limited.items == roomy.items[:1]
+    assert ExcludedMemory(MemoryNodeRef("content", short.memory_ids[0]), "budget") in item_limited.excluded
+    selected_text = json.dumps(
+        {"items": [asdict(roomy.items[1])], "source_truncated": False},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=lambda d: d.isoformat(),
+    )
+    token_limited = await memory.select(ACCESS, (batch,), CONTEXT, MemoryBudget(10, len(selected_text)))
+    assert token_limited.items == roomy.items[1:]
+    assert token_limited.token_count == len(selected_text)
+    assert {item.content_ref.node_id for item in token_limited.excluded if item.reason == "budget"} == set(
+        round_result.memory_ids
+    )
+    tiny = await memory.select(ACCESS, (batch,), CONTEXT, MemoryBudget(10, 1))
+    assert not tiny.items and tiny.token_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["remove_content", "revoke_content", "remove_object", "revoke_object"])
+async def test_select_rechecks_current_content_and_object_without_cascade(backend, action):
+    configure, engine, rerank = backend
+    memory = configure()
+    written = await memory.write(ACCESS, round_input())
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    user_id, character_id = written.memory_ids
+    table, target = (contents, user_id) if action.endswith("content") else (objects, written.object_ref.node_id)
+    remove = action.startswith("remove")
+    decision = delete(table) if remove else update(table).values(subject_user_id="another-user")
+    with engine.begin() as conn:
+        if remove:
+            ids = (user_id,) if table is contents else written.memory_ids
+            conn.execute(delete(chunks).where(chunks.c.content_id.in_(ids)))
+        if action == "remove_object":
+            conn.execute(delete(contents).where(contents.c.object_id == target))
+            conn.execute(delete(acceptances).where(acceptances.c.object_id == target))
+        conn.execute(decision.where(table.c.id == target))
+    result = await memory.select(ACCESS, (batch,), CONTEXT, BUDGET)
+    reason = "unavailable" if remove else "access_revoked"
+    assert ExcludedMemory(MemoryNodeRef("content", user_id), reason) in result.excluded
+    if table is objects:
+        assert not result.items
+        assert ExcludedMemory(MemoryNodeRef("content", character_id), reason) in result.excluded
+        rerank.assert_not_awaited()
+    else:
+        assert texts(result) == ["好", "到时候一起检查"]
+        assert not result.items[0].source_truncated
+        assert "周五答辩" not in rerank.call_args.args[1][0]
+
+
+@pytest.mark.asyncio
+async def test_select_rejects_invalid_arguments_and_candidate_identity_before_model(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    await memory.write(ACCESS, round_input())
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    first, second = batch.items
+    for access, candidates, context, budget, error in (
+        ("invalid", (batch,), CONTEXT, BUDGET, TypeError),
+        (MemoryAccess("", None), (batch,), CONTEXT, BUDGET, ValueError),
+        (ACCESS, [batch], CONTEXT, BUDGET, TypeError),
+        (ACCESS, (batch,), {}, BUDGET, TypeError),
+        (ACCESS, (batch,), replace(CONTEXT, reply_text=" "), BUDGET, ValueError),
+        (ACCESS, (batch,), replace(CONTEXT, present_source_refs=("u1",)), BUDGET, TypeError),
+        (ACCESS, (batch,), CONTEXT, MemoryBudget(True, 100), ValueError),
+        (ACCESS, (batch,), CONTEXT, MemoryBudget(1, 0), ValueError),
+    ):
+        with pytest.raises(error):
+            await memory.select(access, candidates, context, budget)
+    for malformed in (
+        replace(first, materials=()),
+        replace(first, materials=first.materials + second.materials),
+        replace(first, object=replace(first.object, ref=first.materials[0].content_ref)),
+        replace(first, object=replace(first.object, ref=MemoryNodeRef("object", "wrong-parent"))),
+        replace(first, content_kind="statement"),
+    ):
+        with pytest.raises(ValueError):
+            await memory.select(ACCESS, (MemoryCandidates((malformed,)),), CONTEXT, BUDGET)
+    rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_reranker_does_not_fall_back_to_recall_order(database):  # noqa: F811
+    memory, _, _ = database
+    await memory.write(ACCESS, round_input())
+    reader = Memory(
+        store=memory._store,
+        character_ids=frozenset({ACCESS.character_id}),
+        search_config=MemorySearchConfig(count_tokens=len),
+    )
+    batch = await reader.search(ACCESS, query(), max_candidates=1)
+    with pytest.raises(RuntimeError, match="requires a reranker"):
+        await reader.select(ACCESS, (batch,), CONTEXT, BUDGET)

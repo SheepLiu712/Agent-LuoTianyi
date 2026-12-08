@@ -14,6 +14,8 @@ from src.utils.logger import get_logger
 
 from .decision.interface import DecisionAPIFactory, DecisionAPIInterface
 from .decision.module import DecisionModule
+from .rerank.interface import RerankAPIFactory, RerankAPIInterface
+from .rerank.module import RerankModule
 
 
 class LLMService:
@@ -42,6 +44,8 @@ class LLMService:
         self.audio_model_modules: Dict[str, AudioModelModule] = {}
         self.decision_interfaces: dict[str, DecisionAPIInterface] = self._create_decision_interfaces()
         self.decision_modules: dict[str, DecisionModule] = {}
+        self.rerank_interfaces: dict[str, RerankAPIInterface] = self._create_rerank_interfaces()
+        self.rerank_modules: dict[str, RerankModule] = {}
 
     def ensure_dependencies(self) -> None:
         """检查 LLM 服务的基础依赖已经初始化。"""
@@ -57,6 +61,8 @@ class LLMService:
             "audio_model_modules": self.audio_model_modules,
             "decision_interfaces": self.decision_interfaces,
             "decision_modules": self.decision_modules,
+            "rerank_interfaces": self.rerank_interfaces,
+            "rerank_modules": self.rerank_modules,
         }
         missing = [name for name, value in required.items() if value is None]
         if missing:
@@ -248,4 +254,32 @@ class LLMService:
             raise ValueError(f"嵌入模块已注册: {module_name}")
         module = EmbeddingModule(module_name, interface)
         self.embedding_modules[module_name] = module
+        return module
+
+    def _create_rerank_interfaces(self) -> dict[str, RerankAPIInterface]:
+        configs = self.config.get("available_rerankers", {})
+        if not isinstance(configs, dict):
+            raise ValueError("available_rerankers 必须是对象")
+        interfaces = {}
+        for name, config in configs.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("重排接口名称不能为空")
+            try:
+                interfaces[name] = RerankAPIFactory.create_interface(config)
+            except ValueError:
+                self.logger.error("创建重排接口失败 name=%s", name)
+                raise
+        return interfaces
+
+    def register_rerank_module(self, module_name: str, module_config: dict) -> RerankModule:
+        """使用 rerank.name 引用已配置的供应商接口。"""
+        config = module_config.get("rerank", {})
+        if not isinstance(config, dict) or not isinstance(name := config.get("name"), str):
+            raise ValueError("重排模块需要有效的 rerank.name")
+        if name not in self.rerank_interfaces:
+            raise ValueError(f"重排接口未找到 {name}")
+        if module_name in self.rerank_modules:
+            raise ValueError(f"重排模块已注册 {module_name}")
+        module = RerankModule(module_name, self.rerank_interfaces[name])
+        self.rerank_modules[module_name] = module
         return module
