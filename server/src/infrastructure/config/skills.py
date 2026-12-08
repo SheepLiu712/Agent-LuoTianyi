@@ -18,6 +18,7 @@ _SKILL_NODES = frozenset(
         "explicit_memory_intent",
         "speaking",
         "singing",
+        "singing_decision",
         "image_understanding",
         "audio_understanding",
         "touch_reaction",

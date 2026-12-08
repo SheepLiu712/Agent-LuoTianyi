@@ -22,7 +22,7 @@ def configure(state, monkeypatch):
             "timeout_seconds": 12,
         }
     }
-    config["decision_test_module"] = {"decision": {"name": "singing"}, "other": "preserved"}
+    config["agent_runtime"]["skills"]["singing_decision"] = {"decision": {"name": "singing"}, "other": "preserved"}
     state.shell.config_store.write_raw(config)
     return config
 
@@ -32,7 +32,7 @@ async def test_decision_admin_save_reload_register_and_call(admin_client, monkey
     original = configure(state, monkeypatch)
     view = state.client.get("/admin/api/llm/config", headers=state.headers).json()
     binding = next(item for item in view["module_bindings"] if item["kind"] == "decision")
-    assert binding == {"kind": "decision", "path": "decision_test_module", "interface_name": "singing"}
+    assert binding == {"kind": "decision", "path": "agent_runtime.skills.singing_decision", "interface_name": "singing"}
     interfaces = {"new": {**view["available_decision_models"]["singing"], "timeout_seconds": 9}}
     response = state.client.post(
         "/admin/api/llm/config/apply",
@@ -45,7 +45,10 @@ async def test_decision_admin_save_reload_register_and_call(admin_client, monkey
     assert response.status_code == 200
     assert response.json()["written"], response.json()
     persisted = state.shell.config_store.read_raw()
-    assert persisted["decision_test_module"] == {"decision": {"name": "new"}, "other": "preserved"}
+    assert persisted["agent_runtime"]["skills"]["singing_decision"] == {
+        "decision": {"name": "new"},
+        "other": "preserved",
+    }
     for key in ("available_llms", "available_vlms", "available_audio_models", "available_embeddings"):
         assert persisted["llm_service"].get(key) == original["llm_service"].get(key)
     reloaded = state.client.get("/admin/api/llm/config", headers=state.headers).json()
@@ -53,7 +56,7 @@ async def test_decision_admin_save_reload_register_and_call(admin_client, monkey
     assert "ADMIN_DECISION_KEY" in _collect_llm_api_key_names(persisted)
     resolved = state.shell.config_store.read_resolved()
     service = LLMService(resolved["llm_service"])
-    module = service.register_decision_module("test", resolved["decision_test_module"])
+    module = service.register_decision_module("test", resolved["agent_runtime"]["skills"]["singing_decision"])
     requests = []
 
     def handle(request):

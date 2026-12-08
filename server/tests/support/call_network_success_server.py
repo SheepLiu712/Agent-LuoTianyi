@@ -199,7 +199,11 @@ def _resolve_test_environment(value: object) -> None:
     if isinstance(value, dict):
         for key, child in tuple(value.items()):
             if isinstance(child, str) and child.startswith("$"):
-                value[key] = "offline-config-value"
+                value[key] = (
+                    "https://offline.invalid/compatible-mode/v1/systemone"
+                    if child == "$BAILIAN_DECISION_ENDPOINT"
+                    else "offline-config-value"
+                )
             else:
                 _resolve_test_environment(child)
     elif isinstance(value, list):
