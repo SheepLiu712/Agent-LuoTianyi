@@ -10,7 +10,7 @@ from pathlib import Path
 from cli import check_path
 from deployment_state import DeploymentError, atomic_json
 from plan import check_environment, check_tree, read_package
-from release_contract import effective_config
+from release_contract import effective_config, seed_public_aliases
 from service_control import run
 
 
@@ -99,6 +99,7 @@ def check_startup(root, release, environment, assets, instance):
     with tempfile.TemporaryDirectory(prefix="preflight-", dir=root / "deployments") as directory:
         temporary = Path(directory)
         shutil.copytree(root / "config", temporary / "config")
+        seed_public_aliases(release, temporary / "config")
         config = effective_config(json.loads((release / "config/config.json").read_text()), instance)
         atomic_json(temporary / "config/config.json", config)
         env = {

@@ -104,6 +104,7 @@ def prepare_instance(root: Path) -> None:
     config["llm_service"]["prompt_manager"]["template_dir"] = str(prompts)
     agent = config["agent_runtime"]
     agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
+    agent["chat_memory"]["public_aliases_file"] = str(SERVER_ROOT / "config/public_term_aliases.json")
     agent["omni_prompt_file"] = None
     agent["skills"]["speaking"] = {"enabled": False}
     agent["vector_store"] = {"enabled": False, "vector_store_path": str(paths["DATA"] / "not-created-vectors")}
@@ -136,7 +137,7 @@ def prepare_instance(root: Path) -> None:
         )
     for filename in ("names.txt", "lyrics.txt"):
         (knowledge / filename).write_text("", encoding="utf-8")
-    agent["skills"]["knowledge"]["song_database"] = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
+    agent["chat_memory"]["song_database"] = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
     agent["skills"]["jargon_recognition"]["song_entity_linker"] = {
         "songname_file": str(knowledge / "names.txt"),
         "lyric_file": str(knowledge / "lyrics.txt"),

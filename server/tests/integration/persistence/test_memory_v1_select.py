@@ -20,7 +20,13 @@ from src.agent.memory.contracts import (
 from src.infrastructure.models.rerank import RerankHit, RerankModule
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
-from tests.integration.persistence.test_memory_v1_write import ACCESS, NOW, round_input
+from tests.integration.persistence.test_memory_v1_write import (
+    ACCESS,
+    NOW,
+    round_input,
+    song_input,
+    songs_backend,
+)  # noqa: F401
 from tests.integration.persistence.test_memory_v1_write import setup as database  # noqa: F401
 
 CONTEXT = MemorySelectionContext("准备回复答辩安排", (), (), "")
@@ -278,3 +284,34 @@ async def test_missing_reranker_does_not_fall_back_to_recall_order(database):  #
     batch = await reader.search(ACCESS, query(), max_candidates=1)
     with pytest.raises(RuntimeError, match="requires a reranker"):
         await reader.select(ACCESS, (batch,), CONTEXT, BUDGET)
+
+
+async def test_select_deduplicates_real_lyric_windows_without_restoring_truncation(songs_backend):
+    original, _, _, _ = songs_backend
+    lyrics = "北斗星下的纸飞机" * 100
+    await original.write(ACCESS, song_input(lyrics=lyrics))
+    request = query("北斗星下的纸飞机", kinds=("song",))
+    direct = await original.search(ACCESS, request, max_candidates=6, association="none")
+    windows = tuple(item for item in direct.items if item.content_kind == "lyrics")
+    assert len(windows) > 1
+    assert {item.materials[0].text for item in windows} == {lyrics}
+
+    interface = AsyncMock()
+    interface.rerank.return_value = (RerankHit(0, 1.0),)
+    memory = Memory(
+        store=original._store,
+        character_ids=frozenset({"luotianyi"}),
+        search_config=MemorySearchConfig(len, max_returned_tokens=500),
+        reranker=RerankModule("Memory", interface),
+    )
+    clipped = await memory.search(ACCESS, request, max_candidates=1)
+    assert clipped.truncated and clipped.items[0].content_kind == "lyrics"
+    material = clipped.items[0].materials[0]
+    assert len(material.text) < len(lyrics)
+    result = await memory.select(ACCESS, (clipped, clipped), CONTEXT, BUDGET)
+    assert result.source_truncated
+    assert result.items[0].source_truncated
+    assert result.items[0].materials == (material,)
+    selected = await memory.select(ACCESS, (MemoryCandidates(windows),), CONTEXT, BUDGET)
+    assert len(selected.items[0].materials) == 1
+    assert selected.items[0].materials[0].text == lyrics

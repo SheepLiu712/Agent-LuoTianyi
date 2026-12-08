@@ -10,6 +10,9 @@ from support.retrieval import song_material
 from support.users import seed_authenticated_user
 
 import src.domain.agent as d
+from src.agent.memory.contracts import MemoryAccess, MemoryQuery
+from tests.integration.agent.test_song_knowledge_acceptance import writer as song_writer
+from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
 from src.agent.handlers.stimulus.citywalk import CitywalkObservationHandler
 from src.agent.handlers.stimulus.song_learned import SongLearnedHandler
@@ -17,7 +20,6 @@ from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.agent.skills.expression.song_learning import SongLearningTasks
-from src.agent.skills.memory_write import MemoryWriteResult, MemoryWriteStatus
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 from src.world.citywalk.task import CitywalkTask
 from src.world.dynamic_interaction.task import DynamicInteractionTask
@@ -57,18 +59,6 @@ class FakeFactSink:
     async def submit(self, fact):
         self.facts.append(fact)
         return True
-
-
-class FakeMemory:
-    """记录学会经验写入，默认成功。"""
-
-    def __init__(self):
-        self.calls = []
-
-    async def commit_fact(self, invocation, *, fact):
-        user_id, content = None, fact.content
-        self.calls.append((user_id, content))
-        return MemoryWriteResult(MemoryWriteStatus.CREATED, ("memory-1",), fact.source_id)
 
 
 @pytest.fixture(scope="function")
@@ -208,7 +198,7 @@ def test_citywalk_completion_publishes_global_dynamic(db_manager: DatabaseManage
     assert report["dynamic_content"] == "今天在上海的武康路散步，风很舒服。"
 
 
-def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager):
+def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, songs_backend, monkeypatch):
     """学会新歌后由 Agent 侧写经验并发布动态，world 只投递学会事实。"""
     user = seed_authenticated_user(db_manager, "songuser")
 
@@ -226,7 +216,7 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager):
             return True
 
         def try_learn_pending(self):
-            return SimpleNamespace(learned=["告死鸟"], abandoned=[], awaiting=[])
+            return SimpleNamespace(learned=["告死鸟", "纸飞机"], abandoned=[], awaiting=[])
 
     class FakeEventStore:
         async def add_event(self, payload):
@@ -269,10 +259,63 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager):
 
     result = asyncio.run(task.run_once())
     assert result.ok is True
-    assert result.data["submitted_count"] == 1
+    assert result.data["submitted_count"] == 2
+    assert {fact.song_id for fact in sink.facts} == {"告死鸟", "纸飞机"}
+    assert len({fact.learning_job_id for fact in sink.facts}) == 1
+    memory, _, _, _ = songs_backend
+    handler = SongLearnedHandler("luotianyi", song_writer(memory), publishing, song_material(FakeSinging()))
+    publish = publishing.publish
 
-    fact = sink.facts[0]
-    request = d.HandleStimulusRequest(
+    async def publish_one(invocation, *, draft, publication):
+        from src.agent.skills.expression.dynamic import DynamicPublicationError
+
+        if publication.source.source_id == "纸飞机":
+            raise DynamicPublicationError("动态落库失败")
+        return await publish(invocation, draft=draft, publication=publication)
+
+    monkeypatch.setattr(publishing, "publish", publish_one)
+
+    for _ in range(2):
+        for fact in sink.facts:
+            request = _song_learned_request(fact)
+            plan_sink = PlanSink()
+            handling = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
+            assert handling.request_status is d.HandlingRequestStatus.COMPLETED
+            plan = plan_sink.plans[0]
+            action_result = asyncio.run(
+                PublishDynamicHandler("luotianyi", publishing).realize(
+                    plan.actions[0],
+                    d.ExecutionContext(
+                        execution_id="e",
+                        interaction_id="wi",
+                        current_interaction_revision=1,
+                        cancellation=d.CancellationToken(),
+                    ),
+                    None,
+                )
+            )
+            if fact.song_id == "纸飞机":
+                assert action_result.status is d.ActionExecutionStatus.FAILED
+                assert action_result.error_code is d.ExecutionErrorCode.DEPENDENCY_UNAVAILABLE
+            else:
+                assert action_result.effect_ref.kind is d.EffectKind.DYNAMIC_POST
+
+    query = MemoryQuery("学会了新歌", sink.facts[0].completed_at, "UTC", ("character",), kinds=("fact",))
+    captured = asyncio.run(memory.search(MemoryAccess("luotianyi", None), query, max_candidates=10))
+    assert len(captured.items) == 2
+    actual = {(item.materials[0].text, item.materials[0].occurred_at) for item in captured.items}
+    assert actual == {
+        (f"学会了新歌《{fact.song_id}》（学习任务 {fact.learning_job_id}）", fact.completed_at) for fact in sink.facts
+    }
+    assert not asyncio.run(memory.search(MemoryAccess("other", None), query, max_candidates=10)).items
+    feed = db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])
+    assert feed["items"][0]["source_type"] == "song_learned"
+    assert feed["items"][0]["content"]
+    assert [item["source_id"] for item in feed["items"]] == ["告死鸟"]
+
+
+def _song_learned_request(fact: d.SongLearned) -> d.HandleStimulusRequest:
+    return d.HandleStimulusRequest(
         request_id="req",
         stimulus=fact,
         interaction=d.WorldInteractionSnapshot(
@@ -292,34 +335,6 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager):
         ),
         cancellation=d.CancellationToken(),
     )
-    plan_sink = PlanSink()
-    handling = asyncio.run(
-        SongLearnedHandler(
-            "luotianyi",
-            FakeMemory(),
-            publishing,
-            song_material(FakeSinging()),
-        ).handle(request, _emitter(request, plan_sink))
-    )
-    plan = plan_sink.plans[0]
-    action_result = asyncio.run(
-        PublishDynamicHandler("luotianyi", publishing).realize(
-            plan.actions[0],
-            d.ExecutionContext(
-                execution_id="e",
-                interaction_id="wi",
-                current_interaction_revision=1,
-                cancellation=d.CancellationToken(),
-            ),
-            None,
-        )
-    )
-    assert handling.request_status is d.HandlingRequestStatus.COMPLETED
-    assert action_result.effect_ref.kind is d.EffectKind.DYNAMIC_POST
-
-    feed = db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])
-    assert feed["items"][0]["source_type"] == "song_learned"
-    assert feed["items"][0]["content"]  # 内容不为空
 
 
 def test_learned_song_dynamic_is_idempotent_by_character_and_song(
@@ -331,11 +346,17 @@ def test_learned_song_dynamic_is_idempotent_by_character_and_song(
     from support.skill_support import invocation
 
     from src.agent.skills.expression.dynamic import DynamicDraft, DynamicPublication
+
     publishing = _publishing(dynamic_operations)
-    publication = DynamicPublication(d.DynamicSource(source_type="song_learned", source_id="告死鸟"),
-                                     d.Visibility.GLOBAL, None)
-    first = asyncio.run(publishing.publish(invocation(user_id=None), draft=DynamicDraft("学会了《告死鸟》"), publication=publication))
-    second = asyncio.run(publishing.publish(invocation(user_id=None), draft=DynamicDraft("相同来源的新草稿"), publication=publication))
+    publication = DynamicPublication(
+        d.DynamicSource(source_type="song_learned", source_id="告死鸟"), d.Visibility.GLOBAL, None
+    )
+    first = asyncio.run(
+        publishing.publish(invocation(user_id=None), draft=DynamicDraft("学会了《告死鸟》"), publication=publication)
+    )
+    second = asyncio.run(
+        publishing.publish(invocation(user_id=None), draft=DynamicDraft("相同来源的新草稿"), publication=publication)
+    )
     assert first.identifier == second.identifier
     assert first.created is True
     assert second.created is False

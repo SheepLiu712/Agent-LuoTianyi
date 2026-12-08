@@ -805,7 +805,7 @@ async def test_a30_omni_reverifies_pool_and_requires_fresh_search_for_new_object
     context = await ContextFactory(character_id=ACCESS.character_id, database=_ContextDatabase()).create(
         str(call_id), user_id=ACCESS.user_id, mode=ConversationMode.CALL, requested_at=datetime(2026, 11, 1)
     )
-    retrieval = MemoryRetrievalSkill({}, memories={}, singing=None, knowledge=None, memory=memory)
+    retrieval = MemoryRetrievalSkill({}, memories={}, memory=memory)
     lookup = LookupCallMemoryHandler(retrieval)
     action = d.LookupCallMemory(action_id="lookup", response_id="r1", tool_call_id="t1", query="周五答辩")
 

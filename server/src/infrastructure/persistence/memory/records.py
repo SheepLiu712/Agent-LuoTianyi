@@ -97,6 +97,26 @@ class FragmentInput(TypedDict):
     chunk_text: str
 
 
+class SongRecord(TypedDict):
+    uuid: str
+    name: str
+    aliases: tuple[str, ...]
+    introduction: str
+    lyrics: str | None
+    uploader: str | None
+    singers: tuple[str, ...]
+    lyric_keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AcceptedSong:
+    record: SongRecord
+    owner: str
+    occurred_at: str | None
+    input_hash: str
+    object_id: str
+
+
 @dataclass(frozen=True)
 class MemoryWriteBatch:
     """同一次接纳的完整正本与切片；上游已校验业务结构和权限。"""

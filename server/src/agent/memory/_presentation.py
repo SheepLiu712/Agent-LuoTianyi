@@ -53,6 +53,8 @@ def candidate(node: dict, obj: dict) -> MemoryCandidate:
         )
         for m in node["material_map"]
     )
+    if obj["kind"] == "song" and len(materials) != 1:
+        raise ValueError("song content requires a single stored material")
     if not materials or any(not m.text for m in materials):
         raise ValueError("invalid stored material mapping")
     return MemoryCandidate(

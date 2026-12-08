@@ -167,3 +167,35 @@ def test_legacy_draft_preserves_new_model_configuration(admin_client, monkeypatc
     assert not any(
         item["name"].startswith("embedding.") for item in admin_client.shell.validator.validate(legacy)["items"]
     )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "{broken",
+        "{}",
+        "[1]",
+        '[{"alias":"教主","canonical_name":"ilem","description":1}]',
+        '[{"alias":" ","canonical_name":"ilem","description":""}]',
+        '[{"alias":"教主","canonical_name":" ","description":""}]',
+        '[{"alias":"教主","canonical_name":"ilem","description":""},'
+        '{"alias":" 教主 ","canonical_name":"other","description":""}]',
+    ],
+)
+def test_admin_and_runtime_reject_same_invalid_public_alias_file(raw, tmp_path):
+    from types import SimpleNamespace
+
+    from src.agent_runtime.chat_memory import build_chat_memory
+
+    filename = tmp_path / "public_term_aliases.json"
+    if raw is not None:
+        filename.write_text(raw, encoding="utf-8")
+    chat_memory = {"public_aliases_file": str(filename)}
+    validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.env"))
+    entries = validator._validate_core_resources({"agent_runtime": {"chat_memory": chat_memory}})
+    item = next(item for item in entries if item.name == "agent_runtime.chat_memory.public_aliases_file")
+    assert item.status == "error"
+    with pytest.raises(ValueError, match="公共术语别名") as exc:
+        build_chat_memory(chat_memory, llm_service=None, database=SimpleNamespace(), character_ids={"luotianyi"})
+    assert str(exc.value) == item.message

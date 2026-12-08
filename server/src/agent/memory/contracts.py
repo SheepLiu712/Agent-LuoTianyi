@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Literal
 
 MemoryVisibility = Literal["user_character_private", "user_private", "character_private", "public"]
-MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact"]
+MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact", "song"]
 
 
 class MemoryConflictError(ValueError):
@@ -48,7 +48,7 @@ class ProfileCommitResult:
 
 @dataclass(frozen=True)
 class MemorySourceRef:
-    namespace: Literal["chat_message", "chat_round", "accepted_fact", "legacy_memory"]
+    namespace: Literal["chat_message", "chat_round", "accepted_fact", "legacy_memory", "song"]
     record_id: str
 
 
@@ -63,6 +63,18 @@ class TextMemoryMaterial:
 
 
 @dataclass(frozen=True)
+class SongMemoryMaterial:
+    song_id: str
+    name: str
+    aliases: tuple[str, ...]
+    introduction: str
+    lyrics: str | None
+    uploader: str | None
+    singers: tuple[str, ...]
+    lyric_keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class MemoryInput:
     kind: MemoryInputKind
     source_ref: MemorySourceRef | None
@@ -70,7 +82,7 @@ class MemoryInput:
     subject_user_id: str | None
     visibility: MemoryVisibility
     occurred_at: datetime | None
-    materials: tuple[TextMemoryMaterial, ...]
+    materials: tuple[TextMemoryMaterial | SongMemoryMaterial, ...]
     event_id: None
     dynamic_link: None
 
@@ -88,13 +100,13 @@ class MemoryWriteResult:
     status: Literal["created", "unchanged"]
 
 
-MemoryObjectKind = Literal["chat_round", "proactive", "fact"]
-MemoryContentKind = Literal["user_turn", "character_turn", "statement"]
+MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song"]
+MemoryContentKind = Literal["user_turn", "character_turn", "statement", "song_identity", "introduction", "lyrics"]
 
 
 @dataclass(frozen=True)
 class MemoryQuery:
-    """查询范围只缩小访问集合；本工单不提供歌曲或漫步接入。"""
+    """查询范围只缩小访问集合。"""
 
     text: str
     now: datetime

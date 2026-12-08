@@ -224,7 +224,9 @@ async def test_late_initialization_failure_rolls_back_resources_and_globals(monk
     with pytest.raises(RuntimeError, match="late initialization failure"):
         await runtime_module.ServerRuntime.initialize(
             {
-                "agent_runtime": {"chat_memory": {}},
+                "agent_runtime": {
+                    "chat_memory": {"song_database": {"db_folder": str(tmp_path), "db_file": "songs.sqlite"}}
+                },
                 "infrastructure": {"media_resolution": {"root": str(tmp_path / "media")}},
             }
         )

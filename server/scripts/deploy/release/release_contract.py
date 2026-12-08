@@ -25,9 +25,27 @@ def validate_config(value):
         validate_config(item)
 
 
+def seed_public_aliases(release, target):
+    name = "public_term_aliases.json"
+    destination = target / name
+    if destination.exists():
+        return
+    seed = (release / "config" / name).read_bytes()
+    try:
+        stream = destination.open("xb")
+    except FileExistsError:
+        return
+    with stream:
+        stream.write(seed)
+
+
 def database_paths(config):
     main = config["database"]
-    songs = config["agent_runtime"]["skills"]["knowledge"]["song_database"]
+    agent = config["agent_runtime"]
+    songs = agent.get("chat_memory", {}).get("song_database")
+    if songs is None:
+        # 已安装的旧版本配置仍用于部署前核对数据库位置。
+        songs = agent["skills"]["knowledge"]["song_database"]
     paths = {}
     for kind, folder, filename in (
         ("main", main["sql_db_folder"], main["sql_db_file"]),

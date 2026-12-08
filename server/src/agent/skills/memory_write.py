@@ -14,6 +14,7 @@ from src.agent.memory.contracts import (
     MemoryAccess,
     MemoryInput,
     MemorySourceRef,
+    SongMemoryMaterial,
     TextMemoryMaterial,
 )
 from src.agent.memory.contracts import (
@@ -21,6 +22,7 @@ from src.agent.memory.contracts import (
 )
 from src.agent.skills.adapters.memory.writer import MemoryWriter
 from src.agent.skills.contracts import SkillInvocation
+from src.domain.agent import SongKnowledgeDiscovered
 from src.domain.memory_record import MemoryRecord, MemoryType, MemoryVisibility
 from src.infrastructure.persistence.chat_rounds import FrozenRoundWrite
 from src.infrastructure.persistence.database.vector_store import Document
@@ -120,6 +122,29 @@ class MemoryWriteSkill:
             ),
         )
 
+    async def write_song(
+        self, invocation: SkillInvocation, stimulus: SongKnowledgeDiscovered
+    ) -> RoundMemoryWriteResult:
+        if self._memory is None:
+            raise RuntimeError("未配置歌曲记忆写入")
+        candidate = stimulus.candidate
+        identity = json.dumps([stimulus.source_ref.source_id, stimulus.external_song_id.strip()], ensure_ascii=False)
+        song_id = str(uuid5(NAMESPACE_URL, "song:" + identity))
+        material = SongMemoryMaterial(
+            song_id,
+            candidate.song_name,
+            (),
+            candidate.introduction,
+            candidate.lyrics,
+            candidate.uploader,
+            candidate.singers,
+            candidate.lyric_keywords,
+        )
+        return await self._memory.write(
+            MemoryAccess(invocation.character_id, invocation.user_id),
+            MemoryInput("song", None, invocation.character_id, None, "public", None, (material,), None, None),
+        )
+
     async def remember_event(self, invocation: SkillInvocation, *, event: MemoryEvent) -> MemoryWriteResult:
         """先冻结候选，再逐条提交；重试使用同一候选序列，不重新调用提取模型。"""
         identity = self._identity(invocation, event.source, event.source_id, event.scope)
@@ -153,8 +178,34 @@ class MemoryWriteSkill:
         identity = self._identity(invocation, fact.source, fact.source_id, fact.scope)
         if not fact.content.strip():
             raise ValueError("已确认记忆正文不能为空")
+        if fact.source == "song_learned":
+            return await self._commit_song_learned(invocation, fact, identity)
         kind = MemoryType.USER_FACT.value if fact.scope is MemoryScope.USER else MemoryType.AGENT_LIFE.value
         return await self._commit(invocation, fact, identity, [(kind, fact.content.strip())])
+
+    async def _commit_song_learned(self, invocation, fact, identity) -> MemoryWriteResult:
+        if self._memory is None:
+            raise RuntimeError("未配置学会歌曲事实写入")
+        if fact.scope is not MemoryScope.CHARACTER or fact.basis is not MemoryBasis.CONFIRMED_FACT:
+            raise ValueError("学会歌曲的经历必须是角色私有的已确认事实")
+        source = MemorySourceRef("accepted_fact", identity)
+        material = TextMemoryMaterial(source, None, None, fact.content.strip(), fact.occurred_at, None)
+        result = await self._memory.write(
+            MemoryAccess(invocation.character_id, invocation.user_id),
+            MemoryInput(
+                "accepted_fact",
+                source,
+                invocation.character_id,
+                None,
+                "character_private",
+                fact.occurred_at,
+                (material,),
+                None,
+                None,
+            ),
+        )
+        status = MemoryWriteStatus.CREATED if result.status == "created" else MemoryWriteStatus.DUPLICATE
+        return MemoryWriteResult(status, result.memory_ids, fact.source_id)
 
     def _identity(self, invocation, source, source_id, scope) -> str:
         if invocation.character_id not in self._extractors:

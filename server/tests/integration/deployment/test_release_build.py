@@ -1,9 +1,11 @@
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -29,12 +31,18 @@ def create_release_repo(tmp_path):
         shutil.copyfile(SERVER / path, server / path)
     for path in (
         "config/config.json.template",
+        "config/public_term_aliases.json",
+        "scripts/rebuild_memory_v1.py",
         "src/utils/database_schema.json",
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
         "src/infrastructure/persistence/database/sql_database.py",
         "src/infrastructure/persistence/chat_history.py",
         "src/infrastructure/persistence/song_knowledge.py",
+        "src/infrastructure/persistence/memory/__init__.py",
+        "src/infrastructure/persistence/memory/batches.py",
+        "src/infrastructure/persistence/memory/chunking.py",
+        "src/infrastructure/persistence/memory/records.py",
     ):
         (server / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(SERVER / path, server / path)
@@ -91,6 +99,10 @@ def test_build_from_commit_with_dirty_worktree_and_existing_package(repo):
         assert json.loads(archive.extractfile("config/config.json").read()) == json.loads(
             (SERVER / "config/config.json.template").read_text()
         )
+        rebuild_path = "scripts/rebuild_memory_v1.py"
+        assert archive.extractfile(rebuild_path).read() == (SERVER / rebuild_path).read_bytes()
+        alias_path = "config/public_term_aliases.json"
+        assert archive.extractfile(alias_path).read() == (SERVER / alias_path).read_bytes()
         assert manifest["databases"]["main"]["version"] == 1
         assert not {"data/music.wav", "res/tts/model.bin", "src/untracked.py"} & set(files)
         assert not any(path.startswith("app/") for path in files)
@@ -163,3 +175,60 @@ def test_release_contains_current_and_historical_agreement_documents(repo):
         for filename in manifest["files"].values():
             content = archive.extractfile(f"res/user_agreements/{filename}").read()
             assert json.loads(content)
+
+
+def test_seed_public_aliases_preserves_instance_file(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER / "scripts/deploy/release"))
+    from release_contract import seed_public_aliases
+
+    release = repo / "server"
+    config = repo / "instance-config"
+    config.mkdir()
+    seed_public_aliases(release, config)
+    filename = config / "public_term_aliases.json"
+    assert filename.read_bytes() == (release / "config" / filename.name).read_bytes()
+    filename.write_text("[]", encoding="utf-8")
+    seed_public_aliases(release, config)
+    assert filename.read_text(encoding="utf-8") == "[]"
+
+
+def test_packaged_song_migration_preserves_legacy_data(repo):
+    built = build(repo, "HEAD")
+    assert built.returncode == 0, built.stderr
+    installed = repo / "installed"
+    with tarfile.open(json.loads(built.stdout)["package"]) as archive:
+        archive.extractall(installed)
+    database = repo / "old-songs.sqlite"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO songs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("kept", "旧歌", "旧歌", None, None, "旧简介", "旧歌词"),
+        )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(installed / "scripts/deploy/release/migrate_database.py"),
+            "--kind",
+            "songs",
+            "--database",
+            str(database),
+        ],
+        cwd=installed,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("SELECT uuid, lyrics, index_state FROM songs").fetchall() == [
+            ("kept", "旧歌词", None)
+        ]
+    (backup,) = repo.glob("old-songs.sqlite.schema-0-backup-*")
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (0,)
+        assert connection.execute("SELECT uuid, lyrics FROM songs").fetchall() == [("kept", "旧歌词")]

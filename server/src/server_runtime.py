@@ -174,6 +174,7 @@ class ServerRuntime:
             # 7. 初始化箱庭世界运行时，并显式注入它需要的角色能力端口。
             world = WorldRuntime(
                 config.get("world", {}),
+                song_database=agent_config["chat_memory"]["song_database"],
                 singing_backend=agent_runtime.singing_backend,
             )
 

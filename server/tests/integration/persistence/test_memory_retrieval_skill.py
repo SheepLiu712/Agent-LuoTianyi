@@ -9,27 +9,24 @@ from types import SimpleNamespace
 import pytest
 from support.skill_support import invocation
 
+from src.agent.memory.contracts import MemoryAccess, MemoryQuery as StructuredMemoryQuery
 from src.agent.skills.expression.singing import SingingSkill
-from src.agent.skills.knowledge.song_acceptance import SongKnowledgeStore
 from src.agent.skills.memory_retrieval import MemoryQuery, MemoryRetrievalSkill, RetrievalScope
 from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment
 from src.infrastructure.persistence.database.vector_store import ChromaVectorStore
-from src.infrastructure.persistence.song_knowledge import Song, get_song_session
 from tests.integration.persistence import test_memory_write_skill as memory_write_tests
 from tests.integration.persistence.test_memory_write_skill import fact
+from tests.integration.persistence.test_memory_v1_write import NOW, song_input, songs_backend  # noqa: F401
 
 setup = memory_write_tests.setup
 
 
 def skill(setup, tmp_path):
     singing = SingingSkill({"characters": {"luotianyi": {"resource_path": str(tmp_path / "songs")}}})
-    knowledge = SongKnowledgeStore({"song_database": {"db_folder": str(tmp_path), "db_file": "knowledge.sqlite"}})
     return (
         MemoryRetrievalSkill(
             {},
             memories={"luotianyi": setup.reader(), "miku": setup.reader("miku")},
-            singing=singing,
-            knowledge=knowledge,
         ),
         singing,
     )
@@ -71,7 +68,7 @@ async def test_empty_memory_and_backend_failure_are_distinct(setup, tmp_path):
 
 
 async def test_song_catalog_and_segments_reflect_actual_resources_without_submitting_tasks(setup, tmp_path):
-    retrieval, singing = skill(setup, tmp_path)
+    _, singing = skill(setup, tmp_path)
     manager = singing._singing._get_manager("luotianyi")
     audio = tmp_path / "song.wav"
     with wave.open(str(audio), "wb") as output:
@@ -82,44 +79,27 @@ async def test_song_catalog_and_segments_reflect_actual_resources_without_submit
     )
     manager.all_songs[manager.get_unified_song_name("歌甲")] = metadata
     manager.song_aliases[manager.get_unified_song_name("歌甲别名")] = manager.get_unified_song_name("歌甲")
-    await retrieval.get_song(invocation(), song_id="歌甲")
-    with get_song_session() as session:
-        session.add(Song(uuid="alias-knowledge", name="歌甲别名", safe_name="歌甲", introduction="介绍", lyrics="歌词"))
-        session.commit()
-    page = await retrieval.list_songs(invocation(), limit=1)
-    assert page.songs[0].can_sing
-    assert page.next_cursor is None
-    assert (await retrieval.get_song(invocation(), song_id="歌甲", segment_id="副歌")).lyrics == "正确歌词"
-    assert not (await retrieval.get_song(invocation(), song_id="歌甲", segment_id="缺失唱段")).found
-    assert not (await retrieval.get_song(invocation(), song_id="完全不同的歌")).found
+    assert singing.catalog(invocation()) == ("歌甲",)
+    assert singing.song_information(invocation(), song_id="歌甲别名", segment_id="副歌")[2] == "正确歌词"
+    assert singing.song_information(invocation(), song_id="歌甲", segment_id="缺失唱段") is None
+    assert singing.song_information(invocation(), song_id="完全不同的歌") is None
     assert manager.wishlist.get_all() == {}
     tasks = singing.learning_tasks()
     assert tasks.request(invocation(), song_id="想学的歌")
     assert not tasks.request(invocation(), song_id="想学的歌")
     assert len(manager.wishlist.get_all()) == 1
     audio.unlink()
-    assert not (await retrieval.get_song(invocation(), song_id="歌甲")).can_sing
-
-
-async def test_public_knowledge_has_a_stable_source_and_needs_no_private_user_scope(setup, tmp_path):
-    retrieval, _ = skill(setup, tmp_path)
-    await retrieval.get_song(invocation(), song_id="歌乙")
-    with get_song_session() as session:
-        session.add(Song(uuid="knowledge-1", name="歌乙", safe_name="歌乙", introduction="旅行主题", lyrics="歌词"))
-        session.commit()
-    result = await retrieval.search(
-        invocation(user_id=None),
-        query=MemoryQuery(("旅行", "歌乙"), scopes=frozenset((RetrievalScope.PUBLIC_KNOWLEDGE,))),
-    )
-    assert [(hit.memory_record_id, hit.source) for hit in result.hits] == [("knowledge-1", "song_knowledge")]
+    assert singing.song_information(invocation(), song_id="歌甲")[1] == ()
 
 
 async def test_production_vector_adapter_does_not_turn_backend_failure_into_empty_memory():
     store = object.__new__(ChromaVectorStore)
     store._closed = False
     store.logger = logging.getLogger(__name__)
+
     async def embed(texts):
         return [[1.0] for text in texts]
+
     store._embedding_function = SimpleNamespace(aembed_documents=embed)
     store._embedding_slots = asyncio.Semaphore(1)
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -292,3 +272,23 @@ async def test_real_vector_search_reuses_embedding_and_reports_retrieval_details
         assert not any(r["phase"] == "retrieval.vector_search" for r in rows)
     finally:
         store.close()
+
+
+async def test_public_song_knowledge_is_available_without_a_singing_resource(songs_backend, tmp_path):
+    memory, _, _, _ = songs_backend
+    access = MemoryAccess("luotianyi", None)
+    await memory.write(access, song_input())
+    retrieval = MemoryRetrievalSkill({}, memories={}, memory=memory)
+    singing = SingingSkill({"characters": {"luotianyi": {"resource_path": str(tmp_path / "empty-catalog")}}})
+    trusted = invocation(user_id=None)
+    found = await retrieval.search_memory(
+        trusted,
+        query=StructuredMemoryQuery("枫叶飘过春风", NOW, "UTC", ("public",), kinds=("song",)),
+        max_candidates=1,
+        association="context",
+    )
+    assert [item.content_kind for item in found.items] == ["lyrics", "song_identity", "introduction"]
+    assert found.items[0].materials[0].text == "枫叶飘过春风"
+    assert singing.catalog(trusted) == ()
+    assert singing.song_information(trusted, song_id="纸飞机") is None
+    assert singing.song_information(trusted, song_id="完全未知的歌") is None

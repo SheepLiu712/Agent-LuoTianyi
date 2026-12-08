@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import create_engine, delete, select, update
 
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
+from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.agent.memory.contracts import MemoryAccess, MemoryIndexNotReadyError, MemoryQuery, MemorySourceRef
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
@@ -19,6 +20,8 @@ from tests.integration.persistence.test_memory_v1_write import (
     CONFIG,
     NOW,
     round_input,
+    song_input,
+    songs_backend,
 )  # noqa: F401
 
 
@@ -201,7 +204,7 @@ async def test_date_scope_and_object_read_authorization(setup):
     written = await memory.write(ACCESS, round_input())
     memory = reader(memory)
     assert not (await memory.search(ACCESS, query(date_from=date(2027, 1, 1)), max_candidates=1)).items
-    with pytest.raises(LookupError):
+    with pytest.raises(PermissionError):
         await memory.search(MemoryAccess("other", "user-2"), query("", object_ref=written.object_ref), max_candidates=1)
 
 
@@ -247,3 +250,114 @@ async def test_keyword_corruption_is_not_silently_single_channel(setup):
         db.execute(update(chunks).values(term_counts={}, token_count=0))
     with pytest.raises(MemoryIndexNotReadyError, match="keyword projection"):
         await reader(memory).search(ACCESS, query(), max_candidates=1)
+
+
+async def test_song_exact_priority_lyrics_expansion_and_rebuild(songs_backend):
+    memory, engine, embedder, _ = songs_backend
+    lyrics = "春风吹动晚霞" * 40 + " 北斗星下折一架纸飞机 " + "潮汐淹没沙丘" * 40
+    written = await memory.write(ACCESS, song_input(lyrics=lyrics))
+    for target in ({"song_id": "song-1"}, {"object_ref": written.object_ref}):
+        exact = await memory.search(ACCESS, query("", **target), max_candidates=1)
+        assert [item.content_kind for item in exact.items] == ["introduction"]
+        assert "上传者：上传甲" in texts(exact)[0]
+        all_nodes = await memory.search(ACCESS, query("", **target), max_candidates=3)
+        assert [item.content_kind for item in all_nodes.items] == ["introduction", "song_identity", "lyrics"]
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, query("", song_id="missing"), max_candidates=1)
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, replace(query("", song_id="song-1"), scopes=("user",)), max_candidates=1)
+    for name in ("纸飞机", "折纸之歌"):
+        hit = await memory.search(ACCESS, query(name, kinds=("song",)), max_candidates=3)
+        assert [item.content_kind for item in hit.items] == ["song_identity"]
+    # 直接候选带完整歌词，关联模式再补名称和简介。
+    lyric_query = query("潮汐淹没沙丘", kinds=("song",))
+    direct = await memory.search(ACCESS, lyric_query, max_candidates=1, association="none")
+    assert texts(direct) == [lyrics]
+    context = await memory.search(ACCESS, lyric_query, max_candidates=1)
+    assert [item.content_kind for item in context.items] == ["lyrics", "song_identity", "introduction"]
+    assert texts(context)[0] == lyrics
+
+    index = memory._store._vector_index
+    before = {row["id"] for row in write_cases.records(engine, acceptances)}
+    rebuilt = replace(index.config, chunker_version="whole-content-v1")
+    assert (
+        await rebuild_index(engine=engine, directory=index.directory, config=rebuilt, embeddings=embedder, offline=True)
+        == 3
+    )
+    assert len(write_cases.records(engine, chunks)) == 3
+    assert {row["id"] for row in write_cases.records(engine, acceptances)} == before
+    assert {row["id"] for row in write_cases.records(engine, contents)} == set(written.memory_ids)
+    assert {row["id"] for row in write_cases.records(engine, objects)} == {written.object_ref.node_id}
+
+
+async def test_public_alias_expands_both_routes_and_keeps_access_scope(songs_backend, monkeypatch):
+    original, _, embedder, _ = songs_backend
+    memory = Memory(
+        store=original._store,
+        character_ids=frozenset({"luotianyi", "other"}),
+        search_config=MemorySearchConfig(len),
+        public_aliases=(
+            PublicTermAlias("教主", "ilem", ""),
+            PublicTermAlias("老教主", "ilem", ""),
+            PublicTermAlias("老教", "另一位", ""),
+        ),
+    )
+    await memory.write(ACCESS, song_input(lyrics=None))
+    await memory.write(ACCESS, fact("private-ilem", "ilem 私人资料"))
+    seen = []
+    recall = memory._store.recall
+
+    async def inspect(*args):
+        vector, keyword = await recall(*args)
+        seen.append((args[0], keyword))
+        return vector, keyword
+
+    monkeypatch.setattr(memory._store, "recall", inspect)
+    for access in (ACCESS, MemoryAccess("other", "different-user")):
+        request = replace(query("老教主和教主以及路人甲", kinds=("song",)), scopes=("public",))
+        hit = await memory.search(access, request, max_candidates=1)
+        assert "ilem" in texts(hit)[0]
+        assert seen[-1][0] == "老教主和教主以及路人甲\nilem"
+        assert seen[-1][1]
+        assert embedder.calls[-1] == [seen[-1][0]]
+    await memory.search(ACCESS, query("路人甲", kinds=("song",)), max_candidates=1)
+    assert seen[-1][0] == "路人甲"
+    await memory.search(ACCESS, query("教主 ilem", kinds=("song",)), max_candidates=1)
+    assert seen[-1][0] == "教主 ilem"
+
+
+async def test_exact_song_name_keeps_alias_recall_and_logs_paths(songs_backend, capture_project_log, caplog):
+    original, _, embedder, _ = songs_backend
+    capture_project_log("src.agent.memory._aliases")
+    capture_project_log("src.agent.memory._retrieval")
+    memory = Memory(
+        store=original._store,
+        character_ids=frozenset({"luotianyi", "other"}),
+        search_config=MemorySearchConfig(len),
+        public_aliases=(PublicTermAlias("教主", "ilem", ""),),
+    )
+    value = song_input(lyrics="有风吹来")
+    value = replace(value, materials=(replace(value.materials[0], name="教主"),))
+    song = await memory.write(ACCESS, value)
+    public = await memory.write(ACCESS, fact("public", "ilem 的公开资料", "public", None))
+    private = await memory.write(ACCESS, fact("private", "ilem 的私人资料"))
+    await memory.search(ACCESS, query("", song_id="song-1"), max_candidates=1)
+    await memory.search(ACCESS, query("", object_ref=song.object_ref), max_candidates=1)
+    for access, others in (
+        (ACCESS, {public.object_ref, private.object_ref}),
+        (MemoryAccess("other", "u2"), {public.object_ref}),
+    ):
+        found = await memory.search(access, query("教主"), max_candidates=3)
+        assert found.items[0].object.ref == song.object_ref
+        assert found.items[0].content_kind == "song_identity"
+        assert {item.object.ref for item in found.items[1:]} == others
+        assert len(found.items) == 1 + len(others)
+        assert embedder.calls[-1] == ["教主\nilem"]
+    lyrics = await memory.search(ACCESS, query("有风吹来"), max_candidates=1)
+    assert [item.content_kind for item in lyrics.items] == ["lyrics", "song_identity", "introduction"]
+    assert "memory association origin=" in caplog.text
+    assert "memory exact read target=song_id" in caplog.text
+    assert "memory exact read target=object_ref" in caplog.text
+    assert "memory exact song-name hits=" in caplog.text
+    assert "memory public alias matched=(('教主', 'ilem'),)" in caplog.text
+    assert "memory dual-channel vector=" in caplog.text

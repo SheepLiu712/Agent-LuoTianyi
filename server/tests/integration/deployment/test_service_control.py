@@ -171,12 +171,18 @@ def test_startup_preflight_cannot_initialize_production_data(control, tmp_path):
     (root / "config/secrets.local.env").write_text("SECRET=preserve")
     release = root / "releases/new"
     (release / "config").mkdir(parents=True)
-    (release / "config/config.json").write_text('{"is_debug": false, "server": {"production_port": 1}}')
+    (release / "config/config.json").write_text(
+        '{"is_debug": false, "server": {"production_port": 1}, "agent_runtime": '
+        '{"chat_memory": {"public_aliases_file": "config/public_term_aliases.json"}}}'
+    )
+    (release / "config/public_term_aliases.json").write_text("[]", encoding="utf-8")
     (release / "server_main.py").write_text(
         "import os,sys,json\nfrom pathlib import Path\n"
         'assert sys.argv[1] == "--check-startup"\n'
         'config=json.loads((Path(os.environ["AGENTLUO_CONFIG_DIR"])/"config.json").read_text())\n'
         'assert config["server"]["production_port"] == 12345\n'
+        'aliases=Path(os.environ["AGENTLUO_CONFIG_DIR"])/"public_term_aliases.json"\n'
+        "assert json.loads(aliases.read_text()) == []\n"
         'data=Path(os.environ["AGENTLUO_DATA_DIR"]);data.mkdir();(data/"probe").write_text("temporary")\n'
     )
     environment = root / "environments/test"
@@ -187,6 +193,7 @@ def test_startup_preflight_cannot_initialize_production_data(control, tmp_path):
     )
     assert not (root / "data").exists()
     assert (root / "config/secrets.local.env").read_text() == "SECRET=preserve"
+    assert not (root / "config/public_term_aliases.json").exists()
     assert list((root / "deployments").iterdir()) == []
 
 

@@ -2,15 +2,18 @@
 
 import asyncio
 from collections.abc import Mapping
+from datetime import timezone
 
+from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.memory.errors import AcceptanceConflict, IndexConfigurationConflict
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
+from ._aliases import PublicAliases
 from ._input import identifier, validate
-from ._prepare import prepare
+from ._prepare import prepare, song_record
 from ._presentation import MemorySearchConfig
 from ._profile import UserProfileUpdater, validate_profile_history
 from ._query import validate_query
@@ -47,6 +50,7 @@ class Memory:
         character_ids: frozenset[str],
         search_config: MemorySearchConfig | None = None,
         reranker: RerankModule | None = None,
+        public_aliases: tuple[PublicTermAlias, ...] = (),
         profile_store: UserStore | None = None,
         profile_updaters: Mapping[str, UserProfileUpdater] | None = None,
     ) -> None:
@@ -57,6 +61,7 @@ class Memory:
             identifier(character_id, "character_id")
         self._search_config = search_config
         self._reranker = reranker
+        self._aliases = PublicAliases(public_aliases)
         self._record_store = store
         self._character_ids = character_ids
         self._profile_store = profile_store
@@ -125,7 +130,16 @@ class Memory:
         """
         try:
             validate(access, memory_input, self._character_ids)
-            result = await self._store.write(prepare(memory_input))
+            if memory_input.kind == "song":
+                when = memory_input.occurred_at
+                occurred_at = when.astimezone(timezone.utc).isoformat() if when is not None else None
+                result = await self._store.write_song(
+                    song_record(memory_input.materials[0]),
+                    memory_input.owner_character_id,
+                    occurred_at,
+                )
+            else:
+                result = await self._store.write(prepare(memory_input, self._store.chunker_version))
             return MemoryWriteResult(
                 object_ref=MemoryNodeRef("object", result.object_id),
                 memory_ids=result.content_ids,
@@ -159,7 +173,15 @@ class Memory:
                 self._search_config.max_candidates_limit,
                 association,
             )
-            return await retrieve(self._store, access, query, max_candidates, association, self._search_config)
+            return await retrieve(
+                self._store,
+                access,
+                query,
+                max_candidates,
+                association,
+                self._search_config,
+                self._aliases.expand(query.text),
+            )
         except IndexConfigurationConflict as exc:
             raise MemoryIndexNotReadyError(str(exc)) from exc
         except Exception as exc:

@@ -332,20 +332,29 @@ def test_template_declares_enabled_stages_and_a_resolvable_extractor(monkeypatch
 
 @pytest.mark.parametrize(
     "config,location",
-    [({}, "song_database"), ({"song_database": {"db_file": "unused"}}, "crawler")],
+    [
+        ({}, "agent_runtime.chat_memory.song_database"),
+        ({"song_database": {"db_file": "unused"}}, "world.song_knowledge.crawler"),
+    ],
 )
 def test_missing_collection_config_names_current_world_location(config, location):
-    with pytest.raises(ValueError, match="world.song_knowledge." + location):
+    with pytest.raises(ValueError, match=location):
         collect_new_song_candidates(config)
 
 
-def _seed_existing_song(db_folder: str, song_name: str) -> None:
+def _seed_existing_song(db_folder: str, song_name: str, *, index_state=None) -> None:
     init_song_db({"db_folder": db_folder, "db_file": "knowledge_db.db"})
     session = get_song_session()
     try:
         session.add(
             Song(
-                name=song_name, safe_name=song_name, uploader="旧", singers="旧", introduction="旧介绍", lyrics="旧歌词"
+                name=song_name,
+                safe_name=song_name,
+                uploader="旧",
+                singers="旧",
+                introduction="旧介绍",
+                lyrics="旧歌词",
+                index_state=index_state,
             )
         )
         session.commit()
@@ -356,13 +365,14 @@ def _seed_existing_song(db_folder: str, song_name: str) -> None:
 def test_collect_new_song_candidates_skips_existing_and_writes_no_knowledge(monkeypatch, tmp_path):
     db_folder = tmp_path / "knowledge"
     _seed_existing_song(str(db_folder), "旧歌")
+    _seed_existing_song(str(db_folder), "待索引", index_state="pending")
 
     class FakeFetcher:
         def __init__(self, config, llm_module=None, *, extraction_llm_module=None):
             pass
 
         def fetch_entity_description(self, song_name):
-            if song_name == "新歌":
+            if song_name in ("新歌", "待索引"):
                 return {
                     "infobox": {"UP主": "UP主", "演唱": "歌手A、歌手B"},
                     "short_summary": "介绍",
@@ -372,7 +382,7 @@ def test_collect_new_song_candidates_skips_existing_and_writes_no_knowledge(monk
             return None
 
     monkeypatch.setattr(
-        fetcher_module, "fetch_song_list_from_template", lambda url, timeout=20: ["新歌", "旧歌", "坏歌"]
+        fetcher_module, "fetch_song_list_from_template", lambda url, timeout=20: ["新歌", "旧歌", "坏歌", "待索引"]
     )
     monkeypatch.setattr(fetcher_module, "VCPediaFetcher", FakeFetcher)
     monkeypatch.setattr(fetcher_module.time, "sleep", lambda _: None)
@@ -381,7 +391,7 @@ def test_collect_new_song_candidates_skips_existing_and_writes_no_knowledge(monk
         {"song_database": {"db_folder": str(db_folder), "db_file": "knowledge_db.db"}, "crawler": {"activated": True}}
     )
 
-    assert [item.song_name for item in outcome["discovered"]] == ["新歌"]
+    assert [item.song_name for item in outcome["discovered"]] == ["新歌", "待索引"]
     assert outcome["skipped_existing"] == ["旧歌"]
     assert outcome["fetch_failed"] == ["坏歌"]
     assert outcome["discovered"][0].singers == ("歌手A", "歌手B")

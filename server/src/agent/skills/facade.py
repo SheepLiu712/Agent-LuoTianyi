@@ -19,7 +19,6 @@ from src.agent.skills.expression.singing import SingingSkill
 from src.agent.skills.expression.speaking import SpeakingSkill
 from src.agent.skills.expression.touch import TouchReactionSkill
 from src.agent.skills.imported_memory import ImportedMemorySkill
-from src.agent.skills.knowledge.song_acceptance import SongKnowledgeStore
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
 from src.agent.skills.resources import SkillResources
@@ -76,12 +75,9 @@ class SharedSkills:
             else None
         )
 
-        self.song_knowledge = SongKnowledgeStore(config.get("knowledge"))
         self.memory_retrieval = MemoryRetrievalSkill(
             config.get("memory_retrieval"),
             memories=memories,
-            singing=self.singing,
-            knowledge=self.song_knowledge,
             memory=resources.chat_memory,
         )
         self.topic_extraction = TopicExtractionSkill(

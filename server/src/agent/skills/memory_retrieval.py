@@ -1,4 +1,4 @@
-"""授权记忆检索与权威歌曲资料查询。"""
+"""授权记忆检索与整理。"""
 
 import json
 from dataclasses import asdict, dataclass
@@ -24,7 +24,6 @@ from src.domain import MemoryHit
 class RetrievalScope(str, Enum):
     USER = "user"
     CHARACTER = "character"
-    PUBLIC_KNOWLEDGE = "public_knowledge"
 
 
 @dataclass(frozen=True)
@@ -51,27 +50,9 @@ class MemorySearchResult:
         return [hit.rendered_text for hit in self.hits]
 
 
-@dataclass(frozen=True)
-class SongKnowledgeResult:
-    song_id: str
-    found: bool
-    can_sing: bool
-    segments: tuple[str, ...] = ()
-    lyrics: str = ""
-    introduction: str = ""
-
-
-@dataclass(frozen=True)
-class SongPage:
-    songs: tuple[SongKnowledgeResult, ...]
-    next_cursor: str | None
-
-
 class MemoryRetrievalSkill:
-    def __init__(self, config: dict, *, memories, singing, knowledge, memory: Memory | None = None) -> None:
+    def __init__(self, config: dict, *, memories, memory: Memory | None = None) -> None:
         self._memories = dict(memories)
-        self._singing = singing
-        self._knowledge = knowledge
         self._memory = memory
 
     async def search_memory(
@@ -139,39 +120,5 @@ class MemoryRetrievalSkill:
                 include_character=include_character,
             )
             hits.extend(context.hits)
-        if RetrievalScope.PUBLIC_KNOWLEDGE in query.scopes:
-            for identity, content in await self._knowledge.search(clues, limit=query.limit):
-                hits.append(
-                    MemoryHit(content, 1.0, "；".join(clues), source="song_knowledge", source_record_id=identity)
-                )
         hits.sort(key=lambda hit: hit.score, reverse=True)
         return MemorySearchResult(tuple(hits[: query.limit]))
-
-    async def list_songs(self, invocation: SkillInvocation, *, cursor=None, limit=20) -> SongPage:
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("歌曲目录页大小必须在 1 到 100 之间")
-        names = sorted(
-            {
-                self._singing.canonical_song_id(invocation, name)
-                for name in set(self._singing.catalog(invocation)) | set(await self._knowledge.song_names())
-            }
-        )
-        if cursor is not None:
-            names = [name for name in names if name > cursor]
-        selected = names[:limit]
-        songs = tuple([await self.get_song(invocation, song_id=name) for name in selected])
-        return SongPage(songs, selected[-1] if len(names) > limit else None)
-
-    async def get_song(self, invocation: SkillInvocation, *, song_id, segment_id=None) -> SongKnowledgeResult:
-        available = self._singing.song_information(invocation, song_id=song_id, segment_id=segment_id)
-        knowledge = await self._knowledge.get_song(song_id)
-        if available is not None:
-            canonical, segments, lyrics = available
-            return SongKnowledgeResult(
-                canonical, True, bool(segments), segments, lyrics, knowledge[1] if knowledge else ""
-            )
-        if segment_id is not None:
-            return SongKnowledgeResult(song_id, False, False)
-        if knowledge:
-            return SongKnowledgeResult(song_id, True, False, (), knowledge[2], knowledge[1])
-        return SongKnowledgeResult(song_id, False, False)

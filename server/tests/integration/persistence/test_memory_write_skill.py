@@ -3,12 +3,13 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from support.skill_support import invocation
 
+from src.agent.memory.contracts import MemoryAccess, MemoryQuery
 from src.agent.skills.adapters.memory import AgentMemory
 from src.agent.skills.memory_write import (
     MemoryBasis,
@@ -22,6 +23,7 @@ from src.domain.memory_record import MemoryRecord, MemoryType, MemoryVisibility
 from src.infrastructure.persistence.database import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import AgentMemoryRecord, MemoryEventBatch
 from src.infrastructure.persistence.database.vector_store import Document
+from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 
 NOW = datetime(2026, 11, 3, 12)
 
@@ -69,16 +71,19 @@ class Models:
 
 @pytest.fixture
 def setup(tmp_path):
-    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "memory.sqlite", "memory_store": {}})
+    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "legacy.sqlite", "memory_store": {}})
     vectors, models = Vectors(), Models()
     config = {"llm_module": {"llm": {"name": "test"}}}
-    skill = MemoryWriteSkill(
-        config,
-        llm_service=models,
-        memory_store=database.memory_store,
-        vector_store=vectors,
-        characters=("luotianyi", "miku"),
-    )
+
+    def writer(*, memory=None):
+        return MemoryWriteSkill(
+            config,
+            llm_service=models,
+            memory_store=database.memory_store,
+            vector_store=vectors,
+            characters=("luotianyi", "miku"),
+            memory=memory,
+        )
 
     def reader(character_id="luotianyi", legacy=None):
         return AgentMemory(
@@ -89,7 +94,9 @@ def setup(tmp_path):
             owner_character_id=character_id,
         )
 
-    yield SimpleNamespace(database=database, vectors=vectors, models=models, skill=skill, reader=reader)
+    yield SimpleNamespace(
+        database=database, vectors=vectors, models=models, skill=writer(), writer=writer, reader=reader
+    )
     asyncio.run(database.shutdown())
 
 
@@ -110,16 +117,33 @@ async def test_confirmed_fact_never_reenters_extraction_and_returns_persisted_id
     assert setup.models.calls == 0
 
 
-async def test_learning_job_is_one_character_memory_and_user_memories_stay_private(setup):
-    learned = fact("job-1", scope=MemoryScope.CHARACTER, content="学会了新歌", basis=MemoryBasis.CONFIRMED_FACT)
-    first = await setup.skill.commit_fact(invocation(user_id=None), fact=learned)
-    await setup.skill.commit_fact(invocation(user_id=None), fact=learned)
-    record = setup.database.memory_store.get_agent_memory_record(first.memory_ids[0])
-    assert record.subject_user_id is None
-    assert record.visibility is MemoryVisibility.CHARACTER_PRIVATE
-    await setup.skill.commit_fact(invocation(user_id="甲"), fact=fact())
-    result = await setup.reader().search_memory_context_for_topic("乙", ["记忆"], k=20)
-    assert [hit.record.content for hit in result.hits] == ["学会了新歌"]
+async def test_learning_job_is_one_character_memory_and_user_memories_stay_private(setup, songs_backend):
+    memory, _, _, _ = songs_backend
+    writer = setup.writer(memory=memory)
+    learned = replace(
+        fact("job-1", scope=MemoryScope.CHARACTER, content="学会了新歌", basis=MemoryBasis.CONFIRMED_FACT),
+        occurred_at=NOW.replace(tzinfo=timezone.utc),
+    )
+    first = await writer.commit_fact(invocation(user_id=None), fact=learned)
+    repeated = await writer.commit_fact(invocation(user_id=None), fact=learned)
+    assert first.status is MemoryWriteStatus.CREATED and repeated.status is MemoryWriteStatus.DUPLICATE
+    assert repeated.memory_ids == first.memory_ids
+
+    request = MemoryQuery("学会了新歌", learned.occurred_at, "UTC", ("character",), kinds=("fact",))
+    result = await memory.search(MemoryAccess("luotianyi", "乙"), request, max_candidates=20)
+    (view,) = result.items[0].materials
+    assert len(result.items) == 1
+    assert view.content_ref.node_id == first.memory_ids[0]
+    assert view.text == learned.content
+    assert not (await memory.search(MemoryAccess("other", "乙"), request, max_candidates=20)).items
+    snapshot = await memory._store.snapshot()
+    assert snapshot.contents[0]["subject_user_id"] is None
+    assert snapshot.contents[0]["visibility"] == "character_private"
+
+    private = await writer.commit_fact(invocation(user_id="甲"), fact=fact())
+    owned = await setup.reader().search_memory_context_for_topic("甲", ["记忆"], k=20)
+    assert [hit.record.id for hit in owned.hits] == list(private.memory_ids)
+    assert not (await setup.reader().search_memory_context_for_topic("乙", ["记忆"], k=20)).hits
     assert not (await setup.reader("miku").search_memory_context_for_topic("甲", ["记忆"], k=20)).hits
 
 

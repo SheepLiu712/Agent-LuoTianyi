@@ -153,7 +153,7 @@ def _runtime_config(root: Path) -> Path:
     agent = config["agent_runtime"]
     agent["chat_memory"]["index_directory"] = str(root / "chat-memory")
     agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
-    agent["skills"]["knowledge"]["song_database"] = {
+    agent["chat_memory"]["song_database"] = {
         "db_folder": str(resources),
         "db_file": "knowledge.db",
     }

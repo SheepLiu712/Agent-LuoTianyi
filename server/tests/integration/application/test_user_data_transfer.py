@@ -576,3 +576,24 @@ async def test_a12_external_extraction_excludes_call_rows_before_batching(transf
     assert report == {"status": "succeeded", "memories": 1}
     extract.assert_awaited_once()
     assert extract.await_args.args[3] == [{"uuid": "chat", "source": "user", "content": "聊天事实"}]
+
+
+def test_public_alias_library_is_instance_config_outside_user_archive(transfer, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTLUO_CONFIG_DIR", str(tmp_path))
+    alias_file = tmp_path / "public_term_aliases.json"
+    seed_native(transfer)
+    alias_file.write_text(
+        json.dumps([{"alias": "教主", "canonical_name": "ilem", "description": "实例术语"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    exported = transfer.client.get("/user/data/export", headers=transfer.headers("alice"))
+    assert exported.status_code == 200
+    payload, files = decode_import(exported.content)
+    assert "public_term_aliases" not in json.dumps(payload)
+    assert not any("public_term_aliases" in name for name in files)
+
+    edited = '[{"alias":"本实例称谓","canonical_name":"管理员已修改","description":""}]'
+    alias_file.write_text(edited, encoding="utf-8")
+    result = commit(transfer, preview(transfer, exported.content), mode="replace", confirm_replace=True)
+    assert result.json()["success"]
+    assert alias_file.read_text(encoding="utf-8") == edited

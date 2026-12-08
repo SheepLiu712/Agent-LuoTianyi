@@ -28,7 +28,13 @@ def validate_query(
         raise TypeError("timezone must be an IANA name")
     ZoneInfo(query.timezone)
     validate_filters(access, query)
-    if not isinstance(query.text, str) or (not query.text.strip() and query.object_ref is None):
+    validate_target(query)
+
+
+def validate_target(query: MemoryQuery) -> None:
+    if not isinstance(query.text, str):
+        raise TypeError("query.text must be a string")
+    if not query.text.strip() and query.object_ref is None and query.song_id is None:
         raise ValueError("text must be nonblank unless reading an explicit object")
     if query.object_ref is not None:
         if not isinstance(query.object_ref, MemoryNodeRef) or query.object_ref.node_type != "object":
@@ -40,7 +46,7 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
     """过滤条件只缩小范围；日期不接受 datetime 冒充 date。"""
     for values, allowed, name in (
         (query.scopes, {"public", "character", "user"}, "scopes"),
-        (query.kinds, {"chat_round", "proactive", "fact"}, "kinds"),
+        (query.kinds, {"chat_round", "proactive", "fact", "song"}, "kinds"),
     ):
         if not isinstance(values, tuple) or any(not isinstance(v, str) or v not in allowed for v in values):
             raise ValueError(f"invalid {name}")
@@ -48,8 +54,12 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
             raise ValueError(f"duplicate {name}")
     if not query.scopes or ("user" in query.scopes and access.user_id is None):
         raise ValueError("scopes must be nonempty and user scope requires a user")
-    if query.song_id is not None or query.event_id is not None:
-        raise ValueError("song and event filters require subsequent source integrations")
+    if query.event_id is not None:
+        raise ValueError("event filter requires citywalk integration")
+    if query.song_id is not None:
+        identifier(query.song_id, "song_id")
+        if query.object_ref is not None:
+            raise ValueError("specify only one exact target")
     if any(d is not None and type(d) is not date for d in (query.date_from, query.date_to)):
         raise TypeError("date bounds must be date or None")
     if query.date_from and query.date_to and query.date_from > query.date_to:
@@ -76,6 +86,8 @@ def visible(row: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
 def matches(row: dict, obj: dict, query: MemoryQuery) -> bool:
     """精确对象、种类和发生日期只筛选直接候选，不裁掉同轮关联。"""
     if query.object_ref and obj["id"] != query.object_ref.node_id:
+        return False
+    if query.song_id is not None and (obj["kind"] != "song" or obj["source_record_id"] != query.song_id):
         return False
     if query.kinds and obj["kind"] not in query.kinds:
         return False

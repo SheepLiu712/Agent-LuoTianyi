@@ -29,8 +29,8 @@ def stub_singing(backend):
 
 
 def song_material(manager):
-    async def get_song(invocation, *, song_id, segment_id=None):
+    def song_information(invocation, *, song_id, segment_id=None):
         canonical, segments = manager.can_i_sing_song(song_id)
-        return SimpleNamespace(song_id=canonical, segments=tuple(segments), lyrics=manager.get_full_lyrics(song_id))
+        return canonical, tuple(segments), manager.get_full_lyrics(song_id)
 
-    return SimpleNamespace(get_song=get_song)
+    return SimpleNamespace(song_information=song_information)
