@@ -1,6 +1,10 @@
 extends RefCounted
 ## 聊天与记忆迁移的受限文件读写：不依赖 shell 解压，也不信任 ZIP 目录声明。
 
+const TransferFileAccess = preload("res://src/storage/transfer_file_access.gd")
+
+const PART_DIR_SUFFIX := ".part-dir"
+const BACKUP_SUFFIX := ".bak"
 const MAX_UPLOAD_BYTES := 1024 * 1024 * 1024
 const MAX_EXPANDED_BYTES := 2 * 1024 * 1024 * 1024
 const MAX_ENTRY_BYTES := 256 * 1024 * 1024
@@ -460,8 +464,12 @@ static func commit_download(
 static func _commit_directory(
 	part_path: String, destination: String, cancelled: Callable
 ) -> Dictionary:
-	var staging := destination + ".part-dir"
-	remove_tree(staging)
+	var staging := TransferFileAccess.allocate_sibling_temp_path(
+		destination, PART_DIR_SUFFIX
+	)
+	if staging.is_empty():
+		_remove_file(part_path)
+		return _failure(CODE_IO_ERROR, "无法生成唯一的临时解压目录")
 	var unpacked := unpack_archive(part_path, staging, cancelled)
 	if not bool(unpacked.get("ok", false)):
 		remove_tree(staging)
@@ -496,8 +504,12 @@ static func _commit_file(
 		_remove_file(part_path)
 		return _failure(CODE_CANCELLED, "操作已取消")
 	if destination_exists:
-		var backup := destination + ".bak"
-		_remove_file(backup)
+		var backup := TransferFileAccess.allocate_sibling_temp_path(
+			destination, BACKUP_SUFFIX
+		)
+		if backup.is_empty():
+			_remove_file(part_path)
+			return _failure(CODE_IO_ERROR, "无法生成唯一的备份临时文件")
 		if DirAccess.rename_absolute(destination, backup) != OK:
 			_remove_file(part_path)
 			return _failure(CODE_DESTINATION_EXISTS, "目标文件无法替换")

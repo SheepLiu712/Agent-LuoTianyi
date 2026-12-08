@@ -1,35 +1,35 @@
 # AgentLuo Godot Windows 客户端
 
-AgentLuo 的独立 Windows x64 桌面客户端，使用 Godot 4.7.1 构建。
+AgentLuo 的独立 Windows x64 桌面客户端，基于 Godot 4.7.1 与 GDScript 构建。
 
-客户端提供 Live2D 角色、WebSocket 文字聊天、流式语音播放、本地聊天历史、私人动态、设置与诊断日志。本客户端与旧 Python 客户端相互独立，不自动导入其凭据或聊天记录（可在“缓存与导入”页按需只读导入语音和图片缓存）。
+客户端提供 Live2D 角色展示、WebSocket 实时文字聊天、按句流式语音播报、本地 SQLite 聊天历史、私人动态、资源驱动主题配色、数据导入导出、客户端委托模型执行与结构化诊断日志。本客户端与旧 Python 客户端完全独立，不自动扫描或导入旧端凭据与聊天记录（仅在设置页显式操作时按需只读导入语音和图片缓存）。
 
 ## 环境要求
 
 | 用途 | 要求 |
 | --- | --- |
-| 运行 | Windows x64 |
+| 运行环境 | Windows x64 |
 | 打开工程 | Godot 4.7.1 standard，版本输出必须为 `4.7.1.stable.official.a13da4feb` |
 | 导出发布包 | Godot 4.7.1 导出模板 |
-| 构建脚本 | PowerShell 5.1+ |
+| 构建与检查脚本 | PowerShell 5.1+、Python 3.12（运行测试与复杂度门禁，contract 测试需 `cryptography`） |
 | 重建 Live2D 插件或原生扩展 | Visual Studio 2022 C++ Build Tools、Python 3.11.9、SCons 4.7.0 |
-| 生成单文件 EXE | .NET Framework 4.x 的 `csc.exe` |
+| 生成单文件 EXE | .NET Framework 4.x 自带的 `csc.exe` |
 
-`dependencies.lock.json` 锁定了 Godot 引擎、导出模板、CA 证书包、`gd_cubism`、原生扩展和 `godot-sqlite` 的版本与 SHA-256。`scripts/common.ps1` 会在各 PowerShell 入口执行前校验 Godot 版本输出与可执行文件 SHA-256。
+`dependencies.lock.json` 通过 SHA-256 锁定了 Godot 引擎、导出模板、CA 证书包、`gd_cubism`、Cubism SDK、原生扩展与 `godot-sqlite`。`scripts/common.ps1` 会在各 PowerShell 入口执行前校验 Godot 版本输出与可执行文件 SHA-256。
 
-## 打开工程
+## 快速开始
 
-1. 安装 Godot 4.7.1 standard。
+1. 安装锁定的 Godot 4.7.1 standard。
 2. 在 Godot 项目管理器中导入 `client-godot/project.godot`。
-3. 首次打开等待资源导入完成后，再运行主场景。
+3. 等待首次资源导入完成后运行主场景（`scenes/main.tscn`）。
 
-客户端运行数据默认写入 `%APPDATA%\AgentLuo-Godot`，不写入安装或工程目录。
+客户端运行数据默认写入 `%APPDATA%\AgentLuo-Godot`，不写入安装目录或工程目录。
 
 ## 构建与单文件打包
 
 ### 构建 Windows 发布包
 
-在 `client-godot` 目录运行：
+在 `client-godot` 目录执行：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
@@ -42,17 +42,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 | `-Version <版本>` | 指定版本号；不传时交互输入，直接回车沿用 `release.json` |
 | `-Godot <exe>` | 指定 Godot 可执行文件；不传时读取 `GODOT_BIN`，仍为空则交互输入 |
 | `-OutputDirectory <目录>` | 发布目录的父目录，默认 `dist` |
-| `-Package:$false` | 只导出目录，不生成 ZIP |
+| `-Package:$false` | 仅导出目录，不生成 ZIP |
 
-版本号必须为三段或四段数字（每段 `0..65535`，无前导零），脚本会同步写入 `release.json` 和 `export_presets.cfg`（`application/file_version` 与 `application/product_version`，三段版本自动补 `.0`）；`project.godot` 存在 `config/version` 时一并更新，不存在的旧式工程会跳过该字段。
+版本号必须为三段或四段数字（每段 `0..65535`，无前导零）。脚本会同步更新 `release.json` 与 `export_presets.cfg`（`application/file_version` 与 `application/product_version`，三段版本自动补 `.0`）；若 `project.godot` 含 `config/version` 也会同步更新。
 
-默认输出到 `dist/agentluo-<版本>/` 与 `artifacts/agentluo-<版本>.zip`。版本以 `release.json` 为准，发布前需重新运行 `scripts/build.ps1` 导出。同版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出过程先写入临时目录，全部检查通过后再原子移动。
+默认产物输出到 `dist/agentluo-<版本>/` 与 `artifacts/agentluo-<版本>.zip`。目标版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出先写入临时目录，检查通过后再原子移动。
 
-完整发布目录必须包含 `agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 和 `libgdsqlite.windows.template_release.x86_64.dll`。
+完整发布目录必须包含：`agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 与 `libgdsqlite.windows.template_release.x86_64.dll`。构建脚本仅断言 `agentluo.exe` 与 `agentluo.pck`，三个 DLL 由导出预设自动带入，发布前请按清单核对。
 
-构建脚本只断言 `agentluo.exe` 与 `agentluo.pck`；三个 DLL 由 Godot 导出预设自动带入，发布前需按上方清单人工核对。
-
-脚本中的 `--headless --quit-after 3` 仅验证程序可启动，不代表界面、GPU 或实机运行正常。
+脚本中的 `--headless --quit-after 3` 仅验证程序可启动，不代表界面渲染、GPU 或实机交互正常。
 
 ### 生成单文件 EXE
 
@@ -60,52 +58,60 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version <版本>
 ```
 
-脚本将已有的 `dist/agentluo-<版本>` 打包为自解压 EXE（默认输出到桌面），首次启动时解压到 `%LOCALAPPDATA%\AgentLuo-Single\<启动器版本>` 再启动 `agentluo.exe`，用户数据仍写入 `%APPDATA%\AgentLuo-Godot`。常用参数包括 `-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>` 和 `-SkipRunCheck`。
+脚本基于 `scripts/single-launcher/Launcher.cs` 将已有的 `dist/agentluo-<版本>` 打包为自解压单文件 EXE（默认输出到桌面）：
+- 首次启动解压至 `%LOCALAPPDATA%\AgentLuo-Single\<版本号-构建时间>` 后拉起 `agentluo.exe`。
+- 启动后自动清理未运行的其他版本目录（含未完成解压的残留）；正在运行或被占用的旧目录留待后续启动清理。
+- 用户数据始终保存在 `%APPDATA%\AgentLuo-Godot`，不参与清理。
+- 常用参数：`-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>`、`-SkipRunCheck`。
 
-## 测试
+## 测试与静态门禁
 
-在仓库根目录运行 Godot 导入与全量自动化测试：
+在仓库根目录执行冷导入与全量自动化回归：
 
 ```powershell
 client-godot/scripts/check.ps1 -Godot D:\godot\godot4.7.1\godot.exe -Group all
 ```
 
-PR 门禁覆盖 L0 静态/导入与 L1–L5（unit、storage、session、contract、scenes），当前基线 34 例；contract 仅连接 `127.0.0.1` 夹具。首次需准备 Python 和夹具依赖 `cryptography`。每次运行使用独立临时用户数据目录，不接触真实账号。
-
-在 `client-godot` 目录仅运行行为测试：
+在 `client-godot` 目录单独运行行为测试或复杂度检查：
 
 ```powershell
+# 行为回归测试（支持 unit / storage / session / contract / scenes / all）
 python tests/run_tests.py --godot D:\godot\godot4.7.1\godot.exe --group all
+
+# GDScript 圈复杂度门禁（单函数上限 15）
+python scripts/check_gdscript_complexity.py
 ```
 
-分组、单脚本、自检必红、JUnit、隔离规则、已知缺口和 L6 路线见 [自动化测试说明](tests/README.md)。L6 的 GPU 截图、导出 EXE、真实 FastAPI E2E 与真实账号/付费模型验证不进入 PR 门禁；前文 `--headless --quit-after 3` 仍仅验证启动。
+- **PR 自动化门禁**：覆盖 L0 静态/冷导入、L1–L5 行为回归（共 34 个脚本：`unit` 10 / `storage` 7 / `session` 8 / `contract` 5 / `scenes` 4）、GDScript 圈复杂度检查（≤ 15）与文档离线链接校验。
+- **隔离边界**：`contract` 测试仅连接 `127.0.0.1` 本地夹具，每次运行使用独立临时用户数据目录，不访问外网或真实账号。
+- 详细分组、单脚本执行、自检必红、JUnit 输出与 L6 手工验收说明见 [自动化测试说明](tests/README.md)。
 
 ## 重建原生组件
 
-仓库已包含锁定版本的 Windows x64 预编译插件与 shader，日常构建无需重编。仅在升级依赖或修改原生源码后按以下流程重建，并同步更新 `dependencies.lock.json`：
+仓库已包含锁定版本的 Windows x64 预编译插件与 shader，日常开发与构建无需重编。仅在升级依赖或修改原生代码后重建，并同步更新 `dependencies.lock.json`：
 
-### Live2D 插件（gd_cubism）
+### Live2D 插件（`gd_cubism`）
 
-1. 检出 `dependencies.lock.json` 中 `gd_cubism.commit` 对应的源码，并将 `godot-cpp` 子模块对齐到 `gd_cubism.godot_cpp_commit`。
-2. 按 `gd_cubism` 说明将 Cubism SDK 5-r.1 放入其 `thirdparty/` 目录。
+1. 检出 `dependencies.lock.json` 中 `gd_cubism.commit` 对应源码，并将 `godot-cpp` 子模块对齐至 `gd_cubism.godot_cpp_commit`。
+2. 按 `gd_cubism` 文档将 Cubism SDK `5-r.1` 放入其 `thirdparty/` 目录。
 3. 使用 Visual Studio 2022 C++ Build Tools、Python 3.11.9 与 SCons 4.7.0 运行：
 
 ```powershell
 python .\scripts\build_cubism.py --source '<gd_cubism 源码目录>'
 ```
 
-脚本会检查工作区干净状态、两个 Git 提交号、SCons 版本和产物 SHA-256，并将输出复制到 `addons/gd_cubism/bin/`。常用参数：`--jobs <数量>`（默认 8）、`--console-encoding utf-8|gbk`。
+脚本会校验工作区干净状态、提交号、SCons 版本与产物 SHA-256，并复制输出到 `addons/gd_cubism/bin/`。常用参数：`--jobs <数量>`（默认 8）、`--console-encoding utf-8|gbk`。
 
-### 原生扩展（native/）
+### 原生扩展（`native/`）
 
-`native/` 下包含五个 C++ 模块，统一编译为 `addons/windows_security/bin/windows_security.dll`：
+`native/` 下的五个 C++ 模块统一编译为 `addons/windows_security/bin/windows_security.dll`：
 
 | 模块 | 职责 |
 | --- | --- |
 | `WindowsSecurity` | 使用 CNG RSA-OAEP/SHA256 加密密码，使用当前用户 DPAPI 保护本机凭据与密钥 |
 | `WindowsInputMethod` | 查询与切换 Windows 输入法状态 |
-| `PcmStreamDecoder` | 增量解析流式 RIFF/WAVE（PCM/float/extensible），提供幅度与波形 |
-| `M4aDecoder` | 通过 Media Foundation 解码内存中的 AAC/M4A，供用户语音回放 |
+| `PcmStreamDecoder` | 增量解析流式 RIFF/WAVE（PCM/float/extensible），计算幅度与波形 |
+| `M4aDecoder` | 通过 Windows Media Foundation 解码内存中的 AAC/M4A 语音 |
 | `StorageVolume` | 查询磁盘容量与可用空间 |
 
 重建命令（要求 `godot-cpp` 提交号匹配锁定版本、工作区干净且 SCons 为 4.7.0）：
@@ -114,7 +120,7 @@ python .\scripts\build_cubism.py --source '<gd_cubism 源码目录>'
 python .\scripts\build_security.py --godot-cpp '<锁定版本的 godot-cpp 目录>'
 ```
 
-若 MSVC 无法处理含中文的源码路径，可先建立目录联接（已写入 `.gitignore`，不会进入仓库或发布包）：
+若 MSVC 无法处理含中文的源码路径，可创建目录联接（已写入 `.gitignore`）：
 
 ```powershell
 New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp 目录>'
@@ -122,11 +128,9 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 
 ## TLS 信任源与 CA 更新
 
-客户端固定使用 `certs/ca-bundle.pem` 作为唯一的 TLS 信任源，不再读取 Windows 当前用户根证书库或引擎内置 CA 包。`project.godot` 中的 `network/tls/certificate_bundle_override` 指向该文件，`export_presets.cfg` 的 `include_filter` 必须保留 `*.pem`。
+客户端固定使用 `certs/ca-bundle.pem` 作为唯一 TLS 信任源（通过 `project.godot` 的 `network/tls/certificate_bundle_override` 指定），不再读取 Windows 当前用户根证书库或引擎内置 CA 包；`export_presets.cfg` 的 `include_filter` 必须保留 `*.pem`。该策略可避免 Windows 根存储陈旧或缺少 `Sectigo Public Server Authentication Root R46` 时在握手阶段报 `-9984 (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)`。
 
-采用固定 CA 包的原因是 Godot 4 在 Windows 上默认读取当前用户 ROOT 存储；当系统根存储陈旧或缺少服务端依赖的根证书（例如 `Sectigo Public Server Authentication Root R46`）时，登录会在握手阶段报 `-9984 (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)`。
-
-### 当前快照
+### 当前 CA 快照
 
 - 来源：<https://curl.se/ca/cacert.pem>（Mozilla CA 包）
 - 快照日期：2026-11-16
@@ -136,44 +140,45 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 
 ### 刷新步骤
 
-1. 下载 `https://curl.se/ca/cacert.pem` 覆盖 `certs/ca-bundle.pem`，保持 LF 换行。
-2. 确认文件中包含 `Sectigo Public Server Authentication Root R46`，且证书数不少于 100。
+1. 下载 `https://curl.se/ca/cacert.pem` 覆盖 `certs/ca-bundle.pem`（保持 LF 换行）。
+2. 确认包含 `Sectigo Public Server Authentication Root R46` 且证书数不少于 100。
 3. 更新 `dependencies.lock.json` 中的 `ca_bundle.snapshot_date` 与 `ca_bundle.sha256`。
-4. 对目标服务器做一次联网冒烟，确认 `/auth/public_key` 返回 200 且日志无 `TLS handshake error: -9984`。
+4. 对目标服务器执行联网冒烟，确认 `/auth/public_key` 返回 200 且日志无 `TLS handshake error: -9984`。
 
 ### 日志判读与安全边界
 
-- 运行日志的 `system_tls_trust` 事件记录 `trust_source`、`bundle_present`、`bundle_loaded`、`bundle_cert_count`、`bundle_has_r46` 与 `bundle_sha256`。当 `trust_source="bundle_override"` 且 `bundle_loaded=true` 但仍出现 `MBEDTLS_ERR_X509_CERT_VERIFY_FAILED` 时，应排查 `ca-bundle.pem` 是否过期、服务端证书链是否完整、主机名或系统时间是否正确。
-- 证书校验失败时，界面会提示服务器证书校验失败，引导用户检查系统时间、代理或安全软件，或联系服务器维护者；原始 mbedTLS 错误写入日志供排查。
-- 禁止使用 `TLSOptions.client_unsafe()` 绕过校验。
-- 正式连接只允许 HTTPS；仅 `localhost`、`127.0.0.0/8` 和 `[::1]` 允许明文 HTTP 用于本地测试，其余明文地址会在发送账号信息前返回 `INSECURE_SERVER`。
+- 日志事件 `system_tls_trust` 记录 `trust_source`、`bundle_present`、`bundle_loaded`、`bundle_cert_count`、`bundle_has_r46` 与 `bundle_sha256`。
+- 禁止使用 `TLSOptions.client_unsafe()` 绕过证书校验。
+- 正式连接强制 HTTPS；仅 `localhost`、`127.0.0.0/8` 与 `[::1]` 允许本地明文 HTTP，其余明文地址在发送凭据前返回 `INSECURE_SERVER`。
 
 ## 目录结构
 
+客户端不使用 Autoload，启动入口为 `scenes/main.tscn`，由 `src/application/app_shell.gd` 驱动生命周期，经 `src/composition/application_services.gd` 显式装配所有服务。
+
 | 路径 | 职责 |
 | --- | --- |
-| `src/application/app_shell.gd` | 应用入口、主页面切换、日志与生命周期协调 |
-| `src/application/` | 账号生命周期、窗口协调、界面风格应用 |
-| `src/composition/` | 运行期依赖组装与服务工厂 |
-| `src/domain/` | 账号作用域、消息 ID、时间、统一结果对象、角色与地址规则 |
-| `src/logging/` | 结构化日志、分段轮转与写盘降级、引擎日志接管、增量诊断 |
-| `src/network/` | 统一 HTTP 传输、WebSocket、SSE 流式请求、动态 API、TLS 与可靠发送 |
-| `src/session/` | 账号、聊天、消息投递、历史、动态、模型、设置与缓存控制器 |
-| `src/storage/` | SQLite 历史与动态存储、音频/图片缓存、原子文件写入与凭据存储 |
-| `src/media/` | 图片附件处理、语音播放与原生解码器封装 |
+| `src/application/` | 应用入口 `app_shell.gd`、页面切换、窗口协调、主题状态与生命周期 |
+| `src/composition/` | 运行期依赖装配根与服务工厂 |
+| `src/domain/` | 账号作用域、消息 ID、时间、统一结果、角色与地址规则 |
+| `src/logging/` | 四域结构化 JSONL 日志、自动脱敏、轮转保错、引擎日志接管与诊断 |
+| `src/network/` | HTTP / WebSocket / SSE 传输、TLS、可靠发件箱与各业务 API |
+| `src/session/` | 账号、聊天、历史同步、消息投递、动态、模型执行、迁移与缓存控制器 |
+| `src/storage/` | SQLite 历史与动态仓储（schema 100–103）、文件缓存、原子写入与凭据存储 |
+| `src/media/` | 图片校验与解码、TTS 与用户语音播放、流式波形与原生解码封装 |
 | `src/avatar/` | Live2D 角色驱动、构图、表情、口型与触摸反馈 |
-| `src/platform/` | Windows 窗口、文件选择、输入法、DPAPI/RSA 与运行时适配 |
-| `src/ui/` | 登录页、聊天页、动态窗口、设置页、日志窗口、通用弹窗与控件 |
+| `src/platform/` | Windows 窗口、文件选择、输入法、DPAPI/RSA 与运行时端口适配 |
+| `src/ui/` | 登录页、聊天页、动态窗口、11 个设置子页、颜色解析与配色注册表、日志窗口、通用弹窗与控件 |
 | `src/preview/` | 离线预览场景与演示数据 |
-| `src/extensions/` | 预留的外观、世界和设备扩展接口 |
-| `scenes/` | Godot 场景树文件 |
-| `scripts/` | 构建与单文件打包脚本 |
+| `src/extensions/` | 预留的外观、世界与设备扩展接口（当前返回 `NOT_IMPLEMENTED`） |
+| `scenes/` | 41 个 Godot 场景树文件 |
+| `theme/` | 资源驱动主题、7 套内置配色与自定义配色注册表相关资源 |
+| `scripts/` | 构建、单文件启动器（`single-launcher/`）、测试入口与复杂度检查脚本 |
 | `native/` | C++ 原生扩展源码与 `SConstruct` |
 | `addons/` | `gd_cubism`、`godot-sqlite` 与 `windows_security` 插件 |
-| `assets/` | 图片、Live2D 模型、图标与 shader |
-| `theme/` | Godot 主题资源 |
+| `assets/` | 图片、Live2D 模型、昼夜图标与 shader |
 | `certs/` | 固定 TLS CA 证书包 |
 | `licenses/` | 第三方许可与素材来源说明 |
+| `tests/` | 自动化行为回归测试套件与本地夹具 |
 
 ## 本地数据与缓存策略
 
@@ -182,24 +187,27 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 | 路径 | 内容 |
 | --- | --- |
 | `accounts/`、`account.cfg` | 本机账号记录与 DPAPI 保护凭据 |
-| `history/` | 聊天记录与动态的 SQLite 数据库 |
+| `history/` | 聊天记录与动态的 SQLite 数据库（按账号作用域隔离） |
 | `audio/` | 语音缓存 |
 | `images/` | 历史图片缓存 |
 | `models/` | 模型配置与受保护的 API Key |
 | `reading/` | 阅读进度与未读状态 |
 | `logs/` | 按启动划分的 JSONL 分段日志与元数据 |
+| `custom_palettes.json` | 用户自定义主题配色配置（原子写入与容错回退） |
 | `window_layout.cfg` | 界面设置与主窗口分隔布局 |
 | `window-geometry.cfg`、`dynamics-window.cfg` | 主窗口与动态窗口位置及尺寸 |
 
-聊天历史在本地 SQLite 缓存以支持离线展示与分页，服务端仍是真实数据源。语音和图片缓存按服务器与账号隔离，单账号默认上限 256 MiB、单条上限 16 MiB，超出后按修改时间从旧到新清理；不会按时间自动过期，可在设置“缓存与导入”页按天数手动清理语音缓存。
+- **缓存治理**：聊天历史以服务端为真实数据源，本地 SQLite 支持离线展示与分页；语音和图片缓存按服务器与账号隔离，单账号默认上限 256 MiB、单条上限 16 MiB，按修改时间淘汰，可在设置页按天数手动清理语音缓存。
+- **迁移临时文件安全**：数据导出下载、目录解包暂存与文件替换备份统一使用 `Crypto` 生成的 32 位随机 hex 同目录临时名称（`<基名>.lty-tmp.<32位hex><后缀>`），分配前检查冲突且绝不删除用户原有的 `.part` / `.bak` / `.part-dir` 同名文件。
 
 ## 平台边界
 
-- 当前仅完整实现并支持 Windows x64。Android 与 iOS 尚未完成安全、模型、音频、窗口宿主与权限适配，桌面回归不可替代移动端验证。
-- `src/extensions/` 中的外观、虚拟世界与设备接口当前均返回 `NOT_IMPLEMENTED`，界面不提供对应入口。
-- 公共服务器联调、真实语音与第三方模型供应商、系统 DPI 切换、多显示器、Windows 10、集成显卡及长时间稳定性需要单独实机验收。
+- 当前仅完整实现并支持 **Windows x64**；Android 与 iOS 尚未完成安全、模型、音频、窗口宿主与权限适配。
+- `src/extensions/` 中的外观、虚拟世界与设备扩展接口当前均返回 `NOT_IMPLEMENTED`，界面不暴露入口。
+- 公共服务器联调、真实语音与第三方模型供应商、系统 DPI 切换、多显示器、Windows 10、集成显卡及长时间稳定性需在 L6 实机验收阶段单独覆盖。
 
 ## 相关文档
 
 - [使用说明](PREVIEW.md)
+- [自动化测试说明](tests/README.md)
 - [第三方许可与素材来源](licenses/RESOURCES.md)

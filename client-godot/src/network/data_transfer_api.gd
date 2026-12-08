@@ -312,10 +312,10 @@ func _download_async(
 	_is_cancelled = false
 	_has_emitted = false
 	_progress = {KEY_BYTES: 0, KEY_TOTAL: UNKNOWN_TOTAL}
-	var part := target + PARTIAL_SUFFIX
-	if TransferFileAccess.exists(part) and TransferFileAccess.remove(part) != OK:
+	var part := TransferFileAccess.allocate_sibling_temp_path(target, PARTIAL_SUFFIX)
+	if part.is_empty():
 		_is_busy = false
-		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("IO_ERROR", 0, "无法清理旧的临时文件"))
+		return _log_http(HTTPClient.METHOD_GET, url, started, _failure("IO_ERROR", 0, "无法生成唯一的下载临时文件"))
 	var response: Dictionary = await _stream_download_async(url, token, part)
 	if not is_inside_tree():
 		_remove_file(part)
