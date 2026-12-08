@@ -23,6 +23,8 @@ from tests.integration.persistence.test_memory_v1_search import fact, query, tex
 from tests.integration.persistence.test_memory_v1_write import (
     ACCESS,
     NOW,
+    citywalk_input,
+    walk_material,
     round_input,
     song_input,
     songs_backend,
@@ -315,3 +317,34 @@ async def test_select_deduplicates_real_lyric_windows_without_restoring_truncati
     selected = await memory.select(ACCESS, (MemoryCandidates(windows),), CONTEXT, BUDGET)
     assert len(selected.items[0].materials) == 1
     assert selected.items[0].materials[0].text == lyrics
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(1100, True), (100, False)])
+async def test_complete_citywalk_truncation_survives_selection_in_cross_report_order(backend, limit, expected):
+    configure, _, rerank = backend
+    memory = configure(max_returned_nodes=2, max_returned_tokens=limit)
+    long_stop = walk_material("long", "买了一束橙色桂花" * 150, NOW + timedelta(minutes=2))
+    saved = await memory.write(ACCESS, citywalk_input("walk", "b", long_stop))
+    await memory.write(
+        ACCESS,
+        citywalk_input(
+            "walk",
+            "a",
+            walk_material("first", "先经过书店"),
+            walk_material("last", "走回家", NOW + timedelta(minutes=3)),
+        ),
+    )
+    search = query("", object_ref=saved.object_ref)
+    batch = await memory.search(ACCESS, search, association="complete_object")
+    assert bool(batch.items) is expected
+    assert batch.truncation_reasons == ("token_limit", "node_limit")
+    rerank.assert_not_awaited()
+    result = await memory.select(ACCESS, (replace(batch, items=batch.items[::-1]),), CONTEXT, BUDGET)
+    assert result.source_truncated
+    assert texts(result) == texts(batch)
+    if expected:
+        assert len(batch.items) == 2 and batch.items[-1].truncated
+        assert 0 < len(texts(batch)[-1]) < len(long_stop.text)
+        assert long_stop.text.startswith(texts(batch)[-1])
+    else:
+        rerank.assert_not_awaited()

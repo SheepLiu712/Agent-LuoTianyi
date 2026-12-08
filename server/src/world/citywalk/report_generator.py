@@ -1,11 +1,15 @@
 import json
-from pathlib import Path
+from datetime import datetime
 from typing import Any, Dict, List
 
 from src.utils.helpers import ensure_directory
 from src.utils.server_paths import resolve_server_path
 from src.world.citywalk.history_store import append_citywalk_history
-from src.world.citywalk.types import CitywalkSessionResult
+from src.world.citywalk.types import CITYWALK_TIMEZONE, CitywalkSessionResult
+
+
+def aware_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=CITYWALK_TIMEZONE) if value.utcoffset() is None else value
 
 
 class CitywalkReportGenerator:
@@ -19,9 +23,13 @@ class CitywalkReportGenerator:
         places: List[str] = [e.poi.name for e in result.events if e.poi and e.poi.name]
         event_cards: List[Dict[str, Any]] = []
         for idx, event in enumerate(result.events, start=1):
+            observations = (event.poi.name, event.moving_activity, event.poi_activity, event.environment_feedback)
             event_cards.append(
                 {
                     "index": idx,
+                    "material_key": event.material_key,
+                    "occurred_at": aware_time(event.timestamp).isoformat(),
+                    "observation": "\n".join(text for text in observations if text.strip()),
                     "time": event.timestamp.strftime("%H:%M"),
                     "poi": {
                         "name": event.poi.name,
@@ -46,7 +54,10 @@ class CitywalkReportGenerator:
 
         return {
             "title": self.title_prefix,
-            "created_at": result.created_at.isoformat(),
+            "event_id": result.event_id,
+            "report_id": result.report_id,
+            "created_at": aware_time(result.created_at).isoformat(),
+            "summary": result.diary_text if result.diary_text.strip() else None,
             "overview": {
                 "province": result.province,
                 "city": result.city,
@@ -68,11 +79,15 @@ class CitywalkReportGenerator:
         return json.dumps(self.build_payload(result), ensure_ascii=False, indent=2)
 
     def save(self, result: CitywalkSessionResult, output_dir: str) -> str:
-        ensure_directory(output_dir)
-        session_tag = result.created_at.strftime("%Y%m%d_%H%M%S")
-        filename = f"citywalk_{session_tag}.json"
-        output_path = resolve_server_path(output_dir) / filename
-        output_path.write_text(self.render(result), encoding="utf-8")
+        directory = resolve_server_path(output_dir)
+        ensure_directory(directory)
+        output_path = directory / f"citywalk_{result.report_id}.json"
+        payload = self.render(result)
+        try:
+            with output_path.open("x", encoding="utf-8") as report:
+                report.write(payload)
+        except FileExistsError:
+            return str(output_path)
 
         places = [e.poi.name for e in result.events if e.poi and e.poi.name]
         append_citywalk_history(self.history_file, city=result.city, places=places, province=result.province)

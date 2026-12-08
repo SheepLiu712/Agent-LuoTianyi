@@ -6,12 +6,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
 from uuid import uuid4
 
 import src.domain.agent as d
+from src.agent.memory.contracts import MemorySourceRef, TextMemoryMaterial
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.expression.dynamic import DynamicGenerationError, DynamicSkill, DynamicWritingRequest
 from src.agent.skills.invocation import handling_invocation
+from src.agent.skills.memory_write import MemoryWriteSkill
 from src.utils.logger import get_logger
 
 CITYWALK_OBSERVATION_KIND = "citywalk_completed"
@@ -22,11 +28,48 @@ CITYWALK_INSTRUCTION = (
 )
 
 
+def frozen_report(stimulus: d.WorldObservation) -> dict:
+    if len(stimulus.evidence_refs) != 1:
+        raise ValueError("城市漫步完成事实必须引用一份报告")
+    path = Path(stimulus.evidence_refs[0].evidence_id)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if stimulus.fact.fact_id != f"citywalk:{report['event_id']}":
+        raise ValueError("城市漫步报告的活动标识与完成事实不一致")
+    return report
+
+
+def report_materials(report: dict) -> tuple[TextMemoryMaterial, ...]:
+    materials = [
+        TextMemoryMaterial(
+            MemorySourceRef("citywalk_material", card["material_key"]),
+            None,
+            None,
+            card["observation"],
+            datetime.fromisoformat(card["occurred_at"]),
+            "observation",
+        )
+        for card in report["event_cards"]
+    ]
+    if report["summary"] is not None:
+        materials.append(
+            TextMemoryMaterial(
+                MemorySourceRef("citywalk_material", f"{report['event_id']}:summary"),
+                None,
+                None,
+                report["summary"],
+                datetime.fromisoformat(report["created_at"]),
+                "summary",
+            )
+        )
+    return tuple(sorted(materials, key=lambda material: material.occurred_at))
+
+
 class CitywalkObservationHandler:
     """把散步摘要表达为角色动态，并交付一个 PublishDynamic 计划。"""
 
-    def __init__(self, publishing: DynamicSkill) -> None:
+    def __init__(self, publishing: DynamicSkill, memory_write: MemoryWriteSkill) -> None:
         self._publishing = publishing
+        self._memory_write = memory_write
         self._logger = get_logger(__name__)
 
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
@@ -34,9 +77,18 @@ class CitywalkObservationHandler:
         stimulus = request.stimulus
         if not isinstance(stimulus, d.WorldObservation):
             raise TypeError("CitywalkObservationHandler 只处理 WorldObservation")
+        invocation = handling_invocation(request, plans.context)
+        report = await asyncio.to_thread(frozen_report, stimulus)
+        await self._memory_write.write_citywalk(
+            invocation,
+            event_id=report["event_id"],
+            report_id=report["report_id"],
+            occurred_at=datetime.fromisoformat(report["created_at"]),
+            materials=report_materials(report),
+        )
         try:
             draft = await self._publishing.generate(
-                handling_invocation(request, plans.context),
+                invocation,
                 request=DynamicWritingRequest(
                     kind=CITYWALK_SOURCE_TYPE,
                     instruction=CITYWALK_INSTRUCTION,

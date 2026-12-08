@@ -1,7 +1,11 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 import random
+
+CITYWALK_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 @dataclass
@@ -71,10 +75,10 @@ class CitywalkEvent:
     llm_reason: str = ""
     keyword: str = ""
     search_result: str = ""
+    material_key: str = field(default_factory=lambda: str(uuid4()))
 
     def __str__(self):
         return f"选这里的理由：{self.llm_reason}。{self.moving_activity}, {self.poi_activity} 能量：{self.energy_before}→{self.energy_after}，心情：{self.mood_before}→{self.mood_after}，饱腹度：{self.fullness_before}→{self.fullness_after}"
-    
 
 
 @dataclass
@@ -86,12 +90,14 @@ class CitywalkSessionResult:
     total_duration_minutes: int
     energy_left: int
     events: List[CitywalkEvent]
-    created_at: datetime = field(default_factory=datetime.now)
+    created_at: datetime = field(default_factory=lambda: datetime.now(CITYWALK_TIMEZONE))
     selected_destination: str = ""
     destination_reason: str = ""
     poi_details: List[Dict[str, Any]] = field(default_factory=list)
     diary_text: str = ""
     province: str = ""
+    event_id: str = field(default_factory=lambda: str(uuid4()))
+    report_id: str = field(default_factory=lambda: str(uuid4()))
 
 
 @dataclass
@@ -108,9 +114,12 @@ class CitywalkSessionData:
     food_count: int = 0
     play_count: int = 0
     current_time: datetime = field(
-        default_factory=lambda: datetime.now().replace(hour=9, minute=random.randint(20, 50), second=0, microsecond=0)
+        default_factory=lambda: datetime.now(CITYWALK_TIMEZONE).replace(
+            hour=9, minute=random.randint(20, 50), second=0, microsecond=0
+        )
     )
     lucky_number: float = field(default_factory=lambda: random.gauss(60, 10))
+
 
 @dataclass
 class POIFeedBack:

@@ -3,10 +3,11 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import URL, create_engine, delete, update
@@ -64,7 +65,7 @@ from src.infrastructure.persistence.memory.schema import chunks, contents, objec
 from src.stage.call._call_history import CallHistory
 from tests.integration.agent.test_streaming_reply import generator
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
-from tests.integration.persistence.test_memory_v1_write import records
+from tests.integration.persistence.test_memory_v1_write import citywalk_input, records, walk_material
 from tests.integration.stage.test_chat_reply_settlement import _Execute, until
 
 CHARACTER = "luotianyi"
@@ -1098,3 +1099,71 @@ async def test_a12_a17_call_only_reads_rounds_and_maintenance_progress_does_not_
             assert all(value not in hit for hit in texts(await search(reopened, check, value, 10)))
     finally:
         await check.close()
+
+
+async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_batch(setup, monkeypatch):
+    configure, _ = setup
+    env, _ = configure()
+    original = base_request
+    now = datetime(2026, 9, 6, 16, 30, tzinfo=timezone.utc)
+
+    def fixed_request(context):
+        req = original(context)
+        return replace(req, interaction=replace(req.interaction, now=now, timezone=ZoneInfo("Asia/Shanghai")))
+
+    monkeypatch.setitem(globals(), "base_request", fixed_request)
+    yesterday = datetime(2026, 9, 6, 1, tzinfo=timezone.utc)
+    access = MemoryAccess(CHARACTER, USER)
+    flower_text = "花店\n买了浅黄桂花"
+    next_stop = "咖啡馆\n喝了拿铁"
+    flower = await env.memory.write(
+        access,
+        citywalk_input(
+            "flower",
+            "flower",
+            walk_material("flower", flower_text, yesterday),
+            walk_material("coffee", next_stop, yesterday.replace(hour=2)),
+            when=yesterday,
+        ),
+    )
+    await env.memory.write(
+        access,
+        citywalk_input(
+            "book",
+            "book",
+            walk_material("book", "书店\n买了绘本", yesterday),
+            when=yesterday,
+        ),
+    )
+    await env.memory.write(
+        access,
+        citywalk_input(
+            "today",
+            "today",
+            walk_material("today", "面包房\n买了面包", now),
+            when=now,
+        ),
+    )
+    ctx = env.context()
+    await env.batch(ctx, "昨天花店买了什么", "今天早上见到了什么", "2026年9月5日发生了什么", "那后来呢")
+    queries = [call.kwargs["query"] for call in env.search.await_args_list]
+    assert [(item.date_from, item.date_to) for item in queries] == [
+        (date(2026, 9, 6),) * 2,
+        (date(2026, 9, 7),) * 2,
+        (date(2026, 9, 5),) * 2,
+        (None, None),
+    ]
+    assert queries[0].text == "昨天花店买了什么"
+    assert "昨天花店买了什么" in queries[-1].text
+    env.search.reset_mock()
+    req = await env.batch(ctx, "昨天还有什么", "请从头到尾讲讲昨天花店那次漫步的完整经历")
+    await env.deliver(req, ctx)
+    reads = [call.kwargs for call in env.search.await_args_list if call.kwargs["association"] == "complete_object"]
+    assert len(reads) == 1
+    assert reads[0]["query"].object_ref == flower.object_ref
+    assert reads[0]["max_candidates"] is None
+    assert reads[0]["query"].text == "" and reads[0]["query"].date_from is None
+    env.select.assert_awaited_once()
+    batches = env.select.call_args.args[1]
+    assert len(batches) == 1
+    assert texts(batches[0]) == [flower_text, next_stop]

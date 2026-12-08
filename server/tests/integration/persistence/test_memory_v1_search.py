@@ -1,14 +1,20 @@
 """公开写入／检索、权限、容量和显式恢复的真实 SQLite／Chroma 验证。"""
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import create_engine, delete, select, update
 
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
 from src.infrastructure.config.public_aliases import PublicTermAlias
-from src.agent.memory.contracts import MemoryAccess, MemoryIndexNotReadyError, MemoryQuery, MemorySourceRef
+from src.agent.memory.contracts import (
+    MemoryAccess,
+    MemoryIndexNotReadyError,
+    MemoryNodeRef,
+    MemoryQuery,
+    MemorySourceRef,
+)
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.rebuild import rebuild_index
@@ -361,3 +367,78 @@ async def test_exact_song_name_keeps_alias_recall_and_logs_paths(songs_backend, 
     assert "memory exact song-name hits=" in caplog.text
     assert "memory public alias matched=(('教主', 'ilem'),)" in caplog.text
     assert "memory dual-channel vector=" in caplog.text
+
+
+async def test_citywalk_exact_event_and_related_summary_respect_scope(setup):
+    memory, _, _ = setup
+    early = write_cases.walk_material("flower", "花店\n买了桂花", NOW + timedelta(hours=1))
+    late = write_cases.walk_material("book", "书店\n买了绘本", NOW + timedelta(hours=2))
+    summary = write_cases.walk_material("summary", "漫步很开心", NOW + timedelta(days=1), "summary")
+    saved = await memory.write(ACCESS, write_cases.citywalk_input("walk", "r1", early, late, summary))
+    other = write_cases.citywalk_input("other-walk", "r2", write_cases.walk_material("other", "茶馆"))
+    await memory.write(ACCESS, other)
+    memory = reader(memory)
+    search = query("", event_id="walk")
+    direct = await memory.search(ACCESS, search, max_candidates=1, association="none")
+    associated = await memory.search(ACCESS, search, max_candidates=1, association="context")
+    assert texts(direct) == [early.text]
+    assert texts(associated) == [early.text, summary.text]
+    assert all(item.object.ref == saved.object_ref for item in associated.items)
+    assert associated.items[0].object.title == "城市漫步（2026-12-03）"
+    by_summary = replace(search, date_from=date(2026, 12, 4), date_to=date(2026, 12, 4))
+    assert texts(await memory.search(ACCESS, by_summary, max_candidates=1)) == [summary.text]
+    with pytest.raises(PermissionError):
+        await memory.search(MemoryAccess("other", "user-1"), search, max_candidates=1)
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, replace(search, event_id="unknown"), max_candidates=1)
+    for key, value in (("song_id", "song"), ("object_ref", saved.object_ref)):
+        with pytest.raises(ValueError):
+            await memory.search(ACCESS, replace(search, **{key: value}), max_candidates=1)
+
+
+async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_targets(setup):
+    memory, _, embedder = setup
+    later_report = write_cases.citywalk_input(
+        "walk",
+        "b",
+        write_cases.walk_material("b1", "同一时间第二份报告"),
+        write_cases.walk_material("b2", "未知时间", None),
+    )
+    saved = await memory.write(ACCESS, later_report)
+    await memory.write(
+        ACCESS,
+        write_cases.citywalk_input(
+            "walk",
+            "a",
+            write_cases.walk_material("a1", "先发生", NOW - timedelta(hours=1)),
+            write_cases.walk_material("a2", "同一时间第一份报告"),
+        ),
+    )
+    hidden_kind = await memory.write(MemoryAccess("other", "user-1"), fact("f", "其他角色", character="other"))
+    visible_kind = await memory.write(ACCESS, fact("mine", "用户事实"))
+    memory = reader(memory)
+    search = query("", object_ref=saved.object_ref)
+    calls = len(embedder.calls)
+    complete = await memory.search(ACCESS, search, association="complete_object")
+    assert texts(complete) == ["先发生", "同一时间第一份报告", "同一时间第二份报告", "未知时间"]
+    assert not complete.truncated and len(embedder.calls) == calls
+    assert all(item.object.ref == saved.object_ref for item in complete.items)
+    for kwargs in (
+        {"text": " "},
+        {"text": "花店"},
+        {"date_from": NOW.date()},
+        {"song_id": "song"},
+        {"event_id": "walk"},
+        {"kinds": ("song",)},
+        {"object_ref": MemoryNodeRef("content", saved.memory_ids[0])},
+        {"object_ref": visible_kind.object_ref},
+        {"object_ref": None},
+    ):
+        with pytest.raises(ValueError):
+            await memory.search(ACCESS, replace(search, **kwargs), association="complete_object")
+    with pytest.raises(ValueError):
+        await memory.search(ACCESS, search, max_candidates=1, association="complete_object")
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, replace(search, object_ref=hidden_kind.object_ref), association="complete_object")
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, replace(search, scopes=("user",)), association="complete_object")

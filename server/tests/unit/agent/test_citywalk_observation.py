@@ -1,8 +1,12 @@
 """citywalk 完成事实的 Agent 侧表达与 PUBLISH_DYNAMIC 行动。"""
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
+
+import pytest
 
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
@@ -43,8 +47,23 @@ class Sink:
         return d.PlanReceipt(plan_id=plan.plan_id, status=d.PlanAcceptanceStatus.ACCEPTED)
 
 
-def observation(summary="今天在武康路散步，风很舒服。", kind="citywalk_completed"):
+def observation(path, summary="今天在武康路散步，风很舒服。", kind="citywalk_completed"):
     now = datetime(2026, 9, 15, tzinfo=timezone.utc)
+    path.write_text(
+        json.dumps(
+            {
+                "event_id": "walk",
+                "report_id": "report",
+                "created_at": now.isoformat(),
+                "summary": "冻结总结",
+                "diary_text": "已发布动态",
+                "event_cards": [
+                    {"material_key": "stop", "occurred_at": now.isoformat(), "observation": "花店\n买了桂花"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     return d.WorldObservation(
         stimulus_id="wo1",
         schema_version=1,
@@ -54,8 +73,8 @@ def observation(summary="今天在武康路散步，风很舒服。", kind="city
         user_id=None,
         ephemeral=False,
         observation_kind=d.WorldObservationKind(value=kind),
-        fact=d.WorldFact(fact_id="citywalk:data/citywalk_reports/today.json", summary=summary),
-        evidence_refs=(),
+        fact=d.WorldFact(fact_id="citywalk:walk", summary=summary),
+        evidence_refs=(d.EvidenceRef(evidence_id=str(path)),),
         world_revision=1,
     )
 
@@ -97,10 +116,11 @@ def skill(dynamics):
     )
 
 
-async def test_citywalk_branch_emits_publish_dynamic_plan():
+async def test_citywalk_branch_emits_publish_dynamic_plan(tmp_path):
     dynamics = FakeDynamics()
-    handler = CitywalkObservationHandler(skill(dynamics))
-    fact = observation()
+    writer = SimpleNamespace(write_citywalk=AsyncMock())
+    handler = CitywalkObservationHandler(skill(dynamics), writer)
+    fact = observation(tmp_path / "citywalk_report.json")
     request = request_for(fact)
     sink = Sink()
 
@@ -110,6 +130,9 @@ async def test_citywalk_branch_emits_publish_dynamic_plan():
     assert report.consumed_pending_stimulus_ids == ("wo1",)
     assert report.retained_pending_stimulus_ids == ()
     assert report.emitted_plan_ids == (sink.plans[0].plan_id,)
+    writer.write_citywalk.assert_awaited_once()
+    materials = writer.write_citywalk.call_args.kwargs["materials"]
+    assert [item.text for item in materials] == ["花店\n买了桂花", "冻结总结"]
     assert dynamics.composed[0]["dynamic_type"] == "citywalk"
     assert dynamics.composed[0]["structured_context"] == fact.fact.summary
     action = sink.plans[0].actions[0]
@@ -120,14 +143,15 @@ async def test_citywalk_branch_emits_publish_dynamic_plan():
     assert action.allow_comment is True
     assert action.source == d.DynamicSource(
         source_type="citywalk",
-        source_id="citywalk:data/citywalk_reports/today.json",
+        source_id="citywalk:walk",
     )
     assert action.media_refs == ()
 
 
-async def test_citywalk_branch_fails_without_plan_when_body_is_empty():
-    handler = CitywalkObservationHandler(skill(FakeDynamics(body="  ")))
-    fact = observation()
+async def test_citywalk_branch_fails_without_plan_when_body_is_empty(tmp_path):
+    writer = SimpleNamespace(write_citywalk=AsyncMock())
+    handler = CitywalkObservationHandler(skill(FakeDynamics(body="  ")), writer)
+    fact = observation(tmp_path / "citywalk_report.json")
     request = request_for(fact)
     sink = Sink()
 
@@ -138,17 +162,32 @@ async def test_citywalk_branch_fails_without_plan_when_body_is_empty():
     assert report.consumed_pending_stimulus_ids == ()
     assert report.emitted_plan_ids == ()
     assert sink.plans == []
+    writer.write_citywalk.assert_awaited_once()
 
 
-async def test_world_activity_handler_dispatches_registered_branch_only():
+async def test_citywalk_write_failure_propagates_before_generation(tmp_path):
+    writer = SimpleNamespace(write_citywalk=AsyncMock(side_effect=RuntimeError("写入失败")))
+    dynamics = FakeDynamics()
+    handler = CitywalkObservationHandler(skill(dynamics), writer)
+    request = request_for(observation(tmp_path / "citywalk_report.json"))
+    sink = Sink()
+    with pytest.raises(RuntimeError, match="写入失败"):
+        await handler.handle(request, emitter(request, sink))
+    assert dynamics.composed == []
+    assert sink.plans == []
+
+
+async def test_world_activity_handler_dispatches_registered_branch_only(tmp_path):
     dynamics = FakeDynamics()
     handler = WorldActivityHandler(
         branches={
-            "citywalk_completed": CitywalkObservationHandler(skill(dynamics)),
+            "citywalk_completed": CitywalkObservationHandler(
+                skill(dynamics), SimpleNamespace(write_citywalk=AsyncMock())
+            ),
         }
     )
-    known = observation()
-    unknown = observation(kind="weather")
+    known = observation(tmp_path / "citywalk_report.json")
+    unknown = observation(tmp_path / "unrelated.json", kind="weather")
     known_request, unknown_request = request_for(known), request_for(unknown)
 
     known_report = await handler.handle(known_request, emitter(known_request, Sink()))

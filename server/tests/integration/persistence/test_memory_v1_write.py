@@ -903,3 +903,76 @@ async def test_song_occurrence_filters_by_first_accepted_timestamp(songs_backend
         await memory.search(ACCESS, replace(exact, date_from=later, date_to=later), max_candidates=1)
     with Session(song_db) as session:
         assert session.get(Song, "song-1").occurred_at == first.isoformat()
+
+
+def walk_material(key, text, when=NOW, role="observation"):
+    return TextMemoryMaterial(MemorySourceRef("citywalk_material", key), None, None, text, when, role)
+
+
+def citywalk_input(event, report, *materials, when=NOW):
+    return MemoryInput(
+        "citywalk",
+        MemorySourceRef("citywalk_report", report),
+        ACCESS.character_id,
+        None,
+        "character_private",
+        when,
+        materials,
+        event,
+        None,
+    )
+
+
+async def test_citywalk_report_retry_reuses_each_material_without_creating_a_summary(setup):
+    memory, engine, embedder = setup
+    first_stop = walk_material("flower", "在花店买了桂花")
+    second_stop = walk_material("book", "在书店买了绘本")
+    first = citywalk_input("walk", "r1", first_stop, second_stop)
+    initial = await memory.write(ACCESS, first)
+    retry = await memory.write(ACCESS, first)
+    assert retry.status == "unchanged"
+    assert retry.memory_ids == initial.memory_ids
+    assert len(set(initial.memory_ids)) == 2
+    third_stop = walk_material("tea", "在茶馆喝了茉莉花茶")
+    added = await memory.write(ACCESS, citywalk_input("walk", "r2", second_stop, third_stop))
+    assert added.object_ref == initial.object_ref
+    assert added.memory_ids[0] == initial.memory_ids[1]
+    assert embedder.calls == [[first_stop.text, second_stop.text], [third_stop.text]]
+    assert [row["source_namespace"] for row in records(engine, objects)] == ["citywalk_event"]
+    assert {row["source_namespace"] for row in records(engine, acceptances)} == {"citywalk_report"}
+    assert {row["content_kind"] for row in records(engine, contents)} == {"observation"}
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, replace(first, materials=(third_stop,)))
+
+
+async def test_citywalk_conflicting_summary_rolls_back_report_and_new_observation(setup):
+    memory, engine, embedder = setup
+    summary = walk_material("summary", "散步很开心", role="summary")
+    await memory.write(ACCESS, citywalk_input("walk", "r1", summary))
+    new_stop = walk_material("flower", "参观了花店")
+    different = walk_material("new-summary", "下雨提前结束", role="summary")
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, citywalk_input("walk", "r2", new_stop, different, when=NOW - timedelta(days=1)))
+    assert [row["source_record_id"] for row in records(engine, acceptances)] == ["r1"]
+    assert [row["content"] for row in records(engine, contents)] == [summary.text]
+    assert records(engine, objects)[0]["occurred_at"] == NOW.isoformat()
+    reused = await memory.write(ACCESS, citywalk_input("walk", "r2", new_stop, summary))
+    assert reused.status == "created"
+    assert embedder.calls[-1] == [new_stop.text]
+
+
+async def test_citywalk_reused_pending_material_can_be_indexed_then_original_report_retried(setup):
+    memory, _, embedder = setup
+    shared = walk_material("shared", "在花店选了桂花")
+    other = walk_material("other", "在河边看风景")
+    original = citywalk_input("walk", "r1", shared, other)
+    embedder.failure = RuntimeError("嵌入暂时不可用")
+    with pytest.raises(RuntimeError, match="嵌入暂时不可用"):
+        await memory.write(ACCESS, original)
+    embedder.failure = None
+    extra = walk_material("extra", "在咖啡馆休息")
+    saved = await memory.write(ACCESS, citywalk_input("walk", "r2", shared, extra))
+    retry = await memory.write(ACCESS, original)
+    assert retry.status == "unchanged"
+    assert retry.object_ref == saved.object_ref and retry.memory_ids[0] == saved.memory_ids[0]
+    assert embedder.calls == [[shared.text, other.text], [shared.text, extra.text], [other.text]]

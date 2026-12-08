@@ -9,9 +9,9 @@ from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
 from ._aliases import term_pattern
-from ._presentation import MemorySearchConfig, candidate, limit_candidates
+from ._presentation import MemorySearchConfig, candidate, citywalk_order, limit_candidates
 from ._query import matches, visible
-from .contracts import MemoryAccess, MemoryCandidates, MemoryQuery
+from .contracts import MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
 
 logger = get_logger(__name__)
 
@@ -45,7 +45,7 @@ def fused(vector: list, keyword: list, maximum: int) -> list[str]:
 
 
 async def require_song_scope_ready(store: MemoryStore, query: MemoryQuery) -> None:
-    if "public" in query.scopes and (not query.kinds or "song" in query.kinds):
+    if query.event_id is None and "public" in query.scopes and (not query.kinds or "song" in query.kinds):
         await store.require_songs_ready(query.song_id, query.object_ref.node_id if query.object_ref else None)
 
 
@@ -59,14 +59,28 @@ def exact_song_names(seeds: dict, text: str) -> list[str]:
     return sorted(names)
 
 
+def exact_content_ids(query: MemoryQuery, seeds: dict, maximum: int) -> list[str]:
+    target = "object_ref"
+    if query.song_id is not None:
+        target = "song_id"
+    elif query.event_id is not None:
+        target = "event_id"
+    logger.debug("memory exact read target=%s content_ids=%s", target, sorted(seeds))
+    priorities = {"introduction": 0, "song_identity": 1, "lyrics": 2}
+    ordered = sorted(
+        seeds.values(),
+        key=lambda node: (
+            citywalk_order(node)
+            if node["content_kind"] in ("summary", "observation")
+            else (priorities.get(node["content_kind"], node["position"]), node["id"])
+        ),
+    )
+    return [node["id"] for node in ordered[:maximum]]
+
+
 async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) -> list[str]:
     if not query.text.strip():
-        target = "song_id" if query.song_id is not None else "object_ref"
-        logger.debug("memory exact read target=%s content_ids=%s", target, sorted(seeds))
-        priorities = {"introduction": 0, "song_identity": 1, "lyrics": 2}
-        return sorted(seeds, key=lambda key: (priorities.get(seeds[key]["content_kind"], seeds[key]["position"]), key))[
-            :maximum
-        ]
+        return exact_content_ids(query, seeds, maximum)
     text = query.text.strip()
     exact = exact_song_names(seeds, text)
     full_names = [key for key in exact if text in seeds[key]["content"].splitlines()]
@@ -102,7 +116,8 @@ def context_ids(direct: list[str], allowed: dict, objects: dict) -> list[str]:
         node = allowed[key]
         kind = objects[node["object_id"]]["kind"]
         lyric_hit = kind == "song" and node["content_kind"] == "lyrics"
-        if kind != "chat_round" and not lyric_hit:
+        observation_hit = kind == "citywalk" and node["content_kind"] == "observation"
+        if kind != "chat_round" and not lyric_hit and not observation_hit:
             continue
         members = sorted(
             (n for n in allowed.values() if n["object_id"] == node["object_id"] and n["id"] != key),
@@ -116,6 +131,12 @@ def context_ids(direct: list[str], allowed: dict, objects: dict) -> list[str]:
                 and n["id"] not in direct
                 and n["id"] not in related
             ]
+        if observation_hit:
+            members = [
+                n
+                for n in members
+                if n["content_kind"] == "summary" and n["id"] not in direct and n["id"] not in related
+            ]
         related.extend(n["id"] for n in members)
         logger.debug("memory association origin=%s related=%s", key, [n["id"] for n in members])
     return related
@@ -125,18 +146,19 @@ async def retrieve(
     store: MemoryStore,
     access: MemoryAccess,
     query: MemoryQuery,
-    maximum: int,
+    maximum: int | None,
     association: str,
     config: MemorySearchConfig,
     expanded: str,
 ) -> MemoryCandidates:
     """查询前限制两路范围，返回前复核权限和正本状态。"""
+    if association == "complete_object":
+        return await complete_object(store, access, query, config)
     await require_song_scope_ready(store, query)
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
     seeds = {key: node for key, node in allowed.items() if matches(node, objects[node["object_id"]], query)}
-    if not seeds and (query.object_ref or query.song_id is not None):
-        raise PermissionError("object missing or inaccessible")
+    validate_exact_target(query, objects, seeds)
     chunks = require_ready(snapshot, seeds)
     if not query.text.strip():
         await store.verify_contents(set(seeds))
@@ -146,11 +168,53 @@ async def retrieve(
     direct = [
         key for key in direct if key in allowed and matches(allowed[key], objects[allowed[key]["object_id"]], query)
     ]
-    if not direct and not query.text.strip():
-        raise PermissionError("object missing or inaccessible")
+    if not query.text.strip() or query.event_id is not None:
+        validate_exact_target(query, objects, direct)
     result_ids = direct + (context_ids(direct, allowed, objects) if association == "context" else [])
     require_ready(latest, {key: allowed[key] for key in result_ids})
     await store.verify_contents(set(result_ids))
     await require_song_scope_ready(store, query)
     items = [candidate(allowed[key], objects[allowed[key]["object_id"]]) for key in result_ids]
     return limit_candidates(items, config, association)
+
+
+def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
+    if query.event_id is not None:
+        if not any(obj["kind"] == "citywalk" and obj["source_record_id"] == query.event_id for obj in objects.values()):
+            raise PermissionError("object missing or inaccessible")
+    elif not matched and (query.object_ref or query.song_id is not None):
+        raise PermissionError("object missing or inaccessible")
+
+
+async def complete_object(store, access, query, config) -> MemoryCandidates:
+    snapshot = await store.snapshot()
+    objects, allowed = permitted(snapshot, access, query)
+    obj = objects.get(query.object_ref.node_id)
+    if obj is None:
+        raise PermissionError("object missing or inaccessible")
+    if obj["kind"] != "citywalk":
+        raise ValueError("complete_object requires a citywalk object")
+    nodes = {key: node for key, node in allowed.items() if node["object_id"] == obj["id"]}
+    require_ready(snapshot, nodes)
+    await store.verify_contents(set(nodes))
+    ordered = sorted(nodes.values(), key=citywalk_order)
+    logger.debug("memory complete citywalk object=%s content_ids=%s", obj["id"], [node["id"] for node in ordered])
+    return limit_candidates([candidate(node, obj) for node in ordered], config, "complete_object")
+
+
+async def locate_citywalk(store, access, query, prior_text: str, *, allow_unnamed: bool) -> MemoryNodeRef | None:
+    """定位唯一活动，依据日期和明确提及的站点消除同日活动歧义。"""
+    snapshot = await store.snapshot()
+    objects, allowed = permitted(snapshot, access, query)
+    locations: dict[str, set[str]] = defaultdict(set)
+    for node in allowed.values():
+        obj = objects[node["object_id"]]
+        if matches(node, obj, query):
+            names = locations[obj["id"]]
+            if node["content_kind"] == "observation":
+                names.add(node["content"].split("\n", 1)[0])
+    for text in (query.text, prior_text):
+        named = {key for key, names in locations.items() if any(len(name) >= 2 and name in text for name in names)}
+        if named:
+            return MemoryNodeRef("object", next(iter(named))) if len(named) == 1 else None
+    return MemoryNodeRef("object", next(iter(locations))) if allow_unnamed and len(locations) == 1 else None

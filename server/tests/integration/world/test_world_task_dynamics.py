@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -76,23 +77,38 @@ def db_manager(tmp_path, monkeypatch):
         asyncio.run(manager.shutdown())
 
 
-def test_citywalk_completion_publishes_global_dynamic(db_manager: DatabaseManager, tmp_path: Path):
+@pytest.mark.parametrize("dynamic_fails", (False, True))
+def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_path, songs_backend, dynamic_fails):
     """散步完成后由 Agent 侧决定并发布动态，world 只投递事实。"""
     user = seed_authenticated_user(db_manager, "cityuser")
 
     dynamic_operations = DynamicOperations()
     dynamic_operations.wire_dependencies(database_manager=db_manager)
 
+    memory, _, embeddings, _ = songs_backend
+    writer = song_writer(memory)
+
     async def fake_generate_world_dynamic_content(**kwargs):
-        return "今天在上海的武康路散步，风很舒服。"
+        assert len(embeddings.calls) == 1
+        return "  " if dynamic_fails else "今天在上海的武康路散步，风很舒服。"
 
     dynamic_operations.generate_world_dynamic_content = fake_generate_world_dynamic_content
     publishing = _publishing(dynamic_operations)
 
-    report_path = tmp_path / "citywalk_20260704_120000.json"
+    report_path = tmp_path / "citywalk_report.json"
+    frozen_summary = "今天慢慢走了很多路，也看了不少风景。"
     report_path.write_text(
-        '{"overview": {"city": "上海", "selected_destination": "武康路"}, '
-        '"diary_text": "今天慢慢走了很多路，也看了不少风景。"}',
+        json.dumps(
+            {
+                "event_id": "walk",
+                "report_id": "report",
+                "created_at": "2026-07-04T12:00:00+08:00",
+                "overview": {"city": "上海", "selected_destination": "武康路"},
+                "event_cards": [],
+                "summary": frozen_summary,
+                "diary_text": frozen_summary,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -153,12 +169,20 @@ def test_citywalk_completion_publishes_global_dynamic(db_manager: DatabaseManage
         cancellation=d.CancellationToken(),
     )
     plan_sink = PlanSink()
-    handling = asyncio.run(
-        CitywalkObservationHandler(publishing).handle(
-            request,
-            _emitter(request, plan_sink),
+    handler = CitywalkObservationHandler(publishing, writer)
+    handling = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
+    found = asyncio.run(
+        memory.search(
+            MemoryAccess("luotianyi", None),
+            MemoryQuery("", fact.occurred_at, "Asia/Shanghai", ("character",), event_id="walk"),
+            max_candidates=1,
         )
     )
+    assert found.items[0].materials[0].text == frozen_summary
+    if dynamic_fails:
+        assert handling.request_status is d.HandlingRequestStatus.FAILED
+        assert not plan_sink.plans
+        return
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
     plan = plan_sink.plans[0]
 
@@ -196,6 +220,15 @@ def test_citywalk_completion_publishes_global_dynamic(db_manager: DatabaseManage
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["dynamic_id"] == action_result.effect_ref.effect_id
     assert report["dynamic_content"] == "今天在上海的武康路散步，风很舒服。"
+    assert report["summary"] == frozen_summary
+    assert asyncio.run(task.run_once()).data["observation_submitted"]
+    retry = sink.facts[-1]
+    assert retry.occurred_at == fact.occurred_at and retry.fact == fact.fact
+    retry_request = replace(request, stimulus=retry, interaction=replace(request.interaction, pending_stimuli=(retry,)))
+    assert asyncio.run(handler.handle(retry_request, _emitter(retry_request, PlanSink()))).request_status is (
+        d.HandlingRequestStatus.COMPLETED
+    )
+    assert len(embeddings.calls) == 1
 
 
 def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, songs_backend, monkeypatch):

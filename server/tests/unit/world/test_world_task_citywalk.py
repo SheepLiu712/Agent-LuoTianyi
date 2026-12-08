@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -7,7 +8,9 @@ import pytest
 
 import src.domain.agent as d
 from src.world.citywalk.errors import AMapRequestError
+from src.world.citywalk.report_generator import CitywalkReportGenerator
 from src.world.citywalk.task import CitywalkTask
+from src.world.citywalk.types import CitywalkEvent, CitywalkSessionResult, POI, RouteResult
 from src.world.world_settlements import WorldSettlementRouter
 
 
@@ -46,13 +49,17 @@ def server_runtime(*, accept=True, event_store=None):
 
 def write_report(tmp_path, **overrides):
     payload = {
+        "event_id": "walk",
+        "report_id": "report",
+        "created_at": "2026-07-05T12:00:00+08:00",
+        "summary": "今天在武康路散步，风很舒服。",
         "overview": {"city": "上海", "selected_destination": "武康路", "total_duration_minutes": 90},
         "places": ["武康路", "安福路"],
         "event_cards": [],
         "diary_text": "今天在武康路散步，风很舒服。",
     }
     payload.update(overrides)
-    path = tmp_path / "citywalk_20260705_120000.json"
+    path = tmp_path / "citywalk_report.json"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -175,7 +182,9 @@ def test_citywalk_run_once_submits_world_observation(tmp_path):
     fact = stage.fact_sink.facts[0]
     assert isinstance(fact, d.WorldObservation)
     assert fact.observation_kind.value == "citywalk_completed"
-    assert fact.fact.fact_id == f"citywalk:{report_path}"
+    assert fact.fact.fact_id == "citywalk:walk"
+    assert fact.evidence_refs == (d.EvidenceRef(evidence_id=str(report_path.resolve())),)
+    assert fact.occurred_at == datetime.fromisoformat("2026-07-05T12:00:00+08:00")
     assert "今天在武康路散步，风很舒服。" in fact.fact.summary
     assert fact.source is d.StimulusSource.WORLD
     assert fact.user_id is None
@@ -343,11 +352,11 @@ def test_citywalk_build_citywalk_service_skips_without_runtime():
     assert task._build_citywalk_service() is None
 
 
-def test_citywalk_build_citywalk_service_skips_without_vector_store():
+def test_citywalk_build_citywalk_service_without_legacy_vector_store():
     task = CitywalkTask({})
     task.server_runtime = SimpleNamespace(agent_runtime=SimpleNamespace(vector_store=None))
 
-    assert task._build_citywalk_service() is None
+    assert task._build_citywalk_service() is not None
 
 
 def test_citywalk_initialize_uses_runtime_dependencies(monkeypatch):
@@ -366,3 +375,26 @@ def test_citywalk_initialize_uses_runtime_dependencies(monkeypatch):
     assert task.event_store is event_store
     assert task.citywalk_service is built
     assert not hasattr(task, "character_runtime")
+
+
+def test_citywalk_report_freezes_identity_and_stop_materials_across_dynamic_writeback(tmp_path):
+    now = datetime(2026, 7, 5, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    poi = POI("p1", "花店", "")
+    first = CitywalkEvent(now, poi, RouteResult(True, 5, 15), {}, "步行", "买了桂花", 9, 7, 8, 9, 8, 8, 1, 2)
+    second = CitywalkEvent(now, poi, first.route, {}, "步行", "买了蔷薇", 7, 5, 9, 9, 8, 8, 1, 2)
+    result = CitywalkSessionResult("上海", "", "", 10, 6, 5, [first, second], created_at=now, diary_text="买了花")
+    generator = CitywalkReportGenerator(history_file=str(tmp_path / "history.json"))
+    path = generator.save(result, str(tmp_path))
+    original = CitywalkTask._load_citywalk_report(path)
+    CitywalkTask._write_dynamic_content_to_report(path, "动态正文", "dynamic")
+    assert generator.save(result, str(tmp_path)) == path
+    saved = CitywalkTask._load_citywalk_report(path)
+    assert saved["event_id"] == result.event_id
+    assert saved["report_id"] == result.report_id and result.report_id in path
+    assert saved["summary"] == original["summary"] == "买了花"
+    assert saved["diary_text"] == "动态正文"
+    cards = saved["event_cards"]
+    assert cards == original["event_cards"]
+    assert len({card["material_key"] for card in cards}) == 2
+    assert all(datetime.fromisoformat(card["occurred_at"]).utcoffset() == now.utcoffset() for card in cards)
+    assert [card["observation"] for card in cards] == ["花店\n步行\n买了桂花", "花店\n步行\n买了蔷薇"]

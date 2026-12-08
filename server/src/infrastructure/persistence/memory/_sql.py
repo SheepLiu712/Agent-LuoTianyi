@@ -85,54 +85,28 @@ class SqlMemoryStore:
             self._check_config(db)
             # INSERT 首先取得 SQLite 写锁；唯一接纳约束使跨实例并发重试收敛。
             db.execute(insert(objects).values(**obj).on_conflict_do_nothing())
-            saved_object = db.execute(select(objects).where(objects.c.id == obj["id"])).mappings().one()
-            if any(saved_object[k] != v for k, v in obj.items() if k != "created_at"):
-                raise AcceptanceConflict("acceptance object ownership or attributes conflict")
+            check_object(db, obj)
             created = db.execute(insert(acceptances).values(**acceptance).on_conflict_do_nothing()).rowcount == 1
             saved = db.execute(select(acceptances).where(acceptances.c.id == acceptance["id"])).mappings().one()
             if saved["input_hash"] != acceptance["input_hash"] or saved["object_id"] != obj["id"]:
                 raise AcceptanceConflict("same acceptance has different input")
             if created:
-                db.execute(insert(contents), nodes)
-                db.execute(insert(chunks), fragments)
-            saved_nodes = (
-                db.execute(
-                    select(contents).where(contents.c.acceptance_id == acceptance["id"]).order_by(contents.c.position)
-                )
-                .mappings()
-                .all()
-            )
-            saved_chunks = (
-                db.execute(
-                    select(chunks)
-                    .join(contents)
-                    .where(contents.c.acceptance_id == acceptance["id"])
-                    .order_by(contents.c.position, chunks.c.position)
-                )
-                .mappings()
-                .all()
-            )
-            if {n["id"] for n in saved_nodes} != {n["id"] for n in nodes} or {c["id"] for c in saved_chunks} != {
-                c["id"] for c in fragments
-            }:
-                raise RuntimeError("incomplete canonical memory acceptance")
-            if obj["kind"] == "song":
-                check_song_nodes(nodes, saved_nodes)
-            return (
-                created,
-                [cast(ContentRow, dict(n)) for n in saved_nodes],
-                [cast(ChunkRow, dict(c)) for c in saved_chunks],
-            )
+                new_nodes = citywalk_new_nodes(db, obj["id"], nodes) if obj["kind"] == "citywalk" else nodes
+                if new_nodes:
+                    ids = {node["id"] for node in new_nodes}
+                    db.execute(insert(contents), new_nodes)
+                    db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
+            return (created, *saved_projection(db, obj, acceptance, nodes, fragments))
 
-    def finish_index(self, acceptance_id: str, rows: list[LexicalProjection]) -> None:
-        """原子提交一次接纳的关键词投影，并将其全部内容和片段标为 ready。
+    def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> None:
+        """原子提交指定内容的关键词投影，并将对应内容和片段标为 ready。
 
         Args:
-            acceptance_id: 已持久化的接纳记录标识，不是原始业务来源标识。
-            rows: 该次接纳全部片段的关键词投影，每个片段恰好出现一次。
+            content_ids: 本次完成索引的内容标识。相同材料可由多份漫步报告引用。
+            rows: 指定内容的关键词投影，每个片段恰好出现一次。
 
         Raises:
-            ValueError: rows 为空、重复，或未精确覆盖此次接纳的片段集合。
+            ValueError: rows 为空、重复，或未精确覆盖指定内容的片段集合。
             IndexConfigurationConflict: 数据库中的索引配置不匹配。
 
         调用方必须先完成 Chroma 写入及核对；本方法不访问 Chroma，因此不能
@@ -141,13 +115,9 @@ class SqlMemoryStore:
         """
         with self.engine.begin() as db:
             self._check_config(db)
-            expected = set(
-                db.execute(
-                    select(chunks.c.id).join(contents).where(contents.c.acceptance_id == acceptance_id)
-                ).scalars()
-            )
+            expected = set(db.execute(select(chunks.c.id).where(chunks.c.content_id.in_(content_ids))).scalars())
             if not rows or {r["id"] for r in rows} != expected or len(rows) != len(expected):
-                raise ValueError("index completion does not cover the acceptance")
+                raise ValueError("index completion does not cover the specified contents")
             for row in rows:
                 db.execute(
                     update(chunks)
@@ -156,7 +126,7 @@ class SqlMemoryStore:
                 )
             db.execute(
                 update(contents)
-                .where(contents.c.acceptance_id == acceptance_id)
+                .where(contents.c.id.in_(content_ids))
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
@@ -178,3 +148,52 @@ def check_song_nodes(expected, saved) -> None:
     stored = {node["id"]: node for node in saved}
     if any(node[field] != stored[node["id"]][field] for node in expected for field in fields):
         raise AcceptanceConflict("song content projection differs from the authoritative row")
+
+
+def check_object(db: Connection, obj: ObjectRow) -> None:
+    stored = db.execute(select(objects).where(objects.c.id == obj["id"])).mappings().one()
+    citywalk = obj["kind"] == "citywalk"
+    ignored = {"created_at", "occurred_at"} if citywalk else {"created_at"}
+    if any(stored[key] != value for key, value in obj.items() if key not in ignored):
+        raise AcceptanceConflict("acceptance object ownership or attributes conflict")
+    if citywalk and obj["occurred_at"] < stored["occurred_at"]:
+        db.execute(update(objects).where(objects.c.id == obj["id"]).values(occurred_at=obj["occurred_at"]))
+
+
+def citywalk_new_nodes(db: Connection, object_id: str, nodes: list[ContentRow]) -> list[ContentRow]:
+    """复用已接纳材料，写入前校验整个报告及活动总结约束。"""
+    summaries = {node["id"] for node in nodes if node["content_kind"] == "summary"}
+    summaries.update(
+        db.execute(
+            select(contents.c.id).where(contents.c.object_id == object_id, contents.c.content_kind == "summary")
+        ).scalars()
+    )
+    if len(summaries) > 1:
+        raise AcceptanceConflict("citywalk event already has a different summary")
+    stored = {
+        row["id"]: row
+        for row in db.execute(select(contents).where(contents.c.id.in_([node["id"] for node in nodes]))).mappings()
+    }
+    fields = ("object_id", "content_kind", "content", "occurred_at")
+    if any(node[key] != stored[node["id"]][key] for node in nodes if node["id"] in stored for key in fields):
+        raise AcceptanceConflict("same citywalk material has different input")
+    return [node for node in nodes if node["id"] not in stored]
+
+
+def saved_projection(
+    db: Connection, obj: ObjectRow, acceptance: AcceptanceRow, nodes: list[ContentRow], fragments: list[ChunkRow]
+) -> tuple[list[ContentRow], list[ChunkRow]]:
+    ids = [node["id"] for node in nodes]
+    scope = contents.c.id.in_(ids) if obj["kind"] == "citywalk" else contents.c.acceptance_id == acceptance["id"]
+    stored = {row["id"]: row for row in db.execute(select(contents).where(scope)).mappings()}
+    saved_chunks = list(
+        db.execute(
+            select(chunks).join(contents).where(scope).order_by(contents.c.position, chunks.c.position)
+        ).mappings()
+    )
+    if set(stored) != set(ids) or {row["id"] for row in saved_chunks} != {row["id"] for row in fragments}:
+        raise RuntimeError("incomplete canonical memory acceptance")
+    saved_nodes = [stored[key] for key in ids]
+    if obj["kind"] == "song":
+        check_song_nodes(nodes, saved_nodes)
+    return [cast(ContentRow, dict(n)) for n in saved_nodes], [cast(ChunkRow, dict(c)) for c in saved_chunks]

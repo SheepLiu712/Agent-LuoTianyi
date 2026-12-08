@@ -2,15 +2,14 @@
 
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
 from enum import Enum
-from zoneinfo import ZoneInfo
 
 from src.agent.memory import Memory
 from src.agent.memory.contracts import (
     MemoryAccess,
     MemoryBudget,
     MemoryCandidates,
+    MemoryNodeRef,
     MemorySelectionContext,
     SelectedMemories,
 )
@@ -56,7 +55,7 @@ class MemoryRetrievalSkill:
         self._memory = memory
 
     async def search_memory(
-        self, invocation: SkillInvocation, *, query: StructuredMemoryQuery, max_candidates: int, association: str
+        self, invocation: SkillInvocation, *, query: StructuredMemoryQuery, max_candidates: int | None, association: str
     ) -> MemoryCandidates:
         if self._memory is None:
             raise RuntimeError("未配置结构化记忆检索")
@@ -65,6 +64,15 @@ class MemoryRetrievalSkill:
             query,
             max_candidates=max_candidates,
             association=association,
+        )
+
+    async def locate_citywalk(
+        self, invocation: SkillInvocation, query: StructuredMemoryQuery, prior_text: str, *, allow_unnamed: bool
+    ) -> MemoryNodeRef | None:
+        if self._memory is None:
+            raise RuntimeError("未配置结构化记忆检索")
+        return await self._memory.locate_citywalk(
+            MemoryAccess(invocation.character_id, invocation.user_id), query, prior_text, allow_unnamed=allow_unnamed
         )
 
     async def select_memory(
@@ -105,11 +113,6 @@ class MemoryRetrievalSkill:
         memory = self._memories[invocation.character_id]
         clues = tuple(dict.fromkeys(clue.strip() for clue in query.clues if clue.strip()))
         hits = []
-        if "/YesterdayCityWalk" in clues:
-            if include_character:
-                day = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=1)
-                hits.extend((await memory.citywalk_memory_on(day)).hits)
-            clues = tuple(clue for clue in clues if clue != "/YesterdayCityWalk")
         if clues and (include_user or include_character):
             context = await memory.search_memory_context_for_topic(
                 user_id,
