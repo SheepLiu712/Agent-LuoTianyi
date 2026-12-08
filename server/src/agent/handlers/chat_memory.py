@@ -2,10 +2,10 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from src.agent.context import InteractionContext
 from src.agent.context.models import ConversationEntry, ConversationSnapshot, UserContextSnapshot
@@ -111,6 +111,9 @@ class ChatMemoryPipeline:
     rounds: ChatRoundStore
     max_candidates: int
     budget: MemoryBudget
+    _index_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = field(
+        default_factory=WeakValueDictionary, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         for value in (self.budget.max_items, self.budget.max_tokens):
@@ -121,9 +124,14 @@ class ChatMemoryPipeline:
         self, invocation: SkillInvocation, text: str, interaction: ChatInteractionSnapshot
     ) -> MemoryCandidates:
         query = MemoryQuery(text, interaction.now, interaction.timezone.key, ("public", "character", "user"))
-        return await self.retrieval.search_memory(
-            invocation, query=query, max_candidates=self.max_candidates, association="context"
-        )
+        async with self._index_lock(invocation):
+            return await self.retrieval.search_memory(
+                invocation, query=query, max_candidates=self.max_candidates, association="context"
+            )
+
+    def _index_lock(self, invocation: SkillInvocation) -> asyncio.Lock:
+        key = (invocation.character_id, invocation.require_user_id())
+        return self._index_locks.setdefault(key, asyncio.Lock())
 
     async def select(
         self,
@@ -197,8 +205,10 @@ class ChatMemoryPipeline:
             await self._write(invocation, frozen)
 
     async def _write(self, invocation: SkillInvocation, frozen: FrozenRoundWrite) -> None:
-        await self.writer.write_round(invocation, frozen)
-        await asyncio.to_thread(self.rounds.mark_written, round_id=frozen.round_id)
+        # 正式回复已交付时，新输入可并行落库。召回等待同一用户的在途索引写入退出。
+        async with self._index_lock(invocation):
+            await self.writer.write_round(invocation, frozen)
+            await asyncio.to_thread(self.rounds.mark_written, round_id=frozen.round_id)
 
     async def recover_pending_memory_writes(self, character_id: str) -> None:
         pending = await asyncio.to_thread(self.rounds.recover_pending_writes, character_id=character_id)

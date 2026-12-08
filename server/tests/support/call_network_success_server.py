@@ -43,6 +43,7 @@ from support.call_coherent_runtime import (  # noqa: E402
     DeterministicLLMService,
     DeterministicVectorStore,
 )
+from support.offline_memory_models import EMBEDDING_DIMENSIONS  # noqa: E402
 from support.realtime_speech import FakeRealtimeSpeechSession, FakeRealtimeSpeechSessionFactory  # noqa: E402
 
 _startup_phase("imports-complete")
@@ -150,6 +151,8 @@ def _runtime_config(root: Path) -> Path:
         (resources / name).mkdir(exist_ok=True)
     (resources / "songs" / "songs").mkdir(exist_ok=True)
     agent = config["agent_runtime"]
+    agent["chat_memory"]["index_directory"] = str(root / "chat-memory")
+    agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
     agent["skills"]["knowledge"]["song_database"] = {
         "db_folder": str(resources),
         "db_file": "knowledge.db",

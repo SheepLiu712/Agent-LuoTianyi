@@ -26,7 +26,13 @@ from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.memory import serialize_candidates
-from src.agent.memory.contracts import MemoryAccess, MemoryBudget, MemoryCandidates, MemoryConflictError
+from src.agent.memory.contracts import (
+    MemoryAccess,
+    MemoryBudget,
+    MemoryCandidates,
+    MemoryConflictError,
+    MemoryIndexNotReadyError,
+)
 from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
 from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
 from src.agent.skills.contracts import ReplyDraft, TopicExtraction
@@ -252,6 +258,55 @@ async def write_round(env, messages=QUESTION):
     req = await env.batch(ctx, *messages)
     await env.deliver(req, ctx)
     return ctx, req
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_followup_search_waits_for_inflight_round_indexing(setup, monkeypatch, write_fails):
+    configure, embeddings = setup
+    env, _ = configure()
+    ctx = env.context()
+    request = await env.batch(ctx, *QUESTION)
+    indexing, release, searching = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    embed = embeddings.aembed_documents
+    pipeline_search = ChatMemoryPipeline.search
+
+    async def block_indexing(texts):
+        if tuple(texts) == ("\n".join(QUESTION), "\n".join(SAY)):
+            indexing.set()
+            await release.wait()
+            if write_fails:
+                raise RuntimeError("indexing failed")
+        return await embed(texts)
+
+    async def observe_search(self, *args):
+        searching.set()
+        return await pipeline_search(self, *args)
+
+    monkeypatch.setattr(embeddings, "aembed_documents", block_indexing)
+    monkeypatch.setattr(ChatMemoryPipeline, "search", observe_search)
+    delivery = asyncio.create_task(env.deliver(request, ctx))
+    followup = None
+    try:
+        await asyncio.wait_for(indexing.wait(), 3)
+        assert [entry.content.text for entry in ctx.conversation.read().entries][-2:] == list(SAY)
+        env.search.reset_mock()
+        followup = asyncio.create_task(env.batch(ctx, "那天要带什么"))
+        await asyncio.wait_for(searching.wait(), 3)
+        env.search.assert_not_awaited()
+        release.set()
+        if write_fails:
+            with pytest.raises(RuntimeError, match="indexing failed"):
+                await delivery
+            with pytest.raises(MemoryIndexNotReadyError, match="content index pending"):
+                await followup
+        else:
+            await delivery
+            next_request = await followup
+            assert next_request.prepared_inputs[0].text == "那天要带什么"
+            env.search.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(*(task for task in (delivery, followup) if task is not None), return_exceptions=True)
 
 
 async def open_stage(env):
