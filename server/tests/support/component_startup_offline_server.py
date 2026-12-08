@@ -51,7 +51,7 @@ def _rewrite_models(node, prompts: Path) -> None:
                 node[name] = "offline-interface-placeholder"
             elif name == "client_model_type":
                 node[name] = ""
-            elif name == "endpoint" and value == "$BAILIAN_DECISION_ENDPOINT":
+            elif value == "$BAILIAN_DECISION_ENDPOINT":
                 node[name] = "https://offline.invalid/compatible-mode/v1/systemone"
             elif name == "base_url":
                 node[name] = "http://127.0.0.1:1/never-called"
