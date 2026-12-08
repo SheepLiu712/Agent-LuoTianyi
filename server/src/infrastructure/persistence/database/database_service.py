@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from src.infrastructure.persistence.call_maintenance import SqlCallMaintenanceBatchRepository
 from src.infrastructure.persistence.call_sessions import SqlCallSessionRepository
+from src.infrastructure.persistence.chat_rounds import ChatRoundStore
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, get_redis_buffer, init_redis_buffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.credential_service import JWT_SECRET_ENV, CredentialService
@@ -52,6 +53,7 @@ class DatabaseManager:
         self.user_store: Optional[UserStore] = None
         self.credential_service: Optional[CredentialService] = None
         self.conversation_service: Optional[ConversationService] = None
+        self.chat_rounds: Optional[ChatRoundStore] = None
         self.call_sessions: Optional[SqlCallSessionRepository] = None
         self.call_maintenance_batches: Optional[SqlCallMaintenanceBatchRepository] = None
         self.init_all_databases()
@@ -59,7 +61,7 @@ class DatabaseManager:
     def init_all_databases(self) -> None:
         """初始化所有数据库组件（SQL/Redis 缓存）。"""
         try:
-            init_sql_db(
+            sql_sessions = init_sql_db(
                 str(resolve_server_path(self.config.get("sql_db_folder", "data/database"))),
                 self.config.get("sql_db_file", "luotianyi.db"),
             )
@@ -97,6 +99,7 @@ class DatabaseManager:
                 redis_buffer=self._ensure_redis(),
                 user_store=self.user_store,
             )
+            self.chat_rounds = ChatRoundStore(sql_sessions)
             self.call_sessions = SqlCallSessionRepository(self.open_sql_session)
             self.call_maintenance_batches = SqlCallMaintenanceBatchRepository(self.open_sql_session)
             logger.info("Main database initialized successfully.")
@@ -125,6 +128,7 @@ class DatabaseManager:
             "dynamic_store": self.dynamic_store,
             "credential_service": self.credential_service,
             "conversation_service": self.conversation_service,
+            "chat_rounds": self.chat_rounds,
             "call_sessions": self.call_sessions,
             "call_maintenance_batches": self.call_maintenance_batches,
         }
