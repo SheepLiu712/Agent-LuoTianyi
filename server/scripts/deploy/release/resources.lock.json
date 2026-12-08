@@ -267,6 +267,26 @@
       "sha256": "288dc2650c3a1c43be649c009c12a29170eed2562a05ad8437069836b380f2aa"
     },
     {
+      "path": "src/world/get_new_songs/vcpedia_templates.json",
+      "size": 3864,
+      "sha256": "557f656af4853590b6dfae7f4f59f71bfa3c253a3c1771aea727f1b9d0f920fc"
+    },
+    {
+      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_BeatlesIso.npy",
+      "size": 70768,
+      "sha256": "25dc20819d734a82fb24b8a9d071fefb01fcf967c11f444adfb6d078b5f1f1e3"
+    },
+    {
+      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_BeatlesTUT.npy",
+      "size": 70768,
+      "sha256": "0fe6383981dcc829794a4616bad0691e113b0baf3e6f19aeed54a85fe1fe95c3"
+    },
+    {
+      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_SALAMI-i.npy",
+      "size": 70768,
+      "sha256": "96f4f09c0e164485d0d622c2f334a09c5c4663af0cba0982fa6eabeef086eb56"
+    },
+    {
       "path": "res/user_agreements/__init__.py",
       "size": 81,
       "sha256": "221ebb10e88b1db11a21ad12d466c7f93dde6464774cd3bf5596ec74bd974f52"
@@ -295,26 +315,6 @@
       "path": "res/user_agreements/terms-2026-12-v1.json",
       "size": 34191,
       "sha256": "5245a6772768610467b0e33ed769df0f7c4dddcb09942d63310532b5886c76b9"
-    },
-    {
-      "path": "src/world/get_new_songs/vcpedia_templates.json",
-      "size": 3864,
-      "sha256": "557f656af4853590b6dfae7f4f59f71bfa3c253a3c1771aea727f1b9d0f920fc"
-    },
-    {
-      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_BeatlesIso.npy",
-      "size": 70768,
-      "sha256": "25dc20819d734a82fb24b8a9d071fefb01fcf967c11f444adfb6d078b5f1f1e3"
-    },
-    {
-      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_BeatlesTUT.npy",
-      "size": 70768,
-      "sha256": "0fe6383981dcc829794a4616bad0691e113b0baf3e6f19aeed54a85fe1fe95c3"
-    },
-    {
-      "path": "src/world/learn_sing_songs/song_learner/src/msaf/algorithms/olda/models/EstBeats_SALAMI-i.npy",
-      "size": 70768,
-      "sha256": "96f4f09c0e164485d0d622c2f334a09c5c4663af0cba0982fa6eabeef086eb56"
     }
   ]
 }
