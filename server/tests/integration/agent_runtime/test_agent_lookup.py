@@ -1,4 +1,5 @@
 """通过真实运行时构造和查找验证 Agent 门面身份。"""
+
 import asyncio
 import threading
 
@@ -32,7 +33,8 @@ def test_runtime_reuses_stateless_handlers_within_each_agent(runtime):
 
     song_learned = stimulus_handlers[d.StimulusKind.SONG_LEARNED]
     request_learning = agent._action_router._handlers[d.ActionKind.REQUEST_SONG_LEARNING]
-    assert song_learned._retrieval is runtime.skills.memory_retrieval
+    assert song_learned._experience is runtime.skills.memory_write
+    assert song_learned._singing is runtime.skills.singing
     assert request_learning._dispatch is runtime.skills.song_learning_tasks
 
 

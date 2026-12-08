@@ -1,9 +1,11 @@
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -37,6 +39,10 @@ def create_release_repo(tmp_path):
         "src/infrastructure/persistence/database/sql_database.py",
         "src/infrastructure/persistence/chat_history.py",
         "src/infrastructure/persistence/song_knowledge.py",
+        "src/infrastructure/persistence/memory/__init__.py",
+        "src/infrastructure/persistence/memory/batches.py",
+        "src/infrastructure/persistence/memory/chunking.py",
+        "src/infrastructure/persistence/memory/records.py",
     ):
         (server / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(SERVER / path, server / path)
@@ -184,3 +190,45 @@ def test_seed_public_aliases_preserves_instance_file(repo, monkeypatch):
     filename.write_text("[]", encoding="utf-8")
     seed_public_aliases(release, config)
     assert filename.read_text(encoding="utf-8") == "[]"
+
+
+def test_packaged_song_migration_preserves_legacy_data(repo):
+    built = build(repo, "HEAD")
+    assert built.returncode == 0, built.stderr
+    installed = repo / "installed"
+    with tarfile.open(json.loads(built.stdout)["package"]) as archive:
+        archive.extractall(installed)
+    database = repo / "old-songs.sqlite"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO songs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("kept", "旧歌", "旧歌", None, None, "旧简介", "旧歌词"),
+        )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(installed / "scripts/deploy/release/migrate_database.py"),
+            "--kind",
+            "songs",
+            "--database",
+            str(database),
+        ],
+        cwd=installed,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("SELECT uuid, lyrics, index_state FROM songs").fetchall() == [
+            ("kept", "旧歌词", None)
+        ]
+    (backup,) = repo.glob("old-songs.sqlite.schema-0-backup-*")
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (0,)
+        assert connection.execute("SELECT uuid, lyrics FROM songs").fetchall() == [("kept", "旧歌词")]

@@ -35,6 +35,8 @@ def minimal_config(tmp_path: Path) -> dict:
         "tts_interface.json",
     ]:
         (tmp_path / file_name).write_text("{}", encoding="utf-8")
+    aliases_file = tmp_path / "public_term_aliases.json"
+    aliases_file.write_text("[]", encoding="utf-8")
     (tmp_path / "knowledge").mkdir()
     (tmp_path / "ref_audio").mkdir()
     (tmp_path / "sing").mkdir()
@@ -76,7 +78,7 @@ def minimal_config(tmp_path: Path) -> dict:
         "infrastructure": {},
         "agent_runtime": {
             "chat_memory": {
-                "public_aliases_file": "config/public_term_aliases.json",
+                "public_aliases_file": str(aliases_file),
                 "song_database": {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"},
             },
             "skills": {
