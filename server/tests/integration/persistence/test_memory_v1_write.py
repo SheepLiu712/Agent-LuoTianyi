@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig, initialize_index
 from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
+from src.infrastructure.persistence.memory.rebuild import rebuild_index
 from src.infrastructure.persistence.memory.schema import (
     acceptances,
     contents,
@@ -770,3 +771,96 @@ async def test_song_pending_before_memory_object_and_retry_is_idempotent(songs_b
     assert len(records(engine, acceptances)) == 1
     assert len(records(engine, contents)) == 3
     assert len(records(engine, fragments)) > 3
+
+
+@pytest.mark.parametrize("window", ["before_memory_object", "after_vectors"])
+async def test_offline_rebuild_completes_pending_song_in_both_crash_windows(songs_backend, monkeypatch, window):
+    memory, engine, embedder, song_db = songs_backend
+    lyrics = "月影落在银河尽头" * 60
+    value = song_input(lyrics=lyrics)
+    store = memory._store
+
+    def crash(*args):
+        raise OSError("模拟写入中断")
+
+    with monkeypatch.context() as patch:
+        if window == "before_memory_object":
+            patch.setattr(store._sql, "accept", crash)
+        else:
+            patch.setattr(store._songs, "mark_ready", crash)
+        with pytest.raises(OSError, match="模拟写入中断"):
+            await memory.write(ACCESS, value)
+    if window == "before_memory_object":
+        assert not records(engine, objects)
+    else:
+        nodes = records(engine, contents)
+        assert len(nodes) == 3 and all(node["index_state"] == "ready" for node in nodes)
+        await store.verify_contents({node["id"] for node in nodes})
+
+    with Session(song_db) as session:
+        row = session.get(Song, "song-1")
+        assert row.index_state == "pending"
+        assert row.lyrics == lyrics
+
+    exact = MemoryQuery("", NOW, "UTC", ("public",), song_id="song-1")
+    with pytest.raises(MemoryIndexNotReadyError):
+        await memory.search(ACCESS, exact, max_candidates=1)
+    index = store._vector_index
+    songs = SongRows(song_db)
+    assert (
+        await rebuild_index(
+            engine=engine,
+            directory=index.directory,
+            config=index.config,
+            embeddings=embedder,
+            offline=True,
+            songs=songs,
+        )
+        == 3
+    )
+    rebuilt = ChromaMemoryIndex(index.directory, index.config)
+    memory = Memory(
+        store=MemoryStore(engine=engine, embeddings=embedder, vector_index=rebuilt, songs=songs),
+        character_ids=frozenset({"luotianyi"}),
+        search_config=MemorySearchConfig(len),
+    )
+    result = await memory.search(ACCESS, exact, max_candidates=1)
+    assert result.items[0].content_kind == "introduction"
+    matches = await memory.search(
+        ACCESS,
+        MemoryQuery("月影落在银河尽头", NOW, "UTC", ("public",), kinds=("song",)),
+        max_candidates=1,
+        association="none",
+    )
+    assert matches.items[0].materials[0].text == lyrics
+    assert matches.items[0].object.ref == result.items[0].object.ref
+    assert all(row["term_counts"] for row in records(engine, fragments))
+    with Session(song_db) as session:
+        assert session.get(Song, "song-1").index_state == "ready"
+    assert (await memory.write(ACCESS, value)).status == "unchanged"
+
+
+async def test_song_occurrence_filters_by_first_accepted_timestamp(songs_backend):
+    memory, _, _, song_db = songs_backend
+    first = NOW.replace(hour=23)
+    retry = first + timedelta(days=1)
+    initial = await memory.write(ACCESS, replace(song_input(), occurred_at=first))
+    assert await memory.write(ACCESS, replace(song_input(), occurred_at=retry)) == replace(initial, status="unchanged")
+    exact = MemoryQuery(
+        "",
+        retry,
+        "Asia/Shanghai",
+        ("public",),
+        song_id="song-1",
+        date_from=date(2026, 12, 4),
+        date_to=date(2026, 12, 4),
+    )
+    selected = await memory.search(ACCESS, exact, max_candidates=1)
+    result = selected.items[0]
+    assert result.object.occurred_at == first
+    assert result.materials[0].occurred_at == first
+    later = date(2026, 12, 5)
+    with pytest.raises(PermissionError):
+        await memory.search(ACCESS, replace(exact, date_from=later, date_to=later), max_candidates=1)
+    with Session(song_db) as session:
+        assert session.get(Song, "song-1").occurred_at == first.isoformat()

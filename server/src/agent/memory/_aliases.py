@@ -24,9 +24,11 @@ class PublicAliases:
     def expand(self, text: str) -> str:
         if self._pattern is None:
             return text
-        names = dict.fromkeys(self._names[match[0]] for match in self._pattern.finditer(text))
+        pairs = tuple(dict.fromkeys((match[0], self._names[match[0]]) for match in self._pattern.finditer(text)))
+        if pairs:
+            logger.debug("memory public alias matched=%s", pairs)
+        names = dict.fromkeys(name for _, name in pairs)
         added = [name for name in names if re.search(term_pattern(name), text) is None]
         if not added:
             return text
-        logger.debug("memory public alias expansion names=%s", added)
         return "\n".join((text, *added))

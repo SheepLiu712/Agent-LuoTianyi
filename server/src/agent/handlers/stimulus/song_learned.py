@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import src.domain.agent as d
@@ -90,7 +91,7 @@ class SongLearnedHandler:
             invocation,
             fact=MemoryFact(
                 source=SONG_LEARNED_SOURCE_TYPE,
-                source_id=stimulus.learning_job_id,
+                source_id=json.dumps((stimulus.learning_job_id, stimulus.song_id), ensure_ascii=False),
                 occurred_at=stimulus.completed_at,
                 content=f"学会了新歌《{stimulus.song_id}》（学习任务 {stimulus.learning_job_id}）",
                 scope=MemoryScope.CHARACTER,

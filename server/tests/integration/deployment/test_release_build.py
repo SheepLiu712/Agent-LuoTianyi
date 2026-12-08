@@ -30,6 +30,7 @@ def create_release_repo(tmp_path):
     for path in (
         "config/config.json.template",
         "config/public_term_aliases.json",
+        "scripts/rebuild_memory_v1.py",
         "src/utils/database_schema.json",
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
@@ -92,6 +93,8 @@ def test_build_from_commit_with_dirty_worktree_and_existing_package(repo):
         assert json.loads(archive.extractfile("config/config.json").read()) == json.loads(
             (SERVER / "config/config.json.template").read_text()
         )
+        rebuild_path = "scripts/rebuild_memory_v1.py"
+        assert archive.extractfile(rebuild_path).read() == (SERVER / rebuild_path).read_bytes()
         alias_path = "config/public_term_aliases.json"
         assert archive.extractfile(alias_path).read() == (SERVER / alias_path).read_bytes()
         assert manifest["databases"]["main"]["version"] == 1

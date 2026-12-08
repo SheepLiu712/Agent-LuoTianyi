@@ -26,6 +26,7 @@ RESOURCES = DEPLOY + "release/resources.lock.json"
 ASSETS = DEPLOY + "release/assets.lock.json"
 LOCK = DEPLOY + "environment/uv.lock"
 FIXED_FILES = {
+    "scripts/rebuild_memory_v1.py",
     "config/public_term_aliases.json",
     TEMPLATE,
     SCHEMA,

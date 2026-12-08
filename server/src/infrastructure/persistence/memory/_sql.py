@@ -116,6 +116,8 @@ class SqlMemoryStore:
                 c["id"] for c in fragments
             }:
                 raise RuntimeError("incomplete canonical memory acceptance")
+            if obj["kind"] == "song":
+                check_song_nodes(nodes, saved_nodes)
             return (
                 created,
                 [cast(ContentRow, dict(n)) for n in saved_nodes],
@@ -168,3 +170,11 @@ class SqlMemoryStore:
                 [cast(ContentRow, dict(r)) for r in db.execute(select(contents).order_by(contents.c.id)).mappings()],
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
+
+
+def check_song_nodes(expected, saved) -> None:
+    """歌曲投影必须与冻结正本一致。"""
+    fields = ("content", "content_kind", "material_map", "occurred_at")
+    stored = {node["id"]: node for node in saved}
+    if any(node[field] != stored[node["id"]][field] for node in expected for field in fields):
+        raise AcceptanceConflict("song content projection differs from the authoritative row")

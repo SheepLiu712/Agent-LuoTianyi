@@ -324,3 +324,40 @@ async def test_public_alias_expands_both_routes_and_keeps_access_scope(songs_bac
     assert seen[-1][0] == "路人甲"
     await memory.search(ACCESS, query("教主 ilem", kinds=("song",)), max_candidates=1)
     assert seen[-1][0] == "教主 ilem"
+
+
+async def test_exact_song_name_keeps_alias_recall_and_logs_paths(songs_backend, capture_project_log, caplog):
+    original, _, embedder, _ = songs_backend
+    capture_project_log("src.agent.memory._aliases")
+    capture_project_log("src.agent.memory._retrieval")
+    memory = Memory(
+        store=original._store,
+        character_ids=frozenset({"luotianyi", "other"}),
+        search_config=MemorySearchConfig(len),
+        public_aliases=(PublicTermAlias("教主", "ilem", ""),),
+    )
+    value = song_input(lyrics="有风吹来")
+    value = replace(value, materials=(replace(value.materials[0], name="教主"),))
+    song = await memory.write(ACCESS, value)
+    public = await memory.write(ACCESS, fact("public", "ilem 的公开资料", "public", None))
+    private = await memory.write(ACCESS, fact("private", "ilem 的私人资料"))
+    await memory.search(ACCESS, query("", song_id="song-1"), max_candidates=1)
+    await memory.search(ACCESS, query("", object_ref=song.object_ref), max_candidates=1)
+    for access, others in (
+        (ACCESS, {public.object_ref, private.object_ref}),
+        (MemoryAccess("other", "u2"), {public.object_ref}),
+    ):
+        found = await memory.search(access, query("教主"), max_candidates=3)
+        assert found.items[0].object.ref == song.object_ref
+        assert found.items[0].content_kind == "song_identity"
+        assert {item.object.ref for item in found.items[1:]} == others
+        assert len(found.items) == 1 + len(others)
+        assert embedder.calls[-1] == ["教主\nilem"]
+    lyrics = await memory.search(ACCESS, query("有风吹来"), max_candidates=1)
+    assert [item.content_kind for item in lyrics.items] == ["lyrics", "song_identity", "introduction"]
+    assert "memory association origin=" in caplog.text
+    assert "memory exact read target=song_id" in caplog.text
+    assert "memory exact read target=object_ref" in caplog.text
+    assert "memory exact song-name hits=" in caplog.text
+    assert "memory public alias matched=(('教主', 'ilem'),)" in caplog.text
+    assert "memory dual-channel vector=" in caplog.text

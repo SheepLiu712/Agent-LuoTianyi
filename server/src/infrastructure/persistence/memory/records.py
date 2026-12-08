@@ -109,6 +109,15 @@ class SongRecord(TypedDict):
 
 
 @dataclass(frozen=True)
+class AcceptedSong:
+    record: SongRecord
+    owner: str
+    occurred_at: str | None
+    input_hash: str
+    object_id: str
+
+
+@dataclass(frozen=True)
 class MemoryWriteBatch:
     """同一次接纳的完整正本与切片；上游已校验业务结构和权限。"""
 
@@ -116,7 +125,6 @@ class MemoryWriteBatch:
     acceptance: AcceptanceRow
     nodes: list[ContentRow]
     fragments: list[FragmentInput]
-    song: SongRecord | None = None
 
 
 @dataclass(frozen=True)

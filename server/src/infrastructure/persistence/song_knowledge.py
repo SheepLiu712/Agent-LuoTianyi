@@ -5,6 +5,8 @@ from typing import Dict
 from sqlalchemy import JSON, URL, Boolean, Column, String, Text, create_engine, or_, select, update
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
+from src.infrastructure.persistence.memory.batches import batch_identity, song_hash
+from src.infrastructure.persistence.memory.records import AcceptedSong, SongRecord
 from src.utils.database_schema import guard_version, stamp
 from src.utils.server_paths import resolve_server_path
 
@@ -21,6 +23,9 @@ class Song(Base):
     singers = Column(String, nullable=True)  # 演唱
     introduction = Column(Text, nullable=False)  # short_summary
     native_id = Column(Boolean)
+    source_key = Column(String)
+    occurred_at = Column(String)
+    singer_names = Column(JSON)
     aliases = Column(JSON)
     lyric_keywords = Column(JSON)
     input_hash = Column(String)
@@ -54,6 +59,9 @@ def open_song_database(config: dict):
         # 只补齐新增的可空字段，旧版必需列仍由版本契约校验。
         additions = (
             "native_id",
+            "source_key",
+            "occurred_at",
+            "singer_names",
             "aliases",
             "lyric_keywords",
             "input_hash",
@@ -68,6 +76,10 @@ def open_song_database(config: dict):
         connection.exec_driver_sql(
             "CREATE INDEX IF NOT EXISTS songs_pending_index ON songs (index_state, memory_object_id) "
             "WHERE index_state = 'pending'"
+        )
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS songs_source_key_index ON songs (source_key) "
+            "WHERE source_key IS NOT NULL"
         )
         if schema_version == 0:
             stamp(connection.connection.driver_connection, "songs")
@@ -93,44 +105,94 @@ class SongRows:
     def __init__(self, database):
         self._database = database
 
-    def legacy_id(self, name: str) -> str | None:
-        with Session(self._database) as session:
-            return session.scalar(
-                select(Song.uuid)
-                .where(Song.native_id.is_(None), or_(Song.name == name, Song.safe_name == safe_song_name(name)))
-                .order_by((Song.name == name).desc(), Song.uuid)
-                .limit(1)
-            )
-
-    def accept(self, song, content_hash: str, owner: str, object_id: str) -> tuple[str, bool]:
+    def accept(
+        self, song: SongRecord, owner: str, occurred_at: str | None, source_key: str | None
+    ) -> tuple[AcceptedSong, bool]:
         with Session(self._database) as session, session.begin():
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            row = session.get(Song, song["uuid"])
-            if row is not None and row.input_hash is not None:
-                if row.input_hash != content_hash:
-                    raise SongContentConflict("same song_id has different content")
-                return row.index_owner, False
+            row = self._resolve_row(session, song, source_key)
             if row is None:
-                row = Song(
-                    uuid=song["uuid"],
-                    native_id=True,
-                    name=song["name"],
-                    safe_name=safe_song_name(song["name"]),
-                    introduction=song["introduction"],
-                    lyrics=song["lyrics"] or "",
-                    uploader=song["uploader"],
-                    singers=",".join(song["singers"]),
-                )
+                row = self._new_row(song)
                 session.add(row)
-            else:
-                self._check_legacy_content(row, song)
+            material = {**song, "uuid": row.uuid}
+            digest = song_hash(material)
+            if row.input_hash is not None:
+                if row.input_hash != digest:
+                    raise SongContentConflict("same song_id has different content")
+                if row.source_key is None:
+                    row.source_key = source_key
+                if row.singer_names is None:
+                    row.singer_names = list(song["singers"])
+                return self._accepted(row), False
+            self._check_legacy_content(row, material)
+            row.source_key = source_key
+            row.occurred_at = occurred_at
             row.aliases = list(song["aliases"])
+            row.singer_names = list(song["singers"])
             row.lyric_keywords = list(song["lyric_keywords"])
-            row.input_hash = content_hash
+            row.input_hash = digest
             row.index_state = "pending"
             row.index_owner = owner
-            row.memory_object_id = object_id
-            return owner, True
+            row.memory_object_id, _ = batch_identity(None, "song", row.uuid)
+            return self._accepted(row), True
+
+    @staticmethod
+    def _resolve_row(session: Session, song: SongRecord, source_key: str | None) -> Song | None:
+        if source_key is None:
+            return session.get(Song, song["uuid"])
+        claimed = session.scalar(select(Song).where(Song.source_key == source_key))
+        if claimed is not None:
+            return claimed
+        native = session.get(Song, song["uuid"])
+        if native is not None:
+            if native.source_key is not None and native.source_key != source_key:
+                raise SongContentConflict("song_id belongs to a different source")
+            return native
+        name = song["name"]
+        query = (
+            select(Song)
+            .where(Song.native_id.is_(None), Song.source_key.is_(None))
+            .where(or_(Song.name == name, Song.safe_name == safe_song_name(name)))
+            .order_by((Song.name == name).desc(), Song.uuid)
+        )
+        for row in session.scalars(query):
+            # 早期接纳记录缺少来源键，只允许相同资料补登原归属。
+            if row.input_hash is None or row.input_hash == song_hash({**song, "uuid": row.uuid}):
+                return row
+        return None
+
+    @staticmethod
+    def _new_row(song: SongRecord) -> Song:
+        return Song(
+            uuid=song["uuid"],
+            native_id=True,
+            name=song["name"],
+            safe_name=safe_song_name(song["name"]),
+            introduction=song["introduction"],
+            lyrics=song["lyrics"] or "",
+            uploader=song["uploader"],
+            singers=",".join(song["singers"]),
+        )
+
+    @staticmethod
+    def _accepted(row: Song) -> AcceptedSong:
+        singers = row.singer_names if row.singer_names is not None else (row.singers or "").split(",")
+        record: SongRecord = {
+            "uuid": row.uuid,
+            "name": row.name,
+            "aliases": tuple(row.aliases or ()),
+            "introduction": row.introduction,
+            "lyrics": row.lyrics or None,
+            "uploader": row.uploader or None,
+            "singers": tuple(singers) if singers != [""] else (),
+            "lyric_keywords": tuple(row.lyric_keywords or ()),
+        }
+        return AcceptedSong(record, row.index_owner, row.occurred_at, row.input_hash, row.memory_object_id)
+
+    def pending_songs(self) -> tuple[AcceptedSong, ...]:
+        with Session(self._database) as session:
+            rows = session.scalars(select(Song).where(Song.index_state == "pending").order_by(Song.uuid))
+            return tuple(self._accepted(row) for row in rows)
 
     @staticmethod
     def _check_legacy_content(row: Song, song) -> None:

@@ -143,6 +143,22 @@ async def test_existing_uuid_is_kept_and_source_key_distinguishes_new_songs(song
     assert result.items[0].object.ref == original.object_ref
     with pytest.raises(MemoryConflictError):
         await skill.write_song(invocation(user_id=None), replace(fact, candidate=candidate(introduction="变更介绍")))
+    other_source = replace(
+        fact,
+        source_ref=d.SourceRef(source_id="other"),
+        candidate=candidate(introduction="同名不同的作品"),
+    )
+    other = await skill.write_song(invocation(user_id=None), other_source)
+    assert other.object_ref != original.object_ref
+    assert await skill.write_song(invocation(user_id=None), other_source) == replace(other, status="unchanged")
+    with Session(song_db) as session:
+        rows = {song.uuid: (song.introduction, song.source_key) for song in session.query(Song)}
+    assert rows["existing-id"][0] == candidate().introduction
+    other_uuid = next(key for key in rows if key != "existing-id")
+    assert UUID(other_uuid).version == 5
+    assert rows[other_uuid] == ("同名不同的作品", other_uuid)
+    assert rows["existing-id"][1] not in (None, other_uuid)
+    assert await skill.write_song(invocation(user_id=None), fact) == replace(original, status="unchanged")
     one = await skill.write_song(invocation(user_id=None), discovered("同名的新歌"))
     two = await skill.write_song(
         invocation(user_id=None), replace(discovered("同名的新歌"), source_ref=d.SourceRef(source_id="other"))

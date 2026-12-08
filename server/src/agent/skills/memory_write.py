@@ -129,9 +129,7 @@ class MemoryWriteSkill:
             raise RuntimeError("未配置歌曲记忆写入")
         candidate = stimulus.candidate
         identity = json.dumps([stimulus.source_ref.source_id, stimulus.external_song_id.strip()], ensure_ascii=False)
-        song_id = await self._memory.legacy_song_id(candidate.song_name) or str(
-            uuid5(NAMESPACE_URL, "song:" + identity)
-        )
+        song_id = str(uuid5(NAMESPACE_URL, "song:" + identity))
         material = SongMemoryMaterial(
             song_id,
             candidate.song_name,
@@ -145,6 +143,7 @@ class MemoryWriteSkill:
         return await self._memory.write(
             MemoryAccess(invocation.character_id, invocation.user_id),
             MemoryInput("song", None, invocation.character_id, None, "public", None, (material,), None, None),
+            collected_song=True,
         )
 
     async def remember_event(self, invocation: SkillInvocation, *, event: MemoryEvent) -> MemoryWriteResult:

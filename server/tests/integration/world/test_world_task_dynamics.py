@@ -216,7 +216,7 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, s
             return True
 
         def try_learn_pending(self):
-            return SimpleNamespace(learned=["告死鸟"], abandoned=[], awaiting=[])
+            return SimpleNamespace(learned=["告死鸟", "纸飞机"], abandoned=[], awaiting=[])
 
     class FakeEventStore:
         async def add_event(self, payload):
@@ -259,10 +259,63 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, s
 
     result = asyncio.run(task.run_once())
     assert result.ok is True
-    assert result.data["submitted_count"] == 1
+    assert result.data["submitted_count"] == 2
+    assert {fact.song_id for fact in sink.facts} == {"告死鸟", "纸飞机"}
+    assert len({fact.learning_job_id for fact in sink.facts}) == 1
+    memory, _, _, _ = songs_backend
+    handler = SongLearnedHandler("luotianyi", song_writer(memory), publishing, song_material(FakeSinging()))
+    publish = publishing.publish
 
-    fact = sink.facts[0]
-    request = d.HandleStimulusRequest(
+    async def publish_one(invocation, *, draft, publication):
+        from src.agent.skills.expression.dynamic import DynamicPublicationError
+
+        if publication.source.source_id == "纸飞机":
+            raise DynamicPublicationError("动态落库失败")
+        return await publish(invocation, draft=draft, publication=publication)
+
+    monkeypatch.setattr(publishing, "publish", publish_one)
+
+    for _ in range(2):
+        for fact in sink.facts:
+            request = _song_learned_request(fact)
+            plan_sink = PlanSink()
+            handling = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
+            assert handling.request_status is d.HandlingRequestStatus.COMPLETED
+            plan = plan_sink.plans[0]
+            action_result = asyncio.run(
+                PublishDynamicHandler("luotianyi", publishing).realize(
+                    plan.actions[0],
+                    d.ExecutionContext(
+                        execution_id="e",
+                        interaction_id="wi",
+                        current_interaction_revision=1,
+                        cancellation=d.CancellationToken(),
+                    ),
+                    None,
+                )
+            )
+            if fact.song_id == "纸飞机":
+                assert action_result.status is d.ActionExecutionStatus.FAILED
+                assert action_result.error_code is d.ExecutionErrorCode.DEPENDENCY_UNAVAILABLE
+            else:
+                assert action_result.effect_ref.kind is d.EffectKind.DYNAMIC_POST
+
+    query = MemoryQuery("学会了新歌", sink.facts[0].completed_at, "UTC", ("character",), kinds=("fact",))
+    captured = asyncio.run(memory.search(MemoryAccess("luotianyi", None), query, max_candidates=10))
+    assert len(captured.items) == 2
+    actual = {(item.materials[0].text, item.materials[0].occurred_at) for item in captured.items}
+    assert actual == {
+        (f"学会了新歌《{fact.song_id}》（学习任务 {fact.learning_job_id}）", fact.completed_at) for fact in sink.facts
+    }
+    assert not asyncio.run(memory.search(MemoryAccess("other", None), query, max_candidates=10)).items
+    feed = db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])
+    assert feed["items"][0]["source_type"] == "song_learned"
+    assert feed["items"][0]["content"]
+    assert [item["source_id"] for item in feed["items"]] == ["告死鸟"]
+
+
+def _song_learned_request(fact: d.SongLearned) -> d.HandleStimulusRequest:
+    return d.HandleStimulusRequest(
         request_id="req",
         stimulus=fact,
         interaction=d.WorldInteractionSnapshot(
@@ -282,51 +335,6 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, s
         ),
         cancellation=d.CancellationToken(),
     )
-    plan_sink = PlanSink()
-    memory, _, _, _ = songs_backend
-    handler = SongLearnedHandler("luotianyi", song_writer(memory), publishing, song_material(FakeSinging()))
-
-    async def unavailable(*args, **kwargs):
-        from src.agent.skills.expression.dynamic import DynamicGenerationError
-
-        raise DynamicGenerationError("动态生成失败")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(publishing, "generate", unavailable)
-        failed = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
-        assert failed.request_status is d.HandlingRequestStatus.FAILED
-        assert not plan_sink.plans
-        failure_query = MemoryQuery(fact.song_id, fact.completed_at, "UTC", ("character",), kinds=("fact",))
-        before_retry = asyncio.run(memory.search(MemoryAccess("luotianyi", None), failure_query, max_candidates=10))
-        assert len(before_retry.items) == 1
-    handling = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
-    replay = PlanSink()
-    asyncio.run(handler.handle(request, _emitter(request, replay)))
-    exact = MemoryQuery(fact.song_id, fact.completed_at, "UTC", ("character",), kinds=("fact",))
-    stored = asyncio.run(memory.search(MemoryAccess("luotianyi", None), exact, max_candidates=10))
-    assert len(stored.items) == 1
-    assert stored.items[0].materials[0].occurred_at == fact.completed_at
-    assert fact.learning_job_id in stored.items[0].materials[0].text
-    assert not asyncio.run(memory.search(MemoryAccess("other", None), exact, max_candidates=10)).items
-    plan = plan_sink.plans[0]
-    action_result = asyncio.run(
-        PublishDynamicHandler("luotianyi", publishing).realize(
-            plan.actions[0],
-            d.ExecutionContext(
-                execution_id="e",
-                interaction_id="wi",
-                current_interaction_revision=1,
-                cancellation=d.CancellationToken(),
-            ),
-            None,
-        )
-    )
-    assert handling.request_status is d.HandlingRequestStatus.COMPLETED
-    assert action_result.effect_ref.kind is d.EffectKind.DYNAMIC_POST
-
-    feed = db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])
-    assert feed["items"][0]["source_type"] == "song_learned"
-    assert feed["items"][0]["content"]  # 内容不为空
 
 
 def test_learned_song_dynamic_is_idempotent_by_character_and_song(

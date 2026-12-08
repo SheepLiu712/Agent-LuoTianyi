@@ -13,11 +13,21 @@ from src.utils.owned_operation import complete_owned
 
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
 from ._sql import SqlMemoryStore
+from .batches import song_batch
 from .bm25_index import BM25Index
 from .chroma_index import ChromaMemoryIndex
 from .chunking import CHUNKER_VERSIONS, fragment_row, split_content
 from .errors import AcceptanceConflict, IndexConfigurationConflict
-from .records import ChunkRow, ContentRow, KeywordHit, MemorySnapshot, MemoryWriteBatch, StoredWriteResult, VectorHit
+from .records import (
+    ChunkRow,
+    ContentRow,
+    KeywordHit,
+    MemorySnapshot,
+    MemoryWriteBatch,
+    SongRecord,
+    StoredWriteResult,
+    VectorHit,
+)
 
 logger = get_logger(__name__)
 
@@ -69,9 +79,6 @@ class MemoryStore:
     def chunker_version(self) -> str:
         return self._config.chunker_version
 
-    async def legacy_song_id(self, name: str) -> str | None:
-        return await asyncio.to_thread(self._song_rows.legacy_id, name)
-
     @property
     def _song_rows(self) -> SongRows:
         if self._songs is None:
@@ -82,28 +89,26 @@ class MemoryStore:
         if self._songs is not None and await asyncio.to_thread(self._songs.pending, song_id, object_id):
             raise IndexConfigurationConflict("song index pending; retry the same song material")
 
-    async def _write_song(self, batch: MemoryWriteBatch) -> StoredWriteResult:
-        song = batch.song
-        song_id = song["uuid"]
+    async def write_song(
+        self, song: SongRecord, owner: str, occurred_at: str | None, *, collected: bool
+    ) -> StoredWriteResult:
+        return await complete_owned(self._accept_and_index_song(song, owner, occurred_at, collected))
+
+    async def _accept_and_index_song(self, song, owner, occurred_at, collected) -> StoredWriteResult:
         try:
-            owner, created = await asyncio.to_thread(
-                self._song_rows.accept,
-                song,
-                batch.acceptance["input_hash"],
-                batch.obj["owner_character_id"],
-                batch.obj["id"],
-            )
+            source_key = song["uuid"] if collected else None
+            accepted, created = await asyncio.to_thread(self._song_rows.accept, song, owner, occurred_at, source_key)
         except SongContentConflict as exc:
             raise AcceptanceConflict(str(exc)) from exc
-        frozen = replace(
-            batch,
-            obj={**batch.obj, "owner_character_id": owner},
-            acceptance={**batch.acceptance, "owner_character_id": owner},
-            nodes=[{**node, "owner_character_id": owner} for node in batch.nodes],
-        )
-        result = await self._write(frozen)
-        await asyncio.to_thread(self._song_rows.mark_ready, song_id)
+        lock = self._song_locks.setdefault(accepted.record["uuid"], asyncio.Lock())
+        async with lock:
+            result = await self._index_song_batch(song_batch(accepted, self.chunker_version))
         return replace(result, created=created)
+
+    async def _index_song_batch(self, batch: MemoryWriteBatch) -> StoredWriteResult:
+        result = await self._write(batch)
+        await asyncio.to_thread(self._song_rows.mark_ready, batch.obj["source_record_id"])
+        return result
 
     async def write(self, batch: MemoryWriteBatch) -> StoredWriteResult:
         """接纳完整批次并完成所有必要索引，或核对已完成的相同批次。
@@ -125,13 +130,6 @@ class MemoryStore:
         """
         if not isinstance(batch, MemoryWriteBatch):
             raise TypeError("write requires MemoryWriteBatch")
-        if batch.song is not None:
-            lock = self._song_locks.get(batch.song["uuid"])
-            if lock is None:
-                lock = asyncio.Lock()
-                self._song_locks[batch.song["uuid"]] = lock
-            async with lock:
-                return await complete_owned(self._write_song(batch))
         return await self._write(batch)
 
     async def _write(self, batch: MemoryWriteBatch) -> StoredWriteResult:

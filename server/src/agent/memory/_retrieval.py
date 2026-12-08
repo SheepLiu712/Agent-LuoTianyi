@@ -61,6 +61,8 @@ def exact_song_names(seeds: dict, text: str) -> list[str]:
 
 async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) -> list[str]:
     if not query.text.strip():
+        target = "song_id" if query.song_id is not None else "object_ref"
+        logger.debug("memory exact read target=%s content_ids=%s", target, sorted(seeds))
         priorities = {"introduction": 0, "song_identity": 1, "lyrics": 2}
         return sorted(seeds, key=lambda key: (priorities.get(seeds[key]["content_kind"], seeds[key]["position"]), key))[
             :maximum
@@ -68,19 +70,30 @@ async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) ->
     text = query.text.strip()
     exact = exact_song_names(seeds, text)
     full_names = [key for key in exact if text in seeds[key]["content"].splitlines()]
+    if exact:
+        logger.debug("memory exact song-name hits=%s", full_names or exact)
     if full_names:
-        return full_names[:maximum]
+        return await merge_exact_names(store, expanded, seeds, chunks, full_names, maximum, config)
     # 一段歌词本身可能包含歌名。完整匹配该段正文时依然优先召回歌词窗口。
     lyric_ids = {key for key, node in seeds.items() if node["content_kind"] == "lyrics" and text in node["content"]}
-    if len(exact) >= maximum and not lyric_ids:
-        return exact[:maximum]
-    pool = max(config.pool_size, maximum)
-    vector, keyword = await store.recall(expanded, set(chunks), pool, pool)
-    ranked = fused(vector, keyword, pool * 2)
-    direct = [chunks[key]["content_id"] for key in ranked if chunks[key]["content_id"] not in exact]
-    logger.debug("memory retrieval vector=%s keyword=%s direct=%s", vector, keyword, ranked)
+    direct = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
+    direct = [key for key in direct if key not in exact]
     lyric_hits = [key for key in direct if key in lyric_ids]
     return (lyric_hits + exact + [key for key in direct if key not in lyric_ids])[:maximum]
+
+
+async def ranked_content(store, expanded, chunks, pool) -> list[str]:
+    vector, keyword = await store.recall(expanded, set(chunks), pool, pool)
+    ranked = fused(vector, keyword, pool * 2)
+    logger.debug("memory dual-channel vector=%s keyword=%s direct=%s", vector, keyword, ranked)
+    return [chunks[key]["content_id"] for key in ranked]
+
+
+async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> list[str]:
+    named_objects = {seeds[key]["object_id"] for key in names}
+    ranked = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
+    other = (key for key in ranked if seeds[key]["object_id"] not in named_objects)
+    return list(dict.fromkeys([*names, *other]))[:maximum]
 
 
 def context_ids(direct: list[str], allowed: dict, objects: dict) -> list[str]:

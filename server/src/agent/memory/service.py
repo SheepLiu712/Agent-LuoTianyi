@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
+from datetime import timezone
 
 from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.rerank import RerankModule
@@ -12,7 +13,7 @@ from src.utils.logger import get_logger
 
 from ._aliases import PublicAliases
 from ._input import identifier, validate
-from ._prepare import prepare
+from ._prepare import prepare, song_record
 from ._presentation import MemorySearchConfig
 from ._profile import UserProfileUpdater, validate_profile_history
 from ._query import validate_query
@@ -121,10 +122,9 @@ class Memory:
         )
         return ProfileCommitResult(status, UserProfileSnapshot(user_id, description))
 
-    async def legacy_song_id(self, name: str) -> str | None:
-        return await self._store.legacy_song_id(name)
-
-    async def write(self, access: MemoryAccess, memory_input: MemoryInput) -> MemoryWriteResult:
+    async def write(
+        self, access: MemoryAccess, memory_input: MemoryInput, *, collected_song: bool = False
+    ) -> MemoryWriteResult:
         """校验访问及输入、组织内容和切片，再委托 Store 完成整个写入。
 
         调用方保证轮次结束及正式材料完整性。成功返回表示 Store 已完成索引；
@@ -132,7 +132,19 @@ class Memory:
         """
         try:
             validate(access, memory_input, self._character_ids)
-            result = await self._store.write(prepare(memory_input, self._store.chunker_version))
+            if memory_input.kind == "song":
+                when = memory_input.occurred_at
+                occurred_at = when.astimezone(timezone.utc).isoformat() if when is not None else None
+                result = await self._store.write_song(
+                    song_record(memory_input.materials[0]),
+                    memory_input.owner_character_id,
+                    occurred_at,
+                    collected=collected_song,
+                )
+            else:
+                if collected_song:
+                    raise ValueError("collected_song requires song material")
+                result = await self._store.write(prepare(memory_input, self._store.chunker_version))
             return MemoryWriteResult(
                 object_ref=MemoryNodeRef("object", result.object_id),
                 memory_ids=result.content_ids,

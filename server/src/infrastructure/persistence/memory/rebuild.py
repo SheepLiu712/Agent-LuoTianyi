@@ -7,7 +7,9 @@ from pathlib import Path
 from sqlalchemy import Engine, delete, select, update
 
 from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.persistence.song_knowledge import SongRows
 
+from .batches import song_batch
 from .chroma_index import IndexConfig, _client, initialize_index
 from .chunking import CHUNKER_VERSIONS, fragment_row, split_content
 from .schema import check_schema, chunks, contents, enable_foreign_keys
@@ -51,7 +53,13 @@ def reset_vector(directory: Path, config: IndexConfig) -> None:
 
 
 async def rebuild_index(
-    *, engine: Engine, directory: Path, config: IndexConfig, embeddings: EmbeddingModule, offline: bool
+    *,
+    engine: Engine,
+    directory: Path,
+    config: IndexConfig,
+    embeddings: EmbeddingModule,
+    offline: bool,
+    songs: SongRows | None = None,
 ) -> int:
     """运维先停用该索引读写，再传 offline=True；返回重建的内容数。
 
@@ -62,14 +70,21 @@ async def rebuild_index(
         raise ValueError("stop all memory readers and writers before rebuilding")
     if embeddings.model != config.embedding_model:
         raise ValueError("rebuild embedding model mismatch")
+    pending = await asyncio.to_thread(songs.pending_songs) if songs is not None else ()
+    batches = [song_batch(song, config.chunker_version) for song in pending]
     nodes = await asyncio.to_thread(reset_sql, engine, config)
     await asyncio.to_thread(reset_vector, directory, config)
     index = initialize_index(directory, config)
-    store = MemoryStore(engine=engine, embeddings=embeddings, vector_index=index)
+    store = MemoryStore(engine=engine, embeddings=embeddings, vector_index=index, songs=songs)
     snapshot = await store.snapshot()
-    for acceptance_id in sorted({n["acceptance_id"] for n in nodes}):
+    pending_ids = {batch.acceptance["id"] for batch in batches}
+    for acceptance_id in sorted({n["acceptance_id"] for n in nodes} - pending_ids):
         accepted = [n for n in snapshot.contents if n["acceptance_id"] == acceptance_id]
         ids = {n["id"] for n in accepted}
         fragments = [r for r in snapshot.chunks if r["content_id"] in ids]
         await store._index(acceptance_id, accepted, fragments)
-    return len(nodes)
+    for batch in batches:
+        await store._index_song_batch(batch)
+    rebuilt_ids = {n["id"] for n in nodes}
+    rebuilt_ids.update(n["id"] for batch in batches for n in batch.nodes)
+    return len(rebuilt_ids)
