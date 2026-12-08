@@ -57,7 +57,7 @@ def report_materials(report: dict) -> tuple[TextMemoryMaterial, ...]:
                 None,
                 None,
                 report["summary"],
-                datetime.fromisoformat(report["created_at"]),
+                datetime.fromisoformat(report.get("summary_occurred_at", report["created_at"])),
                 "summary",
             )
         )
@@ -65,7 +65,7 @@ def report_materials(report: dict) -> tuple[TextMemoryMaterial, ...]:
 
 
 class CitywalkObservationHandler:
-    """把散步摘要表达为角色动态，并交付一个 PublishDynamic 计划。"""
+    """接纳冻结的漫步材料，再交付角色动态发布计划。"""
 
     def __init__(self, publishing: DynamicSkill, memory_write: MemoryWriteSkill) -> None:
         self._publishing = publishing

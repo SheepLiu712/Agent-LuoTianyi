@@ -1,6 +1,8 @@
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -398,3 +400,62 @@ def test_citywalk_report_freezes_identity_and_stop_materials_across_dynamic_writ
     assert len({card["material_key"] for card in cards}) == 2
     assert all(datetime.fromisoformat(card["occurred_at"]).utcoffset() == now.utcoffset() for card in cards)
     assert [card["observation"] for card in cards] == ["花店\n步行\n买了桂花", "花店\n步行\n买了蔷薇"]
+
+
+def test_citywalk_report_retry_after_interrupted_publication(tmp_path, monkeypatch):
+    result = CitywalkSessionResult("上海", "", "", 0, 0, 5, [], diary_text="完成漫步", report_id="fixed")
+    report_path = tmp_path / "citywalk_fixed.json"
+    generator = CitywalkReportGenerator(history_file=str(tmp_path / "history.json"))
+
+    def interrupt(path, temporary):
+        assert path == report_path and not path.exists()
+        assert json.loads(temporary.read_text(encoding="utf-8"))["report_id"] == result.report_id
+        raise OSError("中断报告发布")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", interrupt)
+        with pytest.raises(OSError, match="中断报告发布"):
+            generator.save(result, str(tmp_path))
+    assert not report_path.exists()
+    assert list(tmp_path.iterdir()) == []
+    assert generator.save(result, str(tmp_path)) == str(report_path)
+    original = json.loads(report_path.read_text(encoding="utf-8"))
+    assert original["summary"] == "完成漫步" and original["report_id"] == result.report_id
+
+    report_path.write_text(json.dumps({"report_id": "other"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="标识不匹配"):
+        generator.save(result, str(tmp_path))
+    report_path.write_text("", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        generator.save(result, str(tmp_path))
+
+
+def test_citywalk_report_keeps_feedback_once_when_runner_embeds_it_in_poi_activity():
+    now = datetime(2026, 7, 5, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    feedback = "空气里闻得到桂花香。"
+    # CitywalkSessionRunner 在缺少自主活动文本时使用此停留描述。
+    fallback = f"停留15分钟，{feedback}"
+    poi = POI("p1", "春晓花店", "")
+    first = CitywalkEvent(
+        now,
+        poi,
+        RouteResult(True, 5, 15),
+        {},
+        "步行",
+        fallback,
+        9,
+        7,
+        8,
+        9,
+        8,
+        8,
+        1,
+        15,
+        environment_feedback=feedback,
+    )
+    second = replace(first, poi_activity="挑了一束花")
+    result = CitywalkSessionResult("上海", "", "", 10, 32, 5, [first, second], created_at=now)
+
+    cards = CitywalkReportGenerator().build_payload(result)["event_cards"]
+    assert cards[0]["observation"] == f"春晓花店\n步行\n{fallback}"
+    assert cards[1]["observation"] == f"春晓花店\n步行\n挑了一束花\n{feedback}"

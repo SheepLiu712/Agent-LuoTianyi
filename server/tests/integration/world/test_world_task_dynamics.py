@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -11,7 +12,7 @@ from support.retrieval import song_material
 from support.users import seed_authenticated_user
 
 import src.domain.agent as d
-from src.agent.memory.contracts import MemoryAccess, MemoryQuery
+from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
 from tests.integration.agent.test_song_knowledge_acceptance import writer as song_writer
 from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
@@ -22,7 +23,9 @@ from src.agent.skills.contracts import CharacterNarrative
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.agent.skills.expression.song_learning import SongLearningTasks
 from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.world.citywalk.report_generator import CitywalkReportGenerator
 from src.world.citywalk.task import CitywalkTask
+from src.world.citywalk.types import CitywalkEvent, CitywalkSessionResult, POI, RouteResult
 from src.world.dynamic_interaction.task import DynamicInteractionTask
 from src.world.learn_sing_songs.task import LearnSingSongsTask
 from src.world.world_settlements import WorldSettlementRouter
@@ -77,40 +80,86 @@ def db_manager(tmp_path, monkeypatch):
         asyncio.run(manager.shutdown())
 
 
-@pytest.mark.parametrize("dynamic_fails", (False, True))
-def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_path, songs_backend, dynamic_fails):
-    """散步完成后由 Agent 侧决定并发布动态，world 只投递事实。"""
-    user = seed_authenticated_user(db_manager, "cityuser")
+def citywalk_request(fact):
+    return d.HandleStimulusRequest(
+        request_id=f"req-{fact.stimulus_id}",
+        stimulus=fact,
+        interaction=d.WorldInteractionSnapshot(
+            interaction_id="wi",
+            interaction_revision=1,
+            user_id=None,
+            pending_stimuli=(fact,),
+            now=fact.occurred_at,
+            timezone=ZoneInfo("UTC"),
+            supported_outputs=frozenset(),
+            world_id="default",
+            world_revision=fact.world_revision,
+            activity_id=None,
+            activity_revision=None,
+            planning_cycle_id=None,
+            schedule_revision=0,
+        ),
+        cancellation=d.CancellationToken(),
+    )
 
+
+def citywalk_stop(name, activity, when):
+    return CitywalkEvent(
+        when, POI(name, name, ""), RouteResult(True, 5, 15), {}, "步行", activity, 9, 7, 8, 9, 8, 8, 1, 2
+    )
+
+
+def citywalk_session():
+    when = datetime.fromisoformat("2026-07-04T12:00:00+08:00")
+    return CitywalkSessionResult(
+        "上海",
+        "",
+        "",
+        10,
+        6,
+        5,
+        [citywalk_stop("武康路", "看到了梧桐落叶", when)],
+        created_at=when,
+        diary_text="今天慢慢走了很多路，也看了不少风景。",
+        event_id="walk",
+    )
+
+
+async def citywalk_experience(memory, when):
+    found = await memory.search(
+        MemoryAccess("luotianyi", None),
+        MemoryQuery("", when, "Asia/Shanghai", ("character",), event_id="walk"),
+        max_candidates=10,
+        association="none",
+    )
+    return [(item.content_kind, item.materials[0]) for item in found.items]
+
+
+@pytest.mark.parametrize("publish_fails", (False, True))
+def test_citywalk_completion_accepts_experience_before_dynamic(
+    db_manager, tmp_path, songs_backend, monkeypatch, publish_fails
+):
+    """观察事实接纳后生成非空文案，动态发布失败仍可按活动标识读取原始见闻。"""
+    user = seed_authenticated_user(db_manager, "cityuser")
     dynamic_operations = DynamicOperations()
     dynamic_operations.wire_dependencies(database_manager=db_manager)
-
-    memory, _, embeddings, _ = songs_backend
+    memory, _, _, _ = songs_backend
     writer = song_writer(memory)
+    session = citywalk_session()
+    generator = CitywalkReportGenerator(history_file=str(tmp_path / "history.json"))
+    report_path = Path(generator.save(session, str(tmp_path)))
+    observation = "武康路\n步行\n看到了梧桐落叶"
+    dynamic_text = "今天在上海的武康路散步，风很舒服。"
 
     async def fake_generate_world_dynamic_content(**kwargs):
-        assert len(embeddings.calls) == 1
-        return "  " if dynamic_fails else "今天在上海的武康路散步，风很舒服。"
+        materials = await citywalk_experience(memory, session.created_at)
+        assert ("observation", observation) in [(kind, item.text) for kind, item in materials]
+        return dynamic_text
 
     dynamic_operations.generate_world_dynamic_content = fake_generate_world_dynamic_content
     publishing = _publishing(dynamic_operations)
-
-    report_path = tmp_path / "citywalk_report.json"
-    frozen_summary = "今天慢慢走了很多路，也看了不少风景。"
-    report_path.write_text(
-        json.dumps(
-            {
-                "event_id": "walk",
-                "report_id": "report",
-                "created_at": "2026-07-04T12:00:00+08:00",
-                "overview": {"city": "上海", "selected_destination": "武康路"},
-                "event_cards": [],
-                "summary": frozen_summary,
-                "diary_text": frozen_summary,
-            }
-        ),
-        encoding="utf-8",
-    )
+    if publish_fails:
+        monkeypatch.setattr(db_manager.dynamic_store, "create_dynamic", lambda **kwargs: (False, "failed", None))
 
     class FakeCitywalkService:
         def run_once(self) -> str:
@@ -148,41 +197,10 @@ def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_p
     assert result.data["observation_submitted"] is True
 
     fact = sink.facts[0]
-    request = d.HandleStimulusRequest(
-        request_id="req",
-        stimulus=fact,
-        interaction=d.WorldInteractionSnapshot(
-            interaction_id="wi",
-            interaction_revision=1,
-            user_id=None,
-            pending_stimuli=(fact,),
-            now=fact.occurred_at,
-            timezone=ZoneInfo("UTC"),
-            supported_outputs=frozenset(),
-            world_id="default",
-            world_revision=fact.world_revision,
-            activity_id=None,
-            activity_revision=None,
-            planning_cycle_id=None,
-            schedule_revision=0,
-        ),
-        cancellation=d.CancellationToken(),
-    )
+    request = citywalk_request(fact)
     plan_sink = PlanSink()
     handler = CitywalkObservationHandler(publishing, writer)
     handling = asyncio.run(handler.handle(request, _emitter(request, plan_sink)))
-    found = asyncio.run(
-        memory.search(
-            MemoryAccess("luotianyi", None),
-            MemoryQuery("", fact.occurred_at, "Asia/Shanghai", ("character",), event_id="walk"),
-            max_candidates=1,
-        )
-    )
-    assert found.items[0].materials[0].text == frozen_summary
-    if dynamic_fails:
-        assert handling.request_status is d.HandlingRequestStatus.FAILED
-        assert not plan_sink.plans
-        return
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
     plan = plan_sink.plans[0]
 
@@ -198,6 +216,17 @@ def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_p
             None,
         )
     )
+    accepted = asyncio.run(citywalk_experience(memory, fact.occurred_at))
+    assert [(kind, item.text) for kind, item in accepted] == [
+        ("observation", observation),
+        ("summary", session.diary_text),
+    ]
+    if publish_fails:
+        assert action_result.status is d.ActionExecutionStatus.FAILED
+        assert action_result.effect_ref is None
+        assert db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])["items"] == []
+        assert "dynamic_id" not in json.loads(report_path.read_text(encoding="utf-8"))
+        return
     assert action_result.effect_ref.kind is d.EffectKind.DYNAMIC_POST
 
     feed = db_manager.dynamic_store.list_dynamics_for_user(user["user_uuid"])
@@ -220,7 +249,7 @@ def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_p
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["dynamic_id"] == action_result.effect_ref.effect_id
     assert report["dynamic_content"] == "今天在上海的武康路散步，风很舒服。"
-    assert report["summary"] == frozen_summary
+    assert report["summary"] == session.diary_text
     assert asyncio.run(task.run_once()).data["observation_submitted"]
     retry = sink.facts[-1]
     assert retry.occurred_at == fact.occurred_at and retry.fact == fact.fact
@@ -228,7 +257,48 @@ def test_citywalk_completion_accepts_experience_before_dynamic(db_manager, tmp_p
     assert asyncio.run(handler.handle(retry_request, _emitter(retry_request, PlanSink()))).request_status is (
         d.HandlingRequestStatus.COMPLETED
     )
-    assert len(embeddings.calls) == 1
+    assert asyncio.run(citywalk_experience(memory, fact.occurred_at)) == accepted
+
+
+async def test_same_event_reports_reuse_frozen_summary_and_rollback_different_summary(tmp_path, songs_backend):
+    memory, _, _, _ = songs_backend
+
+    async def generate(**kwargs):
+        return "在上海散步很开心。"
+
+    operations = SimpleNamespace(generate_world_dynamic_content=generate)
+    handler = CitywalkObservationHandler(_publishing(operations), song_writer(memory))
+    generator = CitywalkReportGenerator(history_file=str(tmp_path / "history.json"))
+    first = citywalk_session()
+    later = first.created_at + timedelta(hours=1)
+    second = replace(first, report_id="second", created_at=later, events=[citywalk_stop("春晓花店", "买了桂花", later)])
+    conflicting = replace(
+        first,
+        report_id="conflict",
+        created_at=later,
+        diary_text="途中突然下雨。",
+        events=[citywalk_stop("新华书店", "买了绘本", later)],
+    )
+
+    async def deliver(session):
+        path = Path(generator.save(session, str(tmp_path)))
+        task = CitywalkTask()
+        fact = task._build_observation("luotianyi", path, task._load_citywalk_report(path))
+        request = citywalk_request(fact)
+        return await handler.handle(request, _emitter(request, PlanSink()))
+
+    await deliver(first)
+    await deliver(second)
+    accepted = await citywalk_experience(memory, first.created_at)
+    summaries = [item for kind, item in accepted if kind == "summary"]
+    assert [(item.text, item.occurred_at) for item in summaries] == [(first.diary_text, first.created_at)]
+    assert {item.text for kind, item in accepted if kind == "observation"} == {
+        "武康路\n步行\n看到了梧桐落叶",
+        "春晓花店\n步行\n买了桂花",
+    }
+    with pytest.raises(MemoryConflictError):
+        await deliver(conflicting)
+    assert await citywalk_experience(memory, first.created_at) == accepted
 
 
 def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, songs_backend, monkeypatch):

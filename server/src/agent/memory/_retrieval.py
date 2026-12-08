@@ -202,8 +202,8 @@ async def complete_object(store, access, query, config) -> MemoryCandidates:
     return limit_candidates([candidate(node, obj) for node in ordered], config, "complete_object")
 
 
-async def locate_citywalk(store, access, query, prior_text: str, *, allow_unnamed: bool) -> MemoryNodeRef | None:
-    """定位唯一活动，依据日期和明确提及的站点消除同日活动歧义。"""
+async def locate_citywalk(store, access, query: MemoryQuery, clue: str) -> tuple[MemoryNodeRef, ...]:
+    """在授权且符合日期的活动中按站点线索定位，返回完整的匹配集合。"""
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
     locations: dict[str, set[str]] = defaultdict(set)
@@ -213,8 +213,8 @@ async def locate_citywalk(store, access, query, prior_text: str, *, allow_unname
             names = locations[obj["id"]]
             if node["content_kind"] == "observation":
                 names.add(node["content"].split("\n", 1)[0])
-    for text in (query.text, prior_text):
-        named = {key for key, names in locations.items() if any(len(name) >= 2 and name in text for name in names)}
-        if named:
-            return MemoryNodeRef("object", next(iter(named))) if len(named) == 1 else None
-    return MemoryNodeRef("object", next(iter(locations))) if allow_unnamed and len(locations) == 1 else None
+    return tuple(
+        MemoryNodeRef("object", key)
+        for key, names in sorted(locations.items())
+        if not clue or any(clue in name for name in names)
+    )

@@ -98,6 +98,12 @@ class CitywalkSessionResult:
     province: str = ""
     event_id: str = field(default_factory=lambda: str(uuid4()))
     report_id: str = field(default_factory=lambda: str(uuid4()))
+    summary_occurred_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        # 同一活动派生新报告时，继续携带总结首次冻结的时间。
+        if self.summary_occurred_at is None:
+            self.summary_occurred_at = self.created_at
 
 
 @dataclass

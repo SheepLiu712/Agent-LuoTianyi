@@ -188,14 +188,12 @@ class Memory:
             logger.error("memory search failed error=%s", type(exc).__name__)
             raise
 
-    async def locate_citywalk(
-        self, access: MemoryAccess, query: MemoryQuery, prior_text: str, *, allow_unnamed: bool
-    ) -> MemoryNodeRef | None:
-        """为完整经历请求定位单个可访问活动，返回对象引用供 search 使用。"""
+    async def locate_citywalk(self, access: MemoryAccess, query: MemoryQuery, clue: str) -> tuple[MemoryNodeRef, ...]:
+        """定位授权的活动引用，完整正文仍由 search 读取。"""
         validate_query(access, query, self._character_ids, 1, 1, "context")
         if query.kinds != ("citywalk",):
             raise ValueError("citywalk location requires citywalk scope")
-        return await locate_citywalk(self._store, access, query, prior_text, allow_unnamed=allow_unnamed)
+        return await locate_citywalk(self._store, access, query, clue)
 
     async def select(
         self,

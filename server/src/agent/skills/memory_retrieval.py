@@ -67,12 +67,12 @@ class MemoryRetrievalSkill:
         )
 
     async def locate_citywalk(
-        self, invocation: SkillInvocation, query: StructuredMemoryQuery, prior_text: str, *, allow_unnamed: bool
-    ) -> MemoryNodeRef | None:
+        self, invocation: SkillInvocation, query: StructuredMemoryQuery, clue: str
+    ) -> tuple[MemoryNodeRef, ...]:
         if self._memory is None:
             raise RuntimeError("未配置结构化记忆检索")
         return await self._memory.locate_citywalk(
-            MemoryAccess(invocation.character_id, invocation.user_id), query, prior_text, allow_unnamed=allow_unnamed
+            MemoryAccess(invocation.character_id, invocation.user_id), query, clue
         )
 
     async def select_memory(

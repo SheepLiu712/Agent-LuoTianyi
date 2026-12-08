@@ -1145,7 +1145,13 @@ async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_ba
         ),
     )
     ctx = env.context()
-    await env.batch(ctx, "昨天花店买了什么", "今天早上见到了什么", "2026年9月5日发生了什么", "那后来呢")
+    question = await env.batch(ctx, "昨天花店买了什么")
+    await env.deliver(question, ctx)
+    reply_materials = env.model.prompts[-1]["extra_knowledge"]
+    assert "买了浅黄桂花" in reply_materials
+    assert "买了绘本" not in reply_materials
+
+    await env.batch(ctx, "今天早上见到了什么", "2026年9月5日发生了什么", "那后来呢")
     queries = [call.kwargs["query"] for call in env.search.await_args_list]
     assert [(item.date_from, item.date_to) for item in queries] == [
         (date(2026, 9, 6),) * 2,
@@ -1154,8 +1160,10 @@ async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_ba
         (None, None),
     ]
     assert queries[0].text == "昨天花店买了什么"
-    assert "昨天花店买了什么" in queries[-1].text
+    assert "今天早上见到了什么" in queries[-1].text
+    assert "2026年9月5日发生了什么" in queries[-1].text
     env.search.reset_mock()
+    env.select.reset_mock()
     req = await env.batch(ctx, "昨天还有什么", "请从头到尾讲讲昨天花店那次漫步的完整经历")
     await env.deliver(req, ctx)
     reads = [call.kwargs for call in env.search.await_args_list if call.kwargs["association"] == "complete_object"]
@@ -1167,3 +1175,41 @@ async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_ba
     batches = env.select.call_args.args[1]
     assert len(batches) == 1
     assert texts(batches[0]) == [flower_text, next_stop]
+
+
+@pytest.mark.parametrize(
+    ("question", "places", "expected", "notice"),
+    [
+        ("请讲讲春晓花店那次漫步的完整经历", ("春晓花店", "新华书店"), "春晓花店", None),
+        ("请讲讲花店那次漫步的完整经历", ("春晓花店", "新华书店"), "春晓花店", None),
+        ("请讲讲花店那次漫步的完整经历", ("春晓花店", "四季花店"), None, "请询问用户具体地点或日期"),
+        ("请讲讲花店那次漫步的完整经历", ("新华书店",), None, "没有找到符合所提地点或日期的城市漫步"),
+        ("请讲讲花店那次的完整经历", ("新华书店",), None, "没有找到符合所提地点或日期的城市漫步"),
+        ("讲讲昨天的完整漫步经历", ("新华书店",), "新华书店", None),
+    ],
+)
+async def test_complete_citywalk_matches_place_or_asks_for_clarification(setup, question, places, expected, notice):
+    configure, _ = setup
+    env, _ = configure()
+    ctx = env.context()
+    when = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+    refs = {}
+    for place in places:
+        saved = await env.memory.write(
+            MemoryAccess(CHARACTER, USER),
+            citywalk_input(place, place, walk_material(place, f"{place}\n在此购买了纪念品", when), when=when),
+        )
+        refs[place] = saved.object_ref
+
+    req = await env.batch(ctx, question)
+    await env.deliver(req, ctx)
+    assert all(call.kwargs["association"] == "complete_object" for call in env.search.await_args_list)
+    reads = [call.kwargs["query"] for call in env.search.await_args_list]
+    materials = env.model.prompts[-1]["extra_knowledge"]
+    if notice:
+        assert reads == []
+        assert notice in materials and "在此购买了纪念品" not in materials
+        env.select.assert_not_awaited()
+    else:
+        assert [query.object_ref for query in reads] == [refs[expected]]
+        assert expected in materials and "在此购买了纪念品" in materials
