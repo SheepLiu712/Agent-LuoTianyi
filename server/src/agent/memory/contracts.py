@@ -1,4 +1,4 @@
-"""记忆写入契约；本次仅实现轮次、主动发言和已接纳事实。"""
+"""记忆写入、检索和选择的公开契约。"""
 
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -114,3 +114,38 @@ class MemoryCandidates:
     items: tuple[MemoryCandidate, ...]
     truncated: bool = False
     truncation_reasons: tuple[Literal["node_limit", "token_limit"], ...] = ()
+
+
+@dataclass(frozen=True)
+class MemorySelectionContext:
+    reply_text: str
+    recent_materials: tuple[TextMemoryMaterial, ...]
+    present_source_refs: tuple[MemorySourceRef, ...]
+    user_profile: str
+
+
+@dataclass(frozen=True)
+class MemoryBudget:
+    max_items: int
+    max_tokens: int
+
+
+@dataclass(frozen=True)
+class ExcludedMemory:
+    content_ref: MemoryNodeRef
+    reason: Literal["duplicate", "already_in_context", "irrelevant", "budget", "access_revoked", "unavailable"]
+
+
+@dataclass(frozen=True)
+class SelectedMemory:
+    object: MemoryObjectView
+    materials: tuple[MemoryContentView, ...]
+    source_truncated: bool
+
+
+@dataclass(frozen=True)
+class SelectedMemories:
+    items: tuple[SelectedMemory, ...]
+    excluded: tuple[ExcludedMemory, ...]
+    token_count: int
+    source_truncated: bool

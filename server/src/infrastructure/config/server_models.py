@@ -5,8 +5,13 @@ from urllib.parse import urlsplit
 
 from src.infrastructure.models.decision.interface import DecisionAPIFactory
 from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory
+from src.infrastructure.models.rerank.interface import RerankAPIFactory
 
-SERVER_MODEL_COLLECTIONS = {"embedding": "available_embeddings", "decision": "available_decision_models"}
+SERVER_MODEL_COLLECTIONS = {
+    "embedding": "available_embeddings",
+    "decision": "available_decision_models",
+    "rerank": "available_rerankers",
+}
 
 
 class ServerModelDraftError(ValueError):
@@ -17,6 +22,9 @@ def validate_server_model(kind: str, config: dict[str, Any]) -> None:
     """校验已解析密钥的接口配置，不发送请求，也不创建或重建索引。"""
     if kind == "decision":
         DecisionAPIFactory.create_interface(config)
+        return
+    if kind == "rerank":
+        RerankAPIFactory.create_interface(config)
         return
     for field in ("api_type", "model", "api_key", "base_url"):
         value = config.get(field)

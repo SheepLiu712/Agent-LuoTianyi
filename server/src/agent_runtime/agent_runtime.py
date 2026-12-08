@@ -18,6 +18,7 @@ from src.agent.handlers.action.say import SayHandler
 from src.agent.handlers.action.sing import SingHandler
 from src.agent.handlers.action.song_learning import RequestSongLearningHandler
 from src.agent.handlers.action.write_diary import WriteDiaryHandler
+from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.call import (
     CallAnswerRequestedHandler,
@@ -50,11 +51,13 @@ from src.agent.handlers.stimulus.world_activity import (
     WORLD_ACTIVITY_STIMULUS_KINDS,
     WorldActivityHandler,
 )
+from src.agent.memory.contracts import MemoryBudget
 from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.skills import SharedSkills
 from src.agent.skills.resources import SkillResources
 from src.agent_runtime.character_registry import CharacterRegistry
+from src.agent_runtime.chat_memory import build_chat_memory
 from src.domain.agent import ActionKind, StimulusKind
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver
@@ -89,6 +92,12 @@ class AgentRuntime:
     async def extract_imported_memories(self, user_id, character_id, batch_id, rows):
         """向组合根提供显式导入提取端口，技能实现仍封装在角色运行时内。"""
         return await self.skills.imported_memory.extract(user_id, character_id, batch_id, rows)
+
+    async def recover_pending_memory_writes(self) -> None:
+        """启动接收新对话前，重放上一个进程遗留的正式轮次。"""
+        if self._chat_memory is not None:
+            for character_id in self.character_ids:
+                await self._chat_memory.recover_pending_memory_writes(character_id)
 
     @property
     def call_tts_character_ids(self) -> tuple[str, ...]:
@@ -134,6 +143,17 @@ class AgentRuntime:
             self.character_registry = CharacterRegistry(config.get("character_registry", {}))
             skills_config = SkillsConfig.from_runtime(config)
             characters = {key: value for key, value in self.character_registry.characters.items() if value.enabled}
+            memory_config = config.get("chat_memory")
+            memory = (
+                build_chat_memory(
+                    memory_config,
+                    llm_service=llm_service,
+                    database=database_manager,
+                    character_ids=frozenset(characters),
+                )
+                if "chat_memory" in config
+                else None
+            )
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
                 skills_config,
@@ -143,7 +163,19 @@ class AgentRuntime:
                     vector_store=self.vector_store,
                     media_resolver=media_resolver,
                     characters=characters,
+                    chat_memory=memory,
                 ),
+            )
+            self._chat_memory = (
+                ChatMemoryPipeline(
+                    self.skills.memory_retrieval,
+                    self.skills.memory_write,
+                    database_manager.chat_rounds,
+                    memory_config["max_candidates"],
+                    MemoryBudget(**memory_config["budget"]),
+                )
+                if memory is not None
+                else None
             )
 
             self.default_character_id = self.character_registry.default_character_id
@@ -202,16 +234,20 @@ class AgentRuntime:
         world_activity: WorldActivityHandler,
     ) -> StimulusRouter:
         """登记一个角色可处理的刺激，并复用无状态的输入预处理器。"""
+        buffer = PreprocessedMemoryBuffer() if self._chat_memory is not None else None
         preprocessing = ChatPreprocessingHandler(
             self.skills.jargon_recognition,
             self.skills.image_understanding,
             self.skills.audio_understanding,
+            memory=self._chat_memory,
+            buffer=buffer,
         )
         reply_skills = ReplySkills(
             topic_extraction=self.skills.topic_extraction,
             retrieval=self.skills.memory_retrieval,
             singing=self.skills.singing,
             reply=self.skills.reply,
+            memory=self._chat_memory,
         )
         registrations = [
             (StimulusKind.PROACTIVE_SPEECH_DUE, ProactiveSpeechHandler(skills=reply_skills, events=self._topic_events)),
@@ -235,8 +271,7 @@ class AgentRuntime:
                 StimulusKind.INTERACTION_DEADLINE,
                 ChatReplyHandler(
                     reply_skills,
-                    self.skills.explicit_memory_intent,
-                    self.skills.memory_write,
+                    buffer=buffer,
                     reply=self.reply_delivery,
                 ),
             ),

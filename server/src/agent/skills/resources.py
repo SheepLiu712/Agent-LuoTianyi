@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Mapping
 
+from src.agent.memory import Memory
 from src.domain.character import CharacterProfile
 from src.infrastructure.media import MediaResolver
 from src.infrastructure.models.service import LLMService
@@ -17,3 +18,4 @@ class SkillResources:
     vector_store: VectorStore
     media_resolver: MediaResolver
     characters: Mapping[str, CharacterProfile]
+    chat_memory: Memory | None = None

@@ -5,9 +5,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from support.reply_capabilities import scripted_reply_skills
-from support.routing_support import Sink, request
-
 import src.domain.agent as d
 from src.agent import Agent
 from src.agent.context import UserContextSnapshot
@@ -18,7 +15,8 @@ from src.agent.processing.reply_materials import ReplyGenerationResult
 from src.agent.skills.cognitive import (
     ReplyDraft,
 )
-from src.domain.memory_context import MemoryHit
+from support.reply_capabilities import scripted_reply_skills
+from support.routing_support import Sink, request
 
 
 class _Conversation:
@@ -106,18 +104,6 @@ async def test_all_emitted_plans_carry_the_same_basis_interaction_revision():
 
     basis = {plan.basis_interaction_revision for plan in sink.values}
     assert basis == {value.interaction.interaction_revision}
-
-
-@pytest.mark.asyncio
-async def test_recalled_memory_is_attached_to_the_triggering_stimulus():
-    hits = (MemoryHit(rendered_text="喜欢乌龙茶", score=0.9, query="你好"),)
-    ctx = context()
-
-    await agent(_DraftProducer(hits=hits)).handle_stimulus(deadline_request(), Sink(), context=ctx)
-
-    entries = ctx.recalled_memory.read()
-    assert [entry.stimulus_id for entry in entries] == ["m2"]
-    assert [entry.content.rendered_text for entry in entries] == ["喜欢乌龙茶"]
 
 
 @pytest.mark.asyncio
@@ -253,29 +239,3 @@ async def test_waiting_reply_never_reenters_the_public_stimulus_interface():
     assert not hasattr(d, "RecallCompleted")
     assert all(name != "RECALL_COMPLETED" for name in d.StimulusKind.__members__)
     assert all(isinstance(plan, d.ActionPlan) for plan in sink.values)
-
-
-@pytest.mark.asyncio
-async def test_cancelled_retrieval_closes_before_reply_generation_or_delivery():
-    entered, closed = asyncio.Event(), asyncio.Event()
-    skills = scripted_reply_skills(_DraftProducer())
-
-    async def blocked_search(invocation, *, query):
-        entered.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            closed.set()
-
-    skills.retrieval.search = blocked_search
-    handler = ChatReplyHandler(skills)
-    facade = Agent(character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.TEXT_MESSAGE, handler)]))
-    sink, ctx = Sink(), context()
-    task = asyncio.create_task(facade.handle_stimulus(deadline_request(), sink, context=ctx))
-    await asyncio.wait_for(entered.wait(), 2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert closed.is_set()
-    assert ctx.conversation.entries == []
-    assert all(isinstance(action, d.StartThinking) for plan in sink.values for action in plan.actions)

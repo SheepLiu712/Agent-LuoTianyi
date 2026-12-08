@@ -112,7 +112,7 @@ class _Storage:
             return ConversationSnapshot()
         return ConversationSnapshot(ConversationSummary(summary), entries)
 
-    def append(self, entries: tuple[ConversationEntry, ...]) -> None:
+    def append(self, entries: tuple[ConversationEntry, ...], *, round_id: str | None = None) -> None:
         items = [_encode_entry(entry) for entry in entries]
         for item in items:
             if self._history_epoch is not None:
@@ -122,6 +122,7 @@ class _Storage:
             self.require_user(),
             items,
             character_id=self.identity.character_id,
+            **({"round_id": round_id} if round_id is not None else {}),
         )
         if ids != [entry.entry_id for entry in entries]:
             raise RuntimeError("对话记录保存失败")

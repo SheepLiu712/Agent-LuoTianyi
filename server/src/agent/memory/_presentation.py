@@ -17,11 +17,18 @@ class MemorySearchConfig:
     max_returned_nodes: int = 200
     max_returned_tokens: int = 16000
     pool_size: int = 40
+    max_rerank_input_tokens: int = 32000
 
     def __post_init__(self) -> None:
         if not callable(self.count_tokens):
             raise TypeError("count_tokens must be callable")
-        for value in (self.max_candidates_limit, self.max_returned_nodes, self.max_returned_tokens, self.pool_size):
+        for value in (
+            self.max_candidates_limit,
+            self.max_returned_nodes,
+            self.max_returned_tokens,
+            self.pool_size,
+            self.max_rerank_input_tokens,
+        ):
             if type(value) is not int or value <= 0:
                 raise ValueError("search capacities must be positive integers")
         for reasons in ((), ("node_limit",), ("token_limit",), ("token_limit", "node_limit")):

@@ -33,6 +33,22 @@
         "prompt_manager": {
             "template_dir": "res/agent/prompts"
         },
+        "available_embeddings": {
+            "chat-memory-embedding": {
+                "api_type": "siliconflow",
+                "model": "text-embedding-v4",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            }
+        },
+        "available_rerankers": {
+            "chat-memory-rerank": {
+                "model": "gte-rerank-v2",
+                "api_key": "$QWEN_API_KEY",
+                "endpoint": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+                "timeout_seconds": 30
+            }
+        },
         "available_llms": {
             "dsv4-flash": {
                 "api_type": "openai",
@@ -189,6 +205,31 @@
         }
     },
     "agent_runtime": {
+        "chat_memory": {
+            "embedding": {
+                "name": "chat-memory-embedding"
+            },
+            "rerank": {
+                "name": "chat-memory-rerank"
+            },
+            "index_directory": "data/database/chat_memory_index",
+            "index": {
+                "dimensions": 1024,
+                "vector_collection": "chat-memory-v1"
+            },
+            "max_candidates": 40,
+            "search": {
+                "max_candidates_limit": 100,
+                "max_returned_nodes": 80,
+                "max_returned_tokens": 16000,
+                "pool_size": 40,
+                "max_rerank_input_tokens": 32000
+            },
+            "budget": {
+                "max_items": 10,
+                "max_tokens": 6000
+            }
+        },
         "omni_prompt_file": "res/agent/prompts/realtime_call_prompt.json",
         "skills": {
             "call_summary": {

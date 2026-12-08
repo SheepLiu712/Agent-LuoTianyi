@@ -9,9 +9,20 @@ from datetime import datetime
 from enum import Enum
 from uuid import NAMESPACE_URL, uuid5
 
+from src.agent.memory import Memory
+from src.agent.memory.contracts import (
+    MemoryAccess,
+    MemoryInput,
+    MemorySourceRef,
+    TextMemoryMaterial,
+)
+from src.agent.memory.contracts import (
+    MemoryWriteResult as RoundMemoryWriteResult,
+)
 from src.agent.skills.adapters.memory.writer import MemoryWriter
 from src.agent.skills.contracts import SkillInvocation
 from src.domain.memory_record import MemoryRecord, MemoryType, MemoryVisibility
+from src.infrastructure.persistence.chat_rounds import FrozenRoundWrite
 from src.infrastructure.persistence.database.vector_store import Document
 from src.infrastructure.persistence.memory_events import MemoryEventStore
 from src.utils.logger import get_logger
@@ -65,9 +76,12 @@ class MemoryWriteResult:
 class MemoryWriteSkill:
     """模型只提取事件；事实直接提交，正本与索引失败均向上抛出。"""
 
-    def __init__(self, config: dict, *, llm_service, memory_store, vector_store, characters) -> None:
+    def __init__(
+        self, config: dict, *, llm_service, memory_store, vector_store, characters, memory: Memory | None = None
+    ) -> None:
         self._store = memory_store
         self._vectors = vector_store
+        self._memory = memory
         self._events = MemoryEventStore(memory_store.sql_session_factory)
         self._extractors = {
             key: MemoryWriter(
@@ -75,6 +89,36 @@ class MemoryWriteSkill:
             )
             for key in characters
         }
+
+    async def write_round(self, invocation: SkillInvocation, frozen: FrozenRoundWrite) -> RoundMemoryWriteResult:
+        if self._memory is None:
+            raise RuntimeError("未配置正式轮次记忆写入")
+        access = MemoryAccess(invocation.character_id, invocation.require_user_id())
+        materials = tuple(
+            TextMemoryMaterial(
+                MemorySourceRef("chat_message", message.message_id),
+                message.speaker,
+                message.speaker_id,
+                message.text,
+                message.occurred_at,
+                None,
+            )
+            for message in frozen.materials
+        )
+        return await self._memory.write(
+            access,
+            MemoryInput(
+                kind=frozen.kind,
+                source_ref=MemorySourceRef("chat_round", frozen.round_id) if frozen.kind == "chat_round" else None,
+                owner_character_id=frozen.character_id,
+                subject_user_id=frozen.user_id,
+                visibility="user_character_private",
+                occurred_at=frozen.occurred_at,
+                materials=materials,
+                event_id=None,
+                dynamic_link=None,
+            ),
+        )
 
     async def remember_event(self, invocation: SkillInvocation, *, event: MemoryEvent) -> MemoryWriteResult:
         """先冻结候选，再逐条提交；重试使用同一候选序列，不重新调用提取模型。"""

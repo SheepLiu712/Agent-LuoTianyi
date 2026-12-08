@@ -1,5 +1,6 @@
-"""Memory 写入入口；调用方负责已结束轮次和正式材料完整性。"""
+"""记忆写入、检索和选择的统一入口。"""
 
+from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.memory.errors import AcceptanceConflict, IndexConfigurationConflict
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
@@ -9,25 +10,34 @@ from ._prepare import prepare
 from ._presentation import MemorySearchConfig
 from ._query import validate_query
 from ._retrieval import retrieve
+from ._selection import select, validate_selection
 from .contracts import (
     MemoryAccess,
+    MemoryBudget,
     MemoryCandidates,
     MemoryConflictError,
     MemoryIndexNotReadyError,
     MemoryInput,
     MemoryNodeRef,
     MemoryQuery,
+    MemorySelectionContext,
     MemoryWriteResult,
+    SelectedMemories,
 )
 
 logger = get_logger(__name__)
 
 
 class Memory:
-    """记忆业务入口；唯一存储依赖为 MemoryStore，不持有模型或数据库客户端。"""
+    """记忆业务入口，使用 MemoryStore 和可选的重排模块。"""
 
     def __init__(
-        self, *, store: MemoryStore, character_ids: frozenset[str], search_config: MemorySearchConfig | None = None
+        self,
+        *,
+        store: MemoryStore,
+        character_ids: frozenset[str],
+        search_config: MemorySearchConfig | None = None,
+        reranker: RerankModule | None = None,
     ) -> None:
         """注入统一存储入口和已配置角色；不创建连接、索引或数据库表。"""
         if not isinstance(character_ids, frozenset) or not character_ids:
@@ -35,6 +45,7 @@ class Memory:
         for character_id in character_ids:
             identifier(character_id, "character_id")
         self._search_config = search_config
+        self._reranker = reranker
         self._store = store
         self._character_ids = character_ids
 
@@ -85,4 +96,19 @@ class Memory:
             raise MemoryIndexNotReadyError(str(exc)) from exc
         except Exception as exc:
             logger.error("memory search failed error=%s", type(exc).__name__)
+            raise
+
+    async def select(
+        self,
+        access: MemoryAccess,
+        candidates: tuple[MemoryCandidates, ...],
+        context: MemorySelectionContext,
+        budget: MemoryBudget,
+    ) -> SelectedMemories:
+        """复核候选的权限和存在性，去重、重排并按整单元分配预算。"""
+        try:
+            validate_selection(access, candidates, context, budget, self._character_ids)
+            return await select(self._store, self._reranker, self._search_config, access, candidates, context, budget)
+        except Exception as exc:
+            logger.error("memory select failed error=%s", type(exc).__name__)
             raise

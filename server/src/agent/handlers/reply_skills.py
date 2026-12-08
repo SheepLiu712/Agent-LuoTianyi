@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from src.agent.handlers.chat_memory import ChatMemoryPipeline
 from src.agent.skills.cognitive.reply import ReplySkill
 from src.agent.skills.cognitive.topic_extraction import TopicExtractionSkill
 from src.agent.skills.expression.singing import SingingSkill
@@ -14,3 +15,4 @@ class ReplySkills:
     retrieval: MemoryRetrievalSkill
     singing: SingingSkill
     reply: ReplySkill
+    memory: ChatMemoryPipeline | None = None

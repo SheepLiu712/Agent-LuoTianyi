@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.skills.contracts import TopicExtraction
-from src.agent.skills.memory_retrieval import MemorySearchResult
 
 
 def scripted_reply_skills(producer):
@@ -14,11 +13,8 @@ def scripted_reply_skills(producer):
         state.update(reply_topic=message, conversation_history=conversation_history)
         return TopicExtraction(memory_queries=("test",), sing_attempts=("test",))
 
-    async def search(invocation, *, query):
-        state["invocation"] = invocation
-        return MemorySearchResult(tuple(getattr(producer, "hits", ())))
-
     async def select(invocation, *, attempts, excluded_segments=None, emotion_context=""):
+        state["invocation"] = invocation
         state["excluded_segments"] = excluded_segments
         drafts = getattr(producer, "drafts", getattr(producer, "formal_drafts", ()))
         return next((draft.sing for draft in drafts if draft.sing and draft.sing[1]), None)
@@ -36,7 +32,7 @@ def scripted_reply_skills(producer):
 
     return ReplySkills(
         topic_extraction=SimpleNamespace(extract=extract),
-        retrieval=SimpleNamespace(search=search),
+        retrieval=SimpleNamespace(),
         singing=SimpleNamespace(
             select=select,
             song_information=lambda invocation, **kwargs: (kwargs["song_id"], (kwargs["segment_id"],), ""),

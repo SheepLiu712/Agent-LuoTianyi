@@ -15,6 +15,7 @@ import sys
 import wave
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 SERVER_ROOT = Path(__file__).resolve().parents[2]
 WORLD_KEYS = (
@@ -85,6 +86,8 @@ def prepare_instance(root: Path) -> None:
     for name, path in paths.items():
         path.mkdir(exist_ok=True)
         os.environ[f"AGENTLUO_{name}_DIR"] = str(path)
+    from support.offline_memory_models import EMBEDDING_DIMENSIONS
+
     for name in ("AMAP_KEY", "QWEN_API_KEY", "SILICONFLOW_API_KEY", "OPENAI_API_KEY"):
         os.environ.pop(name, None)
     os.environ["JWT_SECRET"] = secrets.token_urlsafe(32)
@@ -100,6 +103,7 @@ def prepare_instance(root: Path) -> None:
     _rewrite_models(config, prompts)
     config["llm_service"]["prompt_manager"]["template_dir"] = str(prompts)
     agent = config["agent_runtime"]
+    agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
     agent["omni_prompt_file"] = None
     agent["skills"]["speaking"] = {"enabled": False}
     agent["vector_store"] = {"enabled": False, "vector_store_path": str(paths["DATA"] / "not-created-vectors")}
@@ -198,12 +202,17 @@ class OfflineInterface:
 def install_external_interfaces() -> dict[str, int]:
     from src.agent.skills.expression.speaking import backend as speech_backend
     from src.infrastructure.models.audio.interface import AudioModelAPIFactory
+    from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory
     from src.infrastructure.models.llm.interface import LLMAPIFactory
+    from src.infrastructure.models.rerank.interface import RerankAPIFactory
     from src.infrastructure.models.vlm.interface import VLMAPIFactory
     from src.infrastructure.persistence.database import vector_store
+    from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
     for factory in (LLMAPIFactory, VLMAPIFactory, AudioModelAPIFactory):
         factory.create_interface = staticmethod(lambda config: OfflineInterface())
+    EmbeddingAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryEmbedding(config["model"]))
+    RerankAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryReranker())
     forbidden = {"tts": 0, "chroma": 0, "embedding": 0, "vector_executor": 0}
 
     def trap(name):
@@ -214,7 +223,8 @@ def install_external_interfaces() -> dict[str, int]:
         return fail
 
     speech_backend.init_tts_module = trap("tts")
-    vector_store.chromadb.PersistentClient = trap("chroma")
+    # 仅拦截已关闭的旧向量库。新版记忆索引也使用 Chroma，需保留其真实初始化。
+    vector_store.chromadb = SimpleNamespace(PersistentClient=trap("chroma"))
     vector_store.SiliconFlowEmbeddings = trap("embedding")
     vector_store.ThreadPoolExecutor = trap("vector_executor")
     return forbidden
@@ -291,6 +301,8 @@ def main() -> None:
             "world_execution_count": len(world.world_clock.last_results),
             "speaking_enabled": runtime.agent_runtime.skills.speaking.enabled,
             "vector_enabled": runtime.agent_runtime.vector_store.enabled,
+            "chat_memory_embedding_modules": sorted(runtime.llm_service.embedding_modules),
+            "chat_memory_rerank_modules": sorted(runtime.llm_service.rerank_modules),
             "resource_attempts": forbidden,
             "llm_module_names": sorted(runtime.llm_service.llm_modules),
             "prompt_count": len(runtime.llm_service.prompt_manager.templates),

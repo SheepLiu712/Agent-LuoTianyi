@@ -7,7 +7,10 @@ import threading
 import wave
 from types import SimpleNamespace
 
+from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.vector_store import Document
+from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
 
 class DeterministicLLMModule:
@@ -35,8 +38,10 @@ class DeterministicLLMModule:
 
 
 class DeterministicLLMService:
-    def __init__(self, *_args, **_kwargs) -> None:
+    def __init__(self, config=None, **_kwargs) -> None:
+        self.config = {} if config is None else config
         self.modules: dict[str, DeterministicLLMModule] = {}
+        self.rerank_interfaces = {name: OfflineMemoryReranker() for name in self.config.get("available_rerankers", {})}
 
     def ensure_dependencies(self) -> None:
         return None
@@ -51,6 +56,13 @@ class DeterministicLLMService:
 
     def register_audio_model_module(self, name, _config):
         return DeterministicLLMModule(name)
+
+    def register_embedding_module(self, name, config):
+        provider = self.config["available_embeddings"][config["embedding"]["name"]]
+        return EmbeddingModule(name, OfflineMemoryEmbedding(provider["model"]))
+
+    def register_rerank_module(self, name, config):
+        return RerankModule(name, self.rerank_interfaces[config["rerank"]["name"]])
 
 
 class DeterministicVectorStore:
