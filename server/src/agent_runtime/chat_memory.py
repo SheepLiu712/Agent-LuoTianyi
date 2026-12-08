@@ -4,6 +4,7 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 
 from src.agent.memory import Memory, MemorySearchConfig
+from src.agent.memory._profile import UserProfileUpdater
 from src.infrastructure.persistence.memory.chroma_index import IndexConfig, initialize_index
 from src.infrastructure.persistence.memory.schema import initialize_schema
 from src.infrastructure.persistence.memory.store import MemoryStore
@@ -19,7 +20,26 @@ def _reply_counter(config):
     return len
 
 
-def build_chat_memory(config, *, llm_service, database, character_ids):
+def build_chat_memory(config, *, llm_service, database, character_ids, profile_config=None):
+    updaters = {
+        character_id: UserProfileUpdater(
+            llm_service.register_llm_module(
+                f"skill.cognitive_maintenance.profile.{character_id}", profile_config["llm_module"]
+            )
+        )
+        for character_id in character_ids
+        if profile_config is not None
+    }
+    profile_args = {
+        "profile_store": getattr(database, "user_store", None),
+        "profile_updaters": updaters,
+    }
+    if config is None:
+        return Memory(character_ids=character_ids, **profile_args)
+    return _build_indexed_memory(config, llm_service, database, character_ids, profile_args)
+
+
+def _build_indexed_memory(config, llm_service, database, character_ids, profile_args):
     """配置存在时完整装配，任何依赖或索引配置错误直接传播。"""
     if not isinstance(config, dict):
         raise TypeError("agent_runtime.chat_memory 必须是对象")
@@ -43,4 +63,5 @@ def build_chat_memory(config, *, llm_service, database, character_ids):
         character_ids=character_ids,
         search_config=search_config,
         reranker=reranker,
+        **profile_args,
     )

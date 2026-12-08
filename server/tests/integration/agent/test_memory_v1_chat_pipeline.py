@@ -3,13 +3,14 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import URL, create_engine, delete, update
+from support.model_service import make_call_summary
 from support.reply_skill import make_reply_skill
 from support.routing_support import Sink, request
 from support.stage_support import cleanup, stimulus
@@ -17,7 +18,9 @@ from support.stage_support import setup as setup_stage
 
 import src.domain.agent as d
 from src.agent import Agent
-from src.agent.context import ContextFactory, ContextIdentity, InteractionContext
+from src.agent.context import ContextFactory, ContextIdentity, ConversationMode, InteractionContext
+from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
+from src.agent.handlers.action.call_settlement import FinalizeCallHandler
 from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer
 from src.agent.handlers.reply_skills import ReplySkills
@@ -35,18 +38,30 @@ from src.agent.memory.contracts import (
 )
 from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
 from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
+from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill, MaintenanceRequest
 from src.agent.skills.contracts import ReplyDraft, TopicExtraction
 from src.agent.skills.invocation import handling_invocation
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
 from src.agent_runtime import AgentRuntime
 from src.agent_runtime.chat_memory import _reply_counter, build_chat_memory
+from src.domain.call import (
+    CallEndReason,
+    CallFinalSnapshot,
+    CallFinalTurn,
+    CallOutcome,
+    CallReplyStatus,
+    CallState,
+    CallTerminalFacts,
+)
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.rerank import RerankHit, RerankModule
+from src.infrastructure.persistence.call_sessions import CallSessionRecord
 from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRoundMessage
 from src.infrastructure.persistence.database.database_service import DatabaseManager
-from src.infrastructure.persistence.database.sql_database import ChatRound, User
+from src.infrastructure.persistence.database.sql_database import AgentMemoryRecord, ChatRound, Conversation, User
 from src.infrastructure.persistence.memory.schema import chunks, contents, objects
+from src.stage.call._call_history import CallHistory
 from tests.integration.agent.test_streaming_reply import generator
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
 from tests.integration.persistence.test_memory_v1_write import records
@@ -102,7 +117,9 @@ class Pipeline:
         self.database = database
         self.rounds = database.chat_rounds
         self.rerank = AsyncMock(side_effect=rank)
+        self.profile_model = AsyncMock(return_value="no_update")
         llm = SimpleNamespace(
+            register_llm_module=lambda name, config: SimpleNamespace(generate_response=self.profile_model),
             register_embedding_module=lambda name, config: EmbeddingModule(name, embeddings),
             register_rerank_module=lambda name, config: RerankModule(name, SimpleNamespace(rerank=self.rerank)),
         )
@@ -116,6 +133,7 @@ class Pipeline:
             llm_service=llm,
             database=database,
             character_ids=frozenset({CHARACTER}),
+            profile_config={"llm_module": {}},
         )
         writer = MemoryWriteSkill(
             {},
@@ -934,3 +952,113 @@ async def test_a33_omitted_association_marks_result_but_keeps_intact_item(setup)
     [item] = batch.items
     assert not item.truncated
     assert [material.text for material in item.materials] == list(QUESTION)
+
+
+def _call_execution(context):
+    return d.ExecutionContext(
+        execution_id=str(uuid4()),
+        interaction_id=context.identity.interaction_id,
+        current_interaction_revision=0,
+        cancellation=d.CancellationToken(),
+        interaction_context=context,
+    )
+
+
+async def _finish_call(env, maintenance, context, call_id, *, transcript, summary):
+    terminal = CallTerminalFacts(
+        call_id, CallOutcome.CONNECTED, CallEndReason.USER_HANGUP, 1000, datetime.now(timezone.utc)
+    )
+    snapshot = CallFinalSnapshot(terminal, (CallFinalTurn(1, transcript, CallReplyStatus.NOT_STARTED, None),), 0)
+    calls = env.database.call_sessions
+    now = terminal.ended_at
+    calls.create_if_absent(
+        CallSessionRecord(
+            call_id,
+            "call-request",
+            USER,
+            CHARACTER,
+            CallState.ENDED,
+            now,
+            now,
+            now,
+            outcome=terminal.outcome,
+            end_reason=terminal.end_reason,
+            active_duration_ms=1000,
+            ended_at=now,
+        )
+    )
+    model = SimpleNamespace(generate_response=AsyncMock(return_value=summary))
+    finalizer = FinalizeCallHandler(CHARACTER, maintenance, make_call_summary({CHARACTER: model}))
+    result = await finalizer.realize(
+        d.FinalizeCall(action_id="ending", user_id=USER, final_snapshot=snapshot), _call_execution(context), None
+    )
+    assert result.value.maintenance_succeeded and result.value.maintenance_turn_seq == 1
+    assert transcript in "\n".join(model.generate_response.call_args.kwargs["completed_turns"])
+    history = CallHistory(call_sessions=calls, conversation_service=env.database.conversation_service)
+    await history.save(snapshot, result=result.value)
+
+
+async def test_a12_a17_call_only_reads_rounds_and_maintenance_progress_does_not_drive_index(setup):
+    configure, embeddings = setup
+    env, engine = configure()
+    chat, _ = await write_round(env)
+    other_id = "user-2"
+    with env.database.open_sql_session() as sql:
+        sql.add(User(uuid=other_id, username=other_id, password="test"))
+        sql.commit()
+    factory = ContextFactory(character_id=CHARACTER, database=env.database.conversation_service, memory=env.memory)
+    call_id, other_call = uuid4(), uuid4()
+    owner = await factory.create(str(call_id), user_id=USER, mode=ConversationMode.CALL, requested_at=datetime.now())
+    other = await factory.create(
+        str(other_call), user_id=other_id, mode=ConversationMode.CALL, requested_at=datetime.now()
+    )
+    lookup = LookupCallMemoryHandler(env.retrieval)
+    action = d.LookupCallMemory(action_id="lookup", response_id="r", tool_call_id="tool", query=QUESTION[0])
+    maintenance = CognitiveMaintenanceSkill(
+        {}, llm_service=None, memory=env.memory, batches=env.database.call_maintenance_batches
+    )
+    transcript, summary = "只在通话中说过的紫色灯塔约定", "通话概要提到琥珀交通卡"
+    try:
+        result = await lookup.realize(action, _call_execution(owner), None)
+        assert {hit.content for hit in result.value.hits} == {"\n".join(QUESTION), "\n".join(SAY)}
+        result = await lookup.realize(action, _call_execution(other), None)
+        assert not result.value.hits
+        await _finish_call(env, maintenance, owner, call_id, transcript=transcript, summary=summary)
+    finally:
+        await owner.close()
+        await other.close()
+        await chat.close()
+
+    with env.database.open_sql_session() as sql:
+        row = sql.query(Conversation).filter_by(user_id=USER, type="call").one()
+        assert json.loads(row.meta_data)["summary"] == summary
+        assert sql.query(AgentMemoryRecord).count() == 0
+    assert len(records(engine, contents)) == 2
+
+    pending_chat = await factory.create(str(uuid4()), user_id=USER, mode=ConversationMode.CHAT)
+    try:
+        request = await env.batch(pending_chat, "待恢复的聊天轮次")
+        embeddings.failure = RuntimeError("index temporarily unavailable")
+        with pytest.raises(RuntimeError, match="index temporarily unavailable"):
+            await env.deliver(request, pending_chat)
+        assert env.rounds.get_round(request.request_id).memory_write_state == "pending"
+        report = await maintenance.maintain(
+            handling_invocation(base_request(pending_chat), pending_chat),
+            request=MaintenanceRequest(d.MaintenanceReason.INTERACTION_ENDING, pending_chat),
+        )
+        assert report.status is d.MaintenanceStatus.COMPLETED
+        assert env.rounds.get_round(request.request_id).memory_write_state == "pending"
+    finally:
+        embeddings.failure = None
+        await pending_chat.close()
+    reopened, engine = configure()
+    await reopened.workflow.recover_pending_memory_writes(CHARACTER)
+    assert reopened.rounds.get_round(request.request_id).memory_write_state == "written"
+    assert len(records(engine, contents)) == 4
+    check = reopened.context()
+    try:
+        for value in (transcript, summary):
+            assert value not in repr(records(engine, contents))
+            assert all(value not in hit for hit in texts(await search(reopened, check, value, 10)))
+    finally:
+        await check.close()

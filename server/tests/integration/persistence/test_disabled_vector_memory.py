@@ -376,6 +376,8 @@ async def test_disabled_maintenance_real_context_commits_only_after_sql_success(
     from support.context_support import entry
 
     from src.agent.context import ContextFactory, ConversationMode
+    from src.agent.memory import Memory
+    from src.agent.memory._profile import UserProfileUpdater
     from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill, MaintenanceRequest
     from src.domain.agent.maintenance import MaintenanceReason, MaintenanceStatus
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
@@ -393,9 +395,6 @@ async def test_disabled_maintenance_real_context_commits_only_after_sql_success(
     class Models:
         def register_llm_module(self, name, config):
             async def generate_response(**kwargs):
-                if "extract" in name:
-                    values = '["爱喝茶","喜欢春风"]' if failure else '["爱喝茶"]'
-                    return '{"user_memory":' + values + ',"event_memory":[]}'
                 if "profile" in name:
                     return "新画像"
                 return "新摘要"
@@ -404,18 +403,17 @@ async def test_disabled_maintenance_real_context_commits_only_after_sql_success(
 
     models = Models()
     module = {"llm_module": {"llm": {"name": "test"}}}
-    memory = AgentMemory(
-        {"memory_writer": module, "user_profile": module},
-        models,
-        database_manager=SimpleNamespace(memory_store=state.memory),
-        vector_store=state.vectors,
+    memory = Memory(
+        character_ids=frozenset({"luotianyi"}),
+        profile_store=users,
+        profile_updaters={"luotianyi": UserProfileUpdater(models.register_llm_module("profile", {}))},
     )
     maintenance = CognitiveMaintenanceSkill(
         {"conversation_compaction": {**module, "raw_conversation_context_limit": 1, "not_zip_conversation_count": 1}},
         llm_service=models,
-        memories={"luotianyi": memory},
+        memory=memory,
     )
-    context = await ContextFactory(character_id="luotianyi", database=conversations).create(
+    context = await ContextFactory(character_id="luotianyi", database=conversations, memory=memory).create(
         "maintenance", user_id="u", mode=ConversationMode.CHAT
     )
     try:
@@ -426,22 +424,18 @@ async def test_disabled_maintenance_real_context_commits_only_after_sql_success(
             from src.domain.agent import CancellationReason, CancellationToken
 
             token = CancellationToken()
-            write_sql = state.memory.write_agent_memory_record_if_absent
-            written = []
+            write_sql = users.replace_profile_description
 
-            def fail_sql(record):
-                written.append(record.id)
-                if len(written) == 1 and failure is True:
-                    return write_sql(record)
+            def fail_sql(user_id, description):
                 if failure == "cancel":
-                    created = write_sql(record)
+                    result = write_sql(user_id, description)
                     token.cancel(CancellationReason.NO_LONGER_NEEDED)
-                    return created
+                    return result
                 if failure == "conflict":
-                    raise ValueError("canonical identity conflicts")
-                raise OSError("canonical SQL unavailable")
+                    raise ValueError("profile identity conflicts")
+                raise OSError("profile SQL unavailable")
 
-            state.memory.write_agent_memory_record_if_absent = fail_sql
+            users.replace_profile_description = fail_sql
             error_type = {"cancel": asyncio.CancelledError, "conflict": ValueError}.get(failure, OSError)
             with pytest.raises(error_type):
                 await maintenance.maintain(
@@ -450,19 +444,19 @@ async def test_disabled_maintenance_real_context_commits_only_after_sql_success(
                 )
             assert await context.conversation.read_maintenance_progress() is None
             assert context.conversation.read().summary.text == ""
-            assert context.user.read().profile.description == "旧画像"
+            assert context.user.read().profile.description == ("新画像" if failure == "cancel" else "旧画像")
             return
         report = await maintenance.maintain(
             invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=context)
         )
         assert report.status is MaintenanceStatus.COMPLETED
-        assert report.memory_skipped_count == 0
+        assert report.profile_updated
         assert report.compacted is True
         assert await context.conversation.read_maintenance_progress() == "2"
         assert context.conversation.read().summary.text == "新摘要"
         assert context.user.read().profile.description == "新画像"
         with state.sessions() as session:
-            assert session.query(AgentMemoryRecord).count() == 2
+            assert session.query(AgentMemoryRecord).count() == 0
             assert session.query(MemoryChunkRecord).count() == 0
     finally:
         await context.close()

@@ -144,15 +144,14 @@ class AgentRuntime:
             skills_config = SkillsConfig.from_runtime(config)
             characters = {key: value for key, value in self.character_registry.characters.items() if value.enabled}
             memory_config = config.get("chat_memory")
-            memory = (
-                build_chat_memory(
-                    memory_config,
-                    llm_service=llm_service,
-                    database=database_manager,
-                    character_ids=frozenset(characters),
-                )
-                if "chat_memory" in config
-                else None
+            if "chat_memory" in config and memory_config is None:
+                raise TypeError("agent_runtime.chat_memory 必须是对象")
+            memory = build_chat_memory(
+                memory_config,
+                llm_service=llm_service,
+                database=database_manager,
+                character_ids=frozenset(characters),
+                profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
             )
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
@@ -174,14 +173,25 @@ class AgentRuntime:
                     memory_config["max_candidates"],
                     MemoryBudget(**memory_config["budget"]),
                 )
-                if memory is not None
+                if memory_config is not None
                 else None
             )
 
+            self._call_memory = (
+                LookupCallMemoryHandler(
+                    self.skills.memory_retrieval,
+                    max_candidates=self._chat_memory.max_candidates,
+                    budget=self._chat_memory.budget,
+                )
+                if self._chat_memory is not None
+                else LookupCallMemoryHandler(self.skills.memory_retrieval)
+            )
             self.default_character_id = self.character_registry.default_character_id
             self.character_ids = tuple(characters)
             self.context_factories = {
-                character_id: ContextFactory(character_id=character_id, database=database_manager.conversation_service)
+                character_id: ContextFactory(
+                    character_id=character_id, database=database_manager.conversation_service, memory=memory
+                )
                 for character_id in self.character_ids
             }
             self.omni_factory = omni_factory or QwenOmniSessionFactory(None)
@@ -219,6 +229,7 @@ class AgentRuntime:
             omni_factory=self.omni_factory,
             narrative=self.skills.reply.narratives()[character_id],
             omni_prompt=CallSessionPrompt(prompt_file) if prompt_file is not None else None,
+            call_memory=self._call_memory,
             stimulus_router=self._build_stimulus_router(
                 character_id,
                 first_login_names,
@@ -335,7 +346,7 @@ class AgentRuntime:
                     ActionKind.SAY,
                     SayHandler(character_id, self.skills.speaking, self.skills.prepared_speech),
                 ),
-                (ActionKind.LOOKUP_CALL_MEMORY, LookupCallMemoryHandler(self.skills.memory_retrieval)),
+                (ActionKind.LOOKUP_CALL_MEMORY, self._call_memory),
                 (ActionKind.SING, SingHandler(character_id, self.skills.singing)),
                 (ActionKind.RESTORE_EXPRESSION, RestoreExpressionHandler()),
                 (ActionKind.PUBLISH_DYNAMIC, PublishDynamicHandler(character_id, self.skills.dynamic)),

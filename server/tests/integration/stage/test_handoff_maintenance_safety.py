@@ -20,7 +20,6 @@ from src.agent.handlers.stimulus.call import CallAnswerRequestedHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.processing.plan_emitter import ActionPlanDraft
-from src.agent.skills.adapters.memory.facade import AgentMemory
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.domain.call import CallEndReason, CallState
 from src.domain.stage.lifecycle import StageEndReason, StageShutdownFailed, StageStartAborted
@@ -39,21 +38,9 @@ class _RejectedModel:
         self.error_type = error_type
         self.calls = 0
 
-    async def generate_response(self, **kwargs):
+    async def propose_user_profile(self, access, history, current_profile):
         self.calls += 1
         raise self.error_type("maintenance model rejected")
-
-
-class _Models:
-    def __init__(self, error_type):
-        self.extraction = _RejectedModel(error_type)
-        self.profile = SimpleNamespace(generate_response=self.no_update)
-
-    async def no_update(self, **kwargs):
-        return "无需更新"
-
-    def register_llm_module(self, name, config):
-        return self.extraction if ".extract." in name else self.profile
 
 
 @pytest.mark.asyncio
@@ -61,14 +48,8 @@ class _Models:
 async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_call_rings(
     database, tmp_path, monkeypatch, capture_project_log, caplog, error_type  # noqa: F811
 ):
-    models = _Models(error_type)
-    memory = AgentMemory(
-        {"memory_writer": {"llm_module": {}}, "user_profile": {"llm_module": {}}},
-        models,
-        database_manager=SimpleNamespace(conversation_service=database, memory_store=None),
-        vector_store=None,
-    )
-    maintenance = CognitiveMaintenanceSkill({}, llm_service=None, memories={"luotianyi": memory})
+    memory = _RejectedModel(error_type)
+    maintenance = CognitiveMaintenanceSkill({}, llm_service=None, memory=memory)
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(
@@ -113,7 +94,7 @@ async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_cal
         assert result.resources_released and result.cleanup_error is None
         with pytest.raises(RuntimeError, match="已经释放"):
             context.conversation.read()
-        assert models.extraction.calls == 1
+        assert memory.calls == 1
         assert database.get_cognitive_maintenance_progress("u", character_id="luotianyi") is None
         spans = metrics.get_recent_pipeline_spans(trace_id=f"stage:{chat.interaction_id}")
         by_name = {span["span_name"]: span for span in spans}
@@ -289,33 +270,16 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
             await asyncio.sleep(preparation_delay)
             await fail_on_cancel()
 
-    class Model(_Models):
-        def __init__(self):
-            super().__init__(RuntimeError)
-            self.extraction = SimpleNamespace(generate_response=self.generate)
-
-        async def generate(self, **kwargs):
+    class ProfileMemory:
+        async def propose_user_profile(self, access, history, current_profile):
             await fail_on_cancel()
 
-    models = Model()
-    if phase == "branch_failure":
+    async def fail_summary(**kwargs):
+        await entered.wait()
+        raise ValueError("summary branch rejected")
 
-        async def fail_summary(**kwargs):
-            await entered.wait()
-            raise ValueError("summary branch rejected")
-
-        original_register = models.register_llm_module
-        models.register_llm_module = lambda name, config: (
-            SimpleNamespace(generate_response=fail_summary)
-            if name == "conversation_context_summary"
-            else original_register(name, config)
-        )
-    memory = AgentMemory(
-        {"memory_writer": {"llm_module": {}}, "user_profile": {"llm_module": {}}},
-        models,
-        database_manager=SimpleNamespace(conversation_service=database, memory_store=None),
-        vector_store=None,
-    )
+    models = SimpleNamespace(register_llm_module=lambda name, config: SimpleNamespace(generate_response=fail_summary))
+    memory = ProfileMemory()
     maintenance_config = (
         {
             "conversation_compaction": {
@@ -327,7 +291,7 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
         if phase == "branch_failure"
         else {}
     )
-    maintenance = CognitiveMaintenanceSkill(maintenance_config, llm_service=models, memories={"luotianyi": memory})
+    maintenance = CognitiveMaintenanceSkill(maintenance_config, llm_service=models, memory=memory)
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(

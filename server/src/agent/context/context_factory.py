@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
+from src.agent.memory.contracts import MemoryAccess
+
 from ._conversation_store import ConversationStore, DatabaseConversationStore, EphemeralCallConversationStore
 from ._lifecycle import _complete
 from ._storage import _Storage
@@ -13,6 +15,7 @@ from .interaction_context import InteractionContext
 from .models import ContextIdentity, ConversationMode
 
 if TYPE_CHECKING:
+    from src.agent.memory import Memory
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -24,10 +27,12 @@ class ContextFactory:
         *,
         character_id: str,
         database: "ConversationService",
+        memory: "Memory | None" = None,
     ) -> None:
         """绑定角色 character_id 与数据库 database，不保存已创建的 context。"""
         self._character_id = character_id
         self._database = database
+        self._memory = memory
         self._user_locks: WeakValueDictionary[str | None, asyncio.Lock] = WeakValueDictionary()
 
     async def create(
@@ -79,11 +84,16 @@ class ContextFactory:
 
         async def load() -> InteractionContext:
             async with lock:
+                profile = None
+                if user_id is not None and self._memory is not None:
+                    profile = await self._memory.get_user_profile(MemoryAccess(identity.character_id, user_id))
 
                 def build() -> InteractionContext:
                     store = store_factory()
                     try:
-                        return InteractionContext(identity=identity, database=self._database, _conversation_store=store)
+                        return InteractionContext(
+                            identity=identity, database=self._database, _conversation_store=store, _profile=profile
+                        )
                     except BaseException:
                         try:
                             store.close()

@@ -442,68 +442,6 @@ async def test_write_topic_memories_with_fake_llm_does_not_write_without_memory(
     assert fake_database_manager.memory_store.records == []
 
 
-@pytest.mark.asyncio
-async def test_update_user_profile_with_fake_llm_updates_when_context_has_memory(
-    memory_config, fake_database_manager, fake_vector_store
-):
-    """伪装 LLM：长期上下文包含画像变化时，应更新用户画像。"""
-
-    def profile_responder(kwargs):
-        history = kwargs["history"]
-        if "观星" in history:
-            return "用户喜欢观星，也喜欢安静的夜晚活动。"
-        return "no_update"
-
-    llm_modules = {
-        "memory_writer": FakeLLMModule({"user_memory": [], "event_memory": []}),
-        "user_profile_updater": FakeLLMModule(profile_responder),
-    }
-    memory = AgentMemory(
-        memory_config,
-        service_for(llm_modules),
-        database_manager=fake_database_manager,
-        vector_store=fake_vector_store,
-        owner_character_id=CHARACTER_ID,
-    )
-
-    new_profile = await memory.update_user_profile_by_context(
-        USER_ID,
-        {"summary": "用户多次提到观星。", "recent_conversation": ["用户：今晚适合看星星"]},
-    )
-
-    assert new_profile == "用户喜欢观星，也喜欢安静的夜晚活动。"
-    assert fake_database_manager.conversation_service.get_user_description(USER_ID) == new_profile
-    assert fake_database_manager.description_updates == [(USER_ID, new_profile, True)]
-
-
-@pytest.mark.asyncio
-async def test_update_user_profile_with_fake_llm_keeps_profile_without_memory(
-    memory_config, fake_database_manager, fake_vector_store
-):
-    """伪装 LLM：长期上下文没有画像变化时，不应写入用户画像。"""
-    fake_database_manager.descriptions[USER_ID] = "用户喜欢音乐。"
-    llm_modules = {
-        "memory_writer": FakeLLMModule({"user_memory": [], "event_memory": []}),
-        "user_profile_updater": FakeLLMModule("no_update"),
-    }
-    memory = AgentMemory(
-        memory_config,
-        service_for(llm_modules),
-        database_manager=fake_database_manager,
-        vector_store=fake_vector_store,
-        owner_character_id=CHARACTER_ID,
-    )
-
-    new_profile = await memory.update_user_profile_by_context(
-        USER_ID,
-        {"summary": "普通寒暄。", "recent_conversation": ["用户：你好"]},
-    )
-
-    assert new_profile is None
-    assert fake_database_manager.conversation_service.get_user_description(USER_ID) == "用户喜欢音乐。"
-    assert fake_database_manager.description_updates == []
-
-
 @pytest.mark.real_llm
 @pytest.mark.asyncio
 async def test_write_topic_memories_with_real_llm_optional(
@@ -537,32 +475,30 @@ async def test_write_topic_memories_with_real_llm_optional(
 
 @pytest.mark.real_llm
 @pytest.mark.asyncio
-async def test_update_user_profile_with_real_llm_optional(
-    memory_config, real_llm_modules, fake_database_manager, fake_vector_store
-):
-    """真实 LLM：明显长期上下文应能更新画像；默认跳过。"""
-    memory = AgentMemory(
-        memory_config,
-        service_for(real_llm_modules),
-        database_manager=fake_database_manager,
-        vector_store=fake_vector_store,
-        owner_character_id=CHARACTER_ID,
-    )
+async def test_propose_user_profile_with_real_llm_optional(real_llm_modules):
+    from src.agent.memory import Memory
+    from src.agent.memory._profile import UserProfileUpdater
+    from src.agent.memory.contracts import MemoryAccess, ProfileHistory, UserProfileSnapshot
 
-    new_profile = await memory.update_user_profile_by_context(
-        USER_ID,
-        {
-            "summary": "用户反复提到喜欢薄荷巧克力和天文馆。",
-            "recent_conversation": ["用户：我周末又去了天文馆，顺便买了薄荷巧克力。"],
-        },
+    memory = Memory(
+        character_ids=frozenset({CHARACTER_ID}),
+        profile_updaters={CHARACTER_ID: UserProfileUpdater(real_llm_modules["user_profile_updater"])},
     )
-    assert new_profile
-    assert fake_database_manager.conversation_service.get_user_description(USER_ID) == new_profile
-
-    fake_database_manager.description_updates.clear()
-    no_update = await memory.update_user_profile_by_context(
-        USER_ID,
-        {"summary": "普通寒暄。", "recent_conversation": ["用户：你好"]},
+    access = MemoryAccess(CHARACTER_ID, USER_ID)
+    proposal = await memory.propose_user_profile(
+        access,
+        ProfileHistory(
+            "用户反复提到喜欢薄荷巧克力和天文馆。",
+            ("用户：我周末又去了天文馆，顺便买了薄荷巧克力。",),
+        ),
+        UserProfileSnapshot(USER_ID, ""),
     )
-    assert no_update is None
-    assert fake_database_manager.description_updates == []
+    assert proposal is not None
+    assert (
+        await memory.propose_user_profile(
+            access,
+            ProfileHistory("普通寒暄。", ("用户：你好",)),
+            UserProfileSnapshot(USER_ID, proposal.description),
+        )
+        is None
+    )

@@ -67,13 +67,7 @@ class OfflineModels:
 
 
 class OfflineMemory:
-    async def extract_maintenance_candidates(self, **kwargs):
-        return ()
-
-    async def propose_user_profile(self, **kwargs):
-        return None
-
-    async def write_maintenance_candidates(self, **kwargs):
+    async def propose_user_profile(self, access, history, current_profile):
         return None
 
 
@@ -125,7 +119,7 @@ def make_agent(root, resolver, models):
                     d.ActionKind.COGNITIVE_MAINTENANCE,
                     CognitiveMaintenanceActionHandler(
                         "luotianyi",
-                        CognitiveMaintenanceSkill({}, llm_service=None, memories=memory),
+                        CognitiveMaintenanceSkill({}, llm_service=None, memory=memory["luotianyi"]),
                     ),
                 ),
             )

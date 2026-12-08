@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from support.maintenance import ProfileMemory
 from support.model_service import make_call_summary
 
 import src.domain.agent as d
@@ -160,37 +161,20 @@ def test_settlement_digest_changes_with_user_or_reply_fact_and_is_stable_for_sam
 
 
 @pytest.mark.asyncio
-async def test_call_maintenance_without_repository_has_no_cross_call_retry_cache():
-    class Memory:
-        def __init__(self):
-            self.extracts = 0
-            self.writes = 0
-
-        async def extract_maintenance_candidates(self, **kwargs):
-            self.extracts += 1
-            return (d.MaintenanceCandidate(d.MaintenanceMemoryType.USER_FACT, "喜欢音乐"),)
-
-        async def propose_user_profile(self, **kwargs):
-            return "喜欢音乐的用户"
-
-        async def write_maintenance_candidates(self, **kwargs):
-            self.writes += 1
-            if self.writes == 1:
-                raise RuntimeError("partial write")
-
-    memory = Memory()
-    skill = _CallMaintenance({"luotianyi": memory})
+async def test_call_maintenance_without_repository_does_not_reuse_proposals_across_calls():
+    memory = ProfileMemory(proposal="喜欢音乐的用户")
+    skill = _CallMaintenance(memory)
     snapshot = _snapshot(turns=(CallFinalTurn(1, "用户事实", CallReplyStatus.COMPLETED, "正式回复"),))
-
-    with pytest.raises(RuntimeError, match="partial write"):
-        await skill.maintain(_invocation(), snapshot, current_profile="", settlement_input_digest="a" * 64)
-    turn_seq, profile = await skill.maintain(
-        _invocation(), snapshot, current_profile="", settlement_input_digest="a" * 64
-    )
-
-    assert (turn_seq, profile) == (1, "喜欢音乐的用户")
-    assert memory.extracts == 2
-    assert memory.writes == 2
+    assert await skill.maintain(
+        _invocation(), snapshot, current_profile="", settlement_input_digest=_maintenance_digest(snapshot)
+    ) == (1, "喜欢音乐的用户")
+    memory.proposal = "喜欢唱歌的用户"
+    second = _snapshot(turns=(CallFinalTurn(1, "用户喜欢唱歌", CallReplyStatus.COMPLETED, "正式回复"),))
+    assert await skill.maintain(
+        _invocation(), second, current_profile="", settlement_input_digest=_maintenance_digest(second)
+    ) == (1, "喜欢唱歌的用户")
+    assert len(memory.profile_inputs) == 2
+    assert memory.commits == []
 
 
 @pytest.mark.asyncio
@@ -219,41 +203,3 @@ async def test_summary_deduplicates_merged_confirmed_replies_and_formal_entries(
     assert combined.count("已确认合并回复") == 1
     assert "草稿" not in combined
     assert "未播放回复" not in combined
-
-
-@pytest.mark.asyncio
-async def test_call_memory_and_profile_generate_concurrently_before_writes():
-    import asyncio
-
-    started = {name: asyncio.Event() for name in ("memory", "profile")}
-    release = asyncio.Event()
-    writes = []
-
-    class Memory:
-        async def extract_maintenance_candidates(self, **kwargs):
-            started["memory"].set()
-            await release.wait()
-            return ()
-
-        async def propose_user_profile(self, **kwargs):
-            started["profile"].set()
-            await release.wait()
-            return "画像"
-
-        async def write_maintenance_candidates(self, **kwargs):
-            writes.append(kwargs)
-
-    snapshot = _snapshot(turns=(CallFinalTurn(1, "用户事实", CallReplyStatus.COMPLETED, "正式回复"),))
-    task = asyncio.create_task(
-        _CallMaintenance({"luotianyi": Memory()}).maintain(
-            _invocation(), snapshot, current_profile="", settlement_input_digest=_maintenance_digest(snapshot)
-        )
-    )
-    try:
-        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 1)
-        assert writes == []
-    finally:
-        release.set()
-        result = await task
-    assert result == (1, "画像")
-    assert len(writes) == 1

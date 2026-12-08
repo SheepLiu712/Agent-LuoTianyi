@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from support.maintenance import ProfileMemory
 from support.model_service import make_call_summary
 
 import src.domain.agent as d
@@ -51,26 +52,13 @@ from src.infrastructure.persistence.database.services.user_store import UserStor
 from src.infrastructure.persistence.database.sql_database import Base, User
 
 
-class Memory:
+class Memory(ProfileMemory):
     def __init__(self):
-        self.inputs = []
-        self.profile_inputs = []
-        self.writes = []
-        self.failures = 0
+        super().__init__(description="", proposal="safe profile")
 
-    async def extract_maintenance_candidates(self, **kwargs):
-        self.inputs.append(kwargs)
-        return (d.MaintenanceCandidate(d.MaintenanceMemoryType.USER_FACT, "safe candidate"),)
-
-    async def propose_user_profile(self, **kwargs):
-        self.profile_inputs.append(kwargs)
-        return "safe profile"
-
-    async def write_maintenance_candidates(self, **kwargs):
-        self.writes.append(kwargs)
-        if self.failures:
-            self.failures -= 1
-            raise RuntimeError("write unavailable")
+    @property
+    def dialogues(self):
+        return ["\n".join(history.recent_conversation) + "\n" for history in self.profile_inputs]
 
 
 class Profile:
@@ -80,7 +68,7 @@ class Profile:
     def read(self):
         return SimpleNamespace(profile=SimpleNamespace(description=self.value))
 
-    async def update_profile(self, profile):
+    async def refresh_profile(self, profile):
         self.value = profile.description
 
 
@@ -114,11 +102,11 @@ def setup(tmp_path):
         CallSessionRecord(call_id, "request", "user", "luotianyi", CallState.ACTIVE, now, now, now)
     )
     memory, model = Memory(), SummaryModel()
-    call_skill = _CallMaintenance({"luotianyi": memory}, batches)
+    call_skill = _CallMaintenance(memory, batches)
     skill = CognitiveMaintenanceSkill(
         {"conversation_compaction": {"llm_module": {}}},
         llm_service=SummaryService(model),
-        memories={"luotianyi": memory},
+        memory=memory,
         batches=batches,
     )
     yield SimpleNamespace(
@@ -213,7 +201,7 @@ async def test_final_summary_keeps_accepted_input_missing_from_context_after_end
     inputs = setup.model.inputs[0]["completed_turns"]
     assert sum("accepted but context append failed" in item for item in inputs) == 1
     assert sum("private user 1" in item for item in inputs) == 1
-    assert "accepted but context append failed" in setup.memory.inputs[0]["current_dialogue"]
+    assert "accepted but context append failed" in setup.memory.dialogues[0]
 
 
 @pytest.mark.asyncio
@@ -226,17 +214,18 @@ async def test_threshold_compacts_ephemeral_only_and_ending_maintains_tail(setup
     assert context.conversation.read_call_maintenance_progress() == expected_progress
     assert setup.calls.find_by_id(setup.record.call_id).maintenance_turn_seq == 0
     assert setup.calls.find_by_id(setup.record.call_id).maintenance_status is SettlementStatus.PENDING
-    assert "old chat secret" not in repr(setup.memory.inputs)
-    assert "private reply 2\n" not in setup.memory.inputs[0]["current_dialogue"]
-    assert "private user 2\n" in setup.memory.inputs[0]["current_dialogue"]
+    assert "old chat secret" not in repr(setup.memory.dialogues)
+    assert "private reply 2\n" not in setup.memory.dialogues[0]
+    assert "private user 2\n" in setup.memory.dialogues[0]
     result = await setup.call_skill.maintain_ending(
         SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns, expected_progress),
     )
-    assert result == 32
-    assert "private user 17\n" not in setup.memory.inputs[1]["current_dialogue"]
-    assert "private user 18\n" in setup.memory.inputs[1]["current_dialogue"]
+    assert result is False
+    assert context.conversation.read_call_maintenance_progress() == 32
+    assert "private user 17\n" not in setup.memory.dialogues[1]
+    assert "private user 18\n" in setup.memory.dialogues[1]
     with setup.engine.connect() as sql:
         rows = repr(sql.execute(text("SELECT * FROM call_maintenance_batches")).all())
         assert all(
@@ -250,25 +239,26 @@ async def test_threshold_compacts_ephemeral_only_and_ending_maintains_tail(setup
 async def test_failed_threshold_is_frozen_and_recovered_before_new_ending_tail(setup):
     context, turns = await context_with_turns()
     setup.memory.failures = 2
-    with pytest.raises(RuntimeError, match="write unavailable"):
+    with pytest.raises(RuntimeError, match="profile commit unavailable"):
         await threshold(setup, context, turns)
-    assert len(setup.memory.inputs) == 1
-    assert len(setup.memory.writes) == 2
+    assert len(setup.memory.dialogues) == 1
+    assert len(setup.memory.commits) == 2
     assert len(context.conversation.read().entries) == 64
     assert context.conversation.read_call_maintenance_progress() == 0
     # A new stateless Skill instance must recover the frozen prefix from persistence.
-    setup.call_skill = _CallMaintenance({"luotianyi": setup.memory}, setup.batches)
+    setup.call_skill = _CallMaintenance(setup.memory, setup.batches)
     turns += (CallFinalTurn(33, "new user tail", CallReplyStatus.NOT_STARTED, None),)
     result = await setup.call_skill.maintain_ending(
         SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns),
     )
-    assert result == 33
-    assert len(setup.memory.inputs) == 2
-    assert setup.memory.writes[0] == setup.memory.writes[2]
-    assert "new user tail" in setup.memory.inputs[1]["current_dialogue"]
-    assert "private user 17\n" not in setup.memory.inputs[1]["current_dialogue"]
+    assert result is True
+    assert context.conversation.read_call_maintenance_progress() == 33
+    assert len(setup.memory.dialogues) == 2
+    assert setup.memory.commits[0] == setup.memory.commits[2]
+    assert "new user tail" in setup.memory.dialogues[1]
+    assert "private user 17\n" not in setup.memory.dialogues[1]
     assert context.conversation.read_call_maintenance_progress() == 33
 
 
@@ -292,23 +282,24 @@ async def test_merged_batch_is_not_split_and_frozen_retry_keeps_one_shared_reply
         for turn in turns
     )
     setup.memory.failures = 2
-    with pytest.raises(RuntimeError, match="write unavailable"):
+    with pytest.raises(RuntimeError, match="profile commit unavailable"):
         await threshold(setup, context, turns)
     # Normal compaction would cover 17 inputs. The 16..18 batch must remain whole.
     assert context.conversation.read_call_maintenance_progress() == 0
-    assert "private user 16" not in setup.memory.inputs[0]["current_dialogue"]
-    assert len(setup.memory.inputs) == 1
+    assert "private user 16" not in setup.memory.dialogues[0]
+    assert len(setup.memory.dialogues) == 1
     await threshold(setup, context, turns)
     assert context.conversation.read_call_maintenance_progress() == 15
-    assert setup.memory.writes[0] == setup.memory.writes[2]
-    assert len(setup.memory.inputs) == 1
+    assert setup.memory.commits[0] == setup.memory.commits[2]
+    assert len(setup.memory.dialogues) == 1
     result = await setup.call_skill.maintain_ending(
         SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns, 15),
     )
-    assert result == 32
-    tail = setup.memory.inputs[1]["current_dialogue"]
+    assert result is False
+    assert context.conversation.read_call_maintenance_progress() == 32
+    tail = setup.memory.dialogues[1]
     assert "private user 16" in tail and "private user 17" in tail
     assert tail.count("one shared reply") == 1
 
@@ -317,10 +308,10 @@ async def test_merged_batch_is_not_split_and_frozen_retry_keeps_one_shared_reply
 async def test_no_maintenance_below_threshold_or_over_unsettled_prefix(setup):
     context, turns = await context_with_turns(count=30)
     await threshold(setup, context, turns)
-    assert not setup.memory.inputs
+    assert not setup.memory.dialogues
     context, turns = await context_with_turns()
     await threshold(setup, context, turns[:2])
-    assert not setup.memory.inputs
+    assert not setup.memory.dialogues
     assert len(context.conversation.read().entries) == 64
 
 
@@ -360,9 +351,10 @@ async def test_partial_turn_compaction_keeps_both_halves_and_finally_maintains_t
         context,
         final_snapshot(setup, turns),
     )
-    assert result == 3
-    assert "private user 2" in setup.memory.inputs[-1]["current_dialogue"]
-    assert "private user 3" in setup.memory.inputs[-1]["current_dialogue"]
+    assert result is False
+    assert context.conversation.read_call_maintenance_progress() == 3
+    assert "private user 2" in setup.memory.dialogues[-1]
+    assert "private user 3" in setup.memory.dialogues[-1]
 
 
 @pytest.mark.asyncio
@@ -395,7 +387,7 @@ async def test_real_compaction_failure_keeps_progress_and_every_unmaintained_ent
     after = context.conversation.read_working()
     assert context.conversation.read_call_maintenance_progress() == 0
     assert after == before
-    assert setup.memory.inputs == []
+    assert setup.memory.dialogues == []
 
 
 @pytest.mark.asyncio
@@ -434,7 +426,7 @@ async def test_cancel_during_owned_compaction_does_not_poison_next_batch(setup):
     await threshold(setup, context, turns)
     assert len(context.conversation.read().entries) == 30
     assert context.conversation.read_call_maintenance_progress() == 33
-    assert len(setup.memory.inputs) == 2
+    assert len(setup.memory.dialogues) == 2
 
 
 @pytest.mark.asyncio
@@ -472,11 +464,12 @@ async def test_factory_seed_is_answer_context_only_after_compaction_and_ending(s
             context,
             final_snapshot(setup, turns),
         )
-        assert result == 2
-        assert "new call one" in setup.memory.inputs[0]["current_dialogue"]
-        assert "new call two" in setup.memory.inputs[0]["current_dialogue"]
-        assert "old chat secret" not in repr(setup.memory.inputs)
-        assert "mixed working summary" not in repr(setup.memory.inputs)
+        assert result is True
+        assert context.conversation.read_call_maintenance_progress() == 2
+        assert "new call one" in setup.memory.dialogues[0]
+        assert "new call two" in setup.memory.dialogues[0]
+        assert "old chat secret" not in repr(setup.memory.dialogues)
+        assert "mixed working summary" not in repr(setup.memory.dialogues)
         assert "new call one" in repr(setup.memory.profile_inputs)
         assert "new call two" in repr(setup.memory.profile_inputs)
         assert "old chat secret" not in repr(setup.memory.profile_inputs)
@@ -502,7 +495,7 @@ async def test_unified_call_maintenance_reports_skipped_and_processed_scope(setu
     )
     assert skipped.status is d.MaintenanceStatus.SKIPPED
     assert skipped.new_progress == 0
-    assert setup.memory.inputs == setup.memory.writes == setup.memory.profile_inputs == []
+    assert setup.memory.dialogues == setup.memory.commits == setup.memory.profile_inputs == []
     completed = await setup.skill.maintain(
         invocation,
         request=MaintenanceRequest(
@@ -514,6 +507,7 @@ async def test_unified_call_maintenance_reports_skipped_and_processed_scope(setu
     assert completed.status is d.MaintenanceStatus.COMPLETED
     assert completed.previous_progress == 0 and completed.new_progress == 1
     assert completed.maintained_entry_ids == ("call-turn-1-user",)
+    assert completed.profile_updated
     again = await setup.skill.maintain(
         invocation,
         request=MaintenanceRequest(
@@ -523,32 +517,23 @@ async def test_unified_call_maintenance_reports_skipped_and_processed_scope(setu
         ),
     )
     assert again.status is d.MaintenanceStatus.SKIPPED
-    assert len(setup.memory.inputs) == len(setup.memory.writes) == 1
+    assert not again.profile_updated
+    assert len(setup.memory.dialogues) == len(setup.memory.commits) == 1
 
 
 @pytest.mark.asyncio
-async def test_call_embedding_outage_keeps_threshold_summary_profile_and_ending_progress(setup):
-    from src.agent.skills.adapters.memory.writer import MemoryWriter
-    from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable
-
-    async def unavailable(texts):
-        raise EmbeddingUnavailable("total_timeout")
-
-    async def write(**kwargs):
-        return await MemoryWriter({}, None).write_maintenance_candidates(
-            **kwargs, owner_character_id="luotianyi",
-            vector_store=SimpleNamespace(enabled=True, prepare_embeddings=unavailable), memory_store=SimpleNamespace(),
-        )
-
-    setup.memory.write_maintenance_candidates = write
+async def test_empty_call_proposal_preserves_profile_and_advances_progress(setup):
+    setup.memory.proposal = None
     context, turns = await context_with_turns()
+    context.user.value = "已保存画像"
     await threshold(setup, context, turns)
-    assert context.conversation.read_call_maintenance_progress() == 17
-    assert context.user.read().profile.description == "safe profile"
     assert context.conversation.read_working().summary.text == "private working summary"
     result = await setup.call_skill.maintain_ending(
         SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
-        context, final_snapshot(setup, turns, 17),
+        context,
+        final_snapshot(setup, turns, 17),
     )
-    assert result == 32
+    assert not result
+    assert not setup.memory.commits
+    assert context.user.read().profile.description == "已保存画像"
     assert context.conversation.read_call_maintenance_progress() == 32
