@@ -5,6 +5,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -21,6 +22,7 @@ from ..utils.logger import get_logger
 from .agreement_sign_dialog import AgreementSignDialog
 from .binder import AgentBinder
 from .window_operation import WindowOperation
+from .styles import ACCOUNT_FIELD_STYLE, DIALOG_STYLE, LINK_BUTTON_STYLE, PRIMARY_BUTTON_STYLE
 
 
 class _RegisterSignals(QObject):
@@ -73,12 +75,11 @@ class LoginDialog(QDialog):
         self.last_existing_agreement_result: ExistingAgreementResult | None = None
 
         self.setWindowTitle("ChatWithLuoTianyi - 登录/注册")
-        self.setFixedSize(420, 380)
-
-        layout = QVBoxLayout()
+        self.setFixedSize(420, 404)
+        self.setStyleSheet(DIALOG_STYLE + "QTabWidget::tab-bar { left: 20px; }")
 
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("QTabBar::tab { font-size: 16px; min-height: 28px; }")
+        self.tabs.tabBar().setExpanding(False)
         self.login_tab = QWidget()
         self.register_tab = QWidget()
 
@@ -87,10 +88,16 @@ class LoginDialog(QDialog):
 
         self.setup_login_ui()
         self.setup_register_ui()
+        for field in (self.l_username, self.l_password, self.r_username, self.r_password,
+                      self.r_confirm_password, self.r_invite):
+            field.setFixedHeight(44)
+        for button in (self.l_btn, self.r_btn):
+            button.setFixedHeight(44)
+        for button in (self.reset_btn, self.server_btn):
+            button.setFixedHeight(28)
+        self.l_auto_login.setFixedHeight(26)
 
-        layout.addWidget(self.tabs)
-
-        self.setLayout(layout)
+        self._setup_auth_shell()
         self._account_operation = WindowOperation(self)
         self._account_operation.completed.connect(self._account_completed)
         self._account_operation.settled.connect(self._account_settled)
@@ -110,6 +117,12 @@ class LoginDialog(QDialog):
             self.saved_token = token
             if saved_url:
                 self.custom_base_url = saved_url
+
+    def _setup_auth_shell(self):
+        """Keep the existing account tabs in a compact, single-column form."""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(self.tabs)
 
     def _clear_pending_registration_best_effort(self) -> None:
         try:
@@ -288,7 +301,7 @@ class LoginDialog(QDialog):
         layout = QVBoxLayout()
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(0)
-        style = "font-size: 16px; padding: 5px;"
+        style = ACCOUNT_FIELD_STYLE
 
         self.l_username = QLineEdit()
         self.l_username.setPlaceholderText("用户名")
@@ -300,53 +313,50 @@ class LoginDialog(QDialog):
         self.l_password.setStyleSheet(style)
 
         self.l_auto_login = QCheckBox("自动登录")
-        self.l_auto_login.setStyleSheet("font-size: 16px; padding: 5px;")
+        self.l_auto_login.setStyleSheet("padding: 0;")
 
         self.l_btn = QPushButton("登录")
         self.l_btn.setAutoDefault(False)
         self.l_btn.clicked.connect(self.do_login)
         self.l_btn.setStyleSheet(
-            "QPushButton { font-size: 16px; padding: 5px;"
-            " background-color: #44BBEE; color: white; border-radius: 5px; }"
-            " QPushButton:hover { background-color: #66CCFF; }"
+            PRIMARY_BUTTON_STYLE + "QPushButton { font-size: 16px; padding: 8px; border-radius: 8px; }"
         )
 
         self.reset_btn = QPushButton("重置账号")
         self.reset_btn.setAutoDefault(False)
         self.reset_btn.setStyleSheet(
-            "QPushButton { font-size: 16px; padding: 4px; color: #4488BB;"
-            " border: none; text-align: left; }"
-            " QPushButton:hover { color: #77BBEE; }"
+            LINK_BUTTON_STYLE
         )
         self.reset_btn.clicked.connect(self.open_reset_account_dialog)
 
         self.server_btn = QPushButton("服务器地址")
         self.server_btn.setAutoDefault(False)
         self.server_btn.setStyleSheet(
-            "QPushButton { font-size: 16px; padding: 4px; color: #4488BB;"
-            " border: none; text-align: left; }"
-            " QPushButton:hover { color: #77BBEE; }"
+            LINK_BUTTON_STYLE
         )
         self.server_btn.clicked.connect(self.open_server_settings_dialog)
 
         layout.addWidget(self.l_username)
-        layout.addSpacing(20)
+        layout.addSpacing(14)
         layout.addWidget(self.l_password)
         layout.addSpacing(10)
         layout.addWidget(self.l_auto_login)
-        layout.addSpacing(8)
-        layout.addWidget(self.reset_btn)
-        layout.addSpacing(8)
-        layout.addWidget(self.server_btn)
-        layout.addStretch()
+        layout.addSpacing(20)
         layout.addWidget(self.l_btn)
+        layout.addSpacing(20)
+        actions = QHBoxLayout()
+        actions.setSpacing(20)
+        actions.addWidget(self.reset_btn, 1)
+        actions.addWidget(self.server_btn, 1)
+        layout.addLayout(actions)
+        layout.addStretch()
         self.login_tab.setLayout(layout)
 
     def setup_register_ui(self):
         layout = QVBoxLayout()
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(0)
-        style = "font-size: 16px; padding: 5px;"
+        style = ACCOUNT_FIELD_STYLE
 
         self.r_username = QLineEdit()
         self.r_username.setPlaceholderText("用户名")
@@ -370,21 +380,19 @@ class LoginDialog(QDialog):
         self.r_btn.setAutoDefault(False)
         self.r_btn.clicked.connect(self.do_register)
         self.r_btn.setStyleSheet(
-            "QPushButton { font-size: 16px; padding: 5px;"
-            " background-color: #44BBEE; color: white; border-radius: 5px; }"
-            " QPushButton:hover { background-color: #66CCFF; }"
+            PRIMARY_BUTTON_STYLE + "QPushButton { font-size: 16px; padding: 8px; border-radius: 8px; }"
         )
 
         layout.addWidget(self.r_username)
-        layout.addSpacing(20)
+        layout.addSpacing(14)
         layout.addWidget(self.r_password)
-        layout.addSpacing(20)
+        layout.addSpacing(14)
         layout.addWidget(self.r_confirm_password)
-        layout.addSpacing(20)
+        layout.addSpacing(14)
         layout.addWidget(self.r_invite)
-        layout.addStretch()
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.addSpacing(22)
         layout.addWidget(self.r_btn)
+        layout.addStretch()
         self.register_tab.setLayout(layout)
 
     def do_login(self):
@@ -751,41 +759,41 @@ class LoginDialog(QDialog):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("重置账号")
-        dialog.setFixedSize(380, 280)
+        dialog.setFixedSize(400, 316)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(10)
-        style = "font-size: 14px; padding: 5px;"
 
         desc = QLabel("输入已使用的邀请码和新账号信息来重置账号：")
         desc.setWordWrap(True)
-        desc.setStyleSheet("font-size: 13px; color: #666;")
+        desc.setStyleSheet("font-size: 13px; color: #526470;")
         layout.addWidget(desc)
 
         invite_input = QLineEdit()
         invite_input.setPlaceholderText("已使用的邀请码")
-        invite_input.setStyleSheet(style)
         layout.addWidget(invite_input)
 
         username_input = QLineEdit()
         username_input.setPlaceholderText("新用户名")
-        username_input.setStyleSheet(style)
         layout.addWidget(username_input)
 
         password_input = QLineEdit()
         password_input.setPlaceholderText("新密码")
         password_input.setEchoMode(QLineEdit.EchoMode.Password)
-        password_input.setStyleSheet(style)
         layout.addWidget(password_input)
 
         confirm_input = QLineEdit()
         confirm_input.setPlaceholderText("确认新密码")
         confirm_input.setEchoMode(QLineEdit.EchoMode.Password)
-        confirm_input.setStyleSheet(style)
         layout.addWidget(confirm_input)
 
         btn = QPushButton("确认重置")
-        btn.setStyleSheet("font-size: 14px; padding: 8px; background-color: #FF6B6B; color: white; border-radius: 5px;")
+        btn.setStyleSheet(PRIMARY_BUTTON_STYLE + """
+            QPushButton { background: #C84D55; color: white; border-color: #C84D55; padding: 8px; }
+            QPushButton:hover { background: #B8424A; border-color: #B8424A; }
+            QPushButton:pressed { background: #A63840; border-color: #A63840; }
+            QPushButton:focus { border-color: #FFFFFF; }
+        """)
         layout.addWidget(btn)
 
         def do_reset():
@@ -814,25 +822,24 @@ class LoginDialog(QDialog):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("服务器地址设置")
-        dialog.setFixedSize(400, 200)
+        dialog.setFixedSize(400, 216)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(10)
 
         desc = QLabel("输入自定义服务器地址（URL），输入后会自动验证连接：")
         desc.setWordWrap(True)
-        desc.setStyleSheet("font-size: 13px; color: #666;")
+        desc.setStyleSheet("font-size: 13px; color: #526470;")
         layout.addWidget(desc)
 
         url_input = QLineEdit()
         url_input.setPlaceholderText("例如：https://your-server.com:60030")
-        url_input.setStyleSheet("font-size: 14px; padding: 6px;")
         if self.custom_base_url:
             url_input.setText(self.custom_base_url)
         layout.addWidget(url_input)
 
         btn = QPushButton("验证并保存")
-        btn.setStyleSheet("font-size: 14px; padding: 8px; background-color: #66CCFF; color: white; border-radius: 5px;")
+        btn.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 8px; }")
         layout.addWidget(btn)
 
         def do_verify():

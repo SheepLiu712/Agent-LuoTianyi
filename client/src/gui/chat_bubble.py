@@ -13,6 +13,8 @@ from PySide6.QtWidgets import ( QWidget, QHBoxLayout,
                                QTextEdit, QLabel, 
                                QSizePolicy, QFrame, QMenu)
 
+from .styles import MENU_STYLE
+
 
 agent_play_icon_path = "res/gui/play_agent_msg.png"
 agent_stop_icon_path = "res/gui/stop_agent_msg.png"
@@ -368,11 +370,7 @@ class CustomTextEdit(QTextEdit):
         menu = QMenu(self)
         
         # 设置菜单样式（也可以在全局设置）
-        menu.setStyleSheet("""
-            QMenu { background-color: white; border: 1px solid #88EDFF; }
-            QMenu::item { color: black; padding: 5px 20px; }
-            QMenu::item:selected { background-color: #88EDFF; }
-        """)
+        menu.setStyleSheet(MENU_STYLE)
 
         # 添加自定义行为
         copy_action = menu.addAction("复制 (Copy)")
@@ -411,15 +409,16 @@ class ChatTextBubble(ChatBubble):
         self.text_edit.setText(self.text)
         
         # Style
-        bg_color = "#FFFFFF" if self.is_user else "#88EDFF"
-        text_color = "#000000"
+        bg_color = "#FFFFFF" if self.is_user else "#66CCFF"
+        text_color = "#1F3340" if self.is_user else "#FFFFFF"
         
         style = f"""
             QTextEdit {{
                 background-color: {bg_color};
                 color: {text_color};
-                border-radius: 10px;
-                padding: 10px;
+                border: 1px solid #DBE7F0;
+                border-radius: 8px;
+                padding: 9px;
                 font-size: 16px;
             }}
         """
