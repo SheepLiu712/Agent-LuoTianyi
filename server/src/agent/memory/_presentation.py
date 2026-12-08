@@ -24,6 +24,9 @@ class MemorySearchConfig:
         for value in (self.max_candidates_limit, self.max_returned_nodes, self.max_returned_tokens, self.pool_size):
             if type(value) is not int or value <= 0:
                 raise ValueError("search capacities must be positive integers")
+        for reasons in ((), ("node_limit",), ("token_limit",), ("token_limit", "node_limit")):
+            if token_count(MemoryCandidates((), bool(reasons), reasons), self) > self.max_returned_tokens:
+                raise ValueError("search token capacity cannot hold the empty result envelope")
 
 
 def serialize_candidates(result: MemoryCandidates) -> str:
@@ -102,5 +105,5 @@ def limit_candidates(items: list[MemoryCandidate], config: MemorySearchConfig, a
                 kept.append(cut)
                 break
         break
-    # 极小预算连信封也放不下时仍保留空结果及截断原因；正文不超过额度。
+    # 配置初始化已保证空结果及截断原因可以容纳在预算内。
     return MemoryCandidates(tuple(kept), True, reasons)

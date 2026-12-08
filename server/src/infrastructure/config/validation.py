@@ -220,7 +220,9 @@ class RuntimeConfigValidator:
                 continue
             for name, item in interfaces.items():
                 missing = [field for field in ("api_type", "model", "base_url") if not item.get(field)]
-                if llm_service.get("client_interfaces_enabled", True) is False and not item.get("api_key"):
+                if llm_service.get("client_interfaces_enabled", True) is False and (
+                    not isinstance(item.get("api_key"), str) or not item["api_key"].strip()
+                ):
                     missing.append("api_key（用户接口已关闭）")
                 unresolved = str(item.get("api_key", "")).startswith("$")
                 if missing or unresolved:
