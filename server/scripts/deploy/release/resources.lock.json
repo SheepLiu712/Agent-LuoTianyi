@@ -248,8 +248,8 @@
     },
     {
       "path": "res/agent/prompts/topic_extraction_prompt.json",
-      "size": 1749,
-      "sha256": "240f184af38fc4493c6386484c803f7def2d04c08395c9a24abfa0d7e6a1c1b3"
+      "size": 1700,
+      "sha256": "5ccf0b542114703b939aa6f3ae4222fb00649ac2aa3d87a35237a7eb6c19868e"
     },
     {
       "path": "res/agent/prompts/topic_reply_prompt.json",
