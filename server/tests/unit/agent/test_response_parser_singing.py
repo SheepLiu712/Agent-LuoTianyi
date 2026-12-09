@@ -1,4 +1,4 @@
-"""完整回复协议拒绝不明确或多余的行动字段。"""
+"""选歌规划严格解析单对象，文字流独立过滤行动标记。"""
 
 import json
 from dataclasses import FrozenInstanceError
@@ -8,49 +8,62 @@ import pytest
 
 from src.agent.skills.cognitive._response_parser import StructuredResponseParser
 from src.agent.skills.cognitive._streaming_reply_parser import StreamingReplyParser
-from src.agent.skills.contracts import ReplySingingDecision, SingingResourceCandidate
+from src.agent.skills.contracts import SingingCatalogEntry, SingingPlannerDecision
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        '{"kind":"sing","song_id":"甲","segment_id":"段","song_name":null}',
+        '{"kind":"sing","song_id":"甲","segment_id":"段"}',
         '{"kind":"no_sing","song_id":null}',
         '{"kind":"request_learning","song_name":" "}',
-        '{"kind":"sing","song_id":"甲"}',
-        '{"kind":"sing","song_id":"甲","segment_id":true}',
-        '{"kind":"sing","song_id":"甲","song_id":"乙","segment_id":"段"}',
+        '{"kind":"sing"}',
+        '{"kind":"sing","song_id":true}',
+        '{"kind":"sing","song_id":"甲","song_id":"乙"}',
+        '{"kind":"no_match","kind":"no_match"}',
         '{"kind":"bad"}',
         '{"kind":1}',
+        '{"kind":"clarify"}',
+        '{"kind":"clarify","song_name":""}',
         "[]",
         '[{"kind":"no_sing"},{"kind":"no_sing"}]',
+        '{"kind":"no_sing"}{"kind":"no_sing"}',
+        '说明：{"kind":"no_sing"}',
+        '```json\n{"kind":"no_sing"}\n```',
         "{}",
     ],
 )
-def test_structured_reply_rejects_invalid_decision(body):
-    parser = StructuredResponseParser(tone_mapper=lambda tone: (tone, tone))
+def test_flash_rejects_invalid_decision(body):
     with pytest.raises(ValueError):
-        parser.parse_singing('{"replies":[{"tone":"温柔","content":"可以。"}],"singing_decision":' + body + "}")
-
-
-def test_decision_fields_and_candidate_identity_are_immutable():
-    decision = ReplySingingDecision("sing", song_id=" Hello ", segment_id="副歌")
-    assert decision.song_id == " Hello "
-    with pytest.raises(FrozenInstanceError):
-        decision.kind = "no_sing"
-    with pytest.raises(ValueError):
-        ReplySingingDecision("no_sing", song_name=None)
-    candidate = SingingResourceCandidate("Hello", "标题", "", (), ("副歌",))
-    with pytest.raises(FrozenInstanceError):
-        candidate.segment_ids = ("主歌",)
+        SingingPlannerDecision.parse(body)
 
 
 @pytest.mark.parametrize(
-    "song_id,segments", [("", ("副歌",)), ("歌", ()), ("歌", (" ",)), ("歌", ("副歌", "副歌")), ("歌", ["副歌"])]
+    "body,kind,value",
+    [
+        ('{"kind":"sing","song_id":" Hello "}', "sing", " Hello "),
+        ('{"kind":"request_learning","song_name":"新歌"}', "request_learning", "新歌"),
+        ('{"kind":"clarify","song_name":"同名歌曲"}', "clarify", "同名歌曲"),
+        ('{"kind":"clarify","song_name":null}', "clarify", None),
+        ('{"kind":"no_match"}', "no_match", None),
+        ('{"kind":"no_sing"}', "no_sing", None),
+    ],
 )
-def test_candidate_rejects_blank_or_non_unique_resource_keys(song_id, segments):
-    with pytest.raises(ValueError):
-        SingingResourceCandidate(song_id, "译名", "", (), segments)
+def test_decision_is_immutable_and_preserves_exact_values(body, kind, value):
+    decision = SingingPlannerDecision.parse(body)
+    assert decision.kind == kind
+    assert (decision.song_id if kind == "sing" else decision.song_name) == value
+    with pytest.raises(FrozenInstanceError):
+        decision.kind = "no_match"
+
+
+def test_catalog_identity_is_immutable_and_excluded_from_display():
+    candidate = SingingCatalogEntry("Hello", "标题", "", ())
+    with pytest.raises(FrozenInstanceError):
+        candidate.song_id = "Other"
+    assert candidate.display().title == "标题"
+    assert not hasattr(candidate.display(), "song_id")
+    assert not hasattr(candidate, "segment_ids")
 
 
 @pytest.mark.parametrize("fragmented", [False, True])
@@ -62,7 +75,6 @@ def test_text_stream_discards_parenthesized_action_tags_and_preserves_normal_act
     drafts = tuple(draft for chunk in chunks for draft in parser.feed(chunk)) + parser.finish()
     assert "".join(draft.content for draft in drafts) == "好呀。（挥手并拿起[曲谱]）继续聊。"
     assert "".join(draft.sound_content for draft in drafts) == "好呀。继续聊。"
-    assert all(draft.sing is None for draft in drafts)
 
 
 def test_legacy_singing_entry_is_absent_from_config_and_release():
@@ -73,6 +85,10 @@ def test_legacy_singing_entry_is_absent_from_config_and_release():
         assert "topic_extraction" not in skills
         model = skills["singing_decision"]["decision"]["name"]
         assert model in config["llm_service"]["available_decision_models"]
+        selection = skills["singing_selection"]["llm_module"]["llm"]
+        interface = config["llm_service"]["available_llms"][selection["name"]]
+        assert interface["model"] == "qwen3.8-flash" and interface["can_use_json"]
+        assert selection["use_json"] is True and selection["stream"] is False
         assert all(item["id"] != "topic_extraction" for item in config["llm_service"]["client_model_types"])
 
     manifest = json.loads((root / "scripts/deploy/release/resources.lock.json").read_text(encoding="utf-8"))

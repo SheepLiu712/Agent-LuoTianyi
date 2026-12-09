@@ -48,7 +48,7 @@ async def test_agent_runtime_disabled_vector_store_constructs_no_vector_resource
     models = SimpleNamespace(
         register_decision_module=lambda *args: object(),
         register_llm_module=lambda *args, **kwargs: SimpleNamespace(
-            prompt_template=SimpleNamespace(get_variables=list)
+            params={}, prompt_template=SimpleNamespace(get_variables=list)
         ),
         register_vlm_module=lambda *args, **kwargs: object(),
         register_audio_model_module=lambda *args, **kwargs: object(),

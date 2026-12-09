@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from support.reply_capabilities import offline_selection_config
 from support.users import seed_authenticated_user
 
 from src.application.admin import qq_music_credential_refresh as qq_refresh_module
@@ -104,6 +105,7 @@ def minimal_config(tmp_path: Path) -> dict:
                     "user_profile": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                     "conversation_compaction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 },
+                "singing_selection": offline_selection_config("main"),
                 "singing_decision": {"decision": {"name": "singing_request"}},
                 "reply": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 "singing": {

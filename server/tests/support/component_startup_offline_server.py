@@ -46,7 +46,8 @@ def _copy_locked_bundle(resource_dir: Path) -> None:
 
 
 def _write_prompt(prompts: Path, name: str) -> None:
-    template = name + (" {{ reply_topic }}" if "reply" in name else "")
+    variables = {"topic_reply_prompt": "{{ reply_topic }}", "singing_selection_prompt": "{{ planning_context }}"}
+    template = f"{name} {variables.get(name, '')}"
     (prompts / f"{name}.json").write_text(json.dumps({"name": name, "template": template}), encoding="utf-8")
 
 
@@ -181,6 +182,8 @@ class OfflineInterface:
     def answer(self, prompt: str) -> str:
         name = prompt.split(" ", 1)[0]
         self.calls.append(name)
+        if name == "singing_selection_prompt":
+            return '{"kind":"no_match"}'
         if "audio" in prompt:
             return '{"transcript":"离线语音测试","emotion":null,"sound_description":null}'
         if "user_profile" in prompt or "profile" in prompt:

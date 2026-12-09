@@ -29,7 +29,7 @@ class ReplyDelivery:
                 actions = tuple(
                     self.call_say(request, draft, suffix=f"{prefix}-{offset + index}")
                     for index, draft in enumerate(drafts)
-                    if draft.sing is None and draft.sound_content.strip()
+                    if draft.sound_content.strip()
                 )
                 if actions:
                     await plans.emit(ActionPlanDraft(source_stimulus_ids=sources, actions=actions))
@@ -39,23 +39,13 @@ class ReplyDelivery:
                 )
 
         drafts = await generate(emit)
-        # 批量生成（包括演唱）仅在完整结果就绪后交付；已交付的流式前缀不重复发送。
+        # 兼容批量文字生成；已交付的流式前缀不重复发送。
         await emit(drafts[delivered:])
         return drafts
 
     @staticmethod
-    async def commit_chat(
-        request, plans, drafts, *, prefix, sources, round_id, allow_singing=False, learning_song=None
-    ):
-        entries, actions = build_reply_delivery(request, tuple(drafts), prefix=prefix, allow_singing=allow_singing)
-        if allow_singing and learning_song is not None:
-            actions += (
-                d.RequestSongLearning(
-                    action_id=f"{request.request_id}-learn",
-                    song_id=learning_song,
-                    dedup_key=f"song-learning:{plans.context.identity.character_id}:{learning_song}",
-                ),
-            )
+    async def commit_chat(request, plans, drafts, *, prefix, sources, round_id):
+        entries, actions = build_reply_delivery(request, tuple(drafts), prefix=prefix)
         if not actions:
             return
         plans.check_active()

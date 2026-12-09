@@ -247,9 +247,14 @@
       "sha256": "414b9b375dfb3a7b707b9cd0b4dc4c9099336bac624ea9325e5a42f757ee3841"
     },
     {
+      "path": "res/agent/prompts/singing_selection_prompt.json",
+      "size": 1425,
+      "sha256": "2b0a3c8efc5ebed7b99f7a0dfe74c2035f2a04dd5f83d63ef1d33f520524297e"
+    },
+    {
       "path": "res/agent/prompts/topic_reply_prompt.json",
-      "size": 3114,
-      "sha256": "be65cfae192e7ea5446855f6e6ab96c6fb0f3e9763b7c1638fc070e73e31a8d7"
+      "size": 2632,
+      "sha256": "126359d82aed4830f0ed2ec760d8dde651edba6ad23d6b153f28b0c79ad0b8f0"
     },
     {
       "path": "res/agent/prompts/user_profile_update_prompt.json",

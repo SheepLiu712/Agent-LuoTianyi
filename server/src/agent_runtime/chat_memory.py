@@ -18,6 +18,8 @@ def _reply_counter(config):
         from tokenizers import Tokenizer
 
         tokenizer = Tokenizer.from_file(str(resolve_server_path(config["reply_tokenizer_file"])))
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
         return lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids)
     return len
 

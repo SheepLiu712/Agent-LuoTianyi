@@ -49,7 +49,6 @@ class _Understanding:
 
 
 FORMAL = ReplyDraft(content="我记得你喜欢乌龙茶", sound_content="我记得你喜欢乌龙茶", tone="happy", expression="微笑脸")
-SING_ONLY = ReplyDraft(content="", sound_content="", tone="", expression=None, sing=("乌龙茶", "副歌"))
 
 
 class _DraftProducer:
@@ -68,11 +67,11 @@ class _DraftProducer:
         return self.formal_drafts
 
 
-def agent(composer):
+def agent(composer, *, song=None):
     return Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(
-            [(d.StimulusKind.TEXT_MESSAGE, ChatReplyHandler(scripted_reply_skills(composer)))]
+            [(d.StimulusKind.TEXT_MESSAGE, ChatReplyHandler(scripted_reply_skills(composer, song=song)))]
         ),
     )
 
@@ -173,7 +172,7 @@ async def test_handle_becomes_non_interruptible_when_first_say_is_ready():
 
 
 @pytest.mark.asyncio
-async def test_handle_becomes_non_interruptible_when_first_sing_is_ready():
+async def test_handle_becomes_non_interruptible_when_trailing_sing_is_ready():
     formal_gate = asyncio.Event()
     sing_emitted = asyncio.Event()
     sink_release = asyncio.Event()
@@ -185,8 +184,8 @@ async def test_handle_becomes_non_interruptible_when_first_sing_is_ready():
             await sink_release.wait()
         return d.PlanReceipt(plan_id=plan.plan_id, status=d.PlanAcceptanceStatus.ACCEPTED)
 
-    composer = _DraftProducer(formal=(SING_ONLY,), gate=formal_gate)
-    facade = agent(composer)
+    composer = _DraftProducer(gate=formal_gate)
+    facade = agent(composer, song=("乌龙茶", "副歌"))
     sink = Sink(receive)
     value = deadline_request()
     task = asyncio.create_task(facade.handle_stimulus(value, sink, context=context()))

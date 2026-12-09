@@ -54,14 +54,14 @@ class Composer:
         return self.drafts
 
 
-def agent(composer):
+def agent(composer, *, song=None):
     return Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(
             [
                 (
                     d.StimulusKind.TEXT_MESSAGE,
-                    ChatReplyHandler(scripted_reply_skills(composer)),
+                    ChatReplyHandler(scripted_reply_skills(composer, song=song)),
                 )
             ]
         ),
@@ -70,29 +70,24 @@ def agent(composer):
 
 @pytest.mark.asyncio
 async def test_batch_reply_emits_ordered_actions_persists_and_consumes():
-    composer = Composer(
-        (
-            ReplyDraft(content="你好呀", sound_content="你好呀", tone="happy", expression="开心"),
-            ReplyDraft(content="唱了《歌》", sound_content="", tone="", expression=None, sing=("歌", "副歌")),
-        )
-    )
+    composer = Composer((ReplyDraft(content="你好呀", sound_content="你好呀", tone="happy", expression="开心"),))
     ctx = context()
     sink = Sink()
-    report = await agent(composer).handle_stimulus(deadline_request(), sink, context=ctx)
-    thinking, plan, reflection = sink.values
+    report = await agent(composer, song=("歌", "副歌")).handle_stimulus(deadline_request(), sink, context=ctx)
+    thinking, plan, sing, reflection = sink.values
     assert [action.kind for action in thinking.actions] == [d.ActionKind.START_THINKING]
     assert thinking.plan_ordinal == 0
     assert isinstance(plan, d.ActionPlan)
     assert plan.plan_ordinal == 1
-    kinds = [action.kind for action in plan.actions]
+    kinds = [action.kind for action in (*plan.actions, *sing.actions)]
     assert kinds == [d.ActionKind.SAY, d.ActionKind.SING]
     assert plan.actions[0].content == "你好呀"
     assert plan.actions[0].tone.value == "happy"
     assert plan.actions[0].expression.expression_id == "开心"
-    assert plan.actions[1].song_id == "歌" and plan.actions[1].segment_id == "副歌"
-    assert plan.actions[1].content == "唱了《歌》"
+    assert sing.actions[0].song_id == "歌" and sing.actions[0].segment_id == "副歌"
+    assert sing.actions[0].content == "唱了《歌》"
     assert plan.source_stimulus_ids == ("m2", "m1")
-    assert reflection.plan_ordinal == 2
+    assert reflection.plan_ordinal == 3
     assert isinstance(reflection.actions[0], d.CognitiveMaintenance)
     assert reflection.actions[0].reason is d.MaintenanceReason.COMPACTION_THRESHOLD
     assert [entry.source for entry in ctx.conversation.entries] == ["agent", "agent"]
@@ -100,7 +95,9 @@ async def test_batch_reply_emits_ordered_actions_persists_and_consumes():
     assert ctx.conversation.entries[0].content.text == "你好呀"
     assert isinstance(ctx.conversation.entries[1].content, SongContent)
     assert ctx.conversation.entries[1].content.song == "歌"
-    assert [action.message_id for action in plan.actions] == [entry.entry_id for entry in ctx.conversation.entries]
+    assert [action.message_id for action in (*plan.actions, *sing.actions)] == [
+        entry.entry_id for entry in ctx.conversation.entries
+    ]
     assert report.consumed_pending_stimulus_ids == ("m2", "m1")
     assert report.retained_pending_stimulus_ids == ()
     assert composer.calls[0]["reply_topic"] == "你好"
@@ -112,7 +109,6 @@ async def test_undeliverable_drafts_do_not_block_valid_reply_or_enter_history():
     composer = Composer(
         (
             ReplyDraft(content="（挥手）", sound_content="", tone="normal", expression="开心"),
-            ReplyDraft(content="唱了《未知歌曲》", sound_content="", tone="", expression=None, sing=("未知歌曲", "")),
             ReplyDraft(content="你好呀", sound_content="你好呀", tone="normal", expression="开心"),
         )
     )

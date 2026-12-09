@@ -60,13 +60,11 @@ async def test_real_song_catalog_preserves_exact_resources(singing_capability):
 
     skill = SingingSkill({}, backend=singing_capability)
     call = invocation(character_id=CHARACTER_ID)
-    catalog = {item.song_id: item for item in skill.candidates(call)}
+    catalog = {item.song_id: item for item in skill.catalog(call)}
 
     assert {"Hello & Bye , Days", "HelloByeDays", KNOWN_SONG} <= catalog.keys()
     assert UNKNOWN_SONG not in catalog
     for song_id in ("Hello & Bye , Days", "HelloByeDays", KNOWN_SONG):
-        candidate = catalog[song_id]
-        segment_id = candidate.segment_ids[0]
-        segment = await skill.verify_segment(call, song_id=song_id, segment_id=segment_id)
-        assert (segment.song_id, segment.segment_id) == (song_id, segment_id)
-        assert (await skill.render(call, song_id=song_id, segment_id=segment_id)).startswith(b"RIFF")
+        segment = await skill.prepare_segment(call, song_id, ())
+        assert segment.song_id == song_id
+        assert (await skill.render(call, song_id=song_id, segment_id=segment.segment_id)).startswith(b"RIFF")

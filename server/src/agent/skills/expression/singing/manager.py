@@ -202,12 +202,16 @@ class SingingManager:
         return tuple(song for song, _ in self._live_catalog())
 
     def playable_song_matches(self, song_name: str) -> tuple[str, ...]:
+        return tuple(song.song_name for song in self.matching_songs(song_name))
+
+    def matching_songs(self, song_name: str) -> tuple[SongMetadata, ...]:
         catalog = self._live_catalog()
-        if any(song.song_name == song_name for song, _ in catalog):
-            return (song_name,)
+        for song, _ in catalog:
+            if song.song_name == song_name:
+                return (song,)
         name = get_unified_song_name(song_name)
         return tuple(
-            song.song_name
+            song
             for song, labels in catalog
             if song_name in labels or (name and any(get_unified_song_name(label) == name for label in labels))
         )
@@ -280,22 +284,33 @@ class SingingManager:
 
         return self._read_lrc_lyrics(song_metadata.lrc_path)
 
-    def resolve_segment(self, song_id: str, segment_id: str) -> tuple[SongMetadata, SongSegment]:
+    def _resolve_playable_song(self, song_id: str) -> SongMetadata:
         with self._catalog_lock:
             indexed = self.all_songs.get(song_id)
-            if indexed is None:
-                raise EmptySongAudioError(f"{song_id}/{segment_id}")
             song_root = pathlib.Path(self.resource_path) / "songs"
-            if not song_root.is_dir() or song_id not in os.listdir(song_root):
-                raise EmptySongAudioError(f"{song_id}/{segment_id}")
-            loaded = self._live_song(song_root / song_id, indexed)
-        if loaded is None:
-            raise EmptySongAudioError(f"{song_id}/{segment_id}")
-        metadata, _ = loaded
+            if indexed is not None and song_root.is_dir() and song_id in os.listdir(song_root):
+                loaded = self._live_song(song_root / song_id, indexed)
+                if loaded is not None:
+                    return loaded[0]
+        raise EmptySongAudioError(f"歌曲资源已失效: {song_id}")
+
+    def resolve_segment(self, song_id: str, segment_id: str) -> tuple[SongMetadata, SongSegment]:
+        metadata = self._resolve_playable_song(song_id)
         segment = next((item for item in metadata.segments if item.description == segment_id), None)
         if segment is None:
             raise EmptySongAudioError(f"{song_id}/{segment_id}")
         return metadata, segment
+
+    def prepare_segment(
+        self, song_id: str, recent_sung_segments: tuple[tuple[str, str], ...]
+    ) -> tuple[SongMetadata, SongSegment]:
+        metadata = self._resolve_playable_song(song_id)
+        last_sung = {
+            segment_id: index
+            for index, (played_song, segment_id) in enumerate(recent_sung_segments)
+            if played_song == song_id
+        }
+        return metadata, min(metadata.segments, key=lambda segment: last_sung.get(segment.description, -1))
 
     def get_song_segment(self, song_id: str, segment_id: str) -> bytes:
         metadata, segment = self.resolve_segment(song_id, segment_id)

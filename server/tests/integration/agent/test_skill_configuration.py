@@ -29,7 +29,7 @@ class ModelService:
         return SimpleNamespace(
             stream=stream,
             generate_response=generate_response,
-            prompt_template=SimpleNamespace(get_variables=list),
+            prompt_template=SimpleNamespace(get_variables=list, render=lambda **values: values["reply_topic"]),
         )
 
 

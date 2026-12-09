@@ -47,6 +47,7 @@ class RuntimeConfigValidator:
         "database.event_store": "database.event_store.llm_module",
         "database.memory_store": "database.memory_store.llm_module",
         "conversation.summary": "agent_runtime.skills.cognitive_maintenance.conversation_compaction.llm_module",
+        "agent_runtime.skills.singing_selection": "agent_runtime.skills.singing_selection.llm_module",
         "agent.main_chat": "agent_runtime.skills.reply.llm_module",
         "agent.memory_writer": "agent_runtime.skills.memory_write.llm_module",
         "agent.user_profile": "agent_runtime.skills.cognitive_maintenance.user_profile.llm_module",
@@ -462,8 +463,8 @@ class RuntimeConfigValidator:
         llms = set((config.get("llm_service", {}).get("available_llms") or {}).keys())
         vlms = set((config.get("llm_service", {}).get("available_vlms") or {}).keys())
         for name, path in self.CORE_LLM_MODULE_PATHS.items():
-            module = self._get(config, path) or {}
-            llm_name = ((module.get("llm") or {}).get("name") or "").strip()
+            raw_name = self._get(config, f"{path}.llm.name")
+            llm_name = raw_name.strip() if isinstance(raw_name, str) else ""
             result.append(self._module_item("llm", name, llm_name, llms))
         for name, path in self.CORE_VLM_MODULE_PATHS.items():
             module = self._get(config, path) or {}

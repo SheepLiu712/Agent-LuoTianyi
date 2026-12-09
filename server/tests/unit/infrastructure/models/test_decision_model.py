@@ -47,7 +47,9 @@ def transport(monkeypatch, handler):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chosen,expected", [("0", True), ("1", False)])
+@pytest.mark.parametrize(
+    "chosen,expected", [("0", (True, False)), ("1", (False, False)), ("2", (False, True)), ("3", (True, True))]
+)
 async def test_registered_skill_sends_current_input_and_history_separately(monkeypatch, chosen, expected):
     seen = []
 
@@ -58,14 +60,15 @@ async def test_registered_skill_sends_current_input_and_history_separately(monke
     transport(monkeypatch, handler)
     _, _, target = skill()
     result = await target.decide("请唱一首开心的歌", conversation_history="之前聊过歌曲甲")
-    assert result.wants_singing is expected
+    assert (result.wants_singing, result.asks_singing_capability) == expected
     assert len(seen) == 1
     assert str(seen[0].url) == ENDPOINT
     payload = json.loads(seen[0].content)
     state = json.loads(payload["state"])
     assert state["current_user_input"] == "请唱一首开心的歌"
     assert state["recent_context"] == "之前聊过歌曲甲"
-    assert set(payload["questions"]["decision"]["criteria"]) == {"0", "1"}
+    assert set(payload["questions"]["decision"]["criteria"]) == {"0", "1", "2", "3"}
+    assert "你会唱《X》吗" in state["task"] and "能给我唱一下《X》吗" in state["task"]
     assert "messages" not in payload
     assert "song_id" not in vars(result)
 

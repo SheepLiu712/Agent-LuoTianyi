@@ -726,7 +726,7 @@ def _reminder_agent():
             )
             return action_result(action)
 
-    composition, _, calls = pipeline(None, "[开心]好呀，我们继续聊。", wants=False)
+    composition, _, calls = pipeline(None, "[开心]好呀，我们继续聊。", choice=1)
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(

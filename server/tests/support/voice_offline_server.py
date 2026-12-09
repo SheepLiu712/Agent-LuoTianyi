@@ -27,7 +27,7 @@ from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.skills.cognitive import AudioUnderstandingSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive._reply_resources import ReplyResources
-from src.agent.skills.cognitive.singing_decision import SingingDecision
+from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.speaking import SpeakingSkill
@@ -90,12 +90,13 @@ def make_agent(root, resolver, models):
     )
 
     async def decide(*args, **kwargs):
-        return SingingDecision(False)
+        return SingingIntentDecision(False, False)
 
     composition = ReplySkills(
-        singing=SimpleNamespace(candidates=lambda _: ()),
+        singing=SimpleNamespace(),
         reply=make_reply_skill({"luotianyi": ReplyResources({}, reply_model, profile)}),
         singing_decision=SimpleNamespace(decide=decide),
+        singing_planner=SimpleNamespace(),
     )
     preprocessing = ChatPreprocessingHandler(
         text,

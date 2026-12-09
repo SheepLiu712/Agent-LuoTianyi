@@ -9,13 +9,13 @@ from types import SimpleNamespace
 import pytest
 from support.skill_support import invocation
 
-from src.agent.memory.contracts import MemoryAccess, MemoryQuery as StructuredMemoryQuery
+from src.agent.memory.contracts import MemoryAccess
+from src.agent.memory.contracts import MemoryQuery as StructuredMemoryQuery
 from src.agent.skills.expression.singing import SingingSkill
-from src.agent.skills.memory_retrieval import MemoryQuery, MemoryRetrievalSkill, RetrievalScope
+from src.agent.skills.memory_retrieval import MemoryQuery, MemoryRetrievalSkill
 from src.infrastructure.persistence.database.vector_store import ChromaVectorStore
 from tests.integration.agent.test_contextual_song_selection import write_song
 from tests.integration.persistence import test_memory_write_skill as memory_write_tests
-from tests.integration.persistence.test_memory_write_skill import fact
 from tests.integration.persistence.test_memory_v1_write import (  # noqa: F401
     NOW,
     citywalk_input,
@@ -23,6 +23,7 @@ from tests.integration.persistence.test_memory_v1_write import (  # noqa: F401
     songs_backend,
     walk_material,
 )
+from tests.integration.persistence.test_memory_write_skill import fact
 
 setup = memory_write_tests.setup
 
@@ -82,8 +83,9 @@ async def test_song_catalog_and_segments_reflect_actual_resources_without_submit
     config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     _, singing = skill(setup, tmp_path)
     manager = singing._singing._get_manager("luotianyi")
-    (candidate,) = singing.candidates(invocation())
-    assert (candidate.song_id, candidate.segment_ids) == (name, ("副歌",))
+    (candidate,) = singing.catalog(invocation())
+    prepared = await singing.prepare_segment(invocation(), candidate.song_id, ())
+    assert (prepared.song_id, prepared.segment_id) == (name, "副歌")
     assert singing.matching_song_ids(invocation(), alias) == (name,)
     assert singing.song_information(invocation(), song_id=alias, segment_id="副歌")[2] == "正确歌词"
     assert singing.song_information(invocation(), song_id="歌甲", segment_id="缺失唱段") is None
@@ -94,7 +96,7 @@ async def test_song_catalog_and_segments_reflect_actual_resources_without_submit
     assert not tasks.request(invocation(), song_id="想学的歌")
     assert len(manager.wishlist.get_all()) == 1
     config.with_suffix(".mp3").unlink()
-    assert singing.candidates(invocation()) == ()
+    assert singing.catalog(invocation()) == ()
     assert singing.song_information(invocation(), song_id="歌甲")[1] == ()
 
 
@@ -199,7 +201,7 @@ async def test_public_song_knowledge_is_available_without_a_singing_resource(son
     )
     assert [item.content_kind for item in found.items] == ["lyrics", "song_identity", "introduction"]
     assert found.items[0].materials[0].text == "枫叶飘过春风"
-    assert singing.candidates(trusted) == ()
+    assert singing.catalog(trusted) == ()
     assert singing.song_information(trusted, song_id="纸飞机") is None
     assert singing.song_information(trusted, song_id="完全未知的歌") is None
 

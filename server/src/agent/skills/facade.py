@@ -11,6 +11,7 @@ from src.agent.skills.cognitive import (
 from src.agent.skills.cognitive.call_settlement import CallSummarySkill
 from src.agent.skills.cognitive.reply import ReplySkill
 from src.agent.skills.cognitive.singing_decision import SingingDecisionSkill
+from src.agent.skills.cognitive.singing_planner import SingingPlanner
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.agent.skills.expression.diary import DiarySkill
 from src.agent.skills.expression.dynamic import DynamicSkill
@@ -65,6 +66,12 @@ class SharedSkills:
         touch_configs = config.get("touch_reaction").get("characters", {})
         # 先完成所有可能失败的配置与模型装配，最后创建拥有进程的语音技能。
         self.singing = SingingSkill(config.get("singing"), llm_service)
+        self.singing_planner = SingingPlanner(
+            config.get("singing_selection"),
+            llm_service=llm_service,
+            singing=self.singing,
+            count_tokens=resources.reply_count_tokens,
+        )
         self.jargon_recognition = JargonRecognitionSkill(
             config.get("jargon_recognition"),
             song_names=self.singing.song_names(),

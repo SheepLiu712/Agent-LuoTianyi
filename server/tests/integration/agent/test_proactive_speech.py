@@ -49,7 +49,7 @@ def event(**overrides):
 
 
 async def generate(events, *, failure=False):
-    skills, _, calls = pipeline(None, "[开心]今天好呀。", wants=False)
+    skills, _, calls = pipeline(None, "[开心]今天好呀。", choice=1)
 
     async def say(action, execution_context, outputs):
         if failure:

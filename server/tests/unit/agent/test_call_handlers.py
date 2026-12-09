@@ -40,7 +40,7 @@ class _Generator:
     async def generate(self, **kwargs):
         return (
             ReplyDraft("正式回答", "正式回答", "normal", None),
-            ReplyDraft("不应演唱", "不应演唱", "normal", None, sing=("song", "segment")),
+            ReplyDraft("（不可朗读）", "", "normal", None),
         )
 
 

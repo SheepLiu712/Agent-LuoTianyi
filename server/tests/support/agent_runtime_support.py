@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.agent.skills import facade as skills_module
 from src.agent_runtime import agent_runtime as runtime_module
+from support.reply_capabilities import offline_selection_config
 
 
 class Dependency:
@@ -64,6 +65,7 @@ def runtime_dependencies(monkeypatch, tmp_path):
     previous = runtime_module._agent_runtime
     config = {
         "skills": {
+            "singing_selection": offline_selection_config(),
             "reply": {"llm_module": {"llm": {"name": "test"}}},
             "memory_write": {"llm_module": {"llm": {"name": "test"}}},
             "cognitive_maintenance": {"user_profile": {"llm_module": {"llm": {"name": "test"}}}},
@@ -87,7 +89,8 @@ def runtime_dependencies(monkeypatch, tmp_path):
         "llm_service": SimpleNamespace(
             register_decision_module=lambda *args: object(),
             register_llm_module=lambda *args, **kwargs: SimpleNamespace(
-                prompt_template=SimpleNamespace(get_variables=list),
+                params={},
+                prompt_template=SimpleNamespace(get_variables=list, render=lambda **values: str(values)),
             ),
             register_vlm_module=lambda *args: SimpleNamespace(generate_response=None),
             register_audio_model_module=lambda *args: SimpleNamespace(generate_response=None),

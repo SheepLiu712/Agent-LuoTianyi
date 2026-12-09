@@ -50,6 +50,14 @@
             }
         },
         "available_llms": {
+            "qwen3.8-flash": {
+                "api_type": "openai",
+                "model": "qwen3.8-flash",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "can_enable_thinking": true,
+                "can_use_json": true
+            },
             "dsv4-flash": {
                 "api_type": "openai",
                 "model": "deepseek-v4-flash-0731",
@@ -256,6 +264,22 @@
                         "trim_startup_memory": true
                     }
                 }
+            },
+            "singing_selection": {
+                "llm_module": {
+                    "prompt_name": "singing_selection_prompt",
+                    "llm": {
+                        "name": "qwen3.8-flash",
+                        "enable_thinking": false,
+                        "use_json": true,
+                        "stream": false,
+                        "params": {
+                            "max_tokens": 256
+                        }
+                    }
+                },
+                "model_context_window": 128000,
+                "output_reserve": 256
             },
             "singing_decision": {
                 "decision": {

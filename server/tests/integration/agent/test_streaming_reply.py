@@ -4,10 +4,9 @@ import asyncio
 from contextlib import aclosing
 from dataclasses import replace
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
-from support.call_apology import _Plans, _request, _stimulus
+from support.call_apology import _Plans
 from support.reply_skill import make_reply_skill
 from support.routing_support import Sink, request
 
@@ -22,10 +21,9 @@ from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.skills.cognitive._prompt_assembly import RealizationPromptAssembler
 from src.agent.skills.cognitive._reply_resources import ReplyResources
 from src.agent.skills.cognitive._response_parser import StructuredResponseParser
-from src.agent.skills.cognitive.singing_decision import SingingDecision
+from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.speaking.skill import SpeakingAudioChunk
-from src.domain.call import CallAudioSemantic
 from src.infrastructure.models.llm.module import LLMModule
 
 
@@ -97,7 +95,7 @@ async def test_sentence_threshold_tags_and_spoken_content(chunk_size):
 
 class Topics:
     async def decide(self, *args, **kwargs):
-        return SingingDecision(False)
+        return SingingIntentDecision(False, False)
 
 
 def generator(provider):
@@ -138,9 +136,10 @@ async def test_long_character_stream_delivers_tts_before_generation_finishes(fai
     value = replace(request(), prepared_inputs=(d.PreprocessedInput(stimulus_id="m2", text="今天做什么"),))
     handler = ChatReplyHandler(
         ReplySkills(
-            singing=SimpleNamespace(candidates=lambda _: ()),
+            singing=SimpleNamespace(),
             reply=make_reply_skill(generators),
             singing_decision=Topics(),
+            singing_planner=SimpleNamespace(),
         )
     )
     context = _Plans().context
@@ -207,6 +206,7 @@ async def test_shared_reply_routes_persona_and_isolates_concurrent_drafts(same_c
 
     class Model:
         stream = True
+        prompt_template = SimpleNamespace(render=lambda **values: values["reply_topic"])
 
         async def generate_response(self, *, on_delta, **prompt):
             calls.append(prompt)
@@ -266,6 +266,7 @@ async def test_closing_reply_stream_stops_provider_before_remaining_reply():
 async def test_provider_cancellation_ends_reply_stream_without_hanging():
     class CancelledModel:
         stream = True
+        prompt_template = SimpleNamespace(render=lambda **values: values["reply_topic"])
 
         async def generate_response(self, **kwargs):
             raise asyncio.CancelledError()
@@ -289,7 +290,9 @@ async def test_complete_and_streaming_models_use_same_draft_rules():
     async def response(**kwargs):
         return text
 
-    complete.llm = SimpleNamespace(stream=False, generate_response=response)
+    complete.llm = SimpleNamespace(
+        stream=False, generate_response=response, prompt_template=streaming.llm.prompt_template
+    )
     skill = make_reply_skill({"streaming": streaming, "complete": complete})
     results = []
     for character_id in ("streaming", "complete"):

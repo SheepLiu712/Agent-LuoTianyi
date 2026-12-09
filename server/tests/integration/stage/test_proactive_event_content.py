@@ -44,7 +44,7 @@ async def add_reminder(store, case):
 
 
 async def generate(store):
-    skills, _, calls = pipeline(None, "[开心]今天好呀。", wants=False)
+    skills, _, calls = pipeline(None, "[开心]今天好呀。", choice=1)
     handler = ProactiveSpeechHandler(skills=skills, events=EventStoreDueEventProvider(store))
     agent = Agent(
         character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.PROACTIVE_SPEECH_DUE, handler)])

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Literal
 
 from src.agent.context.models import UserContextSnapshot
-from src.agent.skills.contracts import CharacterNarrative, ReplyDraft, ReplySingingDecision, SingingResourceCandidate
+from src.agent.skills.contracts import CharacterNarrative, ReplyDraft, SingingCatalogDisplay, SingingResolution
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.observability.reply_metrics import mark_chat_generation
 from src.utils.logger import get_logger
@@ -35,7 +35,7 @@ class ReplySkill:
             module_config = SkillsConfig.require_model(character_config, f"agent_runtime.skills.reply.{character_id}")
             module = llm_service.register_llm_module(
                 f"skill.reply.generate.{character_id}",
-                module_config,
+                {**module_config, "llm": {**module_config["llm"], "stream": True, "use_json": False}},
                 stream=True,
             )
             self._resources[character_id] = ReplyResources(character_config, module, profile)
@@ -63,7 +63,7 @@ class ReplySkill:
         conversation_history: str = "",
         fact_hits: list[str] | None = None,
         memory_hits: list[str] | None = None,
-        singing_candidates: tuple[SingingResourceCandidate, ...] | None = None,
+        singing_context: tuple[SingingCatalogDisplay, ...] | SingingResolution | None = None,
     ) -> AsyncIterator[ReplyDraft]:
         """输出已完成解析的草稿；调用方提前结束消费时必须关闭此异步流。"""
         if scene not in ("chat", "call"):
@@ -77,11 +77,9 @@ class ReplySkill:
             conversation_history,
             fact_hits,
             memory_hits,
-            self._singing_context(False, singing_candidates, ()),
-            wants_singing=False,
+            self._singing_context(singing_context),
         )
-        if singing_candidates is not None:
-            self._check_capacity(character_id, resource, prompt, singing_candidates)
+        self._check_capacity(character_id, resource, prompt)
         queue: asyncio.Queue[ReplyDraft] = asyncio.Queue(maxsize=1)
         available = asyncio.Event()
 
@@ -114,48 +112,18 @@ class ReplySkill:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def generate_singing(
-        self,
-        character_id: str,
-        *,
-        reply_topic: str,
-        user_context: UserContextSnapshot,
-        conversation_history: str,
-        memory_hits: list[str],
-        singing_candidates: tuple[SingingResourceCandidate, ...],
-        recent_sung_segments: tuple[tuple[str, str], ...],
-    ) -> tuple[tuple[ReplyDraft, ...], ReplySingingDecision]:
-        resource = self._resources[character_id]
-        prompt = self._prompt(
-            resource,
-            "chat",
-            user_context,
-            reply_topic,
-            conversation_history,
-            None,
-            memory_hits,
-            self._singing_context(True, singing_candidates, recent_sung_segments),
-            wants_singing=True,
-        )
-        self._check_capacity(character_id, resource, prompt, singing_candidates)
-        mark_chat_generation("started")
-        response = await resource.llm.generate_response(**prompt)
-        result = resource.response_parser.parse_singing(response)
-        for _ in result[0]:
-            mark_chat_generation("generated")
-        return result
-
     @staticmethod
-    def _singing_context(wants_singing, candidates, recent_segments) -> str:
-        if candidates is None:
+    def _singing_context(context) -> str:
+        if context is None:
             return ""
-        context = {"wants_singing": wants_singing, "singing_candidates": [asdict(item) for item in candidates]}
-        if wants_singing:
-            context["recent_sung_segments"] = recent_segments
-        return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        if isinstance(context, SingingResolution):
+            data = {"resolution": asdict(context)}
+        else:
+            data = {"capability_catalog": [asdict(item) for item in context]}
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
-    def _prompt(resource, scene, user, topic, history, facts, memories, singing_context, *, wants_singing):
+    def _prompt(resource, scene, user, topic, history, facts, memories, singing_context):
         return asdict(
             resource.prompt_assembler.build(
                 scene=scene,
@@ -170,11 +138,10 @@ class ReplySkill:
                 fact_hits=facts,
                 memory_hits=memories,
                 singing_context=singing_context,
-                wants_singing=wants_singing,
             )
         )
 
-    def _check_capacity(self, character_id, resource, prompt, candidates):
+    def _check_capacity(self, character_id, resource, prompt):
         config = resource.config
         measured = self._count_tokens(resource.llm.prompt_template.render(**prompt))
         window = config.get("model_context_window", 128_000)
@@ -185,8 +152,7 @@ class ReplySkill:
         if measured > limit:
             model = resource.llm.llm_client.get_interface_info().get("model")
             message = (
-                f"回复提示超限 character={character_id} model={model} songs={len(candidates)} "
-                f"segments={sum(len(item.segment_ids) for item in candidates)} "
+                f"回复提示超限 character={character_id} model={model} "
                 f"measured={measured} limit={limit} output_reserve={reserved}"
             )
             get_logger(__name__).error(message)

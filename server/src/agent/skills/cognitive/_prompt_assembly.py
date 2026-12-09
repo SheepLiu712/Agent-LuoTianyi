@@ -17,7 +17,6 @@ class RealizationPromptInput:
     current_time: str
     reply_topic: str
     singing_context: str
-    wants_singing: bool
     extra_knowledge: str
 
 
@@ -39,7 +38,6 @@ class RealizationPromptAssembler:
         fact_hits: Optional[list[str]] = None,
         memory_hits: Optional[list[str]] = None,
         singing_context: str = "",
-        wants_singing: bool = False,
     ) -> RealizationPromptInput:
         return RealizationPromptInput(
             scene=scene,
@@ -52,7 +50,6 @@ class RealizationPromptAssembler:
             current_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             reply_topic=reply_topic or "",
             singing_context=singing_context,
-            wants_singing=wants_singing,
             extra_knowledge=self.build_extra_knowledge(fact_hits or [], memory_hits or []),
         )
 

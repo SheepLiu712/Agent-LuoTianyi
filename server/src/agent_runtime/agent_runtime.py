@@ -263,6 +263,7 @@ class AgentRuntime:
         )
         reply_skills = ReplySkills(
             singing_decision=self.skills.singing_decision,
+            singing_planner=self.skills.singing_planner,
             singing=self.skills.singing,
             reply=self.skills.reply,
             memory=self._chat_memory,

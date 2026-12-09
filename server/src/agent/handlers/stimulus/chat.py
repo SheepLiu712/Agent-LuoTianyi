@@ -24,14 +24,13 @@ from src.agent.handlers.chat_memory import (
 )
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
-from src.agent.processing.reply_delivery import render_conversation_history
-from src.agent.processing.reply_dispatch import ReplyDelivery
+from src.agent.processing.reply_delivery import formal_reply_entry, render_conversation_history
+from src.agent.processing.reply_dispatch import ReplyDelivery, save_formal_entries
 from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
 )
-from src.agent.skills.contracts import ReplyDraft
 from src.agent.skills.invocation import handling_invocation
 from src.infrastructure.observability.reply_metrics import chat_phase
 from src.infrastructure.observability.stage_timing import stage_timing
@@ -280,67 +279,65 @@ class ChatReplyHandler:
                     invocation, prepared, topic, snapshot, user, request.interaction
                 )
         plans.check_active()
-        candidates = self._skills.singing.candidates(invocation)
-        prompt = dict(
-            user_context=user,
-            reply_topic=topic,
-            conversation_history=history,
-            memory_hits=memory_hits,
-            singing_candidates=candidates,
-        )
+        singing_context = None
+        resolution = None
         if intent.wants_singing:
-            drafts, learning_song = await self._prepare_singing(invocation, plans, snapshot, candidates, prompt)
-            plans.check_active()
-            await self._reply.commit_chat(
-                request,
-                plans,
-                drafts,
-                prefix="r-",
-                sources=pending,
-                round_id=round_id,
-                allow_singing=True,
-                learning_song=learning_song,
+            resolution = await self._skills.singing_planner.plan(
+                invocation,
+                reply_topic=topic,
+                conversation_history=history,
+                memory_hits=memory_hits,
+                recent_sung_segments=_recent_sung_segments(snapshot),
             )
+            singing_context = resolution
+        elif intent.asks_singing_capability:
+            singing_context = tuple(song.display() for song in self._skills.singing.catalog(invocation))
+        plans.check_active()
+
+        async def generate(on_drafts):
+            drafts = []
+            async with aclosing(
+                self._skills.reply.generate(
+                    invocation.character_id,
+                    user_context=user,
+                    reply_topic=topic,
+                    conversation_history=history,
+                    memory_hits=memory_hits,
+                    singing_context=singing_context,
+                )
+            ) as stream:
+                async for draft in stream:
+                    drafts.append(draft)
+                    await on_drafts((draft,))
+            return tuple(drafts)
+
+        drafts = await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
+        plans.check_active()
+        if resolution is not None and resolution.kind in ("sing", "request_learning"):
+            if not any(draft.content.strip() and draft.sound_content.strip() for draft in drafts):
+                get_logger(__name__).error("唱歌请求缺少可交付的文字回复 request_id=%s", request.request_id)
+                raise ValueError("唱歌请求缺少可交付的文字回复")
+            await self._emit_singing(request, plans, pending, round_id, resolution)
+
+    @staticmethod
+    async def _emit_singing(request, plans, pending, round_id, resolution):
+        if resolution.kind == "sing":
+            segment = resolution.segment
+            content = f"唱了《{segment.title}》\n{segment.lyrics}".strip()
+            entry = formal_reply_entry(SongContent(content, segment.song_id, segment.segment_id))
+            action = d.Sing(
+                action_id=f"{request.request_id}-sing",
+                song_id=segment.song_id,
+                segment_id=segment.segment_id,
+                expression=d.ChangeExpression(expression_id="sing"),
+                content=content,
+                message_id=entry.entry_id,
+            )
+            await save_formal_entries(plans.context.conversation, (entry,), round_id)
         else:
-
-            async def generate(on_drafts):
-                drafts = []
-                async with aclosing(self._skills.reply.generate(invocation.character_id, **prompt)) as stream:
-                    async for draft in stream:
-                        drafts.append(draft)
-                        await on_drafts((draft,))
-                return tuple(drafts)
-
-            await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
-
-    async def _prepare_singing(self, invocation, plans, snapshot, candidates, prompt):
-        drafts, decision = await self._skills.reply.generate_singing(
-            invocation.character_id, recent_sung_segments=_recent_sung_segments(snapshot), **prompt
-        )
-        plans.check_active()
-        if any(draft.sing is not None for draft in drafts):
-            raise ValueError("文字草稿不能包含演唱行动")
-        if decision.kind == "no_sing":
-            return drafts, None
-        if decision.kind == "request_learning":
-            matches = self._skills.singing.matching_song_ids(invocation, decision.song_name)
-            if matches:
-                reason = "歌名匹配多个可唱版本，需澄清具体版本" if len(matches) > 1 else "已有可唱歌曲不能请求学习"
-                get_logger(__name__).error("拒绝学歌请求 character=%s reason=%s", invocation.character_id, reason)
-                raise ValueError(reason)
-            return drafts, decision.song_name
-        if not any(item.song_id == decision.song_id and decision.segment_id in item.segment_ids for item in candidates):
-            raise ValueError("演唱决定引用了本轮目录之外的歌曲或唱段")
-        segment = await self._skills.singing.verify_segment(
-            invocation, song_id=decision.song_id, segment_id=decision.segment_id
-        )
-        plans.check_active()
-        song = ReplyDraft(
-            content=f"唱了《{segment.title}》",
-            sound_content="",
-            tone="",
-            expression="sing",
-            sing=(segment.song_id, segment.segment_id),
-            lyrics=segment.lyrics,
-        )
-        return (*drafts, song), None
+            action = d.RequestSongLearning(
+                action_id=f"{request.request_id}-learn",
+                song_id=resolution.song_name,
+                dedup_key=f"song-learning:{plans.context.identity.character_id}:{resolution.song_name}",
+            )
+        await plans.emit(ActionPlanDraft(source_stimulus_ids=pending, actions=(action,)))

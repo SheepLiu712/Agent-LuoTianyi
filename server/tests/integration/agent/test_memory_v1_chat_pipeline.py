@@ -49,7 +49,7 @@ from src.agent.memory.contracts import (
 from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
 from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive.reply import ReplyPromptCapacityError
-from src.agent.skills.cognitive.singing_decision import SingingDecision
+from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill, MaintenanceRequest
 from src.agent.skills.expression.dynamic import DynamicReplyDecision, DynamicSkill
 from src.agent.skills.invocation import handling_invocation
@@ -186,9 +186,10 @@ class Pipeline:
         self.model.prompt_template = resource.llm.prompt_template
         resource.llm = self.model
         skills = ReplySkills(
-            SimpleNamespace(decide=AsyncMock(return_value=SingingDecision(False))),
-            SimpleNamespace(candidates=lambda _: ()),
+            SimpleNamespace(decide=AsyncMock(return_value=SingingIntentDecision(False, False))),
+            SimpleNamespace(),
             make_reply_skill({CHARACTER: resource}),
+            SimpleNamespace(),
             self.workflow,
         )
         buffer = PreprocessedMemoryBuffer()
@@ -1062,15 +1063,21 @@ def test_reply_counter_loads_configured_local_tokenizer(tmp_path):
 
     tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "周五答辩": 1}, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = WhitespaceSplit()
+    tokenizer.enable_truncation(max_length=4)
+    tokenizer.enable_padding(length=4)
     path = tmp_path / "tokenizer.json"
     tokenizer.save(str(path))
 
     counter = _reply_counter({"reply_tokenizer_file": str(path)})
     assert counter("周五答辩 周五答辩") == 2
+    assert counter("周五答辩 " * 5) == 5
 
 
 @pytest.mark.parametrize("configured", [False, True])
-async def test_production_reply_capacity_uses_runtime_tokenizer(setup, runtime_dependencies, tmp_path, configured):
+async def test_production_reply_and_planner_capacity_use_runtime_tokenizer(
+    setup, runtime_dependencies, tmp_path, configured
+):
+    from support.skill_support import invocation
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import WhitespaceSplit
@@ -1092,21 +1099,35 @@ async def test_production_reply_capacity_uses_runtime_tokenizer(setup, runtime_d
     if configured:
         tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "周五答辩": 1}, unk_token="[UNK]"))
         tokenizer.pre_tokenizer = WhitespaceSplit()
+        tokenizer.enable_truncation(max_length=4)
+        tokenizer.enable_padding(length=4)
         path = tmp_path / "reply-tokenizer.json"
         tokenizer.save(str(path))
         kwargs["config"]["chat_memory"]["reply_tokenizer_file"] = str(path)
-    kwargs["config"]["skills"]["reply"]["model_context_window"] = 12
+    kwargs["config"]["skills"]["reply"]["model_context_window"] = 13 if configured else 12
     kwargs["config"]["skills"]["reply"]["reply_output_reserve"] = 9
+    kwargs["config"]["skills"]["singing_selection"]["model_context_window"] = 260 if configured else 259
     llm = kwargs["llm_service"]
     llm.register_embedding_module = lambda name, config: EmbeddingModule(name, embeddings)
     llm.register_rerank_module = lambda name, config: RerankModule(name, SimpleNamespace(rerank=rank))
     model = ReplyModel(ANSWER)
     model.prompt_template = PromptTemplate("{{ reply_topic }}")
     model.llm_client = SimpleNamespace(get_interface_info=lambda: {"model": "offline"})
-    register = llm.register_llm_module
-    llm.register_llm_module = lambda name, *args, **options: (
-        model if name.startswith("skill.reply.generate.") else register(name, *args, **options)
+    flash = SimpleNamespace(
+        prompt_template=PromptTemplate("{{ planning_context }}"),
+        params={},
+        generate_response=AsyncMock(return_value='{"kind":"no_match"}'),
     )
+    register = llm.register_llm_module
+
+    def register_models(name, *args, **options):
+        if name.startswith("skill.reply.generate."):
+            return model
+        if name == "skill.singing_selection":
+            return flash
+        return register(name, *args, **options)
+
+    llm.register_llm_module = register_models
 
     runtime = AgentRuntime(**kwargs)
     try:
@@ -1115,13 +1136,15 @@ async def test_production_reply_capacity_uses_runtime_tokenizer(setup, runtime_d
             return [
                 draft.content
                 async for draft in runtime.skills.reply.generate(
-                    CHARACTER, reply_topic=topic, user_context=UserContextSnapshot(), singing_candidates=()
+                    CHARACTER, reply_topic=topic, user_context=UserContextSnapshot()
                 )
             ]
 
-        measured = 4 if configured else 19
-        with pytest.raises(ReplyPromptCapacityError, match=f"measured={measured} limit=3"):
-            await generate("周五答辩 周五答辩 周五答辩 周五答辩")
+        prompt = " ".join(["周五答辩"] * 5)
+        limit = 4 if configured else 3
+        measured = 5 if configured else len(prompt)
+        with pytest.raises(ReplyPromptCapacityError, match=f"measured={measured} limit={limit}"):
+            await generate(prompt)
         assert model.prompts == []
         if configured:
             assert await generate("周五答辩 周五答辩") == list(SAY)
@@ -1131,6 +1154,28 @@ async def test_production_reply_capacity_uses_runtime_tokenizer(setup, runtime_d
             assert model.prompts == []
             assert await generate("好呀") == list(SAY)
         assert len(model.prompts) == 1
+        planner = runtime.skills.singing_planner
+
+        async def plan(text):
+            return await planner.plan(
+                invocation(),
+                reply_topic=text,
+                conversation_history="",
+                memory_hits=[],
+                recent_sung_segments=(),
+            )
+
+        expected = "measured=5 limit=4" if configured else "选歌规划提示超限"
+        with pytest.raises(ValueError, match=expected):
+            await plan(prompt)
+        flash.generate_response.assert_not_awaited()
+        if configured:
+            assert (await plan("周五答辩 周五答辩")).kind == "no_match"
+            flash.generate_response.assert_awaited_once()
+        else:
+            with pytest.raises(ValueError, match="选歌规划提示超限"):
+                await plan("好呀")
+            flash.generate_response.assert_not_awaited()
     finally:
         await runtime.shutdown()
 
@@ -1558,18 +1603,16 @@ async def test_song_knowledge_and_playable_resources_are_independent(setup, tmp_
 
     write_song(tmp_path, "已学会的歌曲", ["温柔"])
     songs = singing(tmp_path, EmotionModels())
-    skills, _, prompts = pipeline(songs, "[开心]这句歌词让我想起清晨。", wants=False)
+    skills, _, prompts = pipeline(songs, "[开心]这句歌词让我想起清晨。", choice=1)
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
     ctx = env.context()
     req = await env.batch(ctx, f"聊聊这句歌词：{lyric}")
     await env.deliver(req, ctx)
     assert (lyric in prompts[0]["extra_knowledge"]) is (memory_limit > 1)
-    assert [row["song_id"] for row in json.loads(prompts[0]["singing_context"])["singing_candidates"]] == [
-        "已学会的歌曲"
-    ]
+    assert prompts[0]["singing_context"] == ""
 
     song_uuid = str(uuid5(NAMESPACE_URL, 'song:["vcpedia", "新歌"]'))
-    result = structured({"kind": "sing", "song_id": song_uuid, "segment_id": "副歌"})
+    result = structured({"kind": "sing", "song_id": song_uuid})
     skills, _, _ = pipeline(songs, result)
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
     req = await env.batch(ctx, "请唱刚才歌词里的歌曲")
@@ -1588,7 +1631,7 @@ async def test_singing_reply_freezes_formal_text_and_song_for_recovery(setup, tm
     env, _ = configure()
     write_song(tmp_path, "歌曲甲", [])
     songs = singing(tmp_path, EmotionModels())
-    skills, _, _ = pipeline(songs, structured({"kind": "sing", "song_id": "歌曲甲", "segment_id": "副歌"}))
+    skills, _, _ = pipeline(songs, structured({"kind": "sing", "song_id": "歌曲甲"}))
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
     ctx = env.context()
     req = await env.batch(ctx, "请唱歌曲甲副歌")

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from support.reply_capabilities import offline_selection_config
 
 from src.agent.skills import SharedSkills
 from src.agent.skills.resources import SkillResources
@@ -26,6 +27,7 @@ def runtime_config(tmp_path):
     return {
         "skills": {
             "reply": module,
+            "singing_selection": offline_selection_config(),
             "singing_decision": {"decision": {"name": "offline"}},
             "memory_write": module,
             "cognitive_maintenance": {"user_profile": module},
@@ -75,6 +77,7 @@ async def test_shared_skills_disabled_speaking_never_constructs_tts_resources(tm
     models = SimpleNamespace(
         register_decision_module=lambda *args: object(),
         register_llm_module=lambda *args, **kwargs: SimpleNamespace(
+            params={},
             prompt_template=SimpleNamespace(get_variables=list),
         ),
     )
