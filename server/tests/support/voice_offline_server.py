@@ -34,6 +34,7 @@ from src.agent.skills.expression.speaking import SpeakingSkill
 from src.application.user.agreement_service import init_agreements
 from src.domain import CharacterProfile
 from src.infrastructure.media import PermanentMediaStore, create_media_resolver
+from src.infrastructure.models.llm.prompts import PromptTemplate
 from src.infrastructure.persistence.database import DatabaseManager, InviteCode
 from src.web.http import routes
 from src.web.http.user_interface import UserInterface
@@ -47,7 +48,7 @@ class OfflineModels:
     def __init__(self):
         self.audio_calls = 0
         self.reply_calls = 0
-        self.prompt_template = SimpleNamespace(get_variables=lambda: [])
+        self.prompt_template = PromptTemplate("{{ reply_topic }}")
 
     async def generate_response(self, **kwargs):
         if "audio_base64" in kwargs:
@@ -121,7 +122,7 @@ def make_agent(root, resolver, models):
                     d.ActionKind.COGNITIVE_MAINTENANCE,
                     CognitiveMaintenanceActionHandler(
                         "luotianyi",
-                        CognitiveMaintenanceSkill({}, llm_service=None, memory=memory["luotianyi"]),
+                        CognitiveMaintenanceSkill({}, llm_service=None, memory=OfflineMemory()),
                     ),
                 ),
             )
