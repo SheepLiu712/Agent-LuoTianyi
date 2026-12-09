@@ -3,14 +3,15 @@
 import json
 from dataclasses import asdict, replace
 
+from src.domain.dynamic_access import DynamicDenial
 from src.infrastructure.models.rerank import RerankModule, RerankResponse
 from src.infrastructure.persistence.memory.records import ContentRow, ObjectRow
 from src.infrastructure.persistence.memory.store import MemoryStore
 
-from ._dynamic import dynamic_allowed, dynamic_order
+from ._dynamic import dynamic_denials, dynamic_order
 from ._input import identifier, material, source
 from ._presentation import MemorySearchConfig, candidate, citywalk_order
-from ._query import ALL_SCOPES, visible
+from ._query import ALL_SCOPES, content_visible, object_visible
 from .contracts import (
     DynamicPermissionReader,
     ExcludedMemory,
@@ -128,9 +129,24 @@ def _group(
     objects: dict[str, ObjectRow],
     contents: dict[str, ContentRow],
     present: set[tuple[str, str]],
-    permitted_ids: set[str],
-) -> tuple[tuple[SelectedMemory, ...], list[ExcludedMemory]]:
-    grouped: dict[MemoryNodeRef, list[tuple[tuple, MemoryCandidate]]] = {}
+    denials: dict[str, DynamicDenial],
+) -> tuple[tuple[tuple[MemoryCandidate, ...], ...], list[ExcludedMemory]]:
+    by_content, excluded = _group_by_content(items, objects, contents, denials)
+    groups = {}
+    for ref, supplied in by_content.items():
+        row = contents[ref.node_id]
+        obj = objects[row["object_id"]]
+        stored = candidate(row, obj)
+        kept = _merge_supplied(supplied, stored, row, present)
+        if not kept.materials:
+            excluded.append(ExcludedMemory(ref, "already_in_context"))
+            continue
+        key = (obj["source_namespace"], obj["source_record_id"]) if obj["kind"] == "dynamic_thread" else obj["id"]
+        groups.setdefault(key, []).append((selection_order(obj, row), kept))
+    return tuple(_ordered_group(entries, excluded) for entries in groups.values()), excluded
+
+
+def _group_by_content(items, objects, contents, denials):
     by_content: dict[MemoryNodeRef, list[MemoryCandidate]] = {}
     excluded = []
     for item in items:
@@ -146,24 +162,24 @@ def _group(
             item.object.kind,
         ):
             raise ValueError("candidate object or content kind does not match stored identity")
-        if ref.node_id not in permitted_ids:
-            excluded.append(ExcludedMemory(ref, "access_revoked"))
+        if ref.node_id in denials:
+            excluded.append(ExcludedMemory(ref, denials[ref.node_id]))
             continue
         duplicates = by_content.setdefault(ref, [])
         if duplicates:
             excluded.append(ExcludedMemory(ref, "duplicate"))
         duplicates.append(item)
-    for ref, supplied in by_content.items():
-        row = contents[ref.node_id]
-        obj = objects[row["object_id"]]
-        stored = candidate(row, obj)
-        kept = _merge_supplied(supplied, stored, row, present)
-        if not kept.materials:
-            excluded.append(ExcludedMemory(ref, "already_in_context"))
-            continue
-        order = selection_order(obj, row)
-        grouped.setdefault(stored.object.ref, []).append((order, kept))
-    return tuple(_merge(group) for group in grouped.values()), excluded
+    return by_content, excluded
+
+
+def _ordered_group(entries, excluded):
+    ordered = [item for _, item in sorted(entries, key=lambda entry: entry[0])]
+    roots = [item for item in ordered if item.content_kind == "post"]
+    if len(roots) < 2:
+        return tuple(ordered)
+    root = max(roots, key=lambda item: (len(item.materials[0].text), not item.truncated))
+    excluded.extend(ExcludedMemory(item.materials[0].content_ref, "duplicate") for item in roots if item is not root)
+    return (root, *(item for item in ordered if item.content_kind != "post"))
 
 
 def selection_order(obj, row):
@@ -174,12 +190,11 @@ def selection_order(obj, row):
     return row["position"], row["id"]
 
 
-def _merge(group: list[tuple[tuple, MemoryCandidate]]) -> SelectedMemory:
-    group.sort(key=lambda entry: entry[0])
+def _merge(group: tuple[MemoryCandidate, ...]) -> SelectedMemory:
     return SelectedMemory(
-        group[0][1].object,
-        tuple(entry for _, item in group for entry in item.materials),
-        any(item.truncated for _, item in group),
+        group[0].object,
+        tuple(entry for item in group for entry in item.materials),
+        any(item.truncated for item in group),
     )
 
 
@@ -201,7 +216,7 @@ def _token_count(body: str, config: MemorySearchConfig) -> int:
 
 
 def _apply_budget(
-    units: tuple[SelectedMemory, ...],
+    units: tuple[SelectedMemory | None, ...],
     hits: RerankResponse,
     excluded: list[ExcludedMemory],
     source_truncated: bool,
@@ -212,6 +227,8 @@ def _apply_budget(
     count = 0
     for hit in sorted(hits, key=lambda hit: hit.score, reverse=True):
         unit = units[hit.index]
+        if unit is None:
+            continue
         if len(selected) < budget.max_items:
             size = _count([*selected, unit], source_truncated, config)
             if size <= budget.max_tokens:
@@ -221,7 +238,7 @@ def _apply_budget(
         excluded.extend(ExcludedMemory(ref, "budget") for ref in _content_refs(unit))
     ranked = {hit.index for hit in hits}
     for index, unit in enumerate(units):
-        if index not in ranked:
+        if unit is not None and index not in ranked:
             excluded.extend(ExcludedMemory(ref, "irrelevant") for ref in _content_refs(unit))
     return SelectedMemories(tuple(selected), tuple(excluded), count, source_truncated)
 
@@ -230,15 +247,45 @@ def _content_refs(unit: SelectedMemory) -> tuple[MemoryNodeRef, ...]:
     return tuple(dict.fromkeys(entry.content_ref for entry in unit.materials))
 
 
-async def selection_permissions(reader, access, items, objects, contents):
-    requested = {item.materials[0].content_ref.node_id for item in items}
-    nodes = {key: contents[key] for key in requested if key in contents and contents[key]["object_id"] in objects}
-    visible_nodes = {
-        key: row
-        for key, row in nodes.items()
-        if visible(row, access, ALL_SCOPES) and visible(objects[row["object_id"]], access, ALL_SCOPES)
+async def selection_denials(reader, access, requested, objects, contents) -> dict[str, DynamicDenial]:
+    denials: dict[str, DynamicDenial] = {}
+    visible_nodes = {}
+    for key in requested:
+        row = contents.get(key)
+        obj = objects.get(row["object_id"]) if row is not None else None
+        if obj is None:
+            denials[key] = "unavailable"
+        elif object_visible(obj, access, ALL_SCOPES) and content_visible(row, obj, access, ALL_SCOPES):
+            visible_nodes[key] = row
+        else:
+            denials[key] = "access_revoked"
+    denials.update(await dynamic_denials(reader, access, objects, visible_nodes, ALL_SCOPES))
+    return denials
+
+
+async def recheck_dynamic_groups(store, reader, access, groups, units, excluded):
+    requested = {
+        item.materials[0].content_ref.node_id
+        for group in groups
+        if group[0].object.kind == "dynamic_thread"
+        for item in group
     }
-    return await dynamic_allowed(reader, access, objects, visible_nodes)
+    if not requested:
+        return units
+    snapshot = await store.snapshot()
+    objects = {row["id"]: row for row in snapshot.objects}
+    contents = {row["id"]: row for row in snapshot.contents if row["id"] in requested}
+    denied = await selection_denials(reader, access, requested, objects, contents)
+    if not denied:
+        return units
+    updated = []
+    for group, unit in zip(groups, units):
+        if unit.object.kind == "dynamic_thread":
+            group = tuple(item for item in group if item.materials[0].content_ref.node_id not in denied)
+            unit = _merge(group) if group else None
+        updated.append(unit)
+    excluded.extend(ExcludedMemory(MemoryNodeRef("content", key), denied[key]) for key in sorted(denied))
+    return tuple(updated)
 
 
 async def select(
@@ -259,12 +306,14 @@ async def select(
     snapshot = await store.snapshot()
     objects = {row["id"]: row for row in snapshot.objects}
     contents = {row["id"]: row for row in snapshot.contents}
-    permitted_ids = await selection_permissions(dynamic_permissions, access, items, objects, contents)
-    units, excluded = _group(items, objects, contents, present, permitted_ids)
-    if not units:
+    requested = {item.materials[0].content_ref.node_id for item in items}
+    denials = await selection_denials(dynamic_permissions, access, requested, objects, contents)
+    groups, excluded = _group(items, objects, contents, present, denials)
+    if not groups:
         return SelectedMemories((), tuple(excluded), 0, source_truncated)
     if reranker is None or config is None:
         raise RuntimeError("select requires a reranker and the reply token counter")
+    units = tuple(_merge(group) for group in groups)
     query = _json(
         {
             "reply_text": context.reply_text,
@@ -276,4 +325,5 @@ async def select(
     if sum(_token_count(part, config) for part in (query, *texts)) > config.max_rerank_input_tokens:
         raise ValueError("assembled rerank input exceeds max_rerank_input_tokens")
     hits = await reranker.rerank(query, texts)
-    return _apply_budget(units, hits, excluded, source_truncated, budget, config)
+    verified = await recheck_dynamic_groups(store, dynamic_permissions, access, groups, units, excluded)
+    return _apply_budget(verified, hits, excluded, source_truncated, budget, config)

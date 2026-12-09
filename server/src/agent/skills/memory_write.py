@@ -24,6 +24,7 @@ from src.agent.memory.contracts import (
 from src.agent.skills.adapters.memory.writer import MemoryWriter
 from src.agent.skills.contracts import SkillInvocation
 from src.domain.agent import CancellationToken, SongKnowledgeDiscovered
+from src.domain.dynamic_access import DynamicSourceUnavailable
 from src.domain.memory_record import MemoryRecord, MemoryType, MemoryVisibility
 from src.infrastructure.persistence.chat_rounds import FrozenRoundWrite
 from src.infrastructure.persistence.database.vector_store import Document
@@ -114,8 +115,11 @@ class MemoryWriteSkill:
         )
         post_ref = MemorySourceRef("dynamic_post", chain[0]["id"])
         access = MemoryAccess(invocation.character_id, invocation.user_id)
-        for row in chain:
-            await self._memory.write(access, _dynamic_input(access.character_id, post_ref, row))
+        for row in chain[:-1]:
+            source = MemorySourceRef("dynamic_post" if row["kind"] == "post" else "dynamic_comment", row["id"])
+            if not await self._memory.resume_dynamic_ancestor(access, source):
+                await self._memory.write(access, _dynamic_input(access.character_id, post_ref, row))
+        await self._memory.write(access, _dynamic_input(access.character_id, post_ref, chain[-1]))
         mark = (
             self._dynamics.update_dynamic_post_memory_state
             if kind == "post"
@@ -133,7 +137,11 @@ class MemoryWriteSkill:
         pending = await asyncio.to_thread(self._dynamics.pending_character_memory, character_id)
         for kind, target_id, user_id in pending:
             invocation = SkillInvocation(character_id, user_id, target_id, CancellationToken())
-            await self.write_dynamic(invocation, kind, target_id)
+            try:
+                await self.write_dynamic(invocation, kind, target_id)
+            except DynamicSourceUnavailable as error:
+                get_logger(__name__).info("跳过不可读的动态记忆 kind=%s id=%s reason=%s", kind, target_id, error)
+                await asyncio.to_thread(self._dynamics.skip_unavailable_memory, kind, target_id, str(error))
 
     async def write_round(self, invocation: SkillInvocation, frozen: FrozenRoundWrite) -> RoundMemoryWriteResult:
         if self._memory is None:

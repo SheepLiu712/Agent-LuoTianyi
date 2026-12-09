@@ -1,5 +1,6 @@
 """从真实 SQLite 正本检查回复前的独立权限复核、整理与预算。"""
 
+import asyncio
 import json
 from dataclasses import asdict, replace
 from datetime import timedelta
@@ -32,6 +33,7 @@ from tests.integration.persistence.test_memory_v1_write import (
     ACCESS,
     NOW,
     citywalk_input,
+    dynamic_input,
     round_input,
     song_input,
     songs_backend,
@@ -390,7 +392,7 @@ async def test_select_keeps_shared_root_once_and_rechecks_each_comment(backend, 
         db.commit()
     result = await memory.select(access, (first_batch, second_batch), CONTEXT, BUDGET)
     assert texts(result) == ["周末计划", "苏州"]
-    assert {item.reason for item in result.excluded} == {"access_revoked", "duplicate"}
+    assert {item.reason for item in result.excluded} == {"unavailable", "duplicate"}
 
     rerank.reset_mock()
     with db_manager.open_sql_session() as db:
@@ -398,5 +400,66 @@ async def test_select_keeps_shared_root_once_and_rechecks_each_comment(backend, 
         db.commit()
     result = await memory.select(access, (first_batch, second_batch), CONTEXT, BUDGET)
     assert not result.items
-    assert {item.reason for item in result.excluded} == {"access_revoked"}
+    assert {item.reason for item in result.excluded} == {"unavailable"}
     rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke_root", [True, False])
+async def test_select_rechecks_dynamic_sources_after_async_rerank(backend, db_manager, revoke_root):  # noqa: F811
+    configure, _, rerank = backend
+    memory = configure(dynamic_permissions=db_manager.dynamic_store)
+    access, other, post_id, root = await indexed_dynamic_thread(memory, db_manager)
+    deleted, _ = await indexed_comment(memory, db_manager, post_id, access, "即将删除的评论")
+    await indexed_comment(memory, db_manager, post_id, access, "保留的评论", speaker="character")
+    batch = await memory.search(access, query("", object_ref=root.object_ref), max_candidates=3)
+    assert set(texts(batch)) == {"周末计划", "即将删除的评论", "保留的评论"}
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def controlled_rank(_query, documents):
+        assert len(documents) == 1 and "即将删除的评论" in documents[0]
+        started.set()
+        await release.wait()
+        return (RerankHit(0, 1),)
+
+    rerank.side_effect = controlled_rank
+    selection = asyncio.create_task(memory.select(access, (batch,), CONTEXT, BUDGET))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        with db_manager.open_sql_session() as db:
+            if revoke_root:
+                row = db.get(DynamicPost, post_id)
+                row.visibility, row.owner_user_id = "private", other
+            else:
+                db.get(DynamicComment, deleted).status = "deleted"
+            db.commit()
+    finally:
+        release.set()
+    result = await selection
+    assert texts(result) == ([] if revoke_root else ["周末计划", "保留的评论"])
+    assert {item.reason for item in result.excluded} == ({"access_revoked"} if revoke_root else {"unavailable"})
+
+
+@pytest.mark.asyncio
+async def test_select_deduplicates_two_characters_accepting_the_same_public_root(backend, db_manager):  # noqa: F811
+    configure, _, rerank = backend
+    memory = configure(dynamic_permissions=db_manager.dynamic_store)
+    access, _, post_id, first = await indexed_dynamic_thread(memory, db_manager)
+    second = await memory.write(
+        MemoryAccess("other", access.user_id),
+        replace(dynamic_input(post_id, "周末计划", speaker="character"), owner_character_id="other"),
+    )
+    assert first.object_ref != second.object_ref
+    await indexed_comment(memory, db_manager, post_id, access, "第一条评论")
+    batches = tuple(
+        [
+            await memory.search(access, query("", object_ref=anchor), max_candidates=5)
+            for anchor in (first.object_ref, second.object_ref)
+        ]
+    )
+    result = await memory.select(access, batches, CONTEXT, BUDGET)
+    assert texts(result) == ["周末计划", "第一条评论"]
+    assert len(result.items) == 1
+    assert result.items[0].materials[1].speaker_id == access.user_id
+    assert [item.reason for item in result.excluded] == ["duplicate"]
+    assert rerank.call_args.args[1][0].count("周末计划") == 1

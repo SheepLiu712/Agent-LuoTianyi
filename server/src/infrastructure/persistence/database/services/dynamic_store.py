@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.domain.dynamic_access import DynamicCommentAccess, DynamicPostAccess, DynamicSourceUnavailable
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
 from src.infrastructure.persistence.database.sql_database import (
     DynamicComment,
@@ -33,6 +34,20 @@ def _dynamic_is_visible_to_user(dynamic: DynamicPost, user_id: str | None) -> bo
         return False
     return dynamic.visibility == "global" or (
         dynamic.visibility == "private" and user_id is not None and dynamic.owner_user_id == user_id
+    )
+
+
+def _visible_comment_thread(character_id: str):
+    return and_(
+        DynamicPost.status == "published",
+        or_(
+            DynamicPost.visibility == "global",
+            and_(
+                DynamicPost.visibility == "private",
+                DynamicPost.owner_user_id == DynamicComment.owner_user_id,
+                or_(DynamicPost.author_type != "agent", DynamicPost.author_id == character_id),
+            ),
+        ),
     )
 
 
@@ -424,13 +439,21 @@ class DynamicStore:
             db.close()
 
     @staticmethod
-    def _readable_thread(db, user_id, character_id, dynamic_id):
+    def _thread_access(post, user_id, character_id) -> DynamicPostAccess:
+        if post is None or post.status == "deleted":
+            return "unavailable"
+        if not _dynamic_is_visible_to_user(post, user_id):
+            return "access_revoked"
+        if post.visibility == "global":
+            return "global"
+        if post.author_type == "agent" and post.author_id != character_id:
+            return "access_revoked"
+        return "private"
+
+    @classmethod
+    def _readable_thread(cls, db, user_id, character_id, dynamic_id):
         post = db.get(DynamicPost, dynamic_id)
-        if post is None or not _dynamic_is_visible_to_user(post, user_id):
-            return None
-        if post.visibility == "private" and post.author_type == "agent" and post.author_id != character_id:
-            return None
-        return post
+        return post if cls._thread_access(post, user_id, character_id) in ("global", "private") else None
 
     @staticmethod
     def _readable_comments(db, user_id, dynamic_id):
@@ -442,18 +465,26 @@ class DynamicStore:
 
     def read_memory_permissions(
         self, user_id: str | None, character_id: str, post_id: str, comment_ids: set[str]
-    ) -> tuple[Literal["global", "private"] | None, set[str]]:
-        """从业务库校验根帖和指定评论，无需反序列化正文。"""
+    ) -> tuple[DynamicPostAccess, dict[str, DynamicCommentAccess]]:
+        """查询指定来源的状态与权限，不读取评论正文。"""
         with self._get_session() as db:
             db.connection().exec_driver_sql("BEGIN")
-            post = self._readable_thread(db, user_id, character_id, post_id)
-            if post is None:
-                return None, set()
-            mode = cast(Literal["global", "private"], post.visibility)
-            if not comment_ids:
-                return mode, set()
-            rows = self._readable_comments(db, user_id, post_id).filter(DynamicComment.id.in_(comment_ids))
-            return mode, {identifier for (identifier,) in rows.with_entities(DynamicComment.id)}
+            post = db.get(DynamicPost, post_id)
+            mode = self._thread_access(post, user_id, character_id)
+            if mode in ("global", "private") and post.author_type == "system":
+                return "access_revoked", {}
+            if mode not in ("global", "private") or not comment_ids:
+                return mode, {}
+            rows = db.query(DynamicComment.id, DynamicComment.status, DynamicComment.owner_user_id).filter(
+                DynamicComment.dynamic_id == post_id, DynamicComment.id.in_(comment_ids)
+            )
+            states: dict[str, DynamicCommentAccess] = dict.fromkeys(comment_ids, "unavailable")
+            for identifier, status, owner_id in rows:
+                if status != "deleted":
+                    states[identifier] = (
+                        "allowed" if status == "published" and owner_id == user_id else "access_revoked"
+                    )
+            return mode, states
 
     def read_memory_chain(self, user_id, character_id, target_kind, target_id):
         """读取正式目标及其直接父链，按根帖到目标的顺序返回。"""
@@ -461,17 +492,19 @@ class DynamicStore:
             db.connection().exec_driver_sql("BEGIN")
             if target_kind == "post":
                 post = self._readable_thread(db, user_id, character_id, target_id)
-                if post is None:
-                    raise PermissionError("动态不存在或无权读取")
+                if post is None or post.author_type == "system":
+                    raise DynamicSourceUnavailable("动态不存在、无权读取或未纳入长期记忆")
                 return (self._memory_material(post),)
             if target_kind != "comment":
                 raise ValueError("未知动态目标类型")
             target = db.get(DynamicComment, target_id)
             if target is None:
-                raise PermissionError("评论不存在或无权读取")
+                raise DynamicSourceUnavailable("评论不存在或无权读取")
             post = self._readable_thread(db, user_id, character_id, target.dynamic_id)
             if post is None:
-                raise PermissionError("动态不存在或无权读取")
+                raise DynamicSourceUnavailable("动态不存在或无权读取")
+            if post.author_type == "system":
+                raise DynamicSourceUnavailable("系统公告线程不进入长期记忆")
             comments = self._readable_comments(db, user_id, post.id)
             chain = self._memory_comment_chain(comments, target_id)
             return tuple(self._memory_material(row) for row in (post, *chain))
@@ -486,7 +519,7 @@ class DynamicStore:
             seen.add(target_id)
             row = comments.filter(DynamicComment.id == target_id).one_or_none()
             if row is None:
-                raise PermissionError("评论或父评论不存在或无权读取")
+                raise DynamicSourceUnavailable("评论或父评论不存在或无权读取")
             chain.append(row)
             target_id = row.parent_comment_id
         return tuple(reversed(chain))
@@ -512,37 +545,48 @@ class DynamicStore:
             return db.query(model.memory_status).filter(model.id == target_id).scalar()
 
     def pending_character_memory(self, character_id: str) -> tuple[tuple[str, str, str | None], ...]:
-        """仅列出该角色已发布且待索引的业务标识。"""
+        """列出待索引标识，由恢复流程核验发布状态及线程权限。"""
         with self._get_session() as db:
             return tuple(
                 (kind, identifier, user_id)
                 for kind, model in (("post", DynamicPost), ("comment", DynamicComment))
                 for identifier, user_id in (
-                    self._memory_recovery_scope(db, model)
+                    db.query(model.id, model.owner_user_id)
                     .filter(
                         model.author_type == "agent",
                         model.author_id == character_id,
-                        model.status == "published",
                         model.memory_status == "pending",
                     )
                     .order_by(model.created_at, model.id)
                 )
             )
 
-    @staticmethod
-    def _memory_recovery_scope(db, model):
-        query = db.query(model.id, model.owner_user_id)
-        if model is DynamicComment:
-            return query.join(DynamicPost, model.dynamic_id == DynamicPost.id).filter(
-                DynamicPost.status == "published", DynamicPost.author_type != "system"
+    def skip_unavailable_memory(self, target_kind: str, target_id: str, reason: str) -> None:
+        model = {"post": DynamicPost, "comment": DynamicComment}[target_kind]
+        with self._get_session() as db:
+            db.query(model).filter(model.id == target_id, model.memory_status == "pending").update(
+                {"memory_status": "ignored", "memory_error": reason}, synchronize_session=False
             )
-        return query
+            db.commit()
+
+    def disable_legacy_system_comment_memory(self) -> None:
+        """结清旧版本为系统公告评论登记的待索引状态。"""
+        with self._get_session() as db:
+            system_threads = select(DynamicPost.id).where(DynamicPost.author_type == "system")
+            db.query(DynamicComment).filter(
+                DynamicComment.dynamic_id.in_(system_threads), DynamicComment.memory_status == "pending"
+            ).update(
+                {"memory_policy": "disabled", "memory_status": "disabled", "memory_error": None},
+                synchronize_session=False,
+            )
+            db.commit()
 
     def read_thread(self, user_id: str | None, character_id: str, dynamic_id: str):
         with self._get_session() as db:
+            db.connection().exec_driver_sql("BEGIN")
             post = self._readable_thread(db, user_id, character_id, dynamic_id)
             if post is None:
-                raise PermissionError("动态不存在或无权读取")
+                raise DynamicSourceUnavailable("动态不存在或无权读取")
             comments = (
                 self._readable_comments(db, user_id, dynamic_id)
                 .order_by(DynamicComment.created_at, DynamicComment.id)
@@ -803,6 +847,12 @@ class DynamicStore:
                 .filter(DynamicPost.author_type == "user")
                 .filter(DynamicPost.status == "published")
                 .filter(DynamicPost.reply_status == "pending")
+                .filter(
+                    or_(
+                        DynamicPost.visibility == "global",
+                        and_(DynamicPost.visibility == "private", DynamicPost.owner_user_id.is_not(None)),
+                    )
+                )
                 .order_by(DynamicPost.created_at.asc(), DynamicPost.id.asc())
                 .limit(page_size)
                 .all()
@@ -821,7 +871,9 @@ class DynamicStore:
         finally:
             db.close()
 
-    def list_pending_dynamic_comments_for_reply(self, *, limit: int = 20) -> list[dict[str, Any]]:
+    def list_pending_dynamic_comments_for_reply(
+        self, *, character_id: str = "luotianyi", limit: int = 20
+    ) -> list[dict[str, Any]]:
         page_size = min(max(int(limit or 20), 1), 200)
         db = self._get_session()
         try:
@@ -831,6 +883,7 @@ class DynamicStore:
                 .filter(DynamicComment.author_type == "user")
                 .filter(DynamicComment.status == "published")
                 .filter(DynamicComment.reply_status == "pending")
+                .filter(_visible_comment_thread(character_id))
                 .order_by(DynamicComment.created_at.asc(), DynamicComment.id.asc())
                 .limit(page_size)
                 .all()
@@ -930,7 +983,9 @@ class DynamicStore:
         finally:
             db.close()
 
-    def list_pending_dynamic_comments_for_memory(self, *, limit: int = 20) -> list[dict[str, Any]]:
+    def list_pending_dynamic_comments_for_memory(
+        self, *, character_id: str = "luotianyi", limit: int = 20
+    ) -> list[dict[str, Any]]:
         page_size = min(max(int(limit or 20), 1), 200)
         db = self._get_session()
         try:
@@ -939,8 +994,7 @@ class DynamicStore:
                 .join(DynamicPost, DynamicComment.dynamic_id == DynamicPost.id)
                 .filter(DynamicComment.author_type == "user")
                 .filter(DynamicComment.status == "published")
-                .filter(DynamicPost.author_type != "system")
-                .filter(DynamicPost.status == "published")
+                .filter(DynamicPost.author_type != "system", _visible_comment_thread(character_id))
                 .filter(DynamicComment.memory_policy == "candidate")
                 .filter(DynamicComment.memory_status == "pending")
                 .order_by(DynamicComment.created_at.asc(), DynamicComment.id.asc())

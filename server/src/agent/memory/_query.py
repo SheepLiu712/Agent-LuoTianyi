@@ -104,8 +104,14 @@ ALL_SCOPES = ("public", "character", "user")
 
 
 def object_visible(obj: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
-    # 原帖权限是整条线程的前提，查询作用域只筛选实际返回的内容。
-    return visible(obj, access, ALL_SCOPES if obj["kind"] == "dynamic_thread" else scopes)
+    # 动态对象依赖业务库记录的当前权限。
+    return obj["kind"] == "dynamic_thread" or visible(obj, access, scopes)
+
+
+def content_visible(row: dict, obj: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
+    if obj["kind"] == "dynamic_thread" and row["content_kind"] == "post":
+        return True
+    return visible(row, access, scopes)
 
 
 def matches(row: dict, obj: dict, query: MemoryQuery) -> bool:

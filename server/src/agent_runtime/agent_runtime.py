@@ -96,6 +96,7 @@ class AgentRuntime:
     async def recover_pending_memory_writes(self) -> None:
         """启动接收新交互前，恢复正式轮次和已发布动态的待写入记忆。"""
         if self._chat_memory is not None:
+            await asyncio.to_thread(self.database_manager.dynamic_store.disable_legacy_system_comment_memory)
             for character_id in self.character_ids:
                 await self._chat_memory.recover_pending_memory_writes(character_id)
                 await self.skills.memory_write.recover_dynamic_writes(character_id)

@@ -4,20 +4,23 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
 from src.agent.handlers.stimulus.citywalk import CitywalkObservationHandler
+from src.agent.handlers.stimulus.dynamic_observed import DynamicObservedHandler
 from src.agent.handlers.stimulus.song_learned import SongLearnedHandler
 from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
+from src.agent.skills.expression.dynamic import DynamicSkill
 from src.agent.skills.expression.song_learning import SongLearningTasks
 from src.infrastructure.persistence.database.database_service import DatabaseManager
-from src.infrastructure.persistence.database.sql_database import DynamicComment
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.world.citywalk.report_generator import CitywalkReportGenerator
 from src.world.citywalk.task import CitywalkTask
 from src.world.citywalk.types import POI, CitywalkEvent, CitywalkSessionResult, RouteResult
@@ -691,7 +694,7 @@ def test_dynamic_interaction_failure_keeps_memory_pending(db_manager: DatabaseMa
 
     feed = db_manager.dynamic_store.list_dynamics_for_user(auth["user_uuid"])
     target = next(item for item in feed["items"] if item["id"] == dynamic_id)
-    assert target["reply_status"] == "pending"
+    assert target["reply_status"] == "failed"
     assert target["memory_status"] == "pending"
 
 
@@ -800,3 +803,56 @@ def test_memory_only_dynamic_comment_observation_keeps_original_parent_and_threa
     asyncio.run(task.run_once())
     assert len(sink.facts) == 1
     assert store.read_memory_status("comment", comment["id"]) == "pending"
+
+
+@pytest.mark.parametrize("change", ["deleted", "other_user", "other_character"])
+def test_dynamic_reply_uses_current_thread_even_after_enqueue(db_manager, change):
+    user = seed_authenticated_user(db_manager, "queued-owner")["user_uuid"]
+    other = seed_authenticated_user(db_manager, "revoked-owner")["user_uuid"]
+    store = db_manager.dynamic_store
+    ok, _, post = store.create_dynamic(
+        author_type="agent",
+        author_id="other" if change == "other_character" else "luotianyi",
+        content="撤权后不可送入模型的正文",
+        visibility="global",
+        memory_status="written",
+    )
+    assert ok
+    ok, _, comment = store.create_dynamic_comment(
+        dynamic_id=post["id"],
+        owner_user_id=user,
+        author_type="user",
+        author_id=user,
+        content="撤权后不可送入模型的评论",
+        memory_status="written",
+    )
+    assert ok
+    sink = FakeFactSink()
+    task = _build_dynamic_task(db_manager, sink)
+    asyncio.run(task.run_once())
+    (fact,) = sink.facts
+    assert fact.consider_reply and not fact.remember_target
+
+    with db_manager.open_sql_session() as db:
+        saved = db.get(DynamicPost, post["id"])
+        if change == "deleted":
+            saved.status = "deleted"
+        else:
+            saved.visibility = "private"
+            saved.owner_user_id = other if change == "other_user" else user
+        db.get(DynamicComment, comment["id"]).memory_status = "pending"
+        db.commit()
+    later = asyncio.run(task.run_once())
+    assert later.data["reply_processed"] == later.data["memory_processed"] == 0
+    assert len(sink.facts) == 1
+
+    skill = DynamicSkill({}, llm_service=None, database=db_manager, narratives={})
+    skill.generate_reply = AsyncMock()
+    handler = DynamicObservedHandler("luotianyi", skill, None)
+    request = _dynamic_observation_request(fact)
+    plans = PlanSink()
+    context = SimpleNamespace(identity=SimpleNamespace(character_id="luotianyi", user_id=None, interaction_id="wi"))
+    outcome = asyncio.run(handler.handle(request, PlanEmitter("luotianyi", request, plans, context=context)))
+    assert outcome.emitted_plan_ids == ()
+    skill.generate_reply.assert_not_awaited()
+    assert plans.plans == []

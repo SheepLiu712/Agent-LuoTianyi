@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal, Protocol
 
+from src.domain.dynamic_access import DynamicCommentAccess, DynamicPostAccess
+
 MemoryVisibility = Literal["user_character_private", "user_private", "character_private", "public"]
 MemoryInputKind = Literal[
     "chat_round", "proactive", "accepted_fact", "song", "citywalk", "dynamic_post", "dynamic_comment"
@@ -29,7 +31,7 @@ class DynamicPermissionReader(Protocol):
 
     def read_memory_permissions(
         self, user_id: str | None, character_id: str, post_id: str, comment_ids: set[str]
-    ) -> tuple[Literal["global", "private"] | None, set[str]]: ...
+    ) -> tuple[DynamicPostAccess, dict[str, DynamicCommentAccess]]: ...
 
 
 @dataclass(frozen=True)

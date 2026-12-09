@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import src.domain.agent as d
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
-from src.agent.skills.expression.dynamic import DynamicGenerationError, DynamicSkill, DynamicThread
+from src.agent.skills.expression.dynamic import DynamicGenerationError, DynamicSkill, DynamicTarget
 from src.agent.skills.invocation import handling_invocation
 from src.agent.skills.memory_write import MemoryWriteSkill
+from src.domain.dynamic_access import DynamicSourceUnavailable
 from src.utils.logger import get_logger
 
 
@@ -41,18 +42,30 @@ class DynamicObservedHandler:
             raise TypeError("DynamicObservedHandler 只处理 DynamicObserved")
         invocation = handling_invocation(request, plans.context, user_id=stimulus.user_id)
         if stimulus.remember_target:
-            await self._memory.write_dynamic(invocation, stimulus.target_kind.value, stimulus.target_message_id)
+            await self._write_memory(invocation, stimulus)
         if not stimulus.consider_reply:
             return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
         return await self._decide_reply(request, plans, stimulus, invocation)
 
+    async def _write_memory(self, invocation, stimulus):
+        try:
+            await self._memory.write_dynamic(invocation, stimulus.target_kind.value, stimulus.target_message_id)
+        except DynamicSourceUnavailable as error:
+            self._logger.info("动态观察记忆暂不可读 target=%s reason=%s", stimulus.target_message_id, error)
+        except Exception:
+            if not stimulus.consider_reply:
+                raise
+            self._logger.exception("动态观察记忆待重试 target=%s", stimulus.target_message_id)
+
     async def _decide_reply(self, request, plans, stimulus, invocation):
         try:
-            decision = await self._reply.generate_reply(
-                invocation,
-                thread=DynamicThread(stimulus.dynamic_id, stimulus.messages),
-                target_id=stimulus.target_message_id,
-            )
+            thread = await self._reply.read_thread(invocation, target=DynamicTarget(stimulus.dynamic_id))
+        except DynamicSourceUnavailable:
+            return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
+        if not any(message.message_id == stimulus.target_message_id for message in thread.messages):
+            return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
+        try:
+            decision = await self._reply.generate_reply(invocation, thread=thread, target_id=stimulus.target_message_id)
         except DynamicGenerationError:
             return self._report(request, d.HandlingRequestStatus.FAILED, d.HandlingErrorCode.DEPENDENCY_UNAVAILABLE, ())
         if decision.draft is None:

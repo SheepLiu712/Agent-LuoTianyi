@@ -56,8 +56,6 @@ class _TargetSettlement:
             )
             if status == "written":
                 self._task.record_outcome(self._target_id, self.aspects, MEMORY_ASPECT, status)
-            elif outcome.request_status is d.HandlingRequestStatus.FAILED:
-                return
         if outcome.request_status is d.HandlingRequestStatus.FAILED:
             self._write_reply("failed", error=str(outcome.error_code or ""))
         elif outcome.ignored:
@@ -155,11 +153,15 @@ class DynamicInteractionTask(WorldTask):
         queues = {
             REPLY_ASPECT: self._targets(
                 store.list_pending_dynamic_posts_for_reply(limit=int(self.config.get("reply_post_limit", 10))),
-                store.list_pending_dynamic_comments_for_reply(limit=int(self.config.get("reply_comment_limit", 20))),
+                store.list_pending_dynamic_comments_for_reply(
+                    character_id=self.character_id, limit=int(self.config.get("reply_comment_limit", 20))
+                ),
             ),
             MEMORY_ASPECT: self._targets(
                 store.list_pending_dynamic_posts_for_memory(limit=int(self.config.get("memory_post_limit", 10))),
-                store.list_pending_dynamic_comments_for_memory(limit=int(self.config.get("memory_comment_limit", 20))),
+                store.list_pending_dynamic_comments_for_memory(
+                    character_id=self.character_id, limit=int(self.config.get("memory_comment_limit", 20))
+                ),
             ),
         }
         skipped, rejected = await self._dispatch(queues)

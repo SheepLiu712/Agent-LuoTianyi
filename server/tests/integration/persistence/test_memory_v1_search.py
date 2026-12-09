@@ -543,22 +543,23 @@ async def test_dynamic_permission_precedes_recall_readiness_and_is_refreshed_aft
     assert not (await memory.search(access, request, max_candidates=1)).items
     assert db_manager.dynamic_store.read_memory_permissions(
         access.user_id, access.character_id, post_id, {surviving}
-    ) == (None, set())
+    ) == ("unavailable", {})
 
 
 @pytest.mark.asyncio
 async def test_public_scope_excludes_a_root_now_private_even_for_its_owner(setup, db_manager):  # noqa: F811
     memory, _, _ = setup
-    access, _, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
+    access, other, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
     with db_manager.open_sql_session() as db:
         post = db.get(DynamicPost, post_id)
         post.visibility, post.owner_user_id = "private", access.user_id
         db.commit()
     memory = reader(memory, dynamic_permissions=db_manager.dynamic_store)
     request = query("周末计划", kinds=("dynamic_thread",))
-    only_public = await memory.search(access, replace(request, scopes=("public",)), max_candidates=1)
-    assert not only_public.items
-    assert texts(await memory.search(access, request, max_candidates=1)) == ["周末计划"]
+    for scopes, expected in ((("public",), []), (("user",), ["周末计划"]), (("public", "user"), ["周末计划"])):
+        scoped = replace(request, scopes=scopes)
+        assert texts(await memory.search(access, scoped, max_candidates=1)) == expected
+        assert not (await memory.search(MemoryAccess(access.character_id, other), scoped, max_candidates=1)).items
 
 
 @pytest.mark.asyncio
@@ -577,3 +578,20 @@ async def test_user_private_dynamic_post_remains_available_across_characters(set
     request = replace(query("观展", kinds=("dynamic_thread",)), scopes=("user",))
     result = await memory.search(MemoryAccess("other", user), request, max_candidates=4)
     assert texts(result) == [post["content"]]
+
+
+@pytest.mark.asyncio
+async def test_complete_object_reports_dynamic_type_only_when_authorized(setup, db_manager):  # noqa: F811
+    memory, _, _ = setup
+    access, other, post_id, root = await indexed_dynamic_thread(memory, db_manager)
+    memory = reader(memory, dynamic_permissions=db_manager.dynamic_store)
+    request = query("", object_ref=root.object_ref)
+    with pytest.raises(ValueError, match="requires a citywalk object"):
+        await memory.search(access, request, association="complete_object")
+    with db_manager.open_sql_session() as db:
+        post = db.get(DynamicPost, post_id)
+        post.visibility, post.owner_user_id = "private", other
+        db.commit()
+    for ref in (root.object_ref, MemoryNodeRef("object", "missing")):
+        with pytest.raises(PermissionError, match="object missing or inaccessible"):
+            await memory.search(access, replace(request, object_ref=ref), association="complete_object")

@@ -100,6 +100,17 @@ class SqlMemoryStore:
                     db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
             return (created, *saved_projection(db, acceptance, nodes, fragments))
 
+    def accepted_dynamic(self, owner, namespace, record_id) -> tuple[list[ContentRow], list[ChunkRow]]:
+        """按已接纳身份读取冻结正文和片段，用于复用祖先及恢复其索引。"""
+        with self.engine.connect() as db:
+            db.exec_driver_sql("BEGIN")
+            self._check_config(db)
+            node = dynamic_endpoint(db, owner, namespace, record_id)
+            if node is None:
+                return [], []
+            fragments = db.execute(select(chunks).where(chunks.c.content_id == node["id"])).mappings()
+            return [cast(ContentRow, dict(node))], [cast(ChunkRow, dict(row)) for row in fragments]
+
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> None:
         """原子提交指定内容的关键词投影，并将对应内容和片段标为 ready。
 

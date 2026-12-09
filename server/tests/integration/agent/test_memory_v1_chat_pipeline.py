@@ -37,7 +37,7 @@ from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
 from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill, MaintenanceRequest
 from src.agent.skills.contracts import ReplyDraft, TopicExtraction
-from src.agent.skills.expression.dynamic import DynamicSkill
+from src.agent.skills.expression.dynamic import DynamicReplyDecision, DynamicSkill
 from src.agent.skills.invocation import handling_invocation
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
@@ -69,6 +69,7 @@ from src.infrastructure.persistence.memory.schema import chunks, contents, objec
 from src.stage.call._call_history import CallHistory
 from src.stage.world_stage import WorldStage
 from src.world.dynamic_interaction.task import DynamicInteractionTask
+from src.world.world_settlements import WorldSettlementRouter
 from support.model_service import make_call_summary
 from support.reply_skill import make_reply_skill
 from support.routing_support import Sink, request
@@ -515,6 +516,17 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
         source_id="startup-recovery-post",
     )
     assert ok and published["memory_status"] == "pending"
+    invalid = _seed_unavailable_pending_dynamics(original.database)
+    valid_reply, created = original.database.dynamic_store.create_agent_reply(
+        identity="startup-valid-reply",
+        character_id=CHARACTER,
+        dynamic_id=published["id"],
+        owner_user_id=USER,
+        parent_comment_id=None,
+        content="启动时待恢复的有效角色回复",
+    )
+    assert created
+    published_count = _published_dynamic_count(original.database)
 
     kwargs, _ = runtime_dependencies
     kwargs["database_manager"] = original.database
@@ -535,8 +547,11 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
         await runtime.recover_pending_memory_writes()
         assert original.rounds.get_round(req.request_id).memory_write_state == "written"
         assert original.database.dynamic_store.read_memory_status("post", published["id"]) == "written"
+        assert all(original.database.dynamic_store.read_memory_status("comment", key) == "ignored" for key in invalid)
+        assert original.database.dynamic_store.read_memory_status("comment", valid_reply) == "written"
+        assert _published_dynamic_count(original.database) == published_count
         assert len(records(engine, objects)) == 2
-        assert len(records(engine, contents)) == 3
+        assert len(records(engine, contents)) == 4
         router = runtime.get_agent(CHARACTER)._stimulus_router
         prepare = router.resolve(d.StimulusKind.TEXT_MESSAGE)
         reply = router.resolve(d.StimulusKind.INTERACTION_DEADLINE)
@@ -544,12 +559,56 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
         assert prepare._memory is reply._skills.memory is proactive._skills.memory
         assert prepare._buffer is reply._buffer
         assert prepare._memory.retrieval is runtime.skills.memory_retrieval
-        await _observe_pending_reply_from_world(runtime, published["id"], engine)
+        await _observe_pending_reply_from_world(runtime, published["id"], engine, embeddings)
     finally:
         await runtime.shutdown()
 
 
-async def _observe_pending_reply_from_world(runtime, post_id, engine):
+def _published_dynamic_count(database):
+    with database.open_sql_session() as db:
+        return sum(db.query(model).filter_by(status="published").count() for model in (DynamicPost, DynamicComment))
+
+
+def _seed_unavailable_pending_dynamics(database):
+    store = database.dynamic_store
+    invalid = []
+    for issue in ("deleted_root", "missing_parent", "revoked_root"):
+        ok, _, root = store.create_dynamic(
+            author_type="agent", author_id=CHARACTER, visibility="global", content=issue, memory_status="disabled"
+        )
+        assert ok
+        ok, _, parent = store.create_dynamic_comment(
+            dynamic_id=root["id"],
+            owner_user_id=USER,
+            author_type="user",
+            author_id=USER,
+            content="旧父项",
+            reply_status="ignored",
+        )
+        assert ok
+        reply_id, created = store.create_agent_reply(
+            identity=issue,
+            character_id=CHARACTER,
+            dynamic_id=root["id"],
+            owner_user_id=USER,
+            parent_comment_id=parent["id"],
+            content="待恢复角色回复",
+        )
+        assert created and store.read_memory_status("comment", reply_id) == "pending"
+        with database.open_sql_session() as db:
+            if issue == "deleted_root":
+                db.get(DynamicPost, root["id"]).status = "deleted"
+            elif issue == "missing_parent":
+                db.get(DynamicComment, parent["id"]).status = "deleted"
+            else:
+                post = db.get(DynamicPost, root["id"])
+                post.visibility, post.owner_user_id, post.author_id = "private", USER, "other"
+            db.commit()
+        invalid.append(reply_id)
+    return invalid
+
+
+async def _observe_pending_reply_from_world(runtime, post_id, engine, embeddings):
     store = runtime.database_manager.dynamic_store
     ok, _, comment = store.create_dynamic_comment(
         dynamic_id=post_id,
@@ -560,18 +619,21 @@ async def _observe_pending_reply_from_world(runtime, post_id, engine):
         reply_status="ignored",
     )
     assert ok
+    settlements = WorldSettlementRouter()
     stage = await WorldStage.create(
         character_id=CHARACTER,
         world_id="default",
         agent=runtime.get_agent(CHARACTER),
         context_factory=runtime.context_factories[CHARACTER],
+        on_handling_settled=settlements.on_handling_settled,
+        on_execution_finished=settlements.on_execution_finished,
     )
 
     async def get_world_stage(character_id):
         assert character_id == CHARACTER
         return stage
 
-    task = DynamicInteractionTask(character_id=CHARACTER)
+    task = DynamicInteractionTask(character_id=CHARACTER, settlements=settlements)
     task.initialize(SimpleNamespace(database_manager=runtime.database_manager, get_world_stage=get_world_stage))
     try:
         result = await task.run_once()
@@ -584,8 +646,34 @@ async def _observe_pending_reply_from_world(runtime, post_id, engine):
             indexed["occurred_at"]
             == datetime.fromisoformat(comment["cursor"].split("|", 1)[0]).astimezone(timezone.utc).isoformat()
         )
+        await _assert_reply_survives_memory_failure(task, stage, runtime, post_id, embeddings)
     finally:
         await stage.close()
+
+
+async def _assert_reply_survives_memory_failure(task, stage, runtime, post_id, embeddings):
+    store = runtime.database_manager.dynamic_store
+    ok, _, comment = store.create_dynamic_comment(
+        dynamic_id=post_id, owner_user_id=USER, author_type="user", author_id=USER, content="索引故障时仍处理这条回复"
+    )
+    assert ok
+    reply = AsyncMock(return_value=DynamicReplyDecision(None, "no_reply_intent"))
+    runtime.skills.dynamic.generate_reply = reply
+    embeddings.failure = RuntimeError("dynamic embedding unavailable")
+    try:
+        await task.run_once()
+        await stage.wait_idle()
+        reply.assert_awaited_once()
+        assert reply.call_args.kwargs["target_id"] == comment["id"]
+        assert store.read_memory_status("comment", comment["id"]) == "pending"
+        with runtime.database_manager.open_sql_session() as db:
+            assert db.get(DynamicComment, comment["id"]).reply_status == "ignored"
+    finally:
+        embeddings.failure = None
+    await task.run_once()
+    await stage.wait_idle()
+    assert store.read_memory_status("comment", comment["id"]) == "written"
+    reply.assert_awaited_once()
 
 
 async def test_a01_a23_multi_input_round_and_cross_session_select_once(setup):
@@ -1372,5 +1460,41 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
             db.commit()
         assert await lookup.reverify(ctx) == []
         assert not ctx.call_memory.snapshot()
+    finally:
+        await ctx.close()
+
+
+async def test_authorized_comment_reuses_already_accepted_root_after_visibility_tightens(setup):
+    configure, _ = setup
+    env, engine = configure()
+    dynamics = env.database.dynamic_store
+    ok, _, post = dynamics.create_dynamic(
+        author_type="agent", author_id=CHARACTER, visibility="global", content="出游计划"
+    )
+    assert ok
+    ctx = env.context()
+    try:
+        writer = env.workflow.writer
+        invocation = handling_invocation(base_request(ctx), ctx)
+        await writer.write_dynamic(invocation, "post", post["id"])
+        (root,) = records(engine, contents)
+        with env.database.open_sql_session() as db:
+            saved = db.get(DynamicPost, post["id"])
+            saved.visibility, saved.owner_user_id = "private", USER
+            db.commit()
+        ok, _, comment = dynamics.create_dynamic_comment(
+            dynamic_id=post["id"], owner_user_id=USER, author_type="user", author_id=USER, content="新的授权评论"
+        )
+        assert ok
+        await writer.write_dynamic(invocation, "comment", comment["id"])
+        assert dynamics.read_memory_status("comment", comment["id"]) == "written"
+        nodes = {node["content_kind"]: node for node in records(engine, contents)}
+        assert nodes["post"] == root
+        assert nodes["comment"]["reply_to_content_id"] == root["id"]
+        with env.database.open_sql_session() as db:
+            db.get(DynamicComment, comment["id"]).content = "修改正式来源正文"
+            db.commit()
+        with pytest.raises(MemoryConflictError):
+            await writer.write_dynamic(invocation, "comment", comment["id"])
     finally:
         await ctx.close()

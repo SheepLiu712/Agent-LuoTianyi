@@ -11,7 +11,7 @@ from src.utils.logger import get_logger
 from ._aliases import term_pattern
 from ._dynamic import dynamic_allowed, dynamic_order
 from ._presentation import MemorySearchConfig, candidate, citywalk_order, limit_candidates
-from ._query import matches, object_visible, visible
+from ._query import content_visible, matches, object_visible
 from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
 
 logger = get_logger(__name__)
@@ -20,7 +20,11 @@ logger = get_logger(__name__)
 def permitted(snapshot: MemorySnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
     """对象与内容均需可见，返回内部字典供本次召回和扩展使用。"""
     objects = {o["id"]: o for o in snapshot.objects if object_visible(o, access, query.scopes)}
-    nodes = {n["id"]: n for n in snapshot.contents if n["object_id"] in objects and visible(n, access, query.scopes)}
+    nodes = {
+        n["id"]: n
+        for n in snapshot.contents
+        if n["object_id"] in objects and content_visible(n, objects[n["object_id"]], access, query.scopes)
+    }
     return objects, nodes
 
 
@@ -180,7 +184,7 @@ async def retrieve(
 ) -> MemoryCandidates:
     """查询前限制两路范围，返回前复核权限和正本状态。"""
     if association == "complete_object":
-        return await complete_object(store, access, query, config)
+        return await complete_object(store, access, query, config, dynamic_permissions)
     await require_song_scope_ready(store, query)
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
@@ -238,15 +242,19 @@ def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
         raise PermissionError("object missing or inaccessible")
 
 
-async def complete_object(store, access, query, config) -> MemoryCandidates:
+async def complete_object(store, access, query, config, dynamic_permissions) -> MemoryCandidates:
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
     obj = objects.get(query.object_ref.node_id)
     if obj is None:
         raise PermissionError("object missing or inaccessible")
+    nodes = {key: node for key, node in allowed.items() if node["object_id"] == obj["id"]}
+    if obj["kind"] == "dynamic_thread" and not await dynamic_allowed(
+        dynamic_permissions, access, objects, nodes, query.scopes
+    ):
+        raise PermissionError("object missing or inaccessible")
     if obj["kind"] != "citywalk":
         raise ValueError("complete_object requires a citywalk object")
-    nodes = {key: node for key, node in allowed.items() if node["object_id"] == obj["id"]}
     require_ready(snapshot, nodes)
     await store.verify_contents(set(nodes))
     ordered = sorted(nodes.values(), key=citywalk_order)

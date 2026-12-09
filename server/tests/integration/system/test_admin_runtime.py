@@ -17,6 +17,7 @@ from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService
 from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 from support.users import seed_authenticated_user
@@ -918,3 +919,11 @@ async def test_admin_comment_enabled_announcements_keep_replies_available_withou
     )
     assert created and dynamics.read_memory_status("comment", reply_id) == "disabled"
     assert not dynamics.pending_character_memory("luotianyi")
+    assert dynamics.read_memory_permissions(owner, "luotianyi", post["id"], {comment["id"]}) == ("access_revoked", {})
+    with database.open_sql_session() as db:
+        legacy = db.get(DynamicComment, comment["id"])
+        legacy.memory_policy, legacy.memory_status = "candidate", "pending"
+        db.commit()
+    dynamics.disable_legacy_system_comment_memory()
+    assert dynamics.read_memory_status("comment", comment["id"]) == "disabled"
+    assert [row["id"] for row in dynamics.list_pending_dynamic_comments_for_reply()] == [comment["id"]]

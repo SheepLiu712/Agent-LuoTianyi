@@ -252,6 +252,8 @@ def test_production_component_disabled_register_login_ws_history(component_serve
     assert not any(evidence["resource_attempts"].values())
     assert evidence["chat_memory_embedding_modules"] == evidence["chat_memory_rerank_modules"] == ["chat_memory"]
     assert evidence["published_dynamic_memory_status"] == "written"
+    assert evidence["unavailable_reply_memory_status"] == "ignored"
+    assert evidence["published_dynamic_count"] == 2
     assert evidence["prompt_count"] > 0
     assert "FindMatchingEvent" in evidence["llm_module_names"]
     assert any("skill.reply.generate" in name for name in evidence["llm_module_names"])
