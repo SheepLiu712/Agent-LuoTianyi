@@ -27,22 +27,31 @@ def assemble_batch(
     entries: list[tuple[str, str, list[MaterialMapItem]]],
     chunker: str,
     event_id: str | None = None,
+    dynamic_reply: tuple[str, str, str] | None = None,
 ) -> MemoryWriteBatch:
     object_id, acceptance_id = batch_identity(None if kind == "song" else owner, namespace, source_id)
     if event_id is not None:
         object_id, _ = batch_identity(owner, "citywalk_event", event_id)
+    object_namespace = "citywalk_event" if event_id is not None else namespace
+    object_source = event_id if event_id is not None else source_id
+    if dynamic_reply is not None:
+        object_id, _ = batch_identity(owner, "dynamic_post", dynamic_reply[0])
     now = datetime.now(timezone.utc).isoformat()
-    obj: ObjectRow = {
-        "id": object_id,
-        "kind": "fact" if kind == "accepted_fact" else kind,
-        "owner_character_id": owner,
-        "subject_user_id": subject,
-        "visibility": visibility,
-        "source_namespace": "citywalk_event" if event_id is not None else namespace,
-        "source_record_id": event_id if event_id is not None else source_id,
-        "occurred_at": occurred_at,
-        "created_at": now,
-    }
+    obj: ObjectRow | None = (
+        None
+        if dynamic_reply is not None
+        else {
+            "id": object_id,
+            "kind": {"accepted_fact": "fact", "dynamic_post": "dynamic_thread"}.get(kind, kind),
+            "owner_character_id": owner,
+            "subject_user_id": subject,
+            "visibility": visibility,
+            "source_namespace": object_namespace,
+            "source_record_id": object_source,
+            "occurred_at": occurred_at,
+            "created_at": now,
+        }
+    )
     acceptance: AcceptanceRow = {
         "id": acceptance_id,
         "owner_character_id": owner,
@@ -83,7 +92,7 @@ def assemble_batch(
             }
         )
     fragments = [fragment for node in nodes for fragment in split_content(node, chunker)]
-    return MemoryWriteBatch(obj, acceptance, nodes, fragments)
+    return MemoryWriteBatch(obj, acceptance, nodes, fragments, dynamic_reply)
 
 
 def song_hash(song: SongRecord) -> str:
@@ -106,7 +115,7 @@ def song_batch(accepted: AcceptedSong, chunker: str) -> MemoryWriteBatch:
         entries=song_contents(song, accepted.occurred_at),
         chunker=chunker,
     )
-    if batch.obj["id"] != accepted.object_id:
+    if batch.acceptance["object_id"] != accepted.object_id:
         raise ValueError("persisted song has an invalid memory object identity")
     return batch
 

@@ -104,7 +104,7 @@ class MemoryStore:
 
     async def _index_song_batch(self, batch: MemoryWriteBatch) -> StoredWriteResult:
         result = await self._write(batch)
-        await asyncio.to_thread(self._song_rows.mark_ready, batch.obj["source_record_id"])
+        await asyncio.to_thread(self._song_rows.mark_ready, batch.acceptance["source_record_id"])
         return result
 
     async def write(self, batch: MemoryWriteBatch) -> StoredWriteResult:
@@ -133,10 +133,10 @@ class MemoryStore:
         try:
             fragments = self._fragment_rows(batch)
             created, nodes, fragments = await asyncio.to_thread(
-                self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments
+                self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments, batch.dynamic_reply
             )
             await self._ensure_index(nodes, fragments)
-            return StoredWriteResult(batch.obj["id"], tuple(n["id"] for n in nodes), created)
+            return StoredWriteResult(batch.acceptance["object_id"], tuple(n["id"] for n in nodes), created)
         except (Exception, asyncio.CancelledError) as exc:
             logger.error(
                 "memory storage write failed acceptance_id=%s config_hash=%s error=%s",
@@ -150,7 +150,7 @@ class MemoryStore:
         """根据配置派生稳定片段身份；验证上游切片完整性后交给 SQL。"""
         expected = []
         for node in batch.nodes:
-            if node["object_id"] != batch.obj["id"] or node["acceptance_id"] != batch.acceptance["id"]:
+            if (node["object_id"], node["acceptance_id"]) != (batch.acceptance["object_id"], batch.acceptance["id"]):
                 raise ValueError("content does not belong to batch")
             expected.extend(split_content(node, self.chunker_version))
         if not expected or batch.fragments != expected:

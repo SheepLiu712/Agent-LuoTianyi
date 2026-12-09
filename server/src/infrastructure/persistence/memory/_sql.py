@@ -55,15 +55,16 @@ class SqlMemoryStore:
 
     def accept(
         self,
-        obj: ObjectRow,
+        obj: ObjectRow | None,
         acceptance: AcceptanceRow,
         nodes: list[ContentRow],
         fragments: list[ChunkRow],
+        dynamic_reply: tuple[str, str, str] | None = None,
     ) -> tuple[bool, list[ContentRow], list[ChunkRow]]:
         """在一个 SQL 事务中接纳对象、接纳记录、全部内容及待构建片段。
 
         Args:
-            obj: 本次输入所属对象的完整记录。
+            obj: 本次输入所属对象的完整记录。动态评论仅引用已接纳原帖，此参数为空。
             acceptance: 本次接纳身份、输入摘要及对象引用。
             nodes: 本次接纳的全部内容，非空；新记录的索引状态为 pending。
             fragments: 上述内容的全部片段，非空；使用稳定标识及当前配置摘要。
@@ -81,22 +82,23 @@ class SqlMemoryStore:
         输入应由 Memory 完成结构和权限校验。相同输入重试复用原记录；本方法
         不更新既有正文。数据库约束及其他存储异常原样传播，不留下部分正本。
         """
+        object_id, kind = acceptance["object_id"], acceptance["input_kind"]
         with self.engine.begin() as db:
+            if kind in ("dynamic_post", "dynamic_comment"):
+                db.exec_driver_sql("BEGIN IMMEDIATE")
             self._check_config(db)
-            # INSERT 首先取得 SQLite 写锁；唯一接纳约束使跨实例并发重试收敛。
-            db.execute(insert(objects).values(**obj).on_conflict_do_nothing())
-            check_object(db, obj)
+            nodes = prepare_object(db, obj, acceptance, nodes, dynamic_reply)
             created = db.execute(insert(acceptances).values(**acceptance).on_conflict_do_nothing()).rowcount == 1
             saved = db.execute(select(acceptances).where(acceptances.c.id == acceptance["id"])).mappings().one()
-            if saved["input_hash"] != acceptance["input_hash"] or saved["object_id"] != obj["id"]:
+            if saved["input_hash"] != acceptance["input_hash"] or saved["object_id"] != object_id:
                 raise AcceptanceConflict("same acceptance has different input")
             if created:
-                new_nodes = citywalk_new_nodes(db, obj["id"], nodes) if obj["kind"] == "citywalk" else nodes
+                new_nodes = citywalk_new_nodes(db, object_id, nodes) if kind == "citywalk" else nodes
                 if new_nodes:
                     ids = {node["id"] for node in new_nodes}
                     db.execute(insert(contents), new_nodes)
                     db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
-            return (created, *saved_projection(db, obj, acceptance, nodes, fragments))
+            return (created, *saved_projection(db, acceptance, nodes, fragments))
 
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> None:
         """原子提交指定内容的关键词投影，并将对应内容和片段标为 ready。
@@ -142,6 +144,89 @@ class SqlMemoryStore:
             )
 
 
+def prepare_object(db, obj, acceptance, nodes, dynamic_reply):
+    is_comment = acceptance["input_kind"] == "dynamic_comment"
+    if is_comment != (dynamic_reply is not None) or any(node["reply_to_content_id"] is not None for node in nodes):
+        raise AcceptanceConflict("invalid reply relation in write batch")
+    if is_comment:
+        if obj is not None:
+            raise AcceptanceConflict("dynamic comments only reference accepted roots")
+        return resolve_dynamic_reply(db, acceptance, nodes, dynamic_reply)
+    if obj is None or obj["id"] != acceptance["object_id"]:
+        raise AcceptanceConflict("acceptance requires its canonical object")
+    db.execute(insert(objects).values(**obj).on_conflict_do_nothing())
+    check_object(db, obj)
+    if obj["kind"] == "dynamic_thread":
+        saved = dynamic_post_ids(db, obj["id"])
+        if saved - {nodes[0]["id"]} or len(nodes) != 1 or nodes[0]["content_kind"] != "post":
+            raise AcceptanceConflict("dynamic thread must have exactly one root post")
+    return nodes
+
+
+def dynamic_post_ids(db, object_id):
+    return set(
+        db.execute(
+            select(contents.c.id).where(contents.c.object_id == object_id, contents.c.content_kind == "post")
+        ).scalars()
+    )
+
+
+def dynamic_endpoint(db, owner, namespace, record_id):
+    return (
+        db.execute(
+            select(contents)
+            .join(acceptances, contents.c.acceptance_id == acceptances.c.id)
+            .where(
+                acceptances.c.owner_character_id == owner,
+                acceptances.c.source_namespace == namespace,
+                acceptances.c.source_record_id == record_id,
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
+def resolve_dynamic_reply(db, acceptance, nodes, link):
+    owner = acceptance["owner_character_id"]
+    post_id, parent_namespace, parent_id = link
+    root = dynamic_endpoint(db, owner, "dynamic_post", post_id)
+    parent = dynamic_endpoint(db, owner, parent_namespace, parent_id)
+    if root is None or parent is None:
+        raise AcceptanceConflict("dynamic root or reply target has not been accepted")
+    thread_id = acceptance["object_id"]
+    persisted_kind = db.execute(select(objects.c.kind).where(objects.c.id == thread_id)).scalar_one_or_none()
+    if (
+        persisted_kind != "dynamic_thread"
+        or root["object_id"] != thread_id
+        or dynamic_post_ids(db, thread_id) != {root["id"]}
+    ):
+        raise AcceptanceConflict("dynamic reply must belong to a thread with a unique root post")
+    if len(nodes) != 1 or nodes[0]["content_kind"] != "comment":
+        raise AcceptanceConflict("dynamic comment must have one content node")
+    if parent["content_kind"] != {"dynamic_post": "post", "dynamic_comment": "comment"}[parent_namespace]:
+        raise AcceptanceConflict("dynamic reply target kind does not match its source")
+    validate_dynamic_chain(db, parent, thread_id, root["id"], nodes[0]["id"])
+    return [{**nodes[0], "reply_to_content_id": parent["id"]}]
+
+
+def validate_dynamic_chain(db, parent, thread_id, root_id, new_id):
+    seen = {new_id}
+    while parent is not None:
+        parent_id = parent["id"]
+        if parent_id in seen or parent["object_id"] != thread_id:
+            raise AcceptanceConflict("cyclic or cross-thread dynamic reply")
+        if parent_id == root_id and parent["reply_to_content_id"] is None:
+            return
+        if parent["content_kind"] != "comment":
+            break
+        seen.add(parent_id)
+        parent = (
+            db.execute(select(contents).where(contents.c.id == parent["reply_to_content_id"])).mappings().one_or_none()
+        )
+    raise AcceptanceConflict("dynamic reply chain does not terminate at the root post")
+
+
 def check_song_nodes(expected, saved) -> None:
     """歌曲投影必须与冻结正本一致。"""
     fields = ("content", "content_kind", "material_map", "occurred_at")
@@ -181,10 +266,11 @@ def citywalk_new_nodes(db: Connection, object_id: str, nodes: list[ContentRow]) 
 
 
 def saved_projection(
-    db: Connection, obj: ObjectRow, acceptance: AcceptanceRow, nodes: list[ContentRow], fragments: list[ChunkRow]
+    db: Connection, acceptance: AcceptanceRow, nodes: list[ContentRow], fragments: list[ChunkRow]
 ) -> tuple[list[ContentRow], list[ChunkRow]]:
     ids = [node["id"] for node in nodes]
-    scope = contents.c.id.in_(ids) if obj["kind"] == "citywalk" else contents.c.acceptance_id == acceptance["id"]
+    kind = acceptance["input_kind"]
+    scope = contents.c.id.in_(ids) if kind == "citywalk" else contents.c.acceptance_id == acceptance["id"]
     stored = {row["id"]: row for row in db.execute(select(contents).where(scope)).mappings()}
     saved_chunks = list(
         db.execute(
@@ -194,6 +280,8 @@ def saved_projection(
     if set(stored) != set(ids) or {row["id"] for row in saved_chunks} != {row["id"] for row in fragments}:
         raise RuntimeError("incomplete canonical memory acceptance")
     saved_nodes = [stored[key] for key in ids]
-    if obj["kind"] == "song":
+    if kind == "song":
         check_song_nodes(nodes, saved_nodes)
+    if kind == "dynamic_comment" and nodes[0]["reply_to_content_id"] != saved_nodes[0]["reply_to_content_id"]:
+        raise AcceptanceConflict("stored dynamic reply differs from its accepted parent")
     return [cast(ContentRow, dict(n)) for n in saved_nodes], [cast(ChunkRow, dict(c)) for c in saved_chunks]

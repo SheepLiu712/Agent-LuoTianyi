@@ -4,7 +4,16 @@ import json
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from .contracts import MemoryAccess, MemoryInput, MemorySourceRef, SongMemoryMaterial, TextMemoryMaterial
+from .contracts import (
+    DynamicReplyInput,
+    MemoryAccess,
+    MemoryInput,
+    MemorySourceRef,
+    SongMemoryMaterial,
+    TextMemoryMaterial,
+)
+
+DYNAMIC_KINDS = ("dynamic_post", "dynamic_comment")
 
 
 def identifier(value, name, *, optional=False):
@@ -47,6 +56,7 @@ def source(value):
             "citywalk_event",
             "citywalk_report",
             "citywalk_material",
+            *DYNAMIC_KINDS,
         ),
     )
     identifier(value.record_id, "record_id")
@@ -148,14 +158,51 @@ def validate_kind(value):
         validate_citywalk(value)
     elif value.event_id is not None:
         raise ValueError("event_id belongs to citywalk")
-    if value.dynamic_link is not None:
+    if value.kind == "dynamic_comment":
+        validate_dynamic_link(value.dynamic_link)
+    elif value.dynamic_link is not None:
         raise ValueError("dynamic_link must be None for this input")
+
+
+def validate_dynamic_link(link):
+    if not isinstance(link, DynamicReplyInput):
+        raise TypeError("dynamic_comment requires DynamicReplyInput")
+    source(link.thread_post_ref)
+    source(link.reply_to_ref)
+    choice(link.thread_post_ref.namespace, "thread source", ("dynamic_post",))
+    choice(link.reply_to_ref.namespace, "reply source", DYNAMIC_KINDS)
+
+
+def validate_dynamic(value):
+    if value.source_ref is not None or len(value.materials) != 1:
+        raise ValueError("dynamic input derives its source from exactly one material")
+    item = value.materials[0]
+    choice(item.source_ref.namespace, "dynamic material source", (value.kind,))
+    if item.speaker is None or item.occurred_at is None or item.occurred_at != value.occurred_at:
+        raise ValueError("dynamic material requires its original author and timestamp")
+    allowed = (
+        ("user_character_private",)
+        if value.kind == "dynamic_comment"
+        else ("public", "user_character_private", "user_private", "character_private")
+    )
+    choice(value.visibility, "dynamic visibility", allowed)
+
+
+def check_text_input(value):
+    if value.kind in DYNAMIC_KINDS:
+        validate_dynamic(value)
+    elif value.kind != "citywalk":
+        input_kind(value)
 
 
 def validate(access, value, character_ids):
     if not isinstance(access, MemoryAccess) or not isinstance(value, MemoryInput):
         raise TypeError("write requires MemoryAccess and MemoryInput")
-    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact", "song", "citywalk"))
+    choice(
+        value.kind,
+        "memory input kind",
+        ("chat_round", "proactive", "accepted_fact", "song", "citywalk", *DYNAMIC_KINDS),
+    )
     access_scope(access, value, character_ids)
     timestamp(value.occurred_at)
     if value.occurred_at is None and value.kind != "song":
@@ -172,8 +219,7 @@ def validate(access, value, character_ids):
     refs = [m.source_ref for m in value.materials]
     if len(set(refs)) != len(refs):
         raise ValueError("duplicate material source")
-    if value.kind != "citywalk":
-        input_kind(value)
+    check_text_input(value)
 
 
 def canonical_json(value):
@@ -187,6 +233,8 @@ def canonical_json(value):
 
 
 def contents(value):
+    if value.kind in DYNAMIC_KINDS:
+        return [(value.kind.removeprefix("dynamic_"), [0])]
     if value.kind == "citywalk":
         return [(item.citywalk_role, [i]) for i, item in enumerate(value.materials)]
     if value.kind == "chat_round":

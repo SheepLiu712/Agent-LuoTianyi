@@ -4,13 +4,15 @@ import json
 from dataclasses import asdict, replace
 
 from src.infrastructure.models.rerank import RerankModule, RerankResponse
-from src.infrastructure.persistence.memory.records import ContentRow, MemorySnapshot
+from src.infrastructure.persistence.memory.records import ContentRow, ObjectRow
 from src.infrastructure.persistence.memory.store import MemoryStore
 
+from ._dynamic import dynamic_allowed, dynamic_order
 from ._input import identifier, material, source
 from ._presentation import MemorySearchConfig, candidate, citywalk_order
-from ._query import visible
+from ._query import ALL_SCOPES, visible
 from .contracts import (
+    DynamicPermissionReader,
     ExcludedMemory,
     MemoryAccess,
     MemoryBudget,
@@ -122,14 +124,12 @@ def _merge_supplied(
 
 
 def _group(
-    access: MemoryAccess,
     items: tuple[MemoryCandidate, ...],
-    snapshot: MemorySnapshot,
+    objects: dict[str, ObjectRow],
+    contents: dict[str, ContentRow],
     present: set[tuple[str, str]],
+    permitted_ids: set[str],
 ) -> tuple[tuple[SelectedMemory, ...], list[ExcludedMemory]]:
-    objects = {row["id"]: row for row in snapshot.objects}
-    contents = {row["id"]: row for row in snapshot.contents}
-    scopes = ("public", "character", "user")
     grouped: dict[MemoryNodeRef, list[tuple[tuple, MemoryCandidate]]] = {}
     by_content: dict[MemoryNodeRef, list[MemoryCandidate]] = {}
     excluded = []
@@ -146,7 +146,7 @@ def _group(
             item.object.kind,
         ):
             raise ValueError("candidate object or content kind does not match stored identity")
-        if not visible(row, access, scopes) or not visible(obj, access, scopes):
+        if ref.node_id not in permitted_ids:
             excluded.append(ExcludedMemory(ref, "access_revoked"))
             continue
         duplicates = by_content.setdefault(ref, [])
@@ -161,12 +161,20 @@ def _group(
         if not kept.materials:
             excluded.append(ExcludedMemory(ref, "already_in_context"))
             continue
-        order = citywalk_order(row) if obj["kind"] == "citywalk" else (row["position"], row["id"])
+        order = selection_order(obj, row)
         grouped.setdefault(stored.object.ref, []).append((order, kept))
     return tuple(_merge(group) for group in grouped.values()), excluded
 
 
-def _merge(group: list[tuple[int, MemoryCandidate]]) -> SelectedMemory:
+def selection_order(obj, row):
+    if obj["kind"] == "citywalk":
+        return citywalk_order(row)
+    if obj["kind"] == "dynamic_thread":
+        return dynamic_order(row)
+    return row["position"], row["id"]
+
+
+def _merge(group: list[tuple[tuple, MemoryCandidate]]) -> SelectedMemory:
     group.sort(key=lambda entry: entry[0])
     return SelectedMemory(
         group[0][1].object,
@@ -222,6 +230,17 @@ def _content_refs(unit: SelectedMemory) -> tuple[MemoryNodeRef, ...]:
     return tuple(dict.fromkeys(entry.content_ref for entry in unit.materials))
 
 
+async def selection_permissions(reader, access, items, objects, contents):
+    requested = {item.materials[0].content_ref.node_id for item in items}
+    nodes = {key: contents[key] for key in requested if key in contents and contents[key]["object_id"] in objects}
+    visible_nodes = {
+        key: row
+        for key, row in nodes.items()
+        if visible(row, access, ALL_SCOPES) and visible(objects[row["object_id"]], access, ALL_SCOPES)
+    }
+    return await dynamic_allowed(reader, access, objects, visible_nodes)
+
+
 async def select(
     store: MemoryStore,
     reranker: RerankModule | None,
@@ -230,13 +249,18 @@ async def select(
     candidates: tuple[MemoryCandidates, ...],
     context: MemorySelectionContext,
     budget: MemoryBudget,
+    dynamic_permissions: DynamicPermissionReader | None,
 ) -> SelectedMemories:
     items = tuple(item for batch in candidates for item in batch.items)
     source_truncated = any(batch.truncated for batch in candidates) or any(item.truncated for item in items)
     if not items:
         return SelectedMemories((), (), 0, source_truncated)
     present = {(ref.namespace, ref.record_id) for ref in context.present_source_refs}
-    units, excluded = _group(access, items, await store.snapshot(), present)
+    snapshot = await store.snapshot()
+    objects = {row["id"]: row for row in snapshot.objects}
+    contents = {row["id"]: row for row in snapshot.contents}
+    permitted_ids = await selection_permissions(dynamic_permissions, access, items, objects, contents)
+    units, excluded = _group(items, objects, contents, present, permitted_ids)
     if not units:
         return SelectedMemories((), tuple(excluded), 0, source_truncated)
     if reranker is None or config is None:

@@ -5,9 +5,7 @@ from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import create_engine, delete, select, update
-
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
-from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.agent.memory.contracts import (
     MemoryAccess,
     MemoryIndexNotReadyError,
@@ -15,11 +13,15 @@ from src.agent.memory.contracts import (
     MemoryQuery,
     MemorySourceRef,
 )
+from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.rebuild import rebuild_index
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from src.infrastructure.persistence.memory.store import MemoryStore
+from support.users import seed_authenticated_user
+from tests.integration.agent.test_dynamic_operations import db_manager  # noqa: F401
 from tests.integration.persistence import test_memory_v1_write as write_cases
 from tests.integration.persistence.test_memory_v1_write import (
     ACCESS,
@@ -41,10 +43,11 @@ def setup(tmp_path):
     engine.dispose()
 
 
-def reader(memory, **limits):
+def reader(memory, *, dynamic_permissions=None, **limits):
     return Memory(
         store=memory._store,
         character_ids=frozenset({"luotianyi", "other"}),
+        dynamic_permissions=dynamic_permissions,
         search_config=MemorySearchConfig(count_tokens=len, **limits),
     )
 
@@ -442,3 +445,135 @@ async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_ta
         await memory.search(ACCESS, replace(search, object_ref=hidden_kind.object_ref), association="complete_object")
     with pytest.raises(PermissionError):
         await memory.search(ACCESS, replace(search, scopes=("user",)), association="complete_object")
+
+
+async def indexed_dynamic_thread(memory, db_manager):
+    dynamics = db_manager.dynamic_store
+    user = seed_authenticated_user(db_manager, "thread-user")["user_uuid"]
+    other = seed_authenticated_user(db_manager, "thread-other")["user_uuid"]
+    access = MemoryAccess("luotianyi", user)
+    ok, _, post = dynamics.create_dynamic(
+        author_type="agent", author_id=access.character_id, owner_user_id=None, visibility="global", content="周末计划"
+    )
+    assert ok
+    post_id = post["id"]
+    root = await memory.write(access, write_cases.dynamic_input(post_id, post["content"], speaker="character"))
+    return access, other, post_id, root
+
+
+async def indexed_comment(memory, db_manager, post_id, access, text, *, parent=None, speaker="user", when=NOW):
+    ok, _, row = db_manager.dynamic_store.create_dynamic_comment(
+        dynamic_id=post_id,
+        owner_user_id=access.user_id,
+        author_type="agent" if speaker == "character" else "user",
+        author_id=access.character_id if speaker == "character" else access.user_id,
+        parent_comment_id=parent,
+        content=text,
+    )
+    assert ok
+    result = await memory.write(
+        access,
+        write_cases.dynamic_input(
+            row["id"],
+            text,
+            post=post_id,
+            parent=parent,
+            user=access.user_id,
+            speaker=speaker,
+            when=when,
+        ),
+    )
+    return row["id"], result
+
+
+@pytest.mark.asyncio
+async def test_dynamic_context_is_finite_and_does_not_cross_scopes(setup, db_manager):  # noqa: F811
+    memory, _, _ = setup
+    access, other, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
+    ancestor, _ = await indexed_comment(memory, db_manager, post_id, access, "早先评论")
+    parent, _ = await indexed_comment(memory, db_manager, post_id, access, "直接父项", parent=ancestor)
+    hit, _ = await indexed_comment(memory, db_manager, post_id, access, "南京博物院", parent=parent)
+    reply, _ = await indexed_comment(memory, db_manager, post_id, access, "一起去看看", parent=hit, speaker="character")
+    await indexed_comment(memory, db_manager, post_id, access, "同层评论", parent=parent)
+    await indexed_comment(memory, db_manager, post_id, access, "用户也可以直接回复", parent=hit)
+    await indexed_comment(memory, db_manager, post_id, access, "更深回复", parent=reply, speaker="character")
+    await indexed_comment(memory, db_manager, post_id, MemoryAccess("luotianyi", other), "午饭")
+
+    memory = reader(memory, dynamic_permissions=db_manager.dynamic_store)
+    request = query("南京博物院", kinds=("dynamic_thread",))
+    none = await memory.search(access, request, association="none", max_candidates=1)
+    assert texts(none) == ["南京博物院"]
+    context = await memory.search(access, request, max_candidates=1)
+    assert texts(context) == ["南京博物院", "周末计划", "直接父项", "一起去看看"]
+    private = await memory.search(access, replace(request, scopes=("user",)), max_candidates=1)
+    assert texts(private) == ["南京博物院", "直接父项", "一起去看看"]
+    assert not (
+        await memory.search(MemoryAccess("other", access.user_id), replace(request, scopes=("user",)), max_candidates=1)
+    ).items
+    post_only = await memory.search(access, replace(request, text="周末计划"), max_candidates=1)
+    assert texts(post_only) == ["周末计划"]
+
+
+@pytest.mark.asyncio
+async def test_dynamic_permission_precedes_recall_readiness_and_is_refreshed_after_recall(
+    setup, db_manager, monkeypatch  # noqa: F811
+):
+    memory, engine, _ = setup
+    access, _, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
+    revoked, revoked_memory = await indexed_comment(memory, db_manager, post_id, access, "南京博物院")
+    surviving, _ = await indexed_comment(memory, db_manager, post_id, access, "看展")
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, revoked).status = "deleted"
+        db.commit()
+    with engine.begin() as db:
+        db.execute(update(contents).where(contents.c.id == revoked_memory.memory_ids[0]).values(index_state="pending"))
+    memory = reader(memory, dynamic_permissions=db_manager.dynamic_store, pool_size=1)
+    request = replace(query("南京博物院", kinds=("dynamic_thread",)), scopes=("user",))
+    assert texts(await memory.search(access, request, max_candidates=1)) == ["看展"]
+    original_verify = memory._store.verify_contents
+
+    async def revoke_during_index_verification(*args):
+        result = await original_verify(*args)
+        with db_manager.open_sql_session() as db:
+            db.get(DynamicPost, post_id).status = "deleted"
+            db.commit()
+        return result
+
+    monkeypatch.setattr(memory._store, "verify_contents", revoke_during_index_verification)
+    assert not (await memory.search(access, request, max_candidates=1)).items
+    assert db_manager.dynamic_store.read_memory_permissions(
+        access.user_id, access.character_id, post_id, {surviving}
+    ) == (None, set())
+
+
+@pytest.mark.asyncio
+async def test_public_scope_excludes_a_root_now_private_even_for_its_owner(setup, db_manager):  # noqa: F811
+    memory, _, _ = setup
+    access, _, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
+    with db_manager.open_sql_session() as db:
+        post = db.get(DynamicPost, post_id)
+        post.visibility, post.owner_user_id = "private", access.user_id
+        db.commit()
+    memory = reader(memory, dynamic_permissions=db_manager.dynamic_store)
+    request = query("周末计划", kinds=("dynamic_thread",))
+    only_public = await memory.search(access, replace(request, scopes=("public",)), max_candidates=1)
+    assert not only_public.items
+    assert texts(await memory.search(access, request, max_candidates=1)) == ["周末计划"]
+
+
+@pytest.mark.asyncio
+async def test_user_private_dynamic_post_remains_available_across_characters(setup, db_manager):  # noqa: F811
+    memory, _, _ = setup
+    user = seed_authenticated_user(db_manager, "shared-private-root")["user_uuid"]
+    access = MemoryAccess("luotianyi", user)
+    ok, _, post = db_manager.dynamic_store.create_dynamic(
+        author_type="user", author_id=user, owner_user_id=user, visibility="private", content="个人观展计划"
+    )
+    assert ok
+    value = write_cases.dynamic_input(post["id"], post["content"], user=user)
+    await memory.write(access, replace(value, visibility="user_private", subject_user_id=user))
+    await indexed_comment(memory, db_manager, post["id"], access, "这条评论只和天依共享")
+    memory = reader(memory, dynamic_permissions=db_manager.dynamic_store)
+    request = replace(query("观展", kinds=("dynamic_thread",)), scopes=("user",))
+    result = await memory.search(MemoryAccess("other", user), request, max_candidates=4)
+    assert texts(result) == [post["content"]]

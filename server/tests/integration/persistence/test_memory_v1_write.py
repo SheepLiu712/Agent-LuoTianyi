@@ -8,16 +8,16 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
-
 from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory.contracts import (
+    DynamicReplyInput,
     MemoryAccess,
     MemoryConflictError,
     MemoryIndexNotReadyError,
     MemoryInput,
     MemoryQuery,
-    SongMemoryMaterial,
     MemorySourceRef,
+    SongMemoryMaterial,
     TextMemoryMaterial,
 )
 from src.infrastructure.models.embedding.module import EmbeddingModule
@@ -557,7 +557,6 @@ engine.dispose()
 def test_store_write_owns_cross_storage_failure_and_retry(setup, monkeypatch, failure):
     """直接调用统一存储入口，证明恢复不依赖 Memory 的写入编排。"""
     from sqlalchemy import event
-
     from src.agent.memory._prepare import prepare
 
     memory, engine, embedder = setup
@@ -631,7 +630,6 @@ async def test_registered_embedding_module_writes_persistent_memory(setup, monke
     import json
 
     import httpx
-
     from src.infrastructure.models.service import LLMService
 
     memory, engine, _ = setup
@@ -976,3 +974,88 @@ async def test_citywalk_reused_pending_material_can_be_indexed_then_original_rep
     assert retry.status == "unchanged"
     assert retry.object_ref == saved.object_ref and retry.memory_ids[0] == saved.memory_ids[0]
     assert embedder.calls == [[shared.text, other.text], [shared.text, extra.text], [other.text]]
+
+
+def dynamic_input(identifier, text, *, post=None, parent=None, user="user-1", speaker="user", when=NOW):
+    kind = "dynamic_post" if post is None else "dynamic_comment"
+    link = None
+    if post is not None:
+        root = MemorySourceRef("dynamic_post", post)
+        link = DynamicReplyInput(root, MemorySourceRef("dynamic_comment", parent) if parent else root)
+    return MemoryInput(
+        kind=kind,
+        source_ref=None,
+        owner_character_id="luotianyi",
+        subject_user_id=user if link else None,
+        visibility="user_character_private" if link else "public",
+        occurred_at=when,
+        materials=(
+            TextMemoryMaterial(
+                MemorySourceRef(kind, identifier),
+                speaker,
+                "luotianyi" if speaker == "character" else user,
+                text,
+                when,
+                None,
+            ),
+        ),
+        event_id=None,
+        dynamic_link=link,
+    )
+
+
+@pytest.mark.asyncio
+async def test_dynamic_write_resolves_formal_sources_and_rolls_back_invalid_relationships(setup):
+    memory, engine, embeddings = setup
+    root = dynamic_input("root", "原帖")
+    another = dynamic_input("another", "其他线程")
+    parent = dynamic_input("parent", "直接评论", post="root")
+    reply = dynamic_input(
+        "reply", "角色的直接回复", post="root", parent="parent", speaker="character", when=NOW + timedelta(seconds=1)
+    )
+    with pytest.raises(MemoryConflictError):
+        await memory.write(ACCESS, parent)
+    assert not records(engine, objects)
+    assert not embeddings.calls
+
+    for value in (root, another, parent, reply):
+        await memory.write(ACCESS, value)
+    rows = records(engine, contents)
+    by_text = {row["content"]: row for row in rows}
+    assert by_text["直接评论"]["reply_to_content_id"] == by_text["原帖"]["id"]
+    node = by_text["角色的直接回复"]
+    assert node["reply_to_content_id"] == by_text["直接评论"]["id"]
+    assert node["object_id"] == by_text["原帖"]["object_id"]
+    assert node["material_map"][0]["speaker_id"] == "luotianyi"
+    thread = next(row for row in records(engine, objects) if row["id"] == node["object_id"])
+    assert (thread["kind"], thread["source_record_id"], thread["visibility"], thread["occurred_at"]) == (
+        "dynamic_thread",
+        "root",
+        "public",
+        NOW.isoformat(),
+    )
+    assert (await memory.write(ACCESS, reply)).status == "unchanged"
+    for invalid in (
+        dynamic_input("a", "同线程缺父", post="root", parent="missing"),
+        dynamic_input("b", "跨线程", post="another", parent="parent"),
+        dynamic_input("self", "自环", post="root", parent="self"),
+        dynamic_input("reply", "重复来源换父", post="root"),
+        dynamic_input("parent", "循环", post="root", parent="reply"),
+        dynamic_input("parent", "重复来源换所有人", post="root", user="user-2"),
+    ):
+        with pytest.raises(MemoryConflictError):
+            await memory.write(MemoryAccess(ACCESS.character_id, invalid.subject_user_id), invalid)
+    assert records(engine, contents) == rows
+    assert len(records(engine, acceptances)) == len(rows) == len(records(engine, fragments)) == 4
+
+
+@pytest.mark.asyncio
+async def test_concurrent_dynamic_retries_keep_one_root_and_one_reply(setup):
+    memory, engine, embeddings = setup
+    reopened = build(engine, embeddings)
+    for value in (dynamic_input("p", "正式原帖"), dynamic_input("c", "用户评论", post="p")):
+        first, second = await asyncio.gather(memory.write(ACCESS, value), reopened.write(ACCESS, value))
+        assert {first.status, second.status} == {"created", "unchanged"}
+        assert first.memory_ids == second.memory_ids
+    assert len(records(engine, objects)) == 1
+    assert {row["content_kind"] for row in records(engine, contents)} == {"post", "comment"}

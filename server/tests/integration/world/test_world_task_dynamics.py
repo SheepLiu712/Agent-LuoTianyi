@@ -1,34 +1,34 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from support.dynamic_skill import make_dynamic
-from support.retrieval import song_material
-from support.users import seed_authenticated_user
-
 import src.domain.agent as d
-from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
-from tests.integration.agent.test_song_knowledge_acceptance import writer as song_writer
-from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
 from src.agent.handlers.stimulus.citywalk import CitywalkObservationHandler
 from src.agent.handlers.stimulus.song_learned import SongLearnedHandler
+from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.agent.skills.expression.song_learning import SongLearningTasks
 from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment
 from src.world.citywalk.report_generator import CitywalkReportGenerator
 from src.world.citywalk.task import CitywalkTask
-from src.world.citywalk.types import CitywalkEvent, CitywalkSessionResult, POI, RouteResult
+from src.world.citywalk.types import POI, CitywalkEvent, CitywalkSessionResult, RouteResult
 from src.world.dynamic_interaction.task import DynamicInteractionTask
 from src.world.learn_sing_songs.task import LearnSingSongsTask
 from src.world.world_settlements import WorldSettlementRouter
+from support.dynamic_skill import make_dynamic
+from support.retrieval import song_material
+from support.users import seed_authenticated_user
+from tests.integration.agent.test_song_knowledge_acceptance import writer as song_writer
+from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 
 
 class PlanSink:
@@ -446,9 +446,8 @@ def test_learned_song_dynamic_is_idempotent_by_character_and_song(
     user = seed_authenticated_user(db_manager, "songuser2")
     dynamic_operations = DynamicOperations()
     dynamic_operations.wire_dependencies(database_manager=db_manager)
-    from support.skill_support import invocation
-
     from src.agent.skills.expression.dynamic import DynamicDraft, DynamicPublication
+    from support.skill_support import invocation
 
     publishing = _publishing(dynamic_operations)
     publication = DynamicPublication(
@@ -575,6 +574,7 @@ def test_dynamic_interaction_submits_one_observation_per_pending_target(
     assert fact.dynamic_id == dynamic_id
     assert fact.target_message_id == dynamic_id
     assert fact.target_kind is d.DynamicTargetKind.POST
+    assert fact.user_id == auth["user_uuid"]
     assert fact.messages[0].message_id == dynamic_id
     assert fact.messages[0].parent_message_id is None
     assert fact.messages[0].author_ref.actor_id == auth["user_uuid"]
@@ -599,7 +599,7 @@ def test_dynamic_interaction_keeps_pending_until_settlement(db_manager: Database
 
 
 def test_dynamic_interaction_writes_status_from_settlement_only(db_manager: DatabaseManager):
-    """只有实际提交的评论效果才写 replied；处理完成即记忆方面已处理。"""
+    """只有实际提交的评论效果才写 replied，单独的处理回执不写记忆状态。"""
     auth = seed_authenticated_user(db_manager, "replyuser")
     dynamic_id = _create_user_post(db_manager, auth, "今天把该做的事都做完了。")
 
@@ -647,7 +647,7 @@ def test_dynamic_interaction_writes_status_from_settlement_only(db_manager: Data
     feed = db_manager.dynamic_store.list_dynamics_for_user(auth["user_uuid"])
     target = next(item for item in feed["items"] if item["id"] == dynamic_id)
     assert target["reply_status"] == "replied"
-    assert target["memory_status"] == "written"
+    assert target["memory_status"] == "pending"
 
 
 def test_dynamic_interaction_records_explicit_ignore(db_manager: DatabaseManager):
@@ -666,11 +666,11 @@ def test_dynamic_interaction_records_explicit_ignore(db_manager: DatabaseManager
     feed = db_manager.dynamic_store.list_dynamics_for_user(auth["user_uuid"])
     target = next(item for item in feed["items"] if item["id"] == dynamic_id)
     assert target["reply_status"] == "ignored"
-    assert target["memory_status"] == "written"
+    assert target["memory_status"] == "pending"
 
 
-def test_dynamic_interaction_failure_marks_both_aspects_failed(db_manager: DatabaseManager):
-    """处理失败时回复与记忆两个方面都不得停留在 pending。"""
+def test_dynamic_interaction_failure_keeps_memory_pending(db_manager: DatabaseManager):
+    """处理失败后业务记录仍可重新投递记忆写入。"""
     auth = seed_authenticated_user(db_manager, "replyuser")
     dynamic_id = _create_user_post(db_manager, auth, "今天有点累。")
 
@@ -691,12 +691,12 @@ def test_dynamic_interaction_failure_marks_both_aspects_failed(db_manager: Datab
 
     feed = db_manager.dynamic_store.list_dynamics_for_user(auth["user_uuid"])
     target = next(item for item in feed["items"] if item["id"] == dynamic_id)
-    assert target["reply_status"] == "failed"
-    assert target["memory_status"] == "failed"
+    assert target["reply_status"] == "pending"
+    assert target["memory_status"] == "pending"
 
 
-def test_dynamic_interaction_marks_memory_only_target_written(db_manager: DatabaseManager):
-    """已回复的目标只承担记忆方面：结算后只写记忆列，不重复投递回复。"""
+def test_dynamic_interaction_dispatches_memory_only_target(db_manager: DatabaseManager):
+    """已回复的目标只投递记忆。处理回执不能替代真实记忆写入。"""
     auth = seed_authenticated_user(db_manager, "memoryuser")
     dynamic_id = _create_user_post(db_manager, auth, "我最近开始重新练吉他了。")
     assert (
@@ -718,12 +718,14 @@ def test_dynamic_interaction_marks_memory_only_target_written(db_manager: Databa
     assert result.data["memory_processed"] == 1
     assert len(sink.facts) == 1
 
+    assert sink.facts[0].remember_target
+    assert not sink.facts[0].consider_reply
     router.on_handling_settled(_dynamic_observation_request(sink.facts[0]), _handling_report(sink.facts[0]))
 
     feed = db_manager.dynamic_store.list_dynamics_for_user(auth["user_uuid"])
     target = next(item for item in feed["items"] if item["id"] == dynamic_id)
     assert target["reply_status"] == "replied"
-    assert target["memory_status"] == "written"
+    assert target["memory_status"] == "pending"
 
 
 def test_dynamic_interaction_limits_targets_per_pass(db_manager: DatabaseManager):
@@ -743,3 +745,58 @@ def test_dynamic_interaction_limits_targets_per_pass(db_manager: DatabaseManager
     assert result.data["reply_processed"] == 2
     assert result.data["memory_processed"] == 2
     assert len(sink.facts) == 2
+
+
+def test_memory_only_dynamic_comment_observation_keeps_original_parent_and_thread_user(db_manager):
+    owner = seed_authenticated_user(db_manager, "thread-owner")
+    listener = seed_authenticated_user(db_manager, "thread-listener")
+    store = db_manager.dynamic_store
+    ok, _, post = store.create_dynamic(
+        author_type="user",
+        author_id=owner["user_uuid"],
+        owner_user_id=owner["user_uuid"],
+        visibility="global",
+        content="周末看展",
+        memory_status="written",
+        reply_status="ignored",
+    )
+    assert ok
+    user_id = listener["user_uuid"]
+    ok, _, parent = store.create_dynamic_comment(
+        dynamic_id=post["id"],
+        author_type="user",
+        author_id=user_id,
+        owner_user_id=user_id,
+        content="原来的评论",
+        memory_status="written",
+        reply_status="ignored",
+    )
+    assert ok
+    ok, _, comment = store.create_dynamic_comment(
+        dynamic_id=post["id"],
+        author_type="user",
+        author_id=user_id,
+        owner_user_id=user_id,
+        parent_comment_id=parent["id"],
+        content="追问展览安排",
+        reply_status="ignored",
+    )
+    assert ok
+    sink = FakeFactSink()
+    task = _build_dynamic_task(db_manager, sink)
+    asyncio.run(task.run_once())
+    (fact,) = sink.facts
+    assert fact.user_id == user_id
+    assert fact.remember_target and not fact.consider_reply
+    assert [(item.message_id, item.parent_message_id) for item in fact.messages] == [
+        (post["id"], None),
+        (parent["id"], post["id"]),
+        (comment["id"], parent["id"]),
+    ]
+    assert fact.occurred_at == datetime.fromisoformat(comment["cursor"].split("|", 1)[0]).astimezone(timezone.utc)
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, parent["id"]).status = "deleted"
+        db.commit()
+    asyncio.run(task.run_once())
+    assert len(sink.facts) == 1
+    assert store.read_memory_status("comment", comment["id"]) == "pending"

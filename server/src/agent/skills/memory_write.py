@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from src.agent.memory import Memory
 from src.agent.memory.contracts import (
+    DynamicReplyInput,
     MemoryAccess,
     MemoryInput,
     MemorySourceRef,
@@ -22,7 +23,7 @@ from src.agent.memory.contracts import (
 )
 from src.agent.skills.adapters.memory.writer import MemoryWriter
 from src.agent.skills.contracts import SkillInvocation
-from src.domain.agent import SongKnowledgeDiscovered
+from src.domain.agent import CancellationToken, SongKnowledgeDiscovered
 from src.domain.memory_record import MemoryRecord, MemoryType, MemoryVisibility
 from src.infrastructure.persistence.chat_rounds import FrozenRoundWrite
 from src.infrastructure.persistence.database.vector_store import Document
@@ -79,11 +80,20 @@ class MemoryWriteSkill:
     """模型只提取事件；事实直接提交，正本与索引失败均向上抛出。"""
 
     def __init__(
-        self, config: dict, *, llm_service, memory_store, vector_store, characters, memory: Memory | None = None
+        self,
+        config: dict,
+        *,
+        llm_service,
+        memory_store,
+        vector_store,
+        characters,
+        memory: Memory | None = None,
+        dynamic_store=None,
     ) -> None:
         self._store = memory_store
         self._vectors = vector_store
         self._memory = memory
+        self._dynamics = dynamic_store
         self._events = MemoryEventStore(memory_store.sql_session_factory)
         self._extractors = {
             key: MemoryWriter(
@@ -91,6 +101,39 @@ class MemoryWriteSkill:
             )
             for key in characters
         }
+
+    async def write_dynamic(self, invocation: SkillInvocation, kind: str, target_id: str) -> None:
+        """从业务库接纳正式原文、补齐授权父链并结算目标的索引状态。"""
+        await complete_owned(self._write_dynamic(invocation, kind, target_id))
+
+    async def _write_dynamic(self, invocation: SkillInvocation, kind: str, target_id: str) -> None:
+        if self._memory is None or self._dynamics is None:
+            raise RuntimeError("未配置正式动态记忆写入")
+        chain = await asyncio.to_thread(
+            self._dynamics.read_memory_chain, invocation.user_id, invocation.character_id, kind, target_id
+        )
+        post_ref = MemorySourceRef("dynamic_post", chain[0]["id"])
+        access = MemoryAccess(invocation.character_id, invocation.user_id)
+        for row in chain:
+            await self._memory.write(access, _dynamic_input(access.character_id, post_ref, row))
+        mark = (
+            self._dynamics.update_dynamic_post_memory_state
+            if kind == "post"
+            else self._dynamics.update_dynamic_comment_memory_state
+        )
+        if not await asyncio.to_thread(mark, target_id, status="written"):
+            raise RuntimeError(f"动态记忆状态更新失败 {kind}/{target_id}")
+
+    async def index_published_dynamic(self, invocation: SkillInvocation, kind: str, target_id: str) -> None:
+        status = await asyncio.to_thread(self._dynamics.read_memory_status, kind, target_id)
+        if status == "pending":
+            await self.write_dynamic(invocation, kind, target_id)
+
+    async def recover_dynamic_writes(self, character_id: str) -> None:
+        pending = await asyncio.to_thread(self._dynamics.pending_character_memory, character_id)
+        for kind, target_id, user_id in pending:
+            invocation = SkillInvocation(character_id, user_id, target_id, CancellationToken())
+            await self.write_dynamic(invocation, kind, target_id)
 
     async def write_round(self, invocation: SkillInvocation, frozen: FrozenRoundWrite) -> RoundMemoryWriteResult:
         if self._memory is None:
@@ -300,3 +343,33 @@ class MemoryWriteSkill:
         if not candidates:
             status = MemoryWriteStatus.NO_CANDIDATE
         return MemoryWriteResult(status, tuple(identifiers), value.source_id, retrieval_enabled)
+
+
+def _dynamic_input(character_id, post_ref, row):
+    kind = "dynamic_post" if row["kind"] == "post" else "dynamic_comment"
+    author = {"user": "user", "agent": "character"}[row["author_type"]]
+    ref = MemorySourceRef(kind, row["id"])
+    when = row["occurred_at"]
+    if kind == "dynamic_comment":
+        parent = row["parent_comment_id"]
+        link = DynamicReplyInput(
+            post_ref, MemorySourceRef("dynamic_comment", parent) if parent is not None else post_ref
+        )
+        visibility = "user_character_private"
+    else:
+        link = None
+        visibility = {
+            "global": "public",
+            "private": ("user_private" if author == "user" else "user_character_private"),
+        }[row["visibility"]]
+    return MemoryInput(
+        kind=kind,
+        source_ref=None,
+        owner_character_id=character_id,
+        subject_user_id=None if visibility == "public" else row["owner_user_id"],
+        visibility=visibility,
+        occurred_at=when,
+        materials=(TextMemoryMaterial(ref, author, row["author_id"], row["content"], when, None),),
+        event_id=None,
+        dynamic_link=link,
+    )

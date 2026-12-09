@@ -20,6 +20,7 @@ from ._query import validate_query
 from ._retrieval import locate_citywalk, retrieve
 from ._selection import select, validate_selection
 from .contracts import (
+    DynamicPermissionReader,
     MemoryAccess,
     MemoryBudget,
     MemoryCandidates,
@@ -52,6 +53,7 @@ class Memory:
         reranker: RerankModule | None = None,
         public_aliases: tuple[PublicTermAlias, ...] = (),
         profile_store: UserStore | None = None,
+        dynamic_permissions: DynamicPermissionReader | None = None,
         profile_updaters: Mapping[str, UserProfileUpdater] | None = None,
     ) -> None:
         """注入统一存储入口和已配置角色；不创建连接、索引或数据库表。"""
@@ -65,6 +67,7 @@ class Memory:
         self._record_store = store
         self._character_ids = character_ids
         self._profile_store = profile_store
+        self._dynamic_permissions = dynamic_permissions
         self._profile_updaters = dict(profile_updaters or {})
 
     @property
@@ -181,6 +184,7 @@ class Memory:
                 association,
                 self._search_config,
                 self._aliases.expand(query.text),
+                self._dynamic_permissions,
             )
         except IndexConfigurationConflict as exc:
             raise MemoryIndexNotReadyError(str(exc)) from exc
@@ -205,7 +209,16 @@ class Memory:
         """复核候选的权限和存在性，去重、重排并按整单元分配预算。"""
         try:
             validate_selection(access, candidates, context, budget, self._character_ids)
-            return await select(self._store, self._reranker, self._search_config, access, candidates, context, budget)
+            return await select(
+                self._store,
+                self._reranker,
+                self._search_config,
+                access,
+                candidates,
+                context,
+                budget,
+                self._dynamic_permissions,
+            )
         except Exception as exc:
             logger.error("memory select failed error=%s", type(exc).__name__)
             raise

@@ -1,8 +1,9 @@
-import pytest
-from support.call_memory import candidate, pooled
+from dataclasses import replace
 
+import pytest
 from src.agent.context.memory_pool import CallMemoryPool
-from src.agent.memory.contracts import MemoryCandidates, SelectedMemories, SelectedMemory
+from src.agent.memory.contracts import ExcludedMemory, MemoryCandidates, SelectedMemories, SelectedMemory
+from support.call_memory import candidate, pooled
 
 
 def test_call_pool_caps_content_nodes_at_ten():
@@ -40,3 +41,18 @@ def test_pool_keeps_complete_hit_when_related_duplicate_is_truncated():
     selected = SelectedMemories((SelectedMemory(full.object, full.materials, False),), (), 0, True)
     pool.remember_selection(batch, selected)
     assert pool.candidates() == (MemoryCandidates((full,), True, ("token_limit",)),)
+
+
+def test_call_pool_removes_revoked_dynamic_nodes_by_content_ref():
+    pool = CallMemoryPool()
+    post = replace(candidate("p", "公开原帖"), content_kind="post")
+    post = replace(post, object=replace(post.object, kind="dynamic_thread"))
+    comment = replace(candidate("c", "私有评论", truncated=True), object=post.object, content_kind="comment")
+    batch = MemoryCandidates((post, comment), True, ("token_limit",))
+    both = SelectedMemory(post.object, (*post.materials, *comment.materials), True)
+    pool.remember_selection(batch, SelectedMemories((both,), (), 0, True))
+
+    revoked = ExcludedMemory(comment.materials[0].content_ref, "access_revoked")
+    root = SelectedMemory(post.object, post.materials, False)
+    pool.discard_unavailable(SelectedMemories((root,), (revoked,), 0, True))
+    assert pool.candidates() == (MemoryCandidates((post,), True, ("token_limit",)),)

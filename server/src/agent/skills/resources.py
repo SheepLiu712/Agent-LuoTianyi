@@ -19,3 +19,4 @@ class SkillResources:
     media_resolver: MediaResolver
     characters: Mapping[str, CharacterProfile]
     chat_memory: Memory | None = None
+    index_dynamic_publications: bool = False

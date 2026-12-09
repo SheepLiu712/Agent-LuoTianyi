@@ -48,6 +48,8 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
     aliases = load_public_aliases(config.get("public_aliases_file"))
     if database.chat_rounds is None:
         raise RuntimeError("正式轮次记忆需要聊天轮次存储")
+    if database.dynamic_store is None:
+        raise RuntimeError("动态记忆需要正式动态权限读取")
     search_config = MemorySearchConfig(count_tokens=_reply_counter(config), **config["search"])
     max_candidates = config["max_candidates"]
     if type(max_candidates) is not int or not 0 < max_candidates <= search_config.max_candidates_limit:
@@ -68,5 +70,6 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
         character_ids=character_ids,
         search_config=search_config,
         reranker=reranker,
+        dynamic_permissions=database.dynamic_store,
         **profile_args,
     )

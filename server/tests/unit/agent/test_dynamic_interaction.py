@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic_reply import ReplyDynamicHandler
 from src.agent.handlers.stimulus.dynamic_observed import DynamicObservedHandler
@@ -58,30 +59,14 @@ class FakeDynamics:
 
 
 class FakeMemory:
-    def __init__(self, *, items=None, fail=False):
-        self.items = (
-            items
-            if items is not None
-            else [
-                {"memory_type": "user_memory", "content": "用户坚持下来了", "status": "written"},
-            ]
-        )
+    def __init__(self, *, fail=False):
         self.fail = fail
         self.calls = []
 
-    async def remember_event(self, invocation, *, event):
-        user_id, history, current_dialogue, commit = invocation.user_id, event.background, event.body, True
-        self.calls.append(
-            {
-                "user_id": user_id,
-                "history": history,
-                "current_dialogue": current_dialogue,
-                "commit": commit,
-            }
-        )
+    async def write_dynamic(self, invocation, kind, target_id):
+        self.calls.append({"user_id": invocation.user_id, "kind": kind, "target_id": target_id})
         if self.fail:
             raise RuntimeError("memory unavailable")
-        return {"payload": {"user_memory": []}, "items": self.items}
 
 
 class Sink:
@@ -118,13 +103,14 @@ def _observation(
 ) -> d.DynamicObserved:
     dynamic_id = "dyn-1"
     messages = messages or (_message(dynamic_id, text="今天其实有点紧张，不过也算坚持下来了。"),)
+    target = next(message for message in messages if message.message_id == (target_id or dynamic_id))
     return d.DynamicObserved(
         stimulus_id=str(uuid4()),
         schema_version=1,
         occurred_at=datetime.now(timezone.utc),
         source=d.StimulusSource.WORLD,
         target_character_ids=(CHARACTER_ID,),
-        user_id=None,
+        user_id=target.author_ref.actor_id,
         ephemeral=False,
         dynamic_id=dynamic_id,
         target_message_id=target_id or dynamic_id,
@@ -241,7 +227,7 @@ def test_comment_observation_can_be_ignored_explicitly():
     assert handling.emitted_plan_ids == ()
     assert fact.stimulus_id in handling.consumed_pending_stimulus_ids
     assert sink.plans == []
-    assert memory.calls[0]["current_dialogue"] == "加油，慢慢来。"
+    assert memory.calls == [{"user_id": USER_ID, "kind": "comment", "target_id": "comment-9"}]
 
 
 def test_comment_observation_replies_to_comment_parent():
@@ -307,19 +293,18 @@ def test_unavailable_reply_model_fails_without_faking_success():
     assert len(memory.calls) == 1
 
 
-def test_memory_failure_does_not_block_reply():
-    """记忆写入失败只记录，回复计划照常交付。"""
+def test_memory_failure_propagates_without_acknowledging_the_observation():
+    """记忆写入失败时由调用方结算失败，保留待写入状态。"""
     replier = FakeReplier()
     handler, _, _, _ = _handler(replier, memory=FakeMemory(fail=True))
     fact = _observation()
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    with pytest.raises(RuntimeError, match="memory unavailable"):
+        asyncio.run(handler.handle(request, _emitter(request, sink)))
 
-    assert handling.request_status is d.HandlingRequestStatus.COMPLETED
-    assert len(handling.emitted_plan_ids) == 1
-    assert len(sink.plans) == 1
+    assert sink.plans == []
 
 
 def test_reply_publish_failure_is_reported_without_effect():

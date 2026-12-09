@@ -29,20 +29,21 @@ def _startup_phase(name: str) -> None:
 
 _startup_phase("module-entered")
 
-from fastapi import HTTPException  # noqa: E402
-
 import server_main  # noqa: E402
 import src.agent.skills.expression.speaking.backend as speaking_backend  # noqa: E402
 import src.agent_runtime.agent_runtime as agent_runtime_module  # noqa: E402
 import src.server_runtime as server_runtime_module  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
 from src.application.server_lifecycle import ServerLifecycle  # noqa: E402
 from src.domain.call import omni  # noqa: E402
 from src.infrastructure.models.realtime_speech import RealtimeSpeechConfig  # noqa: E402
+
 from support.call_coherent_runtime import (  # noqa: E402
     DeterministicCallTTSModule,
     DeterministicLLMService,
     DeterministicVectorStore,
 )
+from support.dynamic_memory import PENDING_POST_ID, seed_pending_dynamic  # noqa: E402
 from support.offline_memory_models import EMBEDDING_DIMENSIONS  # noqa: E402
 from support.realtime_speech import FakeRealtimeSpeechSession, FakeRealtimeSpeechSessionFactory  # noqa: E402
 
@@ -133,6 +134,7 @@ def _runtime_config(root: Path) -> Path:
     }
     config["database"]["sql_db_folder"] = str(root / "db")
     config["database"]["sql_db_file"] = "calls.sqlite"
+    seed_pending_dynamic(root / "db/calls.sqlite")
     config["infrastructure"]["media_resolution"]["root"] = str(root / "media")
     resources = root / "resources"
     resources.mkdir(exist_ok=True)
@@ -322,6 +324,11 @@ def main() -> None:  # noqa: C901 - production-loopback support exposes bounded 
         return {
             "call_transport_available": (runtime.call_transport_available if runtime is not None else False),
             "provider_audio": provider.evidence() if provider is not None else [],
+            "published_dynamic_memory_status": (
+                runtime.database_manager.dynamic_store.read_memory_status("post", PENDING_POST_ID)
+                if runtime is not None
+                else None
+            ),
         }
 
     @server_main.app.get("/test/call_state/{call_id}")

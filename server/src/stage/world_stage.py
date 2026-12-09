@@ -145,7 +145,7 @@ class WorldStage:
             not isinstance(fact, d.Stimulus)
             or self._state is not StageState.ONLINE
             or fact.source is not d.StimulusSource.WORLD
-            or fact.user_id is not None
+            or (fact.user_id is not None and not isinstance(fact, d.DynamicObserved))
             or self.character_id not in fact.target_character_ids
             or fact.kind not in WORLD_ACTIVITY_STIMULUS_KINDS
             or fact.stimulus_id in self._pending
