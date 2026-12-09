@@ -30,7 +30,6 @@ from .contracts import (
     MemoryNodeRef,
     MemoryQuery,
     MemorySelectionContext,
-    MemorySourceRef,
     MemoryWriteResult,
     ProfileCommitResult,
     ProfileHistory,
@@ -156,15 +155,6 @@ class Memory:
         except Exception as exc:
             logger.error("memory write failed: %s", type(exc).__name__)
             raise
-
-    async def resume_dynamic_ancestor(self, access: MemoryAccess, source_ref: MemorySourceRef) -> bool:
-        """调用方确认正式来源仍可访问后，复用已接纳的祖先及其冻结索引。"""
-        if access.character_id not in self._character_ids:
-            raise PermissionError("unknown character")
-        if source_ref.namespace not in ("dynamic_post", "dynamic_comment"):
-            raise ValueError("dynamic ancestor requires a dynamic source")
-        identifier(source_ref.record_id, "record_id")
-        return await self._store.resume_dynamic_source(access.character_id, source_ref.namespace, source_ref.record_id)
 
     async def search(
         self,

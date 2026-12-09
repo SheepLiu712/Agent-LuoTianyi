@@ -1462,39 +1462,3 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
         assert not ctx.call_memory.snapshot()
     finally:
         await ctx.close()
-
-
-async def test_authorized_comment_reuses_already_accepted_root_after_visibility_tightens(setup):
-    configure, _ = setup
-    env, engine = configure()
-    dynamics = env.database.dynamic_store
-    ok, _, post = dynamics.create_dynamic(
-        author_type="agent", author_id=CHARACTER, visibility="global", content="出游计划"
-    )
-    assert ok
-    ctx = env.context()
-    try:
-        writer = env.workflow.writer
-        invocation = handling_invocation(base_request(ctx), ctx)
-        await writer.write_dynamic(invocation, "post", post["id"])
-        (root,) = records(engine, contents)
-        with env.database.open_sql_session() as db:
-            saved = db.get(DynamicPost, post["id"])
-            saved.visibility, saved.owner_user_id = "private", USER
-            db.commit()
-        ok, _, comment = dynamics.create_dynamic_comment(
-            dynamic_id=post["id"], owner_user_id=USER, author_type="user", author_id=USER, content="新的授权评论"
-        )
-        assert ok
-        await writer.write_dynamic(invocation, "comment", comment["id"])
-        assert dynamics.read_memory_status("comment", comment["id"]) == "written"
-        nodes = {node["content_kind"]: node for node in records(engine, contents)}
-        assert nodes["post"] == root
-        assert nodes["comment"]["reply_to_content_id"] == root["id"]
-        with env.database.open_sql_session() as db:
-            db.get(DynamicComment, comment["id"]).content = "修改正式来源正文"
-            db.commit()
-        with pytest.raises(MemoryConflictError):
-            await writer.write_dynamic(invocation, "comment", comment["id"])
-    finally:
-        await ctx.close()

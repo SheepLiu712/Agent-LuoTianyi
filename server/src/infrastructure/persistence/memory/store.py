@@ -180,15 +180,6 @@ class MemoryStore:
         await asyncio.to_thread(self._vector_index.upsert, fragments, vectors, nodes)
         await asyncio.to_thread(self._sql.finish_index, {node["id"] for node in nodes}, terms)
 
-    async def resume_dynamic_source(self, owner: str, namespace: str, record_id: str) -> bool:
-        nodes, fragments = await asyncio.to_thread(self._sql.accepted_dynamic, owner, namespace, record_id)
-        if not nodes:
-            return False
-        if not fragments:
-            raise IndexConfigurationConflict("accepted dynamic source has no projection")
-        await self._ensure_index(nodes, fragments)
-        return True
-
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
         return await asyncio.to_thread(self._sql.snapshot)

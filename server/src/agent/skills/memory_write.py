@@ -115,11 +115,8 @@ class MemoryWriteSkill:
         )
         post_ref = MemorySourceRef("dynamic_post", chain[0]["id"])
         access = MemoryAccess(invocation.character_id, invocation.user_id)
-        for row in chain[:-1]:
-            source = MemorySourceRef("dynamic_post" if row["kind"] == "post" else "dynamic_comment", row["id"])
-            if not await self._memory.resume_dynamic_ancestor(access, source):
-                await self._memory.write(access, _dynamic_input(access.character_id, post_ref, row))
-        await self._memory.write(access, _dynamic_input(access.character_id, post_ref, chain[-1]))
+        for row in chain:
+            await self._memory.write(access, _dynamic_input(access.character_id, post_ref, row))
         mark = (
             self._dynamics.update_dynamic_post_memory_state
             if kind == "post"
