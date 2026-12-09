@@ -8,7 +8,12 @@ from .contracts import MemoryAccess, MemoryNodeRef, MemoryQuery
 
 
 def validate_query(
-    access: MemoryAccess, query: MemoryQuery, characters: frozenset[str], limit: int, maximum: int, association: str
+    access: MemoryAccess,
+    query: MemoryQuery,
+    characters: frozenset[str],
+    limit: int | None,
+    maximum: int,
+    association: str,
 ) -> None:
     """在任何模型调用前检查读取参数与角色范围。"""
     if not isinstance(access, MemoryAccess) or not isinstance(query, MemoryQuery):
@@ -17,9 +22,9 @@ def validate_query(
     identifier(access.user_id, "user_id", optional=True)
     if access.character_id not in characters:
         raise PermissionError("unknown character")
-    if association not in ("none", "context"):
-        raise ValueError("complete_object belongs to the citywalk implementation")
-    if type(limit) is not int or not 0 < limit <= maximum:
+    if association not in ("none", "context", "complete_object"):
+        raise ValueError("unsupported association")
+    if association != "complete_object" and (type(limit) is not int or not 0 < limit <= maximum):
         raise ValueError("max_candidates must be an explicit positive integer within configured limit")
     timestamp(query.now)
     if query.now is None:
@@ -29,12 +34,14 @@ def validate_query(
     ZoneInfo(query.timezone)
     validate_filters(access, query)
     validate_target(query)
+    if association == "complete_object":
+        validate_complete_object(query, limit)
 
 
 def validate_target(query: MemoryQuery) -> None:
     if not isinstance(query.text, str):
         raise TypeError("query.text must be a string")
-    if not query.text.strip() and query.object_ref is None and query.song_id is None:
+    if not query.text.strip() and all(ref is None for ref in (query.object_ref, query.song_id, query.event_id)):
         raise ValueError("text must be nonblank unless reading an explicit object")
     if query.object_ref is not None:
         if not isinstance(query.object_ref, MemoryNodeRef) or query.object_ref.node_type != "object":
@@ -46,7 +53,7 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
     """过滤条件只缩小范围；日期不接受 datetime 冒充 date。"""
     for values, allowed, name in (
         (query.scopes, {"public", "character", "user"}, "scopes"),
-        (query.kinds, {"chat_round", "proactive", "fact", "song"}, "kinds"),
+        (query.kinds, {"chat_round", "proactive", "fact", "song", "citywalk"}, "kinds"),
     ):
         if not isinstance(values, tuple) or any(not isinstance(v, str) or v not in allowed for v in values):
             raise ValueError(f"invalid {name}")
@@ -54,16 +61,26 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
             raise ValueError(f"duplicate {name}")
     if not query.scopes or ("user" in query.scopes and access.user_id is None):
         raise ValueError("scopes must be nonempty and user scope requires a user")
-    if query.event_id is not None:
-        raise ValueError("event filter requires citywalk integration")
-    if query.song_id is not None:
-        identifier(query.song_id, "song_id")
-        if query.object_ref is not None:
-            raise ValueError("specify only one exact target")
+    identifier(query.event_id, "event_id", optional=True)
+    identifier(query.song_id, "song_id", optional=True)
+    if sum(target is not None for target in (query.object_ref, query.song_id, query.event_id)) > 1:
+        raise ValueError("specify only one exact target")
     if any(d is not None and type(d) is not date for d in (query.date_from, query.date_to)):
         raise TypeError("date bounds must be date or None")
     if query.date_from and query.date_to and query.date_from > query.date_to:
         raise ValueError("date bounds reversed")
+
+
+def validate_complete_object(query: MemoryQuery, limit: int | None) -> None:
+    if (
+        limit is not None
+        or query.object_ref is None
+        or query.text != ""
+        or query.date_from is not None
+        or query.date_to is not None
+        or query.kinds not in ((), ("citywalk",))
+    ):
+        raise ValueError("complete_object requires only a citywalk object reference and max_candidates=None")
 
 
 def visible(row: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
@@ -88,6 +105,8 @@ def matches(row: dict, obj: dict, query: MemoryQuery) -> bool:
     if query.object_ref and obj["id"] != query.object_ref.node_id:
         return False
     if query.song_id is not None and (obj["kind"] != "song" or obj["source_record_id"] != query.song_id):
+        return False
+    if query.event_id is not None and (obj["kind"] != "citywalk" or obj["source_record_id"] != query.event_id):
         return False
     if query.kinds and obj["kind"] not in query.kinds:
         return False

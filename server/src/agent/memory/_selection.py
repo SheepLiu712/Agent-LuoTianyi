@@ -8,7 +8,7 @@ from src.infrastructure.persistence.memory.records import ContentRow, MemorySnap
 from src.infrastructure.persistence.memory.store import MemoryStore
 
 from ._input import identifier, material, source
-from ._presentation import MemorySearchConfig, candidate
+from ._presentation import MemorySearchConfig, candidate, citywalk_order
 from ._query import visible
 from .contracts import (
     ExcludedMemory,
@@ -130,7 +130,7 @@ def _group(
     objects = {row["id"]: row for row in snapshot.objects}
     contents = {row["id"]: row for row in snapshot.contents}
     scopes = ("public", "character", "user")
-    grouped: dict[MemoryNodeRef, list[tuple[int, MemoryCandidate]]] = {}
+    grouped: dict[MemoryNodeRef, list[tuple[tuple, MemoryCandidate]]] = {}
     by_content: dict[MemoryNodeRef, list[MemoryCandidate]] = {}
     excluded = []
     for item in items:
@@ -161,12 +161,13 @@ def _group(
         if not kept.materials:
             excluded.append(ExcludedMemory(ref, "already_in_context"))
             continue
-        grouped.setdefault(stored.object.ref, []).append((row["position"], kept))
+        order = citywalk_order(row) if obj["kind"] == "citywalk" else (row["position"], row["id"])
+        grouped.setdefault(stored.object.ref, []).append((order, kept))
     return tuple(_merge(group) for group in grouped.values()), excluded
 
 
 def _merge(group: list[tuple[int, MemoryCandidate]]) -> SelectedMemory:
-    group.sort(key=lambda entry: (entry[0], entry[1].materials[0].content_ref.node_id))
+    group.sort(key=lambda entry: entry[0])
     return SelectedMemory(
         group[0][1].object,
         tuple(entry for _, item in group for entry in item.materials),

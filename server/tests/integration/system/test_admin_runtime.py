@@ -837,7 +837,7 @@ def test_validator_rejects_non_boolean_world_task_enabled(tmp_path, monkeypatch,
     assert any(item["name"] == f"world.{task}.enabled" and item["status"] == "error" for item in result["items"])
 
 
-def test_mixed_citywalk_warning_preserves_requested_enabled_and_amap_requirement(tmp_path, monkeypatch):
+def test_citywalk_with_legacy_vectors_disabled_still_requires_amap(tmp_path, monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
     config = minimal_config(tmp_path)
@@ -847,8 +847,8 @@ def test_mixed_citywalk_warning_preserves_requested_enabled_and_amap_requirement
     result = validator.validate(config)
 
     assert result["core_ok"] is True
-    warning = next(item for item in result["items"] if item["name"] == "citywalk.vector_projection")
-    assert warning["status"] == "warning"
+    citywalk = next(item for item in result["items"] if item["name"] == "citywalk")
+    assert citywalk["status"] == "ok"
     assert validator.apply_world_disablements(config, result)["world"]["citywalk"]["enabled"] is True
     monkeypatch.delenv("AMAP_KEY")
     assert validator.validate(config)["core_ok"] is False

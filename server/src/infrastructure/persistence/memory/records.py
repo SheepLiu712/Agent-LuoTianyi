@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
+from typing_extensions import NotRequired
+
 
 class ObjectRow(TypedDict):
     """对象表完整记录；时间为 UTC ISO 8601 字符串，未知发生时间为空。"""
@@ -42,6 +44,7 @@ class MaterialMapItem(TypedDict):
     occurred_at: str | None
     start: int
     end: int
+    report_id: NotRequired[str]
 
 
 class ContentRow(TypedDict):

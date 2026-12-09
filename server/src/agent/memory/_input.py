@@ -36,12 +36,23 @@ def source(value):
     if not isinstance(value, MemorySourceRef):
         raise TypeError("source_ref must be MemorySourceRef")
     choice(
-        value.namespace, "source namespace", ("chat_message", "chat_round", "accepted_fact", "legacy_memory", "song")
+        value.namespace,
+        "source namespace",
+        (
+            "chat_message",
+            "chat_round",
+            "accepted_fact",
+            "legacy_memory",
+            "song",
+            "citywalk_event",
+            "citywalk_report",
+            "citywalk_material",
+        ),
     )
     identifier(value.record_id, "record_id")
 
 
-def material(value):
+def material(value, *, citywalk=False):
     if not isinstance(value, TextMemoryMaterial):
         raise TypeError("materials must contain TextMemoryMaterial")
     source(value.source_ref)
@@ -52,7 +63,11 @@ def material(value):
     identifier(value.speaker_id, "speaker_id", optional=value.speaker is None)
     if value.speaker is None and value.speaker_id is not None:
         raise ValueError("speaker and speaker_id must both be present or absent")
-    if value.citywalk_role is not None:
+    if citywalk:
+        choice(value.citywalk_role, "citywalk_role", ("summary", "observation"))
+        if value.source_ref.namespace != "citywalk_material" or value.speaker is not None:
+            raise ValueError("citywalk materials require citywalk_material and no speaker")
+    elif value.citywalk_role is not None:
         raise ValueError("citywalk_role is not supported for this input")
 
 
@@ -121,16 +136,31 @@ def validate_song(value):
             identifier(item, key)
 
 
+def validate_citywalk(value):
+    identifier(value.event_id, "event_id")
+    source(value.source_ref)
+    if value.source_ref.namespace != "citywalk_report" or value.visibility != "character_private":
+        raise ValueError("citywalk requires citywalk_report and character_private")
+
+
+def validate_kind(value):
+    if value.kind == "citywalk":
+        validate_citywalk(value)
+    elif value.event_id is not None:
+        raise ValueError("event_id belongs to citywalk")
+    if value.dynamic_link is not None:
+        raise ValueError("dynamic_link must be None for this input")
+
+
 def validate(access, value, character_ids):
     if not isinstance(access, MemoryAccess) or not isinstance(value, MemoryInput):
         raise TypeError("write requires MemoryAccess and MemoryInput")
-    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact", "song"))
+    choice(value.kind, "memory input kind", ("chat_round", "proactive", "accepted_fact", "song", "citywalk"))
     access_scope(access, value, character_ids)
     timestamp(value.occurred_at)
     if value.occurred_at is None and value.kind != "song":
         raise ValueError("new memory requires occurred_at")
-    if value.event_id is not None or value.dynamic_link is not None:
-        raise ValueError("event_id and dynamic_link must be None for this input")
+    validate_kind(value)
     if not isinstance(value.materials, tuple):
         raise TypeError("materials must be a tuple")
     if value.kind == "song":
@@ -138,11 +168,12 @@ def validate(access, value, character_ids):
     if not value.materials:
         raise ValueError("materials must not be empty")
     for item in value.materials:
-        material(item)
+        material(item, citywalk=value.kind == "citywalk")
     refs = [m.source_ref for m in value.materials]
     if len(set(refs)) != len(refs):
         raise ValueError("duplicate material source")
-    input_kind(value)
+    if value.kind != "citywalk":
+        input_kind(value)
 
 
 def canonical_json(value):
@@ -156,6 +187,8 @@ def canonical_json(value):
 
 
 def contents(value):
+    if value.kind == "citywalk":
+        return [(item.citywalk_role, [i]) for i, item in enumerate(value.materials)]
     if value.kind == "chat_round":
         groups = [("user_turn", "user"), ("character_turn", "character")]
     else:

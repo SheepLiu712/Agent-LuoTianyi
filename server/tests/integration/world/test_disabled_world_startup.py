@@ -1,5 +1,6 @@
 """真实 WorldRuntime/Clock/Task 的关闭与依赖降级；不改任务执行算法。"""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -57,7 +58,7 @@ async def test_all_disabled_world_is_valid_and_creates_no_tasks_or_timer_actions
 
 
 @pytest.mark.asyncio
-async def test_vector_disabled_citywalk_keeps_registration_but_skips_before_side_effects(tmp_path, monkeypatch):
+async def test_citywalk_remains_scheduled_and_submits_fact_with_legacy_vectors_disabled(tmp_path, monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
@@ -82,14 +83,28 @@ async def test_vector_disabled_citywalk_keeps_registration_but_skips_before_side
     }
     observations = []
 
+    async def submit(fact):
+        observations.append(fact)
+        return True
+
     async def get_world_stage(*args, **kwargs):
-        observations.append("unexpected")
-        raise AssertionError("disabled citywalk must not submit a world observation")
+        return SimpleNamespace(fact_sink=SimpleNamespace(submit=submit))
 
-    def forbidden_run(*args, **kwargs):
-        pytest.fail("disabled citywalk must not execute the report/ingestor workflow")
-
-    monkeypatch.setattr(CitywalkRuntimeService, "run_once", forbidden_run)
+    path = tmp_path / "citywalk_report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "event_id": "walk",
+                "report_id": "report",
+                "created_at": "2026-11-01T10:00:00+08:00",
+                "overview": {"selected_destination": "武康路"},
+                "summary": "经过武康路",
+                "event_cards": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(CitywalkRuntimeService, "run_once", lambda self: path)
     models = SimpleNamespace(register_llm_module=lambda *args: object(), register_vlm_module=lambda *args: object())
     system = SimpleNamespace(
         agent_runtime=SimpleNamespace(
@@ -106,25 +121,15 @@ async def test_vector_disabled_citywalk_keeps_registration_but_skips_before_side
         assert len(world.citywalk_tasks) == 1
         task = world.citywalk_tasks[0]
         assert task.event_store is events
-        assert task.citywalk_service is None
+        assert task.citywalk_service is not None
         assert task.get_task_params() == {"interval_seconds": 123, "run_immediately": False}
         assert set(world.world_clock._interval_actions) == {"try_citywalk:luotianyi"}
         result = await task.run_once()
-        assert result.ok is True and result.skipped is True
-        assert result.message == "citywalk service is unavailable"
-        assert result.data == {}
-        assert observations == []
+        assert result.ok is True and result.data["observation_submitted"]
+        assert [fact.fact.fact_id for fact in observations] == ["citywalk:walk"]
+        assert observations[0].evidence_refs[0].evidence_id == str(path.resolve())
         with events.sql_session_factory() as session:
-            assert session.query(Event).count() == 0
-        assert not (tmp_path / "citywalk_reports").exists()
-
-        # 新实例向量恢复时保留原真实服务，未把 requested 开关写成 false。
-        system.agent_runtime.vector_store = SimpleNamespace(enabled=True)
-        restored = WorldRuntime(config)
-        restored.wire_dependencies(server_runtime=system)
-        assert restored.citywalk_tasks[0].citywalk_service is not None
-        assert restored.citywalk_tasks[0].get_task_params() == task.get_task_params()
-        await restored.stop_background_services()
+            assert session.query(Event).one().title == "武康路"
     finally:
         await world.stop_background_services()
         vectors.close()

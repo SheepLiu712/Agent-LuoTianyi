@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -133,8 +135,8 @@ class CitywalkTask(WorldTask):
         if not output_path:
             return WorldTaskResult.skipped_result(self.task_name, "citywalk did not produce a diary")
 
-        overview = self._normalize_overview(output_path)
-        report = self._load_citywalk_report(output_path) if Path(output_path).suffix.lower() == ".json" else {}
+        report = self._load_citywalk_report(output_path)
+        overview = self.build_observation_summary(report)
         destination = report.get("overview", {}).get("selected_destination") or "城市漫步"
         if self.event_store is not None:
             await self.event_store.add_event(
@@ -143,12 +145,12 @@ class CitywalkTask(WorldTask):
                     "title": destination,
                     "description": overview,
                     "event_type": UnifiedEventType.TRAVEL.value,
-                    "start_datetime": datetime.now(),
+                    "start_datetime": datetime.fromisoformat(report["created_at"]),
                     "is_recurring": False,
                     "source": "world_citywalk",
                 }
             )
-        submitted = await self._submit_observation(output_path)
+        submitted = await self._submit_observation(Path(output_path), report)
         return WorldTaskResult.success(
             self.task_name,
             "citywalk completed",
@@ -156,14 +158,12 @@ class CitywalkTask(WorldTask):
             observation_submitted=submitted,
         )
 
-    async def _submit_observation(self, output_path: Any) -> bool:
+    async def _submit_observation(self, path: Path, report: dict[str, Any]) -> bool:
         """把「散步完成」投递为世界观察事实，并登记发布回写。"""
         stage, character_id = await self._world_stage()
         if stage is None:
-            self.logger.warning(f"WorldStage 不可用，散步事实未投递：{output_path}")
+            self.logger.warning(f"WorldStage 不可用，散步事实未投递：{path}")
             return False
-        path = Path(str(output_path))
-        report = self._load_citywalk_report(path)
         fact = self._build_observation(character_id, path, report)
         subscriber = CitywalkReportWriteBack(path)
         if self.settlements is not None:
@@ -172,14 +172,13 @@ class CitywalkTask(WorldTask):
             return True
         if self.settlements is not None:
             self.settlements.discard(fact.stimulus_id)
-        self.logger.warning(f"散步事实被 WorldStage 拒绝：{output_path}")
+        self.logger.warning(f"散步事实被 WorldStage 拒绝：{path}")
         return False
 
     async def _world_stage(self) -> tuple[WorldStage | None, str]:
         """取得本角色长期 WorldStage；运行时不支持时返回 None。"""
         server_runtime = self.server_runtime
-        agent_runtime = getattr(server_runtime, "agent_runtime", None)
-        character_id = str(getattr(agent_runtime, "default_character_id", None) or self.character_id)
+        character_id = self.character_id
         get_world_stage = getattr(server_runtime, "get_world_stage", None)
         if not callable(get_world_stage):
             return None, character_id
@@ -187,19 +186,19 @@ class CitywalkTask(WorldTask):
 
     def _build_observation(self, character_id: str, path: Path, report: dict[str, Any]) -> d.WorldObservation:
         """把报告规范化为不携带机械细节的世界事实。"""
-        now = datetime.now(timezone.utc)
+        occurred_at = datetime.fromisoformat(report["created_at"])
         return d.WorldObservation(
             stimulus_id=str(uuid4()),
             schema_version=1,
-            occurred_at=now,
+            occurred_at=occurred_at,
             source=d.StimulusSource.WORLD,
             target_character_ids=(character_id,),
             user_id=None,
             ephemeral=False,
             observation_kind=d.WorldObservationKind(value=CITYWALK_OBSERVATION_KIND),
-            fact=d.WorldFact(fact_id=f"citywalk:{path}", summary=self.build_observation_summary(report)),
-            evidence_refs=(),
-            world_revision=int(now.timestamp()),
+            fact=d.WorldFact(fact_id=f"citywalk:{report['event_id']}", summary=self.build_observation_summary(report)),
+            evidence_refs=(d.EvidenceRef(evidence_id=str(path.resolve())),),
+            world_revision=int(time()),
         )
 
     @staticmethod
@@ -217,8 +216,8 @@ class CitywalkTask(WorldTask):
                 parts.append(f"{label}：{overview[key]}")
         if report.get("places"):
             parts.append(f"经过：{'、'.join(report['places'])}")
-        if report.get("diary_text"):
-            parts.append(str(report["diary_text"]).strip())
+        if report.get("summary"):
+            parts.append(report["summary"])
         for card in report.get("event_cards", []):
             place = card.get("poi", {}).get("name", "")
             activities = "；".join(
@@ -236,13 +235,8 @@ class CitywalkTask(WorldTask):
         try:
             from src.world.citywalk.runtime_scheduler import CitywalkRuntimeService
 
-            agent_runtime = getattr(self.server_runtime, "agent_runtime", None)
-            vector_store = getattr(agent_runtime, "vector_store", None)
-            if vector_store is None:
-                self.logger.warning("Citywalk task skipped: vector store is unavailable.")
-                return None
             llm_modules = self._build_llm_modules()
-            return CitywalkRuntimeService(self.config, vector_store, llm_client=llm_modules)
+            return CitywalkRuntimeService(self.config, llm_client=llm_modules)
         except Exception as exc:
             self.logger.warning(f"Citywalk task initialization skipped: {exc}")
             return None
@@ -317,7 +311,15 @@ class CitywalkTask(WorldTask):
             data["dynamic_content"] = content
             if dynamic_id:
                 data["dynamic_id"] = str(dynamic_id)
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary: Path | None = None
+            try:
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+                    temporary = Path(output.name)
+                    json.dump(data, output, ensure_ascii=False, indent=2)
+                temporary.replace(path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
         except Exception as exc:
             get_logger(__name__).warning(f"Failed to write citywalk dynamic content back to report: {exc}")
 

@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Literal
 
 MemoryVisibility = Literal["user_character_private", "user_private", "character_private", "public"]
-MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact", "song"]
+MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact", "song", "citywalk"]
 
 
 class MemoryConflictError(ValueError):
@@ -48,7 +48,16 @@ class ProfileCommitResult:
 
 @dataclass(frozen=True)
 class MemorySourceRef:
-    namespace: Literal["chat_message", "chat_round", "accepted_fact", "legacy_memory", "song"]
+    namespace: Literal[
+        "chat_message",
+        "chat_round",
+        "accepted_fact",
+        "legacy_memory",
+        "song",
+        "citywalk_event",
+        "citywalk_report",
+        "citywalk_material",
+    ]
     record_id: str
 
 
@@ -83,7 +92,7 @@ class MemoryInput:
     visibility: MemoryVisibility
     occurred_at: datetime | None
     materials: tuple[TextMemoryMaterial | SongMemoryMaterial, ...]
-    event_id: None
+    event_id: str | None
     dynamic_link: None
 
 
@@ -100,8 +109,10 @@ class MemoryWriteResult:
     status: Literal["created", "unchanged"]
 
 
-MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song"]
-MemoryContentKind = Literal["user_turn", "character_turn", "statement", "song_identity", "introduction", "lyrics"]
+MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song", "citywalk"]
+MemoryContentKind = Literal[
+    "user_turn", "character_turn", "statement", "song_identity", "introduction", "lyrics", "summary", "observation"
+]
 
 
 @dataclass(frozen=True)

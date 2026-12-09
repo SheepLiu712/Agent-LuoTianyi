@@ -26,8 +26,11 @@ def assemble_batch(
     input_hash: str,
     entries: list[tuple[str, str, list[MaterialMapItem]]],
     chunker: str,
+    event_id: str | None = None,
 ) -> MemoryWriteBatch:
     object_id, acceptance_id = batch_identity(None if kind == "song" else owner, namespace, source_id)
+    if event_id is not None:
+        object_id, _ = batch_identity(owner, "citywalk_event", event_id)
     now = datetime.now(timezone.utc).isoformat()
     obj: ObjectRow = {
         "id": object_id,
@@ -35,8 +38,8 @@ def assemble_batch(
         "owner_character_id": owner,
         "subject_user_id": subject,
         "visibility": visibility,
-        "source_namespace": namespace,
-        "source_record_id": source_id,
+        "source_namespace": "citywalk_event" if event_id is not None else namespace,
+        "source_record_id": event_id if event_id is not None else source_id,
         "occurred_at": occurred_at,
         "created_at": now,
     }
@@ -52,9 +55,17 @@ def assemble_batch(
     }
     nodes: list[ContentRow] = []
     for position, (content_kind, text, mapping) in enumerate(entries):
+        content_id = str(uuid5(NAMESPACE_URL, acceptance_id + ":" + content_kind))
+        content_time = occurred_at
+        if event_id is not None:
+            material = mapping[0]
+            identity = json.dumps([owner, "citywalk_material", material["source_record_id"]], ensure_ascii=False)
+            content_id = str(uuid5(NAMESPACE_URL, "memory-content:" + identity))
+            content_time = material["occurred_at"]
+            material["report_id"] = source_id
         nodes.append(
             {
-                "id": str(uuid5(NAMESPACE_URL, acceptance_id + ":" + content_kind)),
+                "id": content_id,
                 "object_id": object_id,
                 "acceptance_id": acceptance_id,
                 "content_kind": content_kind,
@@ -65,7 +76,7 @@ def assemble_batch(
                 "content": text,
                 "material_map": mapping,
                 "reply_to_content_id": None,
-                "occurred_at": occurred_at,
+                "occurred_at": content_time,
                 "created_at": now,
                 "index_state": "pending",
                 "index_config_hash": None,

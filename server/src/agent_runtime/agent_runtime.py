@@ -207,7 +207,9 @@ class AgentRuntime:
     def _build_agents(self, first_login_names: tuple[str, ...]) -> dict[str, Agent]:
         """完整构造所有角色门面后一次性发布，避免暴露半装配状态。"""
         world_activity = WorldActivityHandler(
-            branches={CITYWALK_OBSERVATION_KIND: CitywalkObservationHandler(self.skills.dynamic)}
+            branches={
+                CITYWALK_OBSERVATION_KIND: CitywalkObservationHandler(self.skills.dynamic, self.skills.memory_write)
+            }
         )
         agents: dict[str, Agent] = {}
         for character_id in self.character_ids:

@@ -82,7 +82,7 @@ async def rebuild_index(
         accepted = [n for n in snapshot.contents if n["acceptance_id"] == acceptance_id]
         ids = {n["id"] for n in accepted}
         fragments = [r for r in snapshot.chunks if r["content_id"] in ids]
-        await store._index(acceptance_id, accepted, fragments)
+        await store._index(accepted, fragments)
     for batch in batches:
         await store._index_song_batch(batch)
     rebuilt_ids = {n["id"] for n in nodes}

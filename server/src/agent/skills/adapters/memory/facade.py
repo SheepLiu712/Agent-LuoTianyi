@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 from src.domain import MemoryContext, MemoryHit
@@ -64,26 +63,6 @@ class AgentMemory:
         if memory_store is None:
             raise RuntimeError("MemoryStore has not been initialized.")
         return memory_store
-
-    async def citywalk_memory_on(self, day: date) -> MemoryContext:
-        """按日期召回角色漫步经历；长期检索关闭时为空，不访问正本。"""
-        if not self.vector_store.enabled:
-            return MemoryContext()
-        events = await asyncio.to_thread(
-            self.database_manager.event_store.get_citywalk_events, self.owner_character_id, day
-        )
-        return MemoryContext(
-            tuple(
-                MemoryHit(
-                    rendered_text=f"{day:%Y-%m-%d} {event['title']}：{event['description']}",
-                    score=1.0,
-                    query="/YesterdayCityWalk",
-                    source="citywalk_event",
-                    source_record_id=event["id"],
-                )
-                for event in events
-            )
-        )
 
     @measure_retrieval
     async def search_memory_context_for_topic(

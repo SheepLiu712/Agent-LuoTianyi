@@ -172,7 +172,7 @@ class ChatPreprocessingHandler:
         invocation = handling_invocation(request, plans.context)
         message = round_message(entry, "user", invocation.require_user_id())
         query = chat_search_text(entry, plans.context.conversation.read())
-        candidates = await self._memory.search(invocation, query, request.interaction)
+        candidates = await self._memory.search(invocation, query, request.interaction, entry.content.text)
         self._buffer.put(plans.context, request.stimulus.stimulus_id, PreparedMemory(candidates, message))
 
 
@@ -331,8 +331,8 @@ class ChatReplyHandler:
             memory_hits = []
             if memory is not None:
                 with chat_phase("retrieval"):
-                    memory_hits = await memory.select(
-                        invocation, tuple(item.candidates for item in prepared), reply_topic, snapshot, user
+                    memory_hits = await memory.select_chat(
+                        invocation, prepared, reply_topic, snapshot, user, request.interaction
                     )
             formal = await self._generate_reply(
                 invocation,

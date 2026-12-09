@@ -135,13 +135,7 @@ class MemoryStore:
             created, nodes, fragments = await asyncio.to_thread(
                 self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments
             )
-            ready = all(n["index_state"] == "ready" for n in nodes) and all(
-                f["index_state"] == "ready" for f in fragments
-            )
-            if ready:
-                await asyncio.to_thread(self._vector_index.verify, fragments, nodes)
-            else:
-                await self._index(batch.acceptance["id"], nodes, fragments)
+            await self._ensure_index(nodes, fragments)
             return StoredWriteResult(batch.obj["id"], tuple(n["id"] for n in nodes), created)
         except (Exception, asyncio.CancelledError) as exc:
             logger.error(
@@ -165,13 +159,26 @@ class MemoryStore:
             raise ValueError("duplicate content ID")
         return [fragment_row(fragment, self._config.config_hash) for fragment in expected]
 
-    async def _index(self, acceptance_id: str, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
+    async def _ensure_index(self, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
+        ready = [node for node in nodes if node["index_state"] == "ready"]
+        ready_ids = {node["id"] for node in ready}
+        if ready:
+            await asyncio.to_thread(
+                self._vector_index.verify, [row for row in fragments if row["content_id"] in ready_ids], ready
+            )
+        if len(ready) != len(nodes):
+            await self._index(
+                [node for node in nodes if node["id"] not in ready_ids],
+                [row for row in fragments if row["content_id"] not in ready_ids],
+            )
+
+    async def _index(self, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
         """依次完成嵌入、Chroma 写入核对及 SQL 就绪提交；失败交由 write 记录。"""
         response = await self._embeddings.aembed_documents([f["chunk_text"] for f in fragments])
         vectors = normalized_vectors(fragments, response, self._config.dimensions)
         terms = lexical_rows(fragments)
         await asyncio.to_thread(self._vector_index.upsert, fragments, vectors, nodes)
-        await asyncio.to_thread(self._sql.finish_index, acceptance_id, terms)
+        await asyncio.to_thread(self._sql.finish_index, {node["id"] for node in nodes}, terms)
 
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""

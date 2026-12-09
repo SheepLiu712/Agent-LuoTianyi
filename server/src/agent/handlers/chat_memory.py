@@ -1,11 +1,13 @@
 """聊天和主动发言的候选交接、轮次结算及待写入恢复。"""
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from typing import Literal
 from weakref import WeakKeyDictionary, WeakValueDictionary
+from zoneinfo import ZoneInfo
 
 from src.agent.context import InteractionContext
 from src.agent.context.models import ConversationEntry, ConversationSnapshot, UserContextSnapshot
@@ -31,6 +33,72 @@ from src.infrastructure.persistence.chat_rounds import (
 )
 from src.utils.enum_type import ConversationSource
 from src.utils.owned_operation import complete_owned
+
+_RELATIVE_DAYS = {"今天": 0, "昨天": 1, "前天": 2}
+_DATE_PATTERN = re.compile(
+    r"(?<![大前明])(?:今天|昨天|前天)|(?<![0-9])(?P<year>[0-9]{4})[-/.](?P<month>[0-9]{1,2})[-/.]"
+    r"(?P<day>[0-9]{1,2})(?![0-9])|(?:(?P<cn_year>[0-9]{4})年)?"
+    r"(?P<cn_month>[0-9]{1,2})月(?P<cn_day>[0-9]{1,2})[日号]"
+)
+_FULL_EXPERIENCE = re.compile(r"完整|全部|所有|整个|从头到尾|全程|详细讲讲")
+_CITYWALK_NOUN = re.compile(r"漫步|散步|逛街")
+_WALK_REFERENCE = re.compile(r"漫步|散步|逛街|见闻|经历|行程|过程|那次|这次|那一趟|这一趟")
+
+_WALK_DETAIL = re.compile(r"(?:买了什么|买了啥|看到了什么|见到了什么|吃了什么|喝了什么)[？?。！!\s]*$")
+_PLACE_QUERY_FRAME = re.compile(
+    r"从头到尾|详细讲讲|能不能|可以|告诉我|回顾一下|说一下|讲一下|"
+    r"讲讲|说说|那一次|这一次|那次|这次|那一趟|这一趟|刚才|"
+    r"城市漫步|漫步|散步|逛街|完整|全部|所有|整个|全程|经历|过程|见闻|行程|"
+    r"请|[，。？！、,.?!：:\s]"
+)
+_PLACE_SUFFIX = re.compile(r"(?:店|馆|公园|广场|商场|市场|剧院|寺|桥|路|街|巷)$")
+_CITYWALK_NOT_FOUND = "没有找到符合所提地点或日期的城市漫步，请向用户确认地点或日期。"
+_CITYWALK_AMBIGUOUS = "找到多次符合条件的城市漫步，请询问用户具体地点或日期以区分活动。"
+
+
+def full_experience_requested(text: str) -> bool:
+    return bool(_FULL_EXPERIENCE.search(text) and _WALK_REFERENCE.search(text))
+
+
+def citywalk_place_clue(text: str) -> str:
+    text = _DATE_PATTERN.sub("", _WALK_DETAIL.sub("", text))
+    return _PLACE_QUERY_FRAME.sub("", text).strip("的在到去于吗呢吧")
+
+
+def names_citywalk_or_place(text: str, clue: str) -> bool:
+    return bool(_CITYWALK_NOUN.search(text) or _PLACE_SUFFIX.search(clue))
+
+
+def explicit_date(text: str, now: datetime, timezone: ZoneInfo) -> date | None:
+    """只解释当前消息中无歧义的单日表达。"""
+    today = now.astimezone(timezone).date()
+    days = set()
+    for match in _DATE_PATTERN.finditer(text):
+        relative = _RELATIVE_DAYS.get(match[0])
+        if relative is not None:
+            days.add(today - timedelta(days=relative))
+            continue
+        year = match["year"] or match["cn_year"] or today.year
+        month, day = match["month"] or match["cn_month"], match["day"] or match["cn_day"]
+        try:
+            days.add(date(int(year), int(month), int(day)))
+        except ValueError:
+            return None
+    return days.pop() if len(days) == 1 else None
+
+
+def previous_user_text(snapshot: ConversationSnapshot, message_id: str) -> str:
+    for i, item in enumerate(snapshot.entries):
+        if item.entry_id == message_id:
+            return next(
+                (
+                    entry.content.text
+                    for entry in reversed(snapshot.entries[:i])
+                    if entry.source == ConversationSource.USER.value
+                ),
+                "",
+            )
+    return ""
 
 
 @dataclass(frozen=True)
@@ -121,10 +189,32 @@ class ChatMemoryPipeline:
                 raise ValueError("聊天记忆整理预算必须为正整数")
 
     async def search(
-        self, invocation: SkillInvocation, text: str, interaction: ChatInteractionSnapshot
+        self,
+        invocation: SkillInvocation,
+        text: str,
+        interaction: ChatInteractionSnapshot,
+        current_text: str | None = None,
     ) -> MemoryCandidates:
-        query = MemoryQuery(text, interaction.now, interaction.timezone.key, ("public", "character", "user"))
+        if current_text and full_experience_requested(current_text):
+            if names_citywalk_or_place(current_text, citywalk_place_clue(current_text)):
+                return MemoryCandidates(())
+        day = explicit_date(current_text, interaction.now, interaction.timezone) if current_text is not None else None
+        query = MemoryQuery(
+            text,
+            interaction.now,
+            interaction.timezone.key,
+            ("public", "character", "user"),
+            date_from=day,
+            date_to=day,
+        )
         async with self._index_lock(invocation):
+            if day is not None and current_text and _WALK_DETAIL.search(current_text):
+                clue = citywalk_place_clue(current_text)
+                if clue:
+                    scoped = replace(query, text=current_text, scopes=("character",), kinds=("citywalk",))
+                    refs = await self.retrieval.locate_citywalk(invocation, scoped, clue)
+                    if len(refs) == 1:
+                        query = replace(scoped, text=query.text, object_ref=refs[0])
             return await self.retrieval.search_memory(
                 invocation, query=query, max_candidates=self.max_candidates, association="context"
             )
@@ -132,6 +222,68 @@ class ChatMemoryPipeline:
     def _index_lock(self, invocation: SkillInvocation) -> asyncio.Lock:
         key = (invocation.character_id, invocation.require_user_id())
         return self._index_locks.setdefault(key, asyncio.Lock())
+
+    async def select_chat(
+        self,
+        invocation: SkillInvocation,
+        prepared: tuple[PreparedMemory, ...],
+        topic: str,
+        snapshot: ConversationSnapshot,
+        user: UserContextSnapshot,
+        interaction: ChatInteractionSnapshot,
+    ) -> list[str]:
+        candidates = tuple(item.candidates for item in prepared)
+        message = next(
+            (item.message for item in reversed(prepared) if full_experience_requested(item.message.text)),
+            None,
+        )
+        if message is not None:
+            complete = await self._complete_citywalk(invocation, message, snapshot, interaction)
+            if isinstance(complete, str):
+                return [complete]
+            if complete is not None:
+                candidates = (complete,)
+        return await self.select(invocation, candidates, topic, snapshot, user)
+
+    async def _complete_citywalk(
+        self,
+        invocation: SkillInvocation,
+        message: FormalRoundMessage,
+        snapshot: ConversationSnapshot,
+        interaction: ChatInteractionSnapshot,
+    ) -> MemoryCandidates | str | None:
+        day = explicit_date(message.text, interaction.now, interaction.timezone)
+        locate = MemoryQuery(
+            message.text,
+            interaction.now,
+            interaction.timezone.key,
+            ("character",),
+            ("citywalk",),
+            date_from=day,
+            date_to=day,
+        )
+        prior = (
+            previous_user_text(snapshot, message.message_id)
+            if re.search(r"[这那](?:次|一趟)|刚才", message.text)
+            else ""
+        )
+        clue = citywalk_place_clue(message.text)
+        prior_clue = citywalk_place_clue(prior) if not clue else ""
+        explicit_walk = names_citywalk_or_place(message.text + prior, clue or prior_clue)
+        if not (clue or prior_clue or explicit_walk):
+            return None
+        async with self._index_lock(invocation):
+            refs = await self.retrieval.locate_citywalk(invocation, locate, clue or prior_clue)
+            if not refs and prior_clue and explicit_walk:
+                refs = await self.retrieval.locate_citywalk(invocation, locate, "")
+            if not refs:
+                return _CITYWALK_NOT_FOUND if explicit_walk else None
+            if len(refs) > 1:
+                return _CITYWALK_AMBIGUOUS
+            query = replace(locate, text="", object_ref=refs[0], date_from=None, date_to=None)
+            return await self.retrieval.search_memory(
+                invocation, query=query, max_candidates=None, association="complete_object"
+            )
 
     async def select(
         self,

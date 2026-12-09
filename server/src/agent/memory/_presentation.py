@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from .contracts import MemoryCandidate, MemoryCandidates, MemoryContentView, MemoryNodeRef, MemoryObjectView
 
@@ -57,15 +58,32 @@ def candidate(node: dict, obj: dict) -> MemoryCandidate:
         raise ValueError("song content requires a single stored material")
     if not materials or any(not m.text for m in materials):
         raise ValueError("invalid stored material mapping")
+    occurred_at = datetime.fromisoformat(obj["occurred_at"]) if obj["occurred_at"] else None
+    title = None
+    if obj["kind"] == "citywalk":
+        title = (
+            f"城市漫步（{occurred_at.astimezone(ZoneInfo('Asia/Shanghai')):%Y-%m-%d}）" if occurred_at else "城市漫步"
+        )
     return MemoryCandidate(
         MemoryObjectView(
             MemoryNodeRef("object", obj["id"]),
             obj["kind"],
-            None,
-            datetime.fromisoformat(obj["occurred_at"]) if obj["occurred_at"] else None,
+            title,
+            occurred_at,
         ),
         node["content_kind"],
         materials,
+    )
+
+
+def citywalk_order(node: dict) -> tuple:
+    """跨报告按发生时间、原始报告与材料位置排序，未知时间排在末尾。"""
+    return (
+        node["occurred_at"] is None,
+        node["occurred_at"] or "",
+        node["material_map"][0]["report_id"],
+        node["position"],
+        node["id"],
     )
 
 

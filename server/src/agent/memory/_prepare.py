@@ -28,6 +28,7 @@ def prepare(value: MemoryInput, chunker: str = WHOLE_CONTENT) -> MemoryWriteBatc
         input_hash=hashlib.sha256(payload.encode()).hexdigest(),
         entries=[(kind, *combine(normalized["materials"], indexes)) for kind, indexes in contents(value)],
         chunker=chunker,
+        event_id=value.event_id,
     )
 
 

@@ -122,6 +122,32 @@ class MemoryWriteSkill:
             ),
         )
 
+    async def write_citywalk(
+        self,
+        invocation: SkillInvocation,
+        *,
+        event_id: str,
+        report_id: str,
+        occurred_at: datetime,
+        materials: tuple[TextMemoryMaterial, ...],
+    ) -> RoundMemoryWriteResult:
+        if self._memory is None:
+            raise RuntimeError("未配置城市漫步记忆写入")
+        return await self._memory.write(
+            MemoryAccess(invocation.character_id, invocation.user_id),
+            MemoryInput(
+                kind="citywalk",
+                source_ref=MemorySourceRef("citywalk_report", report_id),
+                owner_character_id=invocation.character_id,
+                subject_user_id=None,
+                visibility="character_private",
+                occurred_at=occurred_at,
+                materials=materials,
+                event_id=event_id,
+                dynamic_link=None,
+            ),
+        )
+
     async def write_song(
         self, invocation: SkillInvocation, stimulus: SongKnowledgeDiscovered
     ) -> RoundMemoryWriteResult:

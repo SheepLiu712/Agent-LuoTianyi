@@ -17,7 +17,7 @@ from ._prepare import prepare, song_record
 from ._presentation import MemorySearchConfig
 from ._profile import UserProfileUpdater, validate_profile_history
 from ._query import validate_query
-from ._retrieval import retrieve
+from ._retrieval import locate_citywalk, retrieve
 from ._selection import select, validate_selection
 from .contracts import (
     MemoryAccess,
@@ -187,6 +187,13 @@ class Memory:
         except Exception as exc:
             logger.error("memory search failed error=%s", type(exc).__name__)
             raise
+
+    async def locate_citywalk(self, access: MemoryAccess, query: MemoryQuery, clue: str) -> tuple[MemoryNodeRef, ...]:
+        """定位授权的活动引用，完整正文仍由 search 读取。"""
+        validate_query(access, query, self._character_ids, 1, 1, "context")
+        if query.kinds != ("citywalk",):
+            raise ValueError("citywalk location requires citywalk scope")
+        return await locate_citywalk(self._store, access, query, clue)
 
     async def select(
         self,

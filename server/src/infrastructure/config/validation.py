@@ -602,18 +602,6 @@ class RuntimeConfigValidator:
                     severity="warning",
                 )
             )
-            if self._get(config, "agent_runtime.vector_store.enabled") is False:
-                result.append(
-                    ValidationItem(
-                        "world",
-                        "citywalk.vector_projection",
-                        "warning",
-                        "城市漫步已请求开启，但向量库关闭；本次运行跳过整个城市漫步，"
-                        "未生成报告、SQL travel 或观察事实；启用向量库并重启可恢复",
-                        severity="warning",
-                    )
-                )
-
         if self._get(world, "bili_dynamic_fetcher.enabled") is False:
             result.append(
                 ValidationItem(
