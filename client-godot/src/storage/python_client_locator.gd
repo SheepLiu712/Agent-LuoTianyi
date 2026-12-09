@@ -311,13 +311,14 @@ static func _copy_file(source: String, target: String) -> bool:
 		var bytes := input.get_buffer(mini(COPY_CHUNK_BYTES, remaining))
 		if bytes.is_empty():
 			break
-		output.store_buffer(bytes)
+		if not output.store_buffer(bytes):
+			break
 		remaining -= bytes.size()
-	var error := output.get_error()
 	input.close()
 	output.flush()
+	var error := output.get_error()
 	output.close()
-	if error != OK:
+	if remaining != 0 or error != OK:
 		DirAccess.remove_absolute(target)
 		return false
 	return true
