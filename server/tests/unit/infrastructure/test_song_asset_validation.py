@@ -1,9 +1,13 @@
 import json
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
+import pytest
+
+from src.agent.skills.expression.singing import EmptySongAudioError
 from src.agent.skills.expression.singing.manager import SingingManager
-from src.domain.music_type import SongSegment
 from src.infrastructure.media.song_asset_validation import playable_segments
 
 
@@ -35,16 +39,11 @@ def test_song_catalog_advertises_only_segments_that_can_render(tmp_path):
 
     manager = SingingManager({"resource_path": str(tmp_path)})
 
-    assert manager.can_i_sing_song("部分可唱") == ("部分可唱", ["副歌"])
-    assert manager.can_i_sing_song("完全不可唱") == ("", [])
-    assert manager.get_songs_can_sing() == {"部分可唱": ""}
-    assert manager.get_song_segment("部分可唱", "越界") == (None, None)
-    _, audio = manager.get_song_segment("部分可唱", "副歌")
-    assert audio is not None and audio[:4] == b"RIFF"
-
-    manager.get_song_metadata("部分可唱").segments = [SongSegment("越界", 2.1, 3, [])]
-    assert manager.can_i_sing_song("部分可唱") == ("", [])
-    assert manager.get_songs_can_sing() == {}
+    assert list(manager.all_songs) == ["部分可唱"]
+    assert [part.description for part in manager.all_songs["部分可唱"].segments] == ["副歌"]
+    with pytest.raises(EmptySongAudioError):
+        manager.get_song_segment("部分可唱", "越界")
+    assert manager.get_song_segment("部分可唱", "副歌").startswith(b"RIFF")
 
 
 def test_asset_validation_rejects_duplicate_and_missing_audio(tmp_path):
@@ -70,8 +69,7 @@ def test_underestimated_mp3_duration_preserves_tail_and_rendering(tmp_path, monk
     write_song(tmp_path, "尾段", [{"description": "结尾", "start_time": 1.5, "end_time": 2, "lyrics": []}])
     monkeypatch.setattr(song_asset_validation, "mediainfo", lambda _: {"duration": "1.2"})
     manager = SingingManager({"resource_path": str(tmp_path)})
-    assert manager.can_i_sing_song("尾段") == ("尾段", ["结尾"])
-    _, audio = manager.get_song_segment("尾段", "结尾")
+    audio = manager.get_song_segment("尾段", "结尾")
     assert manager.get_song_metadata("尾段").segments[0].end_time == 2
     assert audio is not None
 
@@ -104,7 +102,7 @@ def test_unfinished_learning_is_not_reported_as_broken_song(tmp_path, monkeypatc
     logger = Mock()
     monkeypatch.setattr(module, "get_logger", lambda _: logger)
     manager = SingingManager({"resource_path": str(tmp_path)})
-    assert manager.get_songs_can_sing() == {}
+    assert manager.all_songs == {}
     logger.warning.assert_not_called()
     (directory / "workflow_status.json").unlink()
     manager.reload_songs()
@@ -127,7 +125,7 @@ def test_verified_duration_survives_restart_and_invalidates_when_audio_changes(t
 
         unavailable.setattr(validation, "_decode_duration", fail_decode)
         manager = SingingManager({"resource_path": str(tmp_path)})
-        assert manager.can_i_sing_song("时长") == ("时长", ["尾段"])
+        assert [part.description for part in manager.all_songs["时长"].segments] == ["尾段"]
     audio_path = directory / "时长.mp3"
     with wave.open(str(audio_path), "wb") as audio:
         audio.setnchannels(1)
@@ -136,3 +134,30 @@ def test_verified_duration_survives_restart_and_invalidates_when_audio_changes(t
         audio.writeframes(b"\x01\x00" * 24000)
     assert validation.audio_duration_seconds(audio_path, exact=True, metadata=config) == 3
     assert config["audio_duration"]["seconds"] == 3
+
+
+def test_catalog_refresh_keeps_previous_complete_index_until_replacement(tmp_path, monkeypatch):
+    segment = {"description": "副歌", "start_time": 0, "end_time": 1, "lyrics": []}
+    write_song(tmp_path, "A", [segment])
+    manager = SingingManager({"resource_path": str(tmp_path)})
+    write_song(tmp_path, "B", [segment])
+    original = manager._load_song
+    loading_new_song, resume = Event(), Event()
+
+    def gated(folder, name, **kwargs):
+        if name == "B":
+            loading_new_song.set()
+            assert resume.wait(timeout=5)
+        return original(folder, name, **kwargs)
+
+    monkeypatch.setattr(manager, "_load_song", gated)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        refresh = executor.submit(manager.reload_songs)
+        try:
+            assert loading_new_song.wait(timeout=5)
+            assert list(manager.all_songs) == ["A"]
+            assert manager.get_song_metadata("B") is None
+        finally:
+            resume.set()
+        refresh.result(timeout=5)
+    assert list(manager.all_songs) == ["A", "B"]

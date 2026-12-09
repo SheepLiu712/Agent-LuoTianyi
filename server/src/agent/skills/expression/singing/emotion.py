@@ -14,7 +14,7 @@ SONG_EMOTION_TAGS = ("甜美", "温柔", "积极", "帅气", "搞怪", "伤感",
 
 
 class SongEmotionTagger:
-    """Uses one registered LLM module for song and context emotion labels."""
+    """Uses one registered LLM module for song emotion labels."""
 
     def __init__(self, logger=None) -> None:
         self.logger = logger or get_logger(__name__)
@@ -29,9 +29,6 @@ class SongEmotionTagger:
 
     async def tag_song(self, song_name: str, lyrics: str) -> list[str]:
         return await self._generate("tag_song", song_name, lyrics)
-
-    async def infer_target_tags(self, context: str) -> list[str]:
-        return await self._generate("infer_target", "", context)
 
     async def _generate(self, mode: str, song_name: str, content: str) -> list[str]:
         if self.llm is None:
@@ -63,7 +60,7 @@ class SongEmotionTagger:
 
         if not isinstance(payload, dict):
             return []
-        raw_tags = payload.get("emotion_tags") or payload.get("target_emotion_tags") or []
+        raw_tags = payload.get("emotion_tags") or []
         if isinstance(raw_tags, str):
             raw_tags = [raw_tags]
         if not isinstance(raw_tags, list):

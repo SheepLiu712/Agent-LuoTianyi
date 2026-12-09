@@ -26,16 +26,17 @@ from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.processing.reply_delivery import render_conversation_history
 from src.agent.processing.reply_dispatch import ReplyDelivery
-from src.agent.processing.reply_materials import ReplyGenerationResult, enrich_reply_drafts, resolve_song_selection
 from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
 )
+from src.agent.skills.contracts import ReplyDraft
 from src.agent.skills.invocation import handling_invocation
 from src.infrastructure.observability.reply_metrics import chat_phase
 from src.infrastructure.observability.stage_timing import stage_timing
 from src.utils.enum_type import ConversationSource
+from src.utils.logger import get_logger
 
 
 def _report(
@@ -176,14 +177,14 @@ class ChatPreprocessingHandler:
         self._buffer.put(plans.context, request.stimulus.stimulus_id, PreparedMemory(candidates, message))
 
 
-def _recent_sung_segments(snapshot) -> set[tuple[str, str]]:
-    """从近期对话中取出已演唱的歌曲片段，用于本次演唱排除。"""
-    sung: set[tuple[str, str]] = set()
-    for entry in snapshot.entries:
-        content = entry.content
-        if isinstance(content, SongContent) and content.segment:
-            sung.add((content.song, content.segment))
-    return sung
+def _recent_sung_segments(snapshot) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (content.song, content.segment)
+        for entry in snapshot.entries
+        if entry.source == ConversationSource.AGENT.value
+        and isinstance(content := entry.content, SongContent)
+        and content.segment
+    )
 
 
 class ChatReplyHandler:
@@ -202,72 +203,6 @@ class ChatReplyHandler:
         if (skills.memory is None) != (buffer is None):
             raise ValueError("聊天回复必须同时注入记忆链和候选缓存")
         self._buffer = buffer
-
-    async def _generate_reply(
-        self,
-        invocation,
-        *,
-        user_context,
-        reply_topic,
-        conversation_history,
-        memory_hits=None,
-        excluded_segments=None,
-        on_drafts=None,
-    ) -> ReplyGenerationResult:
-        invocation.require_user_id()
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        with chat_phase("topic"):
-            decision = await self._skills.topic_extraction.extract(
-                reply_topic, conversation_history=conversation_history
-            )
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        candidate = (
-            await self._skills.singing.select(
-                invocation,
-                attempts=decision.sing_attempts,
-                excluded_segments=excluded_segments,
-                emotion_context="\n".join(part for part in (conversation_history, f"当前话题：{reply_topic}") if part),
-            )
-            if decision.sing_attempts
-            else None
-        )
-        sing_plan, learning_requests = resolve_song_selection(candidate)
-        lyrics = ""
-        if sing_plan is not None:
-            information = self._skills.singing.song_information(
-                invocation, song_id=sing_plan[0], segment_id=sing_plan[1]
-            )
-            if information is None:
-                sing_plan = None
-            else:
-                lyrics = information[2] or ""
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        drafts = []
-        async with aclosing(
-            self._skills.reply.generate(
-                invocation.character_id,
-                scene="chat",
-                user_context=user_context,
-                reply_topic=reply_topic,
-                conversation_history=conversation_history,
-                memory_hits=memory_hits or [],
-                fact_hits=[],
-                sing_plan=sing_plan,
-            )
-        ) as stream:
-            async for draft in stream:
-                if invocation.cancellation.is_cancelled:
-                    return ReplyGenerationResult()
-                drafts.append(draft)
-                if on_drafts is not None and sing_plan is None and draft.sing is None:
-                    await on_drafts((draft,))
-        return ReplyGenerationResult(
-            drafts=enrich_reply_drafts(drafts, sing_plan=sing_plan, lyrics=lyrics),
-            learning_requests=learning_requests,
-        )
 
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
         """按接收顺序把整批输入作为一次回复：召回→生成→落库→交付计划，并按 ID 消费。"""
@@ -324,28 +259,6 @@ class ChatReplyHandler:
             if memory is not None
             else nullcontext()
         )
-        learning_requests = ()
-
-        async def generate(on_drafts):
-            nonlocal learning_requests
-            memory_hits = []
-            if memory is not None:
-                with chat_phase("retrieval"):
-                    memory_hits = await memory.select_chat(
-                        invocation, prepared, reply_topic, snapshot, user, request.interaction
-                    )
-            formal = await self._generate_reply(
-                invocation,
-                user_context=user,
-                reply_topic=reply_topic,
-                conversation_history=render_conversation_history(snapshot),
-                memory_hits=memory_hits,
-                excluded_segments=_recent_sung_segments(snapshot),
-                on_drafts=on_drafts,
-            )
-            learning_requests = formal.learning_requests
-            return formal.drafts
-
         async with round_scope as round_id:
             plans.set_interruptible(True)
             await plans.emit(
@@ -353,5 +266,81 @@ class ChatReplyHandler:
                     source_stimulus_ids=pending, actions=(d.StartThinking(action_id=f"{request.request_id}-thinking"),)
                 )
             )
+            await self._respond(invocation, request, plans, pending, round_id, reply_topic, snapshot, user, prepared)
+
+    async def _respond(self, invocation, request, plans, pending, round_id, topic, snapshot, user, prepared):
+        history = render_conversation_history(snapshot)
+        with chat_phase("topic"):
+            intent = await self._skills.singing_decision.decide(topic, conversation_history=history)
+        plans.check_active()
+        memory_hits = []
+        if self._skills.memory is not None:
+            with chat_phase("retrieval"):
+                memory_hits = await self._skills.memory.select_chat(
+                    invocation, prepared, topic, snapshot, user, request.interaction
+                )
+        plans.check_active()
+        candidates = self._skills.singing.candidates(invocation)
+        prompt = dict(
+            user_context=user,
+            reply_topic=topic,
+            conversation_history=history,
+            memory_hits=memory_hits,
+            singing_candidates=candidates,
+        )
+        if intent.wants_singing:
+            drafts, learning_song = await self._prepare_singing(invocation, plans, snapshot, candidates, prompt)
+            plans.check_active()
+            await self._reply.commit_chat(
+                request,
+                plans,
+                drafts,
+                prefix="r-",
+                sources=pending,
+                round_id=round_id,
+                allow_singing=True,
+                learning_song=learning_song,
+            )
+        else:
+
+            async def generate(on_drafts):
+                drafts = []
+                async with aclosing(self._skills.reply.generate(invocation.character_id, **prompt)) as stream:
+                    async for draft in stream:
+                        drafts.append(draft)
+                        await on_drafts((draft,))
+                return tuple(drafts)
+
             await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
-            await self._reply.request_learning(request, plans, learning_requests, sources=pending)
+
+    async def _prepare_singing(self, invocation, plans, snapshot, candidates, prompt):
+        drafts, decision = await self._skills.reply.generate_singing(
+            invocation.character_id, recent_sung_segments=_recent_sung_segments(snapshot), **prompt
+        )
+        plans.check_active()
+        if any(draft.sing is not None for draft in drafts):
+            raise ValueError("文字草稿不能包含演唱行动")
+        if decision.kind == "no_sing":
+            return drafts, None
+        if decision.kind == "request_learning":
+            matches = self._skills.singing.matching_song_ids(invocation, decision.song_name)
+            if matches:
+                reason = "歌名匹配多个可唱版本，需澄清具体版本" if len(matches) > 1 else "已有可唱歌曲不能请求学习"
+                get_logger(__name__).error("拒绝学歌请求 character=%s reason=%s", invocation.character_id, reason)
+                raise ValueError(reason)
+            return drafts, decision.song_name
+        if not any(item.song_id == decision.song_id and decision.segment_id in item.segment_ids for item in candidates):
+            raise ValueError("演唱决定引用了本轮目录之外的歌曲或唱段")
+        segment = await self._skills.singing.verify_segment(
+            invocation, song_id=decision.song_id, segment_id=decision.segment_id
+        )
+        plans.check_active()
+        song = ReplyDraft(
+            content=f"唱了《{segment.title}》",
+            sound_content="",
+            tone="",
+            expression="sing",
+            sing=(segment.song_id, segment.segment_id),
+            lyrics=segment.lyrics,
+        )
+        return (*drafts, song), None

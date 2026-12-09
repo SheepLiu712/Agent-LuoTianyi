@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from src.agent.skills.contracts import SkillInvocation
+from src.agent.skills.contracts import SingingResourceCandidate, SkillInvocation
 from src.agent.skills.expression.song_learning import SongLearningTasks
 from src.infrastructure.media.song_asset_validation import playable_segments
 
 from .backend import SingingBackend
+from .errors import EmptySongAudioError
 
 if TYPE_CHECKING:
     from src.infrastructure.models.service import LLMService
@@ -21,8 +23,12 @@ class _SingingPort(Protocol):
     def get_song_names(self, character_id: str | None = None) -> tuple[str, ...]: ...
 
 
-class EmptySongAudioError(Exception):
-    """指定片段不可演唱，或没有产生任何音频。"""
+@dataclass(frozen=True, slots=True)
+class VerifiedSingingSegment:
+    song_id: str
+    segment_id: str
+    title: str
+    lyrics: str
 
 
 class SingingSkill:
@@ -48,13 +54,36 @@ class SingingSkill:
         """返回所有角色曲库中的歌曲名称，供输入实体链接复用。"""
         return self._singing.get_song_names()
 
-    def catalog(self, invocation: SkillInvocation) -> tuple[str, ...]:
+    def candidates(self, invocation: SkillInvocation) -> tuple[SingingResourceCandidate, ...]:
         manager = self._singing._get_manager(invocation.character_id)
-        return tuple(metadata.song_name for metadata in manager.all_songs.values())
+        return tuple(
+            SingingResourceCandidate(
+                song.song_name,
+                song.title,
+                song.description,
+                tuple(song.emotion_tags),
+                tuple(item.description for item in song.segments),
+            )
+            for song in manager.playable_songs()
+        )
 
-    def canonical_song_id(self, invocation: SkillInvocation, song_id: str) -> str:
-        metadata = self._singing._get_manager(invocation.character_id).get_song_metadata(song_id)
-        return metadata.song_name if metadata is not None else song_id
+    def matching_song_ids(self, invocation: SkillInvocation, song_name: str) -> tuple[str, ...]:
+        """返回实时可唱的匹配版本，供调用方区分未学会、唯一匹配和歧义。"""
+        manager = self._singing._get_manager(invocation.character_id)
+        return manager.playable_song_matches(song_name)
+
+    def knows_song(self, invocation: SkillInvocation, song_name: str) -> bool:
+        """检查是否至少存在一个实时可唱的版本。"""
+        return bool(self.matching_song_ids(invocation, song_name))
+
+    async def verify_segment(
+        self, invocation: SkillInvocation, *, song_id: str, segment_id: str
+    ) -> VerifiedSingingSegment:
+        manager = self._singing._get_manager(invocation.character_id)
+        metadata, segment = await asyncio.to_thread(manager.resolve_segment, song_id, segment_id)
+        return VerifiedSingingSegment(
+            song_id, segment_id, metadata.title, "\n".join(line.content for line in segment.lyrics)
+        )
 
     def song_information(self, invocation: SkillInvocation, *, song_id: str, segment_id: str | None = None):
         manager = self._singing._get_manager(invocation.character_id)
@@ -70,22 +99,6 @@ class SingingSkill:
             else manager.get_full_lyrics(metadata.song_name)
         )
         return metadata.song_name, segments, lyrics
-
-    async def select(
-        self,
-        invocation: SkillInvocation,
-        *,
-        attempts: tuple[str, ...],
-        excluded_segments=None,
-        emotion_context: str = "",
-    ):
-        return await self._singing.build_sing_plan(
-            invocation.character_id,
-            list(attempts),
-            excluded_segments=excluded_segments,
-            emotion_context=emotion_context,
-            confirmed_intent=True,
-        )
 
     async def render(self, invocation: SkillInvocation, *, song_id: str, segment_id: str) -> bytes:
         """在 executor 中渲染指定片段；身份为空抛 ValueError，不可用或无音频抛 EmptySongAudioError。"""

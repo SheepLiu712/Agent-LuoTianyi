@@ -49,7 +49,7 @@ def event(**overrides):
 
 
 async def generate(events, *, failure=False):
-    skills, _, calls = pipeline(attempts=(), queries=())
+    skills, _, calls = pipeline(None, "[开心]今天好呀。", wants=False)
 
     async def say(action, execution_context, outputs):
         if failure:
@@ -99,7 +99,7 @@ async def generate(events, *, failure=False):
         ),
         Sink(),
     )
-    return calls["replier"], result
+    return calls[0], result
 
 
 @pytest.mark.asyncio

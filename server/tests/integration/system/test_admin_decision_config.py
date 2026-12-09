@@ -120,8 +120,14 @@ def test_decision_dangling_binding_and_old_draft(admin_client, monkeypatch):
     assert admin_client.shell.config_store.read_raw() == config
 
 
-def test_old_config_needs_no_workspace_or_decision_settings(admin_client):
+def test_old_config_remains_editable_and_runtime_reports_missing_singing_decision(admin_client):
+    config = admin_client.shell.config_store.read_raw()
+    del config["llm_service"]["available_decision_models"]
+    del config["agent_runtime"]["skills"]["singing_decision"]
+    admin_client.shell.config_store.write_raw(config)
+
     view = admin_client.client.get("/admin/api/llm/config", headers=admin_client.headers).json()
     assert view["available_decision_models"] == {}
     result = admin_client.shell.validator.validate(admin_client.shell.config_store.read_resolved())
-    assert not any(item["name"].startswith("decision.") for item in result["items"])
+    assert not result["core_ok"]
+    assert any(item["name"] == "agent.singing_decision" and item["status"] == "error" for item in result["items"])

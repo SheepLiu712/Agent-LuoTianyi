@@ -1,21 +1,21 @@
 """按未朗读正文长度和标点增量解析回复，情绪标签跨模型分片保留。"""
 
-from ._response_parser import StructuredResponseParser
+from ._response_parser import StructuredResponseParser, is_action_tag
 from ._text_cleaning import build_sound_content
 
 
 class StreamingReplyParser:
     punctuation = frozenset("，。！？；：、,.!?;:…～~")
 
-    def __init__(self, parser: StructuredResponseParser, sing_plan=None):
+    def __init__(self, parser: StructuredResponseParser):
         self._parser = parser
-        self._sing_plan = sing_plan
         self._tone = "中性"
         self._sentence_tone = self._tone
         self._text = ""
         self._tag = None
-        self._song = None
-        self._parentheses = 0
+        self._discard_line = False
+        self._parentheses = []
+        self._discard_parentheses = 0
         self._started = False
 
     def feed(self, delta: str):
@@ -25,24 +25,29 @@ class StreamingReplyParser:
         return tuple(drafts)
 
     def _character(self, char):
-        if self._song is not None:
-            if char in "\r\n":
-                return self._flush_song()
-            self._song += char
+        if self._discard_parentheses:
+            self._discard_parentheses += int(char in "（(") - int(char in "）)")
+            return ()
+        if self._discard_line:
+            self._discard_line = char not in "\r\n"
             return ()
         if self._tag is not None:
             return self._tag_character(char)
-        if char == "[" and not self._parentheses:
+        if char == "[":
             self._tag = ""
             return ()
         if not self._started or char == "`":
             return ()
         if not self._text.strip():
             self._sentence_tone = self._tone
+        return self._append_text(char)
+
+    def _append_text(self, char):
+        if char in "（(":
+            self._parentheses.append(len(self._text))
+        elif char in "）)" and self._parentheses:
+            self._parentheses.pop()
         self._text += char
-        self._parentheses += int(char in "（(")
-        if char in "）)":
-            self._parentheses = max(0, self._parentheses - 1)
         if not self._parentheses and char in self.punctuation:
             sound = build_sound_content(self._text)
             if sum(c.isalnum() for c in sound) > 7:
@@ -50,16 +55,28 @@ class StreamingReplyParser:
         return ()
 
     def _tag_character(self, char):
+        if self._parentheses and char in "[（()）":
+            self._text += f"[{self._tag}"
+            self._tag = None
+            return self._character(char)
         if char != "]":
             self._tag += char
             return ()
-        tag, self._tag = self._tag.strip(), None
+        raw, self._tag = self._tag, None
+        tag = raw.strip()
+        if self._parentheses:
+            if is_action_tag(tag):
+                self._text = self._text[: self._parentheses.pop()]
+                self._discard_parentheses = 1
+            else:
+                self._text += f"[{raw}]"
+            return ()
         if not tag:
             raise ValueError("回复情绪标识符不能为空")
         self._started = True
-        if tag.lower() == "sing":
+        if is_action_tag(tag):
             drafts = self._flush_text()
-            self._song = ""
+            self._discard_line = True
             return drafts
         drafts = self._flush_text()
         self._tone = tag
@@ -72,16 +89,11 @@ class StreamingReplyParser:
         draft = self._parser._parse_tone_line(self._sentence_tone, text)
         return (draft,) if draft is not None else ()
 
-    def _flush_song(self):
-        text, self._song = self._song, None
-        draft = self._parser._parse_sing_line(text, self._sing_plan)
-        return (draft,) if draft is not None else ()
-
     def finish(self):
         if self._tag is not None:
             raise ValueError("回复以未闭合的情绪标识符结束")
-        if self._parentheses:
+        if self._parentheses or self._discard_parentheses:
             raise ValueError("回复以未闭合的动作描述结束")
         if not self._started:
-            raise ValueError("回复缺少情绪或演唱标识符")
-        return self._flush_song() if self._song is not None else self._flush_text()
+            raise ValueError("回复缺少情绪标识符")
+        return self._flush_text()

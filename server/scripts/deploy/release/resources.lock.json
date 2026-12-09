@@ -223,8 +223,8 @@
     },
     {
       "path": "res/agent/prompts/song_emotion_prompt.json",
-      "size": 984,
-      "sha256": "9629cd6325f6d1b1afedb5c8d5a61b6f588ca932cb6fe74f1524544853a2a27d"
+      "size": 655,
+      "sha256": "f13c0adc1986ca64c96cfb97d157ac88fa281e14b4ff7cf8bdaf5e353d8de35e"
     },
     {
       "path": "res/agent/prompts/song_knowledge_crawler_prompt.json",
@@ -247,14 +247,9 @@
       "sha256": "414b9b375dfb3a7b707b9cd0b4dc4c9099336bac624ea9325e5a42f757ee3841"
     },
     {
-      "path": "res/agent/prompts/topic_extraction_prompt.json",
-      "size": 1700,
-      "sha256": "5ccf0b542114703b939aa6f3ae4222fb00649ac2aa3d87a35237a7eb6c19868e"
-    },
-    {
       "path": "res/agent/prompts/topic_reply_prompt.json",
-      "size": 2215,
-      "sha256": "eed2966d60906d15a074734bb01e3dd5636b4f8901e8a110570dc16e14fc987a"
+      "size": 3114,
+      "sha256": "be65cfae192e7ea5446855f6e6ab96c6fb0f3e9763b7c1638fc070e73e31a8d7"
     },
     {
       "path": "res/agent/prompts/user_profile_update_prompt.json",

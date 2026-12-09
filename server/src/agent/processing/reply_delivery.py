@@ -23,12 +23,13 @@ def build_reply_delivery(
     drafts: tuple[ReplyDraft, ...],
     *,
     prefix: str,
+    allow_singing: bool = False,
 ) -> tuple[tuple[ConversationEntry, ...], tuple[d.Action, ...]]:
     """过滤不可实现的草稿，并生成相互对齐的历史记录与 Say/Sing 行动。"""
     deliverable = tuple(
         draft
         for draft in drafts
-        if (draft.sing is not None and draft.sing[0].strip() and draft.sing[1].strip())
+        if (allow_singing and draft.sing is not None and draft.sing[0].strip() and draft.sing[1].strip())
         or (draft.sing is None and draft.content.strip() and draft.sound_content.strip())
     )
     entries = _reply_entries(deliverable)
@@ -67,6 +68,7 @@ def _reply_actions(
     message_ids: tuple[str, ...],
     *,
     prefix: str,
+    allow_singing: bool = False,
 ) -> tuple[d.Action, ...]:
     """把回复草稿按序转成 Say/Sing，并保持消息标识与历史记录对齐。"""
     if len(drafts) != len(message_ids):

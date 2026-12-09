@@ -26,6 +26,7 @@ def runtime_config(tmp_path):
     return {
         "skills": {
             "reply": module,
+            "singing_decision": {"decision": {"name": "offline"}},
             "memory_write": module,
             "cognitive_maintenance": {"user_profile": module},
             "speaking": {"enabled": False},
@@ -72,9 +73,10 @@ async def test_shared_skills_disabled_speaking_never_constructs_tts_resources(tm
     database = SimpleNamespace(memory_store=MemoryStore({}, sessions, redis_buffer=None), open_sql_session=sessions)
     # 模型端口仅注册测试模型；没有替换 SharedSkills、AgentMemory 或 SpeakingSkill。
     models = SimpleNamespace(
+        register_decision_module=lambda *args: object(),
         register_llm_module=lambda *args, **kwargs: SimpleNamespace(
             prompt_template=SimpleNamespace(get_variables=list),
-        )
+        ),
     )
     skills = None
     try:

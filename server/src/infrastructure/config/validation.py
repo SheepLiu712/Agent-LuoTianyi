@@ -47,7 +47,6 @@ class RuntimeConfigValidator:
         "database.event_store": "database.event_store.llm_module",
         "database.memory_store": "database.memory_store.llm_module",
         "conversation.summary": "agent_runtime.skills.cognitive_maintenance.conversation_compaction.llm_module",
-        "agent.topic_extractor": "agent_runtime.skills.topic_extraction.llm_module",
         "agent.main_chat": "agent_runtime.skills.reply.llm_module",
         "agent.memory_writer": "agent_runtime.skills.memory_write.llm_module",
         "agent.user_profile": "agent_runtime.skills.cognitive_maintenance.user_profile.llm_module",
@@ -89,6 +88,7 @@ class RuntimeConfigValidator:
         items.extend(self._validate_user_agreement_config(config))
         items.extend(self._validate_llm_interfaces(config))
         items.extend(self._validate_server_models(config))
+        items.extend(self._validate_singing_decision(config))
         items.extend(self._validate_call_setup_timeout(config))
         items.extend(self._validate_realtime_speech(config))
         items.extend(self._validate_client_model_types(config))
@@ -106,6 +106,15 @@ class RuntimeConfigValidator:
                 item.to_dict() for item in items if item.scope == "world" and item.status in {"disabled", "warning"}
             ],
         }
+
+    def _validate_singing_decision(self, config):
+        if "agent_runtime" not in config:
+            return []
+        name = self._get(config, "agent_runtime.skills.singing_decision.decision.name")
+        models = self._get(config, "llm_service.available_decision_models")
+        if isinstance(name, str) and isinstance(models, dict) and name in models:
+            return []
+        return [ValidationItem("core", "agent.singing_decision", "error", "缺少有效的演唱请求决策模型引用")]
 
     def apply_world_disablements(self, config: dict[str, Any], validation: dict[str, Any]) -> dict[str, Any]:
         next_config = copy.deepcopy(config)

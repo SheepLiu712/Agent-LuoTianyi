@@ -9,7 +9,6 @@ from uuid import uuid4
 import pytest
 from support.call_apology import _Plans, _request, _stimulus
 from support.reply_skill import make_reply_skill
-from support.retrieval import stub_retrieval, stub_singing
 from support.routing_support import Sink, request
 
 import src.domain.agent as d
@@ -23,19 +22,16 @@ from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.skills.cognitive._prompt_assembly import RealizationPromptAssembler
 from src.agent.skills.cognitive._reply_resources import ReplyResources
 from src.agent.skills.cognitive._response_parser import StructuredResponseParser
-from src.agent.skills.contracts import ReplyDraft, TopicExtraction
+from src.agent.skills.cognitive.singing_decision import SingingDecision
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.speaking.skill import SpeakingAudioChunk
-from src.domain import MemoryContext
 from src.domain.call import CallAudioSemantic
 from src.infrastructure.models.llm.module import LLMModule
 
 
 def parser():
     mapping = {"中性": ("微笑脸", "normal"), "开心": ("开心脸", "happy"), "难过": ("难过脸", "sad")}
-    return StructuredResponseParser(
-        default_draft=ReplyDraft("", "", "normal", "微笑脸"), tone_mapper=lambda tone: mapping[tone]
-    )
+    return StructuredResponseParser(tone_mapper=lambda tone: mapping[tone])
 
 
 class CharacterStream:
@@ -99,18 +95,14 @@ async def test_sentence_threshold_tags_and_spoken_content(chunk_size):
     ]
 
 
-class Memory:
-    async def search_memory_context_for_topic(self, *args):
-        return MemoryContext()
-
-
 class Topics:
-    async def extract(self, *args, **kwargs):
-        return TopicExtraction()
+    async def decide(self, *args, **kwargs):
+        return SingingDecision(False)
 
 
 def generator(provider):
     result = ReplyResources.__new__(ReplyResources)
+    result.config = {}
     result.llm = module(provider)
     result.character_name = "天依"
     result.character_persona = "喜欢音乐"
@@ -146,10 +138,9 @@ async def test_long_character_stream_delivers_tts_before_generation_finishes(fai
     value = replace(request(), prepared_inputs=(d.PreprocessedInput(stimulus_id="m2", text="今天做什么"),))
     handler = ChatReplyHandler(
         ReplySkills(
-            retrieval=stub_retrieval({"luotianyi": Memory()}),
-            singing=stub_singing(SimpleNamespace()),
+            singing=SimpleNamespace(candidates=lambda _: ()),
             reply=make_reply_skill(generators),
-            topic_extraction=Topics(),
+            singing_decision=Topics(),
         )
     )
     context = _Plans().context
@@ -205,20 +196,6 @@ async def test_long_character_stream_delivers_tts_before_generation_finishes(fai
         assert context.conversation.entries == []
     else:
         assert "".join(entry.content.text for entry in context.conversation.entries) == expected
-
-
-@pytest.mark.asyncio
-async def test_singing_keeps_complete_draft_and_is_not_split_at_punctuation():
-    provider = CharacterStream("[开心]一二三四五六七八，九十。\n[sing] 《歌，曲。名》")
-    skill = make_reply_skill({"luotianyi": generator(provider)})
-    result = [
-        draft
-        async for draft in skill.generate(
-            "luotianyi", reply_topic="唱歌", user_context=UserContextSnapshot(), sing_plan=("歌，曲。名", "副歌")
-        )
-    ]
-    assert result[0].sound_content == "一二三四五六七八，九十。"
-    assert result[1].sing == ("歌，曲。名", "副歌")
 
 
 @pytest.mark.asyncio

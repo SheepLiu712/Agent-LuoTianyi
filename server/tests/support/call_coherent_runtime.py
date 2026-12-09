@@ -7,10 +7,11 @@ import threading
 import wave
 from types import SimpleNamespace
 
+from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
+
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.vector_store import Document
-from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
 
 class DeterministicLLMModule:
@@ -56,6 +57,10 @@ class DeterministicLLMService:
 
     def register_audio_model_module(self, name, _config):
         return DeterministicLLMModule(name)
+
+    def register_decision_module(self, name, _config):
+        # 通话只需要完成装配，演唱意图判断只在普通聊天调用。
+        return object()
 
     def register_embedding_module(self, name, config):
         provider = self.config["available_embeddings"][config["embedding"]["name"]]

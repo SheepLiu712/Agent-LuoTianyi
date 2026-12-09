@@ -1,5 +1,6 @@
 """仅供共享技能装配器使用的具名资源。"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -20,3 +21,4 @@ class SkillResources:
     characters: Mapping[str, CharacterProfile]
     chat_memory: Memory | None = None
     index_dynamic_publications: bool = False
+    reply_count_tokens: Callable[[str], int] = len

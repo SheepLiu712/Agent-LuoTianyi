@@ -12,22 +12,6 @@ def stub_retrieval(memories):
     return SimpleNamespace(search=search)
 
 
-def stub_singing(backend):
-    async def select(invocation, *, attempts, excluded_segments=None, emotion_context=""):
-        return await backend.build_sing_plan(
-            invocation.character_id,
-            list(attempts),
-            excluded_segments=excluded_segments,
-            emotion_context=emotion_context,
-            confirmed_intent=True,
-        )
-
-    def information(invocation, *, song_id, segment_id=None):
-        return song_id, (segment_id,), backend.get_segment_lyrics(invocation.character_id, song_id, segment_id)
-
-    return SimpleNamespace(select=select, song_information=information)
-
-
 def song_material(manager):
     def song_information(invocation, *, song_id, segment_id=None):
         canonical, segments = manager.can_i_sing_song(song_id)

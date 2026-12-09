@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import re
-from typing import Any, Collection, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from src.domain.character import CharacterName
 
@@ -79,58 +78,6 @@ class SingingBackend:
                         names.append(name)
         return tuple(names)
 
-    async def build_sing_plan(
-        self,
-        character_id: str | List[str],
-        sing_attempts: Optional[List[str]] = None,
-        excluded_segments: Collection[tuple[str, str]] | None = None,
-        emotion_context: str = "",
-        confirmed_intent: bool = False,
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """
-        根据用户的唱歌尝试，构建一个唱歌计划。
-
-        :param character_id: 角色ID
-        :param sing_attempts: 用户的唱歌尝试列表
-        :return: 一个元组，包含选定的歌曲名称和段落，如果没有选定的歌曲，则返回(None, None)
-        """
-        if sing_attempts is None:
-            sing_attempts = character_id if isinstance(character_id, list) else []
-            character_id = self.default_character_id
-
-        manager = self._get_manager(character_id if isinstance(character_id, str) else None)
-        excluded = set(excluded_segments or ())
-
-        if not sing_attempts:
-            return None, None
-
-        song_name = None
-        for attempt in sing_attempts:
-            candidate = (attempt or "").strip()
-            if not candidate:
-                continue
-            if candidate == "random_song":
-                target_tags = []
-                if emotion_context.strip():
-                    target_tags = await self.song_emotion_tagger.infer_target_tags(emotion_context)
-                pair = manager.pick_random_song_and_segment(
-                    target_emotion_tags=target_tags,
-                    excluded_segments=excluded,
-                )
-                return pair if pair else (None, None)
-
-            song_name = self._extract_song_name(candidate)
-            if not song_name:
-                continue
-
-            correct_song_name, segment = manager.pick_segment_for_song(
-                song_name,
-                excluded_segments=excluded,
-            )
-            if segment:
-                return correct_song_name, segment
-        return song_name, None
-
     async def tag_song_emotions(self, character_id: str, song_name: str) -> list[str]:
         """Classify a song's full lyrics and persist its tags in the song JSON."""
         manager = self._get_manager(character_id)
@@ -144,65 +91,6 @@ class SingingBackend:
         if tags:
             manager.update_song_emotion_tags(metadata.song_name, tags)
         return tags
-
-    def resolve_sing_plan(
-        self,
-        character_id: str,
-        song_name: str,
-        preferred_segment: str | None = None,
-        excluded_segments: Collection[tuple[str, str]] | None = None,
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """校验最终唱歌意图，并按会话历史重新选择可唱段落。"""
-        manager = self._get_manager(character_id)
-        correct_song_name, segments = manager.can_i_sing_song(song_name)
-        if not correct_song_name or not segments:
-            return None, None
-
-        excluded = set(excluded_segments or ())
-        available = [segment for segment in segments if (correct_song_name, segment) not in excluded]
-        candidates = available or segments
-        if preferred_segment and preferred_segment in candidates:
-            return correct_song_name, preferred_segment
-        return correct_song_name, candidates[0]
-
-    def can_i_sing_song(self, character_id: str, song_name: str) -> Tuple[str, List[str]]:
-        """
-        检查某个角色是否可以演唱指定的歌曲。
-
-        :param character_id: 角色ID
-        :param song_name: 歌曲名称
-        :return: 歌曲的正确名称和可演唱段落列表；不能演唱时返回空歌名和空列表。
-        """
-        return self._get_manager(character_id).can_i_sing_song(song_name)
-
-    def get_songs_can_sing(self, character_id: str) -> Dict[str, str]:
-        """
-        获取某个角色可以演唱的歌曲列表。
-
-        :param character_id: 角色ID
-        :return: 一个字典，键为歌曲名称，值为歌曲的描述
-        """
-        return self._get_manager(character_id).get_songs_can_sing()
-
-    async def get_songs_can_sing_llm(self, character_id: str, max_song_num: int = 5) -> str:
-        """
-        获取某个角色可以演唱的歌曲列表（用于llm上下文的返回值）。
-
-        :param character_id: 角色ID
-        :param max_song_num: 最大返回歌曲数量
-        :return: 一个字符串，包含角色可以演唱的歌曲列表以及其描述，格式化为适合llm上下文的文本。
-        """
-        return await self._get_manager(character_id).get_songs_can_sing_llm(max_song_num)
-
-    async def can_i_sing_song_llm(self, character_id: str, song_name: str) -> str:
-        """
-        获取某个角色是否可以演唱指定歌曲的结果（用于llm上下文的返回值）。
-
-        :param character_id: 角色ID
-        :param song_name: 歌曲名称
-        :return: 一个字符串，包含角色是否可以演唱指定歌曲的结果，格式化为适合llm上下文的文本。
-        """
-        return await self._get_manager(character_id).can_i_sing_song_llm(song_name)
 
     def sing(
         self,
@@ -224,8 +112,7 @@ class SingingBackend:
             character_id = self.default_character_id
         if not song_name or not segment:
             return None
-        _, audio_bytes = self._get_manager(character_id).get_song_segment(song_name, segment)
-        return audio_bytes
+        return self._get_manager(character_id).get_song_segment(song_name, segment)
 
     def get_segment_lyrics(
         self,
@@ -267,17 +154,3 @@ class SingingBackend:
         if not song_name:
             return ""
         return self._get_manager(character_id).get_full_lyrics(song_name)
-
-    def _extract_song_name(self, text: str) -> str:
-        content = (text or "").strip()
-        if not content:
-            return ""
-
-        match = re.search(r"《([^》]+)》", content)
-        if match:
-            return match.group(1).strip()
-
-        if "是一首歌" in content:
-            return content.split("是一首歌", 1)[0].strip().strip("《》")
-
-        return content.strip("\"'“”‘’《》")

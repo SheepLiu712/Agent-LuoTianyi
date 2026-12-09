@@ -1,8 +1,8 @@
 """授权范围内的排序去重与当前歌曲资源查询。"""
 
 import asyncio
+import json
 import logging
-import wave
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -12,8 +12,8 @@ from support.skill_support import invocation
 from src.agent.memory.contracts import MemoryAccess, MemoryQuery as StructuredMemoryQuery
 from src.agent.skills.expression.singing import SingingSkill
 from src.agent.skills.memory_retrieval import MemoryQuery, MemoryRetrievalSkill, RetrievalScope
-from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment
 from src.infrastructure.persistence.database.vector_store import ChromaVectorStore
+from tests.integration.agent.test_contextual_song_selection import write_song
 from tests.integration.persistence import test_memory_write_skill as memory_write_tests
 from tests.integration.persistence.test_memory_write_skill import fact
 from tests.integration.persistence.test_memory_v1_write import (  # noqa: F401
@@ -74,19 +74,18 @@ async def test_empty_memory_and_backend_failure_are_distinct(setup, tmp_path):
 
 
 async def test_song_catalog_and_segments_reflect_actual_resources_without_submitting_tasks(setup, tmp_path):
+    name, alias = "歌甲", "歌甲别名"
+    config = write_song(tmp_path / "songs", name, [], description="介绍")
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["aliases"] = [alias]
+    data["segments"][0]["lyrics"] = [{"duration": 1, "content": "正确歌词"}]
+    config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     _, singing = skill(setup, tmp_path)
     manager = singing._singing._get_manager("luotianyi")
-    audio = tmp_path / "song.wav"
-    with wave.open(str(audio), "wb") as output:
-        output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-        output.writeframes(b"\0\0" * 16000)
-    metadata = SongMetadata(
-        "歌甲", "歌甲", "介绍", str(audio), "", 0, [SongSegment("副歌", 0, 1, [OneLyricLine(1, "正确歌词")])]
-    )
-    manager.all_songs[manager.get_unified_song_name("歌甲")] = metadata
-    manager.song_aliases[manager.get_unified_song_name("歌甲别名")] = manager.get_unified_song_name("歌甲")
-    assert singing.catalog(invocation()) == ("歌甲",)
-    assert singing.song_information(invocation(), song_id="歌甲别名", segment_id="副歌")[2] == "正确歌词"
+    (candidate,) = singing.candidates(invocation())
+    assert (candidate.song_id, candidate.segment_ids) == (name, ("副歌",))
+    assert singing.matching_song_ids(invocation(), alias) == (name,)
+    assert singing.song_information(invocation(), song_id=alias, segment_id="副歌")[2] == "正确歌词"
     assert singing.song_information(invocation(), song_id="歌甲", segment_id="缺失唱段") is None
     assert singing.song_information(invocation(), song_id="完全不同的歌") is None
     assert manager.wishlist.get_all() == {}
@@ -94,7 +93,8 @@ async def test_song_catalog_and_segments_reflect_actual_resources_without_submit
     assert tasks.request(invocation(), song_id="想学的歌")
     assert not tasks.request(invocation(), song_id="想学的歌")
     assert len(manager.wishlist.get_all()) == 1
-    audio.unlink()
+    config.with_suffix(".mp3").unlink()
+    assert singing.candidates(invocation()) == ()
     assert singing.song_information(invocation(), song_id="歌甲")[1] == ()
 
 
@@ -199,7 +199,7 @@ async def test_public_song_knowledge_is_available_without_a_singing_resource(son
     )
     assert [item.content_kind for item in found.items] == ["lyrics", "song_identity", "introduction"]
     assert found.items[0].materials[0].text == "枫叶飘过春风"
-    assert singing.catalog(trusted) == ()
+    assert singing.candidates(trusted) == ()
     assert singing.song_information(trusted, song_id="纸飞机") is None
     assert singing.song_information(trusted, song_id="完全未知的歌") is None
 

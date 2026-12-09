@@ -57,7 +57,7 @@ from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.skills import SharedSkills
 from src.agent.skills.resources import SkillResources
 from src.agent_runtime.character_registry import CharacterRegistry
-from src.agent_runtime.chat_memory import build_chat_memory
+from src.agent_runtime.chat_memory import _reply_counter, build_chat_memory
 from src.domain.agent import ActionKind, StimulusKind
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver
@@ -148,12 +148,14 @@ class AgentRuntime:
             memory_config = config.get("chat_memory")
             if "chat_memory" in config and memory_config is None:
                 raise TypeError("agent_runtime.chat_memory 必须是对象")
+            reply_count_tokens = _reply_counter(memory_config) if isinstance(memory_config, dict) else len
             memory = build_chat_memory(
                 memory_config,
                 llm_service=llm_service,
                 database=database_manager,
                 character_ids=frozenset(characters),
                 profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
+                count_tokens=reply_count_tokens,
             )
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
@@ -166,6 +168,7 @@ class AgentRuntime:
                     characters=characters,
                     chat_memory=memory,
                     index_dynamic_publications=memory_config is not None,
+                    reply_count_tokens=reply_count_tokens,
                 ),
             )
             self._chat_memory = (
@@ -259,8 +262,7 @@ class AgentRuntime:
             buffer=buffer,
         )
         reply_skills = ReplySkills(
-            topic_extraction=self.skills.topic_extraction,
-            retrieval=self.skills.memory_retrieval,
+            singing_decision=self.skills.singing_decision,
             singing=self.skills.singing,
             reply=self.skills.reply,
             memory=self._chat_memory,

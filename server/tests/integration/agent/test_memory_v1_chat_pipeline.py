@@ -6,14 +6,27 @@ from dataclasses import replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import pytest
-import src.domain.agent as d
 from sqlalchemy import URL, create_engine, delete, update
+from support.model_service import make_call_summary
+from support.reply_skill import make_reply_skill
+from support.routing_support import Sink, request
+from support.stage_support import cleanup, stimulus
+from support.stage_support import setup as setup_stage
+
+import src.domain.agent as d
 from src.agent import Agent
-from src.agent.context import ContextFactory, ContextIdentity, ConversationMode, InteractionContext
+from src.agent.context import (
+    ContextFactory,
+    ContextIdentity,
+    ConversationMode,
+    InteractionContext,
+    SongContent,
+    UserContextSnapshot,
+)
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
 from src.agent.handlers.action.call_settlement import FinalizeCallHandler
 from src.agent.handlers.action.dynamic_reply import ReplyDynamicHandler
@@ -35,8 +48,9 @@ from src.agent.memory.contracts import (
 )
 from src.agent.processing.plan_emitter import PlanEmitter, _DeliveryCancelled
 from src.agent.skills.cognitive import ExplicitMemoryIntentSkill, JargonRecognitionSkill
+from src.agent.skills.cognitive.reply import ReplyPromptCapacityError
+from src.agent.skills.cognitive.singing_decision import SingingDecision
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill, MaintenanceRequest
-from src.agent.skills.contracts import ReplyDraft, TopicExtraction
 from src.agent.skills.expression.dynamic import DynamicReplyDecision, DynamicSkill
 from src.agent.skills.invocation import handling_invocation
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
@@ -53,6 +67,7 @@ from src.domain.call import (
     CallTerminalFacts,
 )
 from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.models.llm.prompts import PromptTemplate
 from src.infrastructure.models.rerank import RerankHit, RerankModule
 from src.infrastructure.persistence.call_sessions import CallSessionRecord
 from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRoundMessage
@@ -70,11 +85,6 @@ from src.stage.call._call_history import CallHistory
 from src.stage.world_stage import WorldStage
 from src.world.dynamic_interaction.task import DynamicInteractionTask
 from src.world.world_settlements import WorldSettlementRouter
-from support.model_service import make_call_summary
-from support.reply_skill import make_reply_skill
-from support.routing_support import Sink, request
-from support.stage_support import cleanup, stimulus
-from support.stage_support import setup as setup_stage
 from tests.integration.agent.test_streaming_reply import generator
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
 from tests.integration.persistence.test_memory_v1_write import citywalk_input, records, walk_material
@@ -119,10 +129,12 @@ class ReplyModel:
         self.prompts = []
         self.before_reply = lambda: None
 
-    async def generate_response(self, *, on_delta, **prompt):
+    async def generate_response(self, *, on_delta=None, **prompt):
         self.prompts.append(prompt)
         self.before_reply()
-        await on_delta(self.text)
+        if on_delta is not None:
+            await on_delta(self.text)
+        return self.text
 
 
 class Pipeline:
@@ -171,12 +183,11 @@ class Pipeline:
         )
         self.model = ReplyModel(model_text)
         resource = generator(self.model)
+        self.model.prompt_template = resource.llm.prompt_template
         resource.llm = self.model
-        resource.response_parser.default_draft = ReplyDraft("", "", "normal", None)
         skills = ReplySkills(
-            SimpleNamespace(extract=AsyncMock(return_value=TopicExtraction(memory_queries=("旧关键词",)))),
-            self.retrieval,
-            None,
+            SimpleNamespace(decide=AsyncMock(return_value=SingingDecision(False))),
+            SimpleNamespace(candidates=lambda _: ()),
             make_reply_skill({CHARACTER: resource}),
             self.workflow,
         )
@@ -1058,6 +1069,72 @@ def test_reply_counter_loads_configured_local_tokenizer(tmp_path):
     assert counter("周五答辩 周五答辩") == 2
 
 
+@pytest.mark.parametrize("configured", [False, True])
+async def test_production_reply_capacity_uses_runtime_tokenizer(setup, runtime_dependencies, tmp_path, configured):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import WhitespaceSplit
+
+    configure, embeddings = setup
+    env, _ = configure()
+    directory = env.memory._store._vector_index.directory
+    kwargs, _ = runtime_dependencies
+    kwargs["database_manager"] = env.database
+    kwargs["config"]["chat_memory"] = {
+        "index_directory": str(directory),
+        "public_aliases_file": "config/public_term_aliases.json",
+        "song_database": {"db_folder": str(directory), "db_file": "songs.sqlite"},
+        "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+        "max_candidates": 5,
+        "search": {},
+        "budget": {"max_items": 3, "max_tokens": 4000},
+    }
+    if configured:
+        tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "周五答辩": 1}, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = WhitespaceSplit()
+        path = tmp_path / "reply-tokenizer.json"
+        tokenizer.save(str(path))
+        kwargs["config"]["chat_memory"]["reply_tokenizer_file"] = str(path)
+    kwargs["config"]["skills"]["reply"]["model_context_window"] = 12
+    kwargs["config"]["skills"]["reply"]["reply_output_reserve"] = 9
+    llm = kwargs["llm_service"]
+    llm.register_embedding_module = lambda name, config: EmbeddingModule(name, embeddings)
+    llm.register_rerank_module = lambda name, config: RerankModule(name, SimpleNamespace(rerank=rank))
+    model = ReplyModel(ANSWER)
+    model.prompt_template = PromptTemplate("{{ reply_topic }}")
+    model.llm_client = SimpleNamespace(get_interface_info=lambda: {"model": "offline"})
+    register = llm.register_llm_module
+    llm.register_llm_module = lambda name, *args, **options: (
+        model if name.startswith("skill.reply.generate.") else register(name, *args, **options)
+    )
+
+    runtime = AgentRuntime(**kwargs)
+    try:
+
+        async def generate(topic):
+            return [
+                draft.content
+                async for draft in runtime.skills.reply.generate(
+                    CHARACTER, reply_topic=topic, user_context=UserContextSnapshot(), singing_candidates=()
+                )
+            ]
+
+        measured = 4 if configured else 19
+        with pytest.raises(ReplyPromptCapacityError, match=f"measured={measured} limit=3"):
+            await generate("周五答辩 周五答辩 周五答辩 周五答辩")
+        assert model.prompts == []
+        if configured:
+            assert await generate("周五答辩 周五答辩") == list(SAY)
+        else:
+            with pytest.raises(ReplyPromptCapacityError, match="measured=9"):
+                await generate("周五答辩 周五答辩")
+            assert model.prompts == []
+            assert await generate("好呀") == list(SAY)
+        assert len(model.prompts) == 1
+    finally:
+        await runtime.shutdown()
+
+
 async def test_chat_followup_query_preserves_current_input_with_bounded_recent_dialogue(setup):
     configure, _ = setup
     env, _ = configure()
@@ -1462,3 +1539,81 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
         assert not ctx.call_memory.snapshot()
     finally:
         await ctx.close()
+
+
+@pytest.mark.parametrize("memory_limit", [20_000, 1])
+async def test_song_knowledge_and_playable_resources_are_independent(setup, tmp_path, memory_limit):
+    from support.skill_support import invocation
+
+    from tests.integration.agent.test_contextual_song_selection import EmotionModels, singing, write_song
+    from tests.integration.agent.test_song_knowledge_acceptance import discovered
+    from tests.integration.agent.test_topic_reply_pipeline import pipeline, structured
+
+    configure, _ = setup
+    env, _ = configure(budget=MemoryBudget(10, memory_limit))
+    fact = discovered()
+    lyric = "晨光穿过明亮的窗台"
+    fact = replace(fact, candidate=replace(fact.candidate, lyrics=lyric))
+    await env.workflow.writer.write_song(invocation(user_id=None), fact)
+
+    write_song(tmp_path, "已学会的歌曲", ["温柔"])
+    songs = singing(tmp_path, EmotionModels())
+    skills, _, prompts = pipeline(songs, "[开心]这句歌词让我想起清晨。", wants=False)
+    env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
+    ctx = env.context()
+    req = await env.batch(ctx, f"聊聊这句歌词：{lyric}")
+    await env.deliver(req, ctx)
+    assert (lyric in prompts[0]["extra_knowledge"]) is (memory_limit > 1)
+    assert [row["song_id"] for row in json.loads(prompts[0]["singing_context"])["singing_candidates"]] == [
+        "已学会的歌曲"
+    ]
+
+    song_uuid = str(uuid5(NAMESPACE_URL, 'song:["vcpedia", "新歌"]'))
+    result = structured({"kind": "sing", "song_id": song_uuid, "segment_id": "副歌"})
+    skills, _, _ = pipeline(songs, result)
+    env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
+    req = await env.batch(ctx, "请唱刚才歌词里的歌曲")
+    emitted = plans(req, ctx)
+    with pytest.raises(ValueError, match="本轮目录之外"):
+        await env.chat.handle(req, emitted)
+    assert len(emitted.accepted_ids) == 1
+    assert not any(isinstance(entry.content, SongContent) for entry in ctx.conversation.read().entries)
+
+
+async def test_singing_reply_freezes_formal_text_and_song_for_recovery(setup, tmp_path):
+    from tests.integration.agent.test_contextual_song_selection import EmotionModels, singing, write_song
+    from tests.integration.agent.test_topic_reply_pipeline import pipeline, structured
+
+    configure, embeddings = setup
+    env, _ = configure()
+    write_song(tmp_path, "歌曲甲", [])
+    songs = singing(tmp_path, EmotionModels())
+    skills, _, _ = pipeline(songs, structured({"kind": "sing", "song_id": "歌曲甲", "segment_id": "副歌"}))
+    env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
+    ctx = env.context()
+    req = await env.batch(ctx, "请唱歌曲甲副歌")
+    delivered = []
+
+    async def capture(plan):
+        delivered.extend(plan.actions)
+        return acknowledge(plan)
+
+    embeddings.failure = RuntimeError("index pending")
+    with pytest.raises(RuntimeError, match="index pending"):
+        await env.deliver(req, ctx, capture)
+    assert [type(action) for action in delivered] == [d.StartThinking, d.Say, d.Sing]
+    state = env.rounds.get_round(req.request_id)
+    assert (state.status, state.memory_write_state) == ("completed", "pending")
+    assert [entry.content.text for entry in ctx.conversation.read().entries] == [
+        "请唱歌曲甲副歌",
+        "好的。（挥手）",
+        "唱了《歌曲甲》\n歌曲甲歌词",
+    ]
+    frozen = env.write.call_args.args[1]
+    embeddings.failure = None
+    restarted, _ = configure()
+    await restarted.workflow.recover_pending_memory_writes(CHARACTER)
+    await restarted.workflow.recover_pending_memory_writes(CHARACTER)
+    restarted.write.assert_awaited_once()
+    assert restarted.write.call_args.args[1] == frozen
+    assert not restarted.model.prompts

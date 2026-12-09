@@ -55,12 +55,59 @@ class CharacterNarrative:
             raise TypeError("角色人设与表达风格必须是字符串")
 
 
-@dataclass(frozen=True)
-class TopicExtraction:
-    """同一次 topic_extract 决策产生的记忆检索 key 与演唱尝试。"""
+def _nonblank(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
-    memory_queries: tuple[str, ...] = ()
-    sing_attempts: tuple[str, ...] = ()
+
+@dataclass(frozen=True, slots=True)
+class SingingResourceCandidate:
+    song_id: str
+    title: str
+    description: str
+    emotion_tags: tuple[str, ...]
+    segment_ids: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not _nonblank(self.song_id):
+            raise ValueError("song_id 必须是非空字符串")
+        if not isinstance(self.segment_ids, tuple) or not self.segment_ids:
+            raise ValueError("segment_ids 必须是非空元组")
+        if not all(map(_nonblank, self.segment_ids)) or len(set(self.segment_ids)) != len(self.segment_ids):
+            raise ValueError("唱段标识必须非空且唯一")
+        if not isinstance(self.title, str) or not isinstance(self.description, str):
+            raise TypeError("歌曲标题和简介必须是字符串")
+        if not isinstance(self.emotion_tags, tuple) or not all(map(_nonblank, self.emotion_tags)):
+            raise ValueError("情感标签必须是非空字符串组成的元组")
+
+
+_DECISION_FIELDS = {
+    "no_sing": frozenset(),
+    "sing": frozenset({"song_id", "segment_id"}),
+    "request_learning": frozenset({"song_name"}),
+}
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class ReplySingingDecision:
+    kind: str
+    song_id: str | None
+    segment_id: str | None
+    song_name: str | None
+
+    def __init__(self, kind: str, **fields: str) -> None:
+        if not isinstance(kind, str) or kind not in _DECISION_FIELDS:
+            raise ValueError("未知的演唱决定")
+        if fields.keys() != _DECISION_FIELDS[kind] or not all(map(_nonblank, fields.values())):
+            raise ValueError(f"演唱决定字段非法 kind={kind}")
+        object.__setattr__(self, "kind", kind)
+        for name in ("song_id", "segment_id", "song_name"):
+            object.__setattr__(self, name, fields.get(name))
+
+    @classmethod
+    def from_object(cls, value: object) -> ReplySingingDecision:
+        if not isinstance(value, dict) or "kind" not in value:
+            raise ValueError("演唱决定必须是含 kind 的对象")
+        return cls(**value)
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,6 @@ _SKILL_NODES = frozenset(
         "dynamic",
         "diary",
         "jargon_recognition",
-        "topic_extraction",
         "explicit_memory_intent",
         "speaking",
         "singing",

@@ -119,14 +119,6 @@
                 "requires_thinking": false
             },
             {
-                "id": "topic_extraction",
-                "name": "主题提取模型",
-                "description": "填写你自己的 API Key；开启后主题提取相关调用将使用该模型与服务商。",
-                "model_kind": "llm",
-                "requires_json": true,
-                "requires_thinking": false
-            },
-            {
                 "id": "image_understanding",
                 "name": "图片理解模型",
                 "description": "填写你自己的 API Key；开启后图片理解相关调用将使用该模型与服务商。",
@@ -405,24 +397,14 @@
                         "client_model_type": "main_chat"
                     },
                     "prompt_name": "topic_reply_prompt"
-                }
+                },
+                "model_context_window": 128000,
+                "reply_output_reserve": 8192
             },
             "jargon_recognition": {
                 "song_entity_linker": {
                     "songname_file": "data/knowledge/song_name_keywords.txt",
                     "lyric_file": "data/knowledge/song_lyric_keywords.txt"
-                }
-            },
-            "topic_extraction": {
-                "llm_module": {
-                    "label": "话题抽取",
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": true,
-                        "client_model_type": "topic_extraction"
-                    },
-                    "prompt_name": "topic_extraction_prompt"
                 }
             },
             "prepared_speech": {

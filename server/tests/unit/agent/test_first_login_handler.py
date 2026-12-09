@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from support.reply_capabilities import scripted_reply_skills
+from support.skill_support import invocation
 
 import src.domain.agent as d
 from src.agent import Agent
@@ -14,7 +15,6 @@ from src.agent.handlers.stimulus import proactive as proactive_module
 from src.agent.handlers.stimulus.proactive import FirstLoginHandler
 from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
-from src.agent.processing.reply_materials import ReplyGenerationResult
 from src.agent.skills.cognitive import ReplyDraft
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent_runtime import agent_runtime as runtime_module
@@ -39,7 +39,7 @@ class Composer:
 
     async def generate_drafts(self, invocation, **kwargs):
         self.calls.append({"invocation": invocation, **kwargs})
-        return ReplyGenerationResult(drafts=self.drafts)
+        return self.drafts
 
 
 class CancellingComposer(Composer):
@@ -230,7 +230,6 @@ async def test_due_reminder_generates_then_persists_and_emits_formal_reply():
     assert report.request_status is d.HandlingRequestStatus.COMPLETED
     assert composer.calls[0]["reply_topic"] == "今天是中秋节，请结合这一天的具体意义送上祝福，并关心用户的安排。"
     assert composer.calls[0]["conversation_history"] == "已有总结"
-    assert composer.calls[0]["invocation"].user_id == "user"
     assert [entry.content.text for entry in conversation.entries] == ["今天好像有个特别的日子，你有什么安排吗？"]
     assert len(sink.values) == 1
     assert len(sink.values[0].actions) == 2
@@ -290,6 +289,7 @@ async def test_cancelled_due_reminder_does_not_persist_or_emit_late_generation()
     composer = CancellingComposer(
         (ReplyDraft(content="过期回复", sound_content="过期回复", tone="normal", expression=None),)
     )
+    request = proactive_request()
     handler = ProactiveSpeechHandler(
         events=SimpleNamespace(
             list_due=lambda **kwargs: (
@@ -306,7 +306,7 @@ async def test_cancelled_due_reminder_does_not_persist_or_emit_late_generation()
                 ),
             )
         ),
-        skills=scripted_reply_skills(composer),
+        skills=scripted_reply_skills(composer, call=invocation(cancellation=request.cancellation)),
     )
     agent = Agent(
         character_id="luotianyi",
@@ -320,7 +320,7 @@ async def test_cancelled_due_reminder_does_not_persist_or_emit_late_generation()
         user=SimpleNamespace(read=lambda: SimpleNamespace()),
     )
 
-    report = await agent.handle_stimulus(proactive_request(), sink, context=context)
+    report = await agent.handle_stimulus(request, sink, context=context)
 
     assert report.request_status is d.HandlingRequestStatus.CANCELLED
     assert conversation.entries == []

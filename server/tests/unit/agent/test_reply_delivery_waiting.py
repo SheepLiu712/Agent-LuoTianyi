@@ -5,18 +5,18 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from support.reply_capabilities import scripted_reply_skills
+from support.routing_support import Sink, request
+
 import src.domain.agent as d
 from src.agent import Agent
 from src.agent.context import UserContextSnapshot
 from src.agent.context.recalled_memory_context import RecalledMemoryContext
 from src.agent.handlers.stimulus.chat import ChatReplyHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
-from src.agent.processing.reply_materials import ReplyGenerationResult
 from src.agent.skills.cognitive import (
     ReplyDraft,
 )
-from support.reply_capabilities import scripted_reply_skills
-from support.routing_support import Sink, request
 
 
 class _Conversation:
@@ -65,7 +65,7 @@ class _DraftProducer:
         self.formal_calls += 1
         if self.gate is not None:
             await self.gate.wait()
-        return ReplyGenerationResult(drafts=self.formal_drafts, memory_hits=self.hits)
+        return self.formal_drafts
 
 
 def agent(composer):

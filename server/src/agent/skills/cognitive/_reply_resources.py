@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.agent.context.models import UserContextSnapshot
-from src.agent.skills.contracts import ReplyDraft
 from src.domain import CharacterProfile
 from src.infrastructure.models.llm.interface import LLMContentInspectionError
 from src.infrastructure.models.llm.module import LLMModule
@@ -84,7 +83,6 @@ class ReplyResources:
         self._init_llm_tone_mapping()
         self.prompt_assembler = RealizationPromptAssembler()
         self.response_parser = StructuredResponseParser(
-            default_draft=self.default_response,
             tone_mapper=self._get_expressions_and_tts_tone,
         )
 
@@ -255,9 +253,6 @@ class ReplyResources:
         path = Path(self.llm_tone_mapping_file)
         if not path.exists():
             self.logger.warning(f"LLM tone mapping file not found: {self.llm_tone_mapping_file}")
-            self.default_response = ReplyDraft(
-                content="", sound_content="", expression=DEFAULT_EXPRESSION, tone=DEFAULT_TTS_TONE
-            )
             return
 
         try:
@@ -276,14 +271,6 @@ class ReplyResources:
                 }
         except Exception as e:
             self.logger.warning(f"Failed to load LLM tone mapping: {e}")
-
-        default_key = DEFAULT_LLM_TONE.lower()
-        self.default_response = ReplyDraft(
-            content="",
-            sound_content="",
-            expression=self.llm_tone_to_l2d_expression.get(default_key, DEFAULT_EXPRESSION),
-            tone=self.llm_tone_to_tts_tone.get(default_key, DEFAULT_TTS_TONE),
-        )
 
     def _get_expressions_and_tts_tone(self, tone: str) -> Tuple[str, str]:
         normalized_tone = self._normalize_tone_label(tone)
