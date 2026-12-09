@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-
 from src.application.admin import qq_music_credential_refresh as qq_refresh_module
 from src.application.admin.admin_shell import init_admin_shell, shutdown_admin_shell
 from src.application.admin.auth import AdminAuthError, AdminAuthService
@@ -17,8 +16,11 @@ from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService
+from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
+from support.users import seed_authenticated_user
 
 
 def minimal_config(tmp_path: Path) -> dict:
@@ -887,3 +889,41 @@ def test_invalid_new_world_switch_container_is_a_validation_error(tmp_path, monk
     assert result["core_ok"] is False
     assert any(item["name"] == path and item["status"] == "error" for item in result["items"])
     assert validator.required_secret_keys(config) == ["JWT_SECRET", "AMAP_KEY"]
+
+
+@pytest.mark.asyncio
+async def test_admin_comment_enabled_announcements_keep_replies_available_without_memory(tmp_path, monkeypatch):
+    from src.web.admin import admin_interface
+
+    monkeypatch.setenv("JWT_SECRET", "admin-dynamic-test")
+    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "admin-dynamic.sqlite"})
+    shell = SimpleNamespace(runtime_supervisor=SimpleNamespace(runtime=SimpleNamespace(database_manager=database)))
+    monkeypatch.setattr(admin_interface, "get_admin_shell", lambda: shell)
+    published = await admin_interface.admin_create_system_dynamic({"content": "服务恢复公告", "allow_comment": True})
+    post = published["item"]
+    assert post["memory_status"] == "disabled"
+    owner = seed_authenticated_user(database, "notice-reader")["user_uuid"]
+    dynamics = database.dynamic_store
+    ok, _, comment = dynamics.create_dynamic_comment(
+        dynamic_id=post["id"], author_type="user", author_id=owner, owner_user_id=owner, content="谢谢"
+    )
+    assert ok and comment["memory_status"] == "disabled"
+    assert [row["id"] for row in dynamics.list_pending_dynamic_comments_for_reply()] == [comment["id"]]
+    reply_id, created = dynamics.create_agent_reply(
+        identity="notice-reply",
+        character_id="luotianyi",
+        dynamic_id=post["id"],
+        owner_user_id=owner,
+        parent_comment_id=comment["id"],
+        content="谢谢你的耐心等待",
+    )
+    assert created and dynamics.read_memory_status("comment", reply_id) == "disabled"
+    assert not dynamics.pending_character_memory("luotianyi")
+    assert dynamics.read_memory_permissions(owner, "luotianyi", post["id"], {comment["id"]}) == ("access_revoked", {})
+    with database.open_sql_session() as db:
+        legacy = db.get(DynamicComment, comment["id"])
+        legacy.memory_policy, legacy.memory_status = "candidate", "pending"
+        db.commit()
+    dynamics.disable_legacy_system_comment_memory()
+    assert dynamics.read_memory_status("comment", comment["id"]) == "disabled"
+    assert [row["id"] for row in dynamics.list_pending_dynamic_comments_for_reply()] == [comment["id"]]

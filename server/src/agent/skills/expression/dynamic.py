@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import NAMESPACE_URL, uuid5
 
@@ -93,8 +94,17 @@ class PublishReceipt:
 
 
 class DynamicSkill:
-    def __init__(self, config: dict, *, llm_service, database, narratives) -> None:
+    def __init__(
+        self,
+        config: dict,
+        *,
+        llm_service,
+        database,
+        narratives,
+        index_publication: Callable[[SkillInvocation, str, str], Awaitable[None]] | None = None,
+    ) -> None:
         self._database = database
+        self._index_publication = index_publication
         self._narratives = dict(narratives)
         self._operations = DynamicOperations(config)
         self._operations.create_llm_module(llm_service)
@@ -226,6 +236,7 @@ class DynamicSkill:
         )
         if not ok or not item or not item.get("id"):
             raise DynamicPublicationError(f"动态发布失败：{message}")
+        await self._index_committed(invocation, "post", item["id"])
         return PublishReceipt(item["id"], message != "dynamic already exists")
 
     async def publish_reply(
@@ -262,7 +273,16 @@ class DynamicSkill:
         except Exception as error:
             get_logger(__name__).exception("动态回复提交失败 dynamic_id=%s", draft.dynamic_id)
             raise DynamicPublicationError("动态回复提交失败") from error
+        await self._index_committed(invocation, "comment", identifier)
         return PublishReceipt(identifier, created)
+
+    async def _index_committed(self, invocation, kind, identifier):
+        if self._index_publication is None:
+            return
+        try:
+            await self._index_publication(invocation, kind, identifier)
+        except Exception:
+            get_logger(__name__).exception("已发布动态待恢复记忆索引 kind=%s id=%s", kind, identifier)
 
     @staticmethod
     def _item(invocation, message):

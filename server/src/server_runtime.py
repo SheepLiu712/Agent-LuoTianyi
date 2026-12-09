@@ -287,6 +287,7 @@ class ServerRuntime:
                 extract=agent_runtime.extract_imported_memories,
             )
             runtime._wire_dependencies()
+            # 正式轮次与已发布动态的待索引记录先于交互和调度恢复。
             await agent_runtime.recover_pending_memory_writes()
             # No new call admission until all previous-runtime candidates converge.
             await runtime.stage_manager.initialize()

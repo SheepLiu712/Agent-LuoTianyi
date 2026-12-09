@@ -1,5 +1,6 @@
 """从真实 SQLite 正本检查回复前的独立权限复核、整理与预算。"""
 
+import asyncio
 import json
 from dataclasses import asdict, replace
 from datetime import timedelta
@@ -18,16 +19,25 @@ from src.agent.memory.contracts import (
     MemorySourceRef,
 )
 from src.infrastructure.models.rerank import RerankHit, RerankModule
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
-from tests.integration.persistence.test_memory_v1_search import fact, query, texts
+from tests.integration.agent.test_dynamic_operations import db_manager  # noqa: F401
+from tests.integration.persistence.test_memory_v1_search import (
+    fact,
+    indexed_comment,
+    indexed_dynamic_thread,
+    query,
+    texts,
+)
 from tests.integration.persistence.test_memory_v1_write import (
     ACCESS,
     NOW,
     citywalk_input,
-    walk_material,
+    dynamic_input,
     round_input,
     song_input,
     songs_backend,
+    walk_material,
 )  # noqa: F401
 from tests.integration.persistence.test_memory_v1_write import setup as database  # noqa: F401
 
@@ -45,12 +55,13 @@ def backend(database):  # noqa: F811
 
     interface.rerank.side_effect = rank
 
-    def configure(**limits):
+    def configure(*, dynamic_permissions=None, **limits):
         return Memory(
             store=original._store,
             character_ids=frozenset({"luotianyi", "other"}),
             search_config=MemorySearchConfig(count_tokens=len, **limits),
             reranker=RerankModule("Memory", interface),
+            dynamic_permissions=dynamic_permissions,
         )
 
     return configure, engine, interface.rerank
@@ -348,3 +359,107 @@ async def test_complete_citywalk_truncation_survives_selection_in_cross_report_o
         assert long_stop.text.startswith(texts(batch)[-1])
     else:
         rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_select_keeps_shared_root_once_and_rechecks_each_comment(backend, db_manager):  # noqa: F811
+    configure, _, rerank = backend
+    memory = configure(dynamic_permissions=db_manager.dynamic_store)
+    access, _, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
+    first, _ = await indexed_comment(memory, db_manager, post_id, access, "南京博物院")
+    await indexed_comment(
+        memory, db_manager, post_id, access, "苏州博物馆", speaker="character", when=NOW + timedelta(seconds=1)
+    )
+    first_batch = await memory.search(access, query("南京"), max_candidates=1)
+    second_batch = await memory.search(access, query("苏州"), max_candidates=1)
+    assert texts(first_batch) == ["南京博物院", "周末计划"]
+    assert texts(second_batch) == ["苏州博物馆", "周末计划"]
+    clipped = replace(
+        second_batch.items[0],
+        materials=(replace(second_batch.items[0].materials[0], text="苏州"),),
+        truncated=True,
+    )
+    second_batch = replace(second_batch, items=(clipped, second_batch.items[1]))
+    result = await memory.select(access, (second_batch, first_batch), CONTEXT, BUDGET)
+    assert texts(result) == ["周末计划", "南京博物院", "苏州"]
+    assert result.source_truncated and result.items[0].source_truncated
+    assert [material.speaker for material in result.items[0].materials] == ["character", "user", "character"]
+    assert [item.reason for item in result.excluded] == ["duplicate"]
+
+    await indexed_comment(memory, db_manager, post_id, access, "后来添加")
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, first).status = "deleted"
+        db.commit()
+    result = await memory.select(access, (first_batch, second_batch), CONTEXT, BUDGET)
+    assert texts(result) == ["周末计划", "苏州"]
+    assert {item.reason for item in result.excluded} == {"unavailable", "duplicate"}
+
+    rerank.reset_mock()
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicPost, post_id).status = "deleted"
+        db.commit()
+    result = await memory.select(access, (first_batch, second_batch), CONTEXT, BUDGET)
+    assert not result.items
+    assert {item.reason for item in result.excluded} == {"unavailable"}
+    rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke_root", [True, False])
+async def test_select_rechecks_dynamic_sources_after_async_rerank(backend, db_manager, revoke_root):  # noqa: F811
+    configure, _, rerank = backend
+    memory = configure(dynamic_permissions=db_manager.dynamic_store)
+    access, other, post_id, root = await indexed_dynamic_thread(memory, db_manager)
+    deleted, _ = await indexed_comment(memory, db_manager, post_id, access, "即将删除的评论")
+    await indexed_comment(memory, db_manager, post_id, access, "保留的评论", speaker="character")
+    batch = await memory.search(access, query("", object_ref=root.object_ref), max_candidates=3)
+    assert set(texts(batch)) == {"周末计划", "即将删除的评论", "保留的评论"}
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def controlled_rank(_query, documents):
+        assert len(documents) == 1 and "即将删除的评论" in documents[0]
+        started.set()
+        await release.wait()
+        return (RerankHit(0, 1),)
+
+    rerank.side_effect = controlled_rank
+    selection = asyncio.create_task(memory.select(access, (batch,), CONTEXT, BUDGET))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        with db_manager.open_sql_session() as db:
+            if revoke_root:
+                row = db.get(DynamicPost, post_id)
+                row.visibility, row.owner_user_id = "private", other
+            else:
+                db.get(DynamicComment, deleted).status = "deleted"
+            db.commit()
+    finally:
+        release.set()
+    result = await selection
+    assert texts(result) == ([] if revoke_root else ["周末计划", "保留的评论"])
+    assert {item.reason for item in result.excluded} == ({"access_revoked"} if revoke_root else {"unavailable"})
+
+
+@pytest.mark.asyncio
+async def test_select_deduplicates_two_characters_accepting_the_same_public_root(backend, db_manager):  # noqa: F811
+    configure, _, rerank = backend
+    memory = configure(dynamic_permissions=db_manager.dynamic_store)
+    access, _, post_id, first = await indexed_dynamic_thread(memory, db_manager)
+    second = await memory.write(
+        MemoryAccess("other", access.user_id),
+        replace(dynamic_input(post_id, "周末计划", speaker="character"), owner_character_id="other"),
+    )
+    assert first.object_ref != second.object_ref
+    await indexed_comment(memory, db_manager, post_id, access, "第一条评论")
+    batches = tuple(
+        [
+            await memory.search(access, query("", object_ref=anchor), max_candidates=5)
+            for anchor in (first.object_ref, second.object_ref)
+        ]
+    )
+    result = await memory.select(access, batches, CONTEXT, BUDGET)
+    assert texts(result) == ["周末计划", "第一条评论"]
+    assert len(result.items) == 1
+    assert result.items[0].materials[1].speaker_id == access.user_id
+    assert [item.reason for item in result.excluded] == ["duplicate"]
+    assert rerank.call_args.args[1][0].count("周末计划") == 1

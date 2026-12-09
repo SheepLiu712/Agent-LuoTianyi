@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,7 @@ from src.agent.handlers.action.dynamic_reply import ReplyDynamicHandler
 from src.agent.handlers.stimulus.dynamic_observed import DynamicObservedHandler
 from src.agent.processing.plan_emitter import PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
+from src.agent.skills.expression.dynamic import DynamicThread
 from support.dynamic_skill import make_dynamic
 
 CHARACTER_ID = "luotianyi"
@@ -58,30 +60,14 @@ class FakeDynamics:
 
 
 class FakeMemory:
-    def __init__(self, *, items=None, fail=False):
-        self.items = (
-            items
-            if items is not None
-            else [
-                {"memory_type": "user_memory", "content": "用户坚持下来了", "status": "written"},
-            ]
-        )
+    def __init__(self, *, fail=False):
         self.fail = fail
         self.calls = []
 
-    async def remember_event(self, invocation, *, event):
-        user_id, history, current_dialogue, commit = invocation.user_id, event.background, event.body, True
-        self.calls.append(
-            {
-                "user_id": user_id,
-                "history": history,
-                "current_dialogue": current_dialogue,
-                "commit": commit,
-            }
-        )
+    async def write_dynamic(self, invocation, kind, target_id):
+        self.calls.append({"user_id": invocation.user_id, "kind": kind, "target_id": target_id})
         if self.fail:
             raise RuntimeError("memory unavailable")
-        return {"payload": {"user_memory": []}, "items": self.items}
 
 
 class Sink:
@@ -118,13 +104,14 @@ def _observation(
 ) -> d.DynamicObserved:
     dynamic_id = "dyn-1"
     messages = messages or (_message(dynamic_id, text="今天其实有点紧张，不过也算坚持下来了。"),)
+    target = next(message for message in messages if message.message_id == (target_id or dynamic_id))
     return d.DynamicObserved(
         stimulus_id=str(uuid4()),
         schema_version=1,
         occurred_at=datetime.now(timezone.utc),
         source=d.StimulusSource.WORLD,
         target_character_ids=(CHARACTER_ID,),
-        user_id=None,
+        user_id=target.author_ref.actor_id,
         ephemeral=False,
         dynamic_id=dynamic_id,
         target_message_id=target_id or dynamic_id,
@@ -176,6 +163,12 @@ def _handler(replier: FakeReplier, *, memory: FakeMemory | None = None, publish_
     )
 
 
+def _handle(handler, request, sink):
+    fact = request.stimulus
+    handler._reply.read_thread = AsyncMock(return_value=DynamicThread(fact.dynamic_id, fact.messages))
+    return asyncio.run(handler.handle(request, _emitter(request, sink)))
+
+
 def test_post_observation_delivers_reply_and_publishes_comment():
     """原帖观察生成回复计划，经回复处理器提交评论效果。"""
     replier = FakeReplier()
@@ -184,7 +177,7 @@ def test_post_observation_delivers_reply_and_publishes_comment():
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    handling = _handle(handler, request, sink)
 
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
     assert len(sink.plans) == 1
@@ -235,13 +228,13 @@ def test_comment_observation_can_be_ignored_explicitly():
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    handling = _handle(handler, request, sink)
 
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
     assert handling.emitted_plan_ids == ()
     assert fact.stimulus_id in handling.consumed_pending_stimulus_ids
     assert sink.plans == []
-    assert memory.calls[0]["current_dialogue"] == "加油，慢慢来。"
+    assert memory.calls == [{"user_id": USER_ID, "kind": "comment", "target_id": "comment-9"}]
 
 
 def test_comment_observation_replies_to_comment_parent():
@@ -259,7 +252,7 @@ def test_comment_observation_replies_to_comment_parent():
     request = _request(fact)
     sink = Sink()
 
-    asyncio.run(handler.handle(request, _emitter(request, sink)))
+    _handle(handler, request, sink)
 
     action = sink.plans[0].actions[0]
     assert action.target.parent_comment_id == "comment-9"
@@ -282,7 +275,7 @@ def test_existing_character_reply_is_not_published_again():
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    handling = _handle(handler, request, sink)
 
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
     assert handling.emitted_plan_ids == ()
@@ -298,7 +291,7 @@ def test_unavailable_reply_model_fails_without_faking_success():
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    handling = _handle(handler, request, sink)
 
     assert handling.request_status is d.HandlingRequestStatus.FAILED
     assert handling.error_code is d.HandlingErrorCode.DEPENDENCY_UNAVAILABLE
@@ -308,18 +301,19 @@ def test_unavailable_reply_model_fails_without_faking_success():
 
 
 def test_memory_failure_does_not_block_reply():
-    """记忆写入失败只记录，回复计划照常交付。"""
+    """正式线程仍可读取时，索引故障不影响回复。"""
     replier = FakeReplier()
-    handler, _, _, _ = _handler(replier, memory=FakeMemory(fail=True))
+    handler, _, memory, reply = _handler(replier, memory=FakeMemory(fail=True))
     fact = _observation()
     request = _request(fact)
     sink = Sink()
 
-    handling = asyncio.run(handler.handle(request, _emitter(request, sink)))
+    handling = _handle(handler, request, sink)
 
     assert handling.request_status is d.HandlingRequestStatus.COMPLETED
-    assert len(handling.emitted_plan_ids) == 1
-    assert len(sink.plans) == 1
+    assert len(handling.emitted_plan_ids) == len(sink.plans) == 1
+    assert len(memory.calls) == 1
+    reply.read_thread.assert_awaited_once()
 
 
 def test_reply_publish_failure_is_reported_without_effect():
@@ -329,7 +323,7 @@ def test_reply_publish_failure_is_reported_without_effect():
     fact = _observation()
     request = _request(fact)
     sink = Sink()
-    asyncio.run(handler.handle(request, _emitter(request, sink)))
+    _handle(handler, request, sink)
 
     action = sink.plans[0].actions[0]
     action_result = asyncio.run(

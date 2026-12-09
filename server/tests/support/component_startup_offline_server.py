@@ -86,6 +86,7 @@ def prepare_instance(root: Path) -> None:
     for name, path in paths.items():
         path.mkdir(exist_ok=True)
         os.environ[f"AGENTLUO_{name}_DIR"] = str(path)
+    from support.dynamic_memory import seed_pending_dynamic
     from support.offline_memory_models import EMBEDDING_DIMENSIONS
 
     for name in ("AMAP_KEY", "QWEN_API_KEY", "SILICONFLOW_API_KEY", "OPENAI_API_KEY"):
@@ -94,6 +95,7 @@ def prepare_instance(root: Path) -> None:
     config = json.loads((SERVER_ROOT / "config/config.json.template").read_text(encoding="utf-8"))
     config["call_transport"] = {"enabled": False, "realtime_speech": {"enabled": False}}
     config["database"].update(sql_db_folder=str(paths["DATA"] / "database"), sql_db_file="isolated.sqlite")
+    seed_pending_dynamic(paths["DATA"] / "database/isolated.sqlite", include_unavailable_reply=True)
     config["infrastructure"]["media_resolution"]["root"] = str(paths["DATA"] / "media")
     config["observability"] = {"db_path": str(paths["RUNTIME"] / "observability.sqlite")}
     _copy_locked_bundle(paths["RESOURCE"])
@@ -208,6 +210,7 @@ def install_external_interfaces() -> dict[str, int]:
     from src.infrastructure.models.rerank.interface import RerankAPIFactory
     from src.infrastructure.models.vlm.interface import VLMAPIFactory
     from src.infrastructure.persistence.database import vector_store
+
     from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
     for factory in (LLMAPIFactory, VLMAPIFactory, AudioModelAPIFactory):
@@ -276,6 +279,9 @@ def main() -> None:
     observer.install()
     import server_main
     from src.application.server_lifecycle import ServerLifecycle
+    from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
+
+    from support.dynamic_memory import PENDING_POST_ID, UNAVAILABLE_REPLY_ID
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -290,6 +296,10 @@ def main() -> None:
         if runtime is None:
             return {"running": False}
         world = runtime.world
+        with runtime.database_manager.open_sql_session() as db:
+            count = sum(
+                db.query(model).filter_by(status="published").count() for model in (DynamicPost, DynamicComment)
+            )
         return {
             "running": True,
             "runtime_type": type(runtime).__name__,
@@ -302,6 +312,13 @@ def main() -> None:
             "world_execution_count": len(world.world_clock.last_results),
             "speaking_enabled": runtime.agent_runtime.skills.speaking.enabled,
             "vector_enabled": runtime.agent_runtime.vector_store.enabled,
+            "published_dynamic_memory_status": runtime.database_manager.dynamic_store.read_memory_status(
+                "post", PENDING_POST_ID
+            ),
+            "unavailable_reply_memory_status": runtime.database_manager.dynamic_store.read_memory_status(
+                "comment", UNAVAILABLE_REPLY_ID
+            ),
+            "published_dynamic_count": count,
             "chat_memory_embedding_modules": sorted(runtime.llm_service.embedding_modules),
             "chat_memory_rerank_modules": sorted(runtime.llm_service.rerank_modules),
             "resource_attempts": forbidden,

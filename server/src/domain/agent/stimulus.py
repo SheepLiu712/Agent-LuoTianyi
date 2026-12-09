@@ -379,6 +379,8 @@ class DynamicObserved(Stimulus):
     target_kind: DynamicTargetKind
     messages: tuple[DynamicMessage, ...]
     revision: int
+    remember_target: bool = True
+    consider_reply: bool = True
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -387,6 +389,8 @@ class DynamicObserved(Stimulus):
         _require_instance(self.target_kind, DynamicTargetKind)
         _require_tuple_of(self.messages, DynamicMessage, allow_empty=False)
         _require_nonnegative_int(self.revision)
+        _require_instance(self.remember_target, bool)
+        _require_instance(self.consider_reply, bool)
 
         message_ids = tuple(message.message_id for message in self.messages)
         if len(message_ids) != len(set(message_ids)):

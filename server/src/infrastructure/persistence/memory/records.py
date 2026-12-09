@@ -124,10 +124,11 @@ class AcceptedSong:
 class MemoryWriteBatch:
     """同一次接纳的完整正本与切片；上游已校验业务结构和权限。"""
 
-    obj: ObjectRow
+    obj: ObjectRow | None  # 评论只携带已接纳的根帖引用。
     acceptance: AcceptanceRow
     nodes: list[ContentRow]
     fragments: list[FragmentInput]
+    dynamic_reply: tuple[str, str, str] | None = None
 
 
 @dataclass(frozen=True)

@@ -9,17 +9,22 @@ from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
 from ._aliases import term_pattern
+from ._dynamic import dynamic_allowed, dynamic_order
 from ._presentation import MemorySearchConfig, candidate, citywalk_order, limit_candidates
-from ._query import matches, visible
-from .contracts import MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
+from ._query import content_visible, matches, object_visible
+from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
 
 logger = get_logger(__name__)
 
 
 def permitted(snapshot: MemorySnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
     """对象与内容均需可见，返回内部字典供本次召回和扩展使用。"""
-    objects = {o["id"]: o for o in snapshot.objects if visible(o, access, query.scopes)}
-    nodes = {n["id"]: n for n in snapshot.contents if n["object_id"] in objects and visible(n, access, query.scopes)}
+    objects = {o["id"]: o for o in snapshot.objects if object_visible(o, access, query.scopes)}
+    nodes = {
+        n["id"]: n
+        for n in snapshot.contents
+        if n["object_id"] in objects and content_visible(n, objects[n["object_id"]], access, query.scopes)
+    }
     return objects, nodes
 
 
@@ -110,36 +115,61 @@ async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, conf
     return list(dict.fromkeys([*names, *other]))[:maximum]
 
 
-def context_ids(direct: list[str], allowed: dict, objects: dict) -> list[str]:
-    related = []
+def dynamic_context(node, members, character_id):
+    if node["content_kind"] != "comment":
+        return []
+    return sorted(
+        (member for member in members if is_dynamic_context(node, member, character_id)),
+        key=lambda member: (
+            member["content_kind"] != "post",
+            member["id"] != node["reply_to_content_id"],
+            dynamic_order(member),
+        ),
+    )
+
+
+def is_dynamic_context(node, member, character_id):
+    author = member["material_map"][0]
+    return (
+        member["content_kind"] == "post"
+        or member["id"] == node["reply_to_content_id"]
+        or (
+            member["reply_to_content_id"] == node["id"]
+            and author["speaker"] == "character"
+            and author["speaker_id"] == character_id
+        )
+    )
+
+
+def context_by_hit(direct: list[str], allowed: dict, objects: dict, character_id: str) -> dict[str, list[str]]:
+    members_by_object = defaultdict(list)
+    for node in allowed.values():
+        members_by_object[node["object_id"]].append(node)
+    related = {}
     for key in direct:
         node = allowed[key]
         kind = objects[node["object_id"]]["kind"]
-        lyric_hit = kind == "song" and node["content_kind"] == "lyrics"
-        observation_hit = kind == "citywalk" and node["content_kind"] == "observation"
-        if kind != "chat_round" and not lyric_hit and not observation_hit:
-            continue
-        members = sorted(
-            (n for n in allowed.values() if n["object_id"] == node["object_id"] and n["id"] != key),
-            key=lambda n: (n["position"], n["id"]),
-        )
-        if lyric_hit:
-            members = [
-                n
-                for n in members
-                if n["content_kind"] in ("song_identity", "introduction")
-                and n["id"] not in direct
-                and n["id"] not in related
-            ]
-        if observation_hit:
-            members = [
-                n
-                for n in members
-                if n["content_kind"] == "summary" and n["id"] not in direct and n["id"] not in related
-            ]
-        related.extend(n["id"] for n in members)
-        logger.debug("memory association origin=%s related=%s", key, [n["id"] for n in members])
+        members = members_by_object[node["object_id"]]
+        if kind == "dynamic_thread":
+            members = dynamic_context(node, members, character_id)
+        else:
+            members = regular_context(node, members, kind)
+        related[key] = [member["id"] for member in members]
     return related
+
+
+def regular_context(node, members, kind):
+    associated_kinds = {
+        ("chat_round", "user_turn"): ("character_turn",),
+        ("chat_round", "character_turn"): ("user_turn",),
+        ("song", "lyrics"): ("song_identity", "introduction"),
+        ("citywalk", "observation"): ("summary",),
+    }
+    allowed_kinds = associated_kinds.get((kind, node["content_kind"]), ())
+    return sorted(
+        (member for member in members if member["content_kind"] in allowed_kinds),
+        key=lambda member: (member["position"], member["id"]),
+    )
 
 
 async def retrieve(
@@ -150,14 +180,17 @@ async def retrieve(
     association: str,
     config: MemorySearchConfig,
     expanded: str,
+    dynamic_permissions: DynamicPermissionReader | None,
 ) -> MemoryCandidates:
     """查询前限制两路范围，返回前复核权限和正本状态。"""
     if association == "complete_object":
-        return await complete_object(store, access, query, config)
+        return await complete_object(store, access, query, config, dynamic_permissions)
     await require_song_scope_ready(store, query)
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
     seeds = {key: node for key, node in allowed.items() if matches(node, objects[node["object_id"]], query)}
+    permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
+    seeds = {key: node for key, node in seeds.items() if key in permitted_ids}
     validate_exact_target(query, objects, seeds)
     chunks = require_ready(snapshot, seeds)
     if not query.text.strip():
@@ -168,14 +201,37 @@ async def retrieve(
     direct = [
         key for key in direct if key in allowed and matches(allowed[key], objects[allowed[key]["object_id"]], query)
     ]
+    related = context_by_hit(direct, allowed, objects, access.character_id) if association == "context" else {}
+    considered = set(direct)
+    considered.update(key for members in related.values() for key in members)
+    nodes = {key: allowed[key] for key in considered}
+    permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, nodes, query.scopes)
+    direct, result_ids = authorized_context(direct, related, permitted_ids)
+    verified = {key: allowed[key] for key in result_ids}
+    require_ready(latest, verified)
+    await store.verify_contents(set(verified))
+    await require_song_scope_ready(store, query)
+
+    # 索引核对可能等待磁盘读写。呈现前只复核已核对的内容及其业务权限。
+    permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, verified, query.scopes)
+    direct, result_ids = authorized_context(direct, related, permitted_ids, log_paths=True)
     if not query.text.strip() or query.event_id is not None:
         validate_exact_target(query, objects, direct)
-    result_ids = direct + (context_ids(direct, allowed, objects) if association == "context" else [])
-    require_ready(latest, {key: allowed[key] for key in result_ids})
-    await store.verify_contents(set(result_ids))
-    await require_song_scope_ready(store, query)
-    items = [candidate(allowed[key], objects[allowed[key]["object_id"]]) for key in result_ids]
+    items = [candidate(verified[key], objects[verified[key]["object_id"]]) for key in result_ids]
     return limit_candidates(items, config, association)
+
+
+def authorized_context(direct, related, permitted_ids, *, log_paths=False):
+    direct = [key for key in direct if key in permitted_ids]
+    seen = set(direct)
+    result_ids = list(direct)
+    for origin in direct:
+        added = [key for key in related.get(origin, ()) if key in permitted_ids and key not in seen]
+        seen.update(added)
+        result_ids.extend(added)
+        if log_paths and added:
+            logger.debug("memory association origin=%s related=%s", origin, added)
+    return direct, result_ids
 
 
 def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
@@ -186,15 +242,19 @@ def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
         raise PermissionError("object missing or inaccessible")
 
 
-async def complete_object(store, access, query, config) -> MemoryCandidates:
+async def complete_object(store, access, query, config, dynamic_permissions) -> MemoryCandidates:
     snapshot = await store.snapshot()
     objects, allowed = permitted(snapshot, access, query)
     obj = objects.get(query.object_ref.node_id)
     if obj is None:
         raise PermissionError("object missing or inaccessible")
+    nodes = {key: node for key, node in allowed.items() if node["object_id"] == obj["id"]}
+    if obj["kind"] == "dynamic_thread" and not await dynamic_allowed(
+        dynamic_permissions, access, objects, nodes, query.scopes
+    ):
+        raise PermissionError("object missing or inaccessible")
     if obj["kind"] != "citywalk":
         raise ValueError("complete_object requires a citywalk object")
-    nodes = {key: node for key, node in allowed.items() if node["object_id"] == obj["id"]}
     require_ready(snapshot, nodes)
     await store.verify_contents(set(nodes))
     ordered = sorted(nodes.values(), key=citywalk_order)

@@ -78,8 +78,8 @@ class DynamicOperations:
             source_id=source_id,
             allow_comment=allow_comment,
             image_refs=image_refs,
-            memory_policy="disabled",
-            memory_status="disabled",
+            memory_policy="candidate",
+            memory_status="pending",
             reply_status="not_applicable",
             idempotent_by_source=idempotent_by_source,
         )

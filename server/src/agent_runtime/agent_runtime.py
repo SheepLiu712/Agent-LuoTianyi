@@ -94,10 +94,12 @@ class AgentRuntime:
         return await self.skills.imported_memory.extract(user_id, character_id, batch_id, rows)
 
     async def recover_pending_memory_writes(self) -> None:
-        """启动接收新对话前，重放上一个进程遗留的正式轮次。"""
+        """启动接收新交互前，恢复正式轮次和已发布动态的待写入记忆。"""
         if self._chat_memory is not None:
+            await asyncio.to_thread(self.database_manager.dynamic_store.disable_legacy_system_comment_memory)
             for character_id in self.character_ids:
                 await self._chat_memory.recover_pending_memory_writes(character_id)
+                await self.skills.memory_write.recover_dynamic_writes(character_id)
 
     @property
     def call_tts_character_ids(self) -> tuple[str, ...]:
@@ -163,6 +165,7 @@ class AgentRuntime:
                     media_resolver=media_resolver,
                     characters=characters,
                     chat_memory=memory,
+                    index_dynamic_publications=memory_config is not None,
                 ),
             )
             self._chat_memory = (

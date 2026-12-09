@@ -97,10 +97,17 @@ class SharedSkills:
             vector_store=resources.vector_store,
             characters=characters,
             memory=resources.chat_memory,
+            dynamic_store=getattr(database_manager, "dynamic_store", None),
         )
 
         self.dynamic = DynamicSkill(
-            config.get("dynamic"), llm_service=llm_service, database=database_manager, narratives=narratives
+            config.get("dynamic"),
+            llm_service=llm_service,
+            database=database_manager,
+            narratives=narratives,
+            index_publication=(
+                self.memory_write.index_published_dynamic if resources.index_dynamic_publications else None
+            ),
         )
         self.diary = DiarySkill(config.get("diary"), dynamic=self.dynamic, database=database_manager)
         self.song_learning_tasks = self.singing.learning_tasks()

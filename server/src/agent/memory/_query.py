@@ -53,7 +53,7 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
     """过滤条件只缩小范围；日期不接受 datetime 冒充 date。"""
     for values, allowed, name in (
         (query.scopes, {"public", "character", "user"}, "scopes"),
-        (query.kinds, {"chat_round", "proactive", "fact", "song", "citywalk"}, "kinds"),
+        (query.kinds, {"chat_round", "proactive", "fact", "song", "citywalk", "dynamic_thread"}, "kinds"),
     ):
         if not isinstance(values, tuple) or any(not isinstance(v, str) or v not in allowed for v in values):
             raise ValueError(f"invalid {name}")
@@ -98,6 +98,20 @@ def visible(row: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
             and (mode == "user_private" or row["owner_character_id"] == access.character_id)
         )
     raise ValueError("unknown stored visibility")
+
+
+ALL_SCOPES = ("public", "character", "user")
+
+
+def object_visible(obj: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
+    # 动态对象依赖业务库记录的当前权限。
+    return obj["kind"] == "dynamic_thread" or visible(obj, access, scopes)
+
+
+def content_visible(row: dict, obj: dict, access: MemoryAccess, scopes: tuple[str, ...]) -> bool:
+    if obj["kind"] == "dynamic_thread" and row["content_kind"] == "post":
+        return True
+    return visible(row, access, scopes)
 
 
 def matches(row: dict, obj: dict, query: MemoryQuery) -> bool:

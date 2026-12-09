@@ -2,10 +2,14 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, Protocol
+
+from src.domain.dynamic_access import DynamicCommentAccess, DynamicPostAccess
 
 MemoryVisibility = Literal["user_character_private", "user_private", "character_private", "public"]
-MemoryInputKind = Literal["chat_round", "proactive", "accepted_fact", "song", "citywalk"]
+MemoryInputKind = Literal[
+    "chat_round", "proactive", "accepted_fact", "song", "citywalk", "dynamic_post", "dynamic_comment"
+]
 
 
 class MemoryConflictError(ValueError):
@@ -20,6 +24,14 @@ class MemoryIndexNotReadyError(RuntimeError):
 class MemoryAccess:
     character_id: str
     user_id: str | None
+
+
+class DynamicPermissionReader(Protocol):
+    """读取可访问根帖的当前可见性及允许访问的指定评论标识。"""
+
+    def read_memory_permissions(
+        self, user_id: str | None, character_id: str, post_id: str, comment_ids: set[str]
+    ) -> tuple[DynamicPostAccess, dict[str, DynamicCommentAccess]]: ...
 
 
 @dataclass(frozen=True)
@@ -57,8 +69,16 @@ class MemorySourceRef:
         "citywalk_event",
         "citywalk_report",
         "citywalk_material",
+        "dynamic_post",
+        "dynamic_comment",
     ]
     record_id: str
+
+
+@dataclass(frozen=True)
+class DynamicReplyInput:
+    thread_post_ref: MemorySourceRef
+    reply_to_ref: MemorySourceRef
 
 
 @dataclass(frozen=True)
@@ -93,7 +113,7 @@ class MemoryInput:
     occurred_at: datetime | None
     materials: tuple[TextMemoryMaterial | SongMemoryMaterial, ...]
     event_id: str | None
-    dynamic_link: None
+    dynamic_link: DynamicReplyInput | None
 
 
 @dataclass(frozen=True)
@@ -109,9 +129,18 @@ class MemoryWriteResult:
     status: Literal["created", "unchanged"]
 
 
-MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song", "citywalk"]
+MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song", "citywalk", "dynamic_thread"]
 MemoryContentKind = Literal[
-    "user_turn", "character_turn", "statement", "song_identity", "introduction", "lyrics", "summary", "observation"
+    "user_turn",
+    "character_turn",
+    "statement",
+    "song_identity",
+    "introduction",
+    "lyrics",
+    "summary",
+    "observation",
+    "post",
+    "comment",
 ]
 
 

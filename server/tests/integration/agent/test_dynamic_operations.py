@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from support.users import seed_authenticated_user
-
+from sqlalchemy import event
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.infrastructure.media import create_media_resolver
 from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.web.http import UserInterface
 from src.web.http.types import (
     DynamicCommentCreateRequest,
@@ -19,6 +19,7 @@ from src.web.http.types import (
     DynamicReadMarkRequest,
     DynamicUnreadRequest,
 )
+from support.users import seed_authenticated_user
 
 
 def test_dynamic_operations_accept_nested_module_config_and_fail_on_invalid_llm():
@@ -641,3 +642,51 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
     assert "内容：今天去海边散步啦" in message_list
     assert "内容：我也想去看看" in captured["target_message"]
     assert "消息 3" in captured["target_message"]
+
+
+def test_memory_permissions_check_only_requested_formal_nodes(db_manager):
+    dynamics = db_manager.dynamic_store
+    first = seed_authenticated_user(db_manager, "permission-first")["user_uuid"]
+    second = seed_authenticated_user(db_manager, "permission-second")["user_uuid"]
+    ok, _, post = dynamics.create_dynamic(
+        author_type="agent", author_id="luotianyi", visibility="global", content="公开正文"
+    )
+    assert ok
+    identifiers = []
+    for owner in (first, second):
+        ok, _, comment = dynamics.create_dynamic_comment(
+            dynamic_id=post["id"], owner_user_id=owner, author_type="user", author_id=owner, content="私有评论"
+        )
+        assert ok
+        identifiers.append(comment["id"])
+
+    with db_manager.open_sql_session() as db:
+        engine = db.get_bind()
+    queries = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set()) == ("global", {})
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert not any("dynamic_comments" in query for query in queries)
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "allowed", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, identifiers[0]).status = "deleted"
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "unavailable", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        root = db.get(DynamicPost, post["id"])
+        root.visibility, root.owner_user_id = "private", second
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == ("access_revoked", {})
+    assert dynamics.read_memory_permissions(second, "other", post["id"], set(identifiers)) == ("access_revoked", {})

@@ -29,6 +29,15 @@ def prepare(value: MemoryInput, chunker: str = WHOLE_CONTENT) -> MemoryWriteBatc
         entries=[(kind, *combine(normalized["materials"], indexes)) for kind, indexes in contents(value)],
         chunker=chunker,
         event_id=value.event_id,
+        dynamic_reply=(
+            (
+                value.dynamic_link.thread_post_ref.record_id,
+                value.dynamic_link.reply_to_ref.namespace,
+                value.dynamic_link.reply_to_ref.record_id,
+            )
+            if value.dynamic_link is not None
+            else None
+        ),
     )
 
 
