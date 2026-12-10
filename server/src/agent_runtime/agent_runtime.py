@@ -89,10 +89,6 @@ class AgentRuntime:
         """Expose the shared singing port only to the application composition root."""
         return self.skills.song_learning_tasks.world_resources
 
-    async def extract_imported_memories(self, user_id, character_id, batch_id, rows):
-        """向组合根提供显式导入提取端口，技能实现仍封装在角色运行时内。"""
-        return await self.skills.imported_memory.extract(user_id, character_id, batch_id, rows)
-
     async def recover_pending_memory_writes(self) -> None:
         """启动接收新交互前，恢复正式轮次和已发布动态的待写入记忆。"""
         if self._chat_memory is not None:

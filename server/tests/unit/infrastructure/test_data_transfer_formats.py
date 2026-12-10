@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import pytest
 
 from src.infrastructure import data_transfer as transfer
-from src.infrastructure.data_transfer import _archive, _external
+from src.infrastructure.data_transfer import _archive
 
 
 def _json(value):
@@ -345,141 +345,6 @@ def test_native_json_is_not_mistaken_for_restoration_and_readable_is_not_importa
             transfer.decode_import(transfer.render_readable(payload, format))
 
 
-def _chatgpt_message(id, role, text, time=None):
-    return {
-        "id": id,
-        "author": {"role": role},
-        "content": {"content_type": "text", "parts": [text]},
-        "create_time": time,
-    }
-
-
-def _chatgpt():
-    return [
-        {
-            "id": "chat-1",
-            "current_node": "selected",
-            "mapping": {
-                "root": {"parent": None, "message": _chatgpt_message("system", "system", "系统提示")},
-                "user": {"parent": "root", "message": _chatgpt_message("user-1", "user", "用户中文🌟", 1234567890)},
-                "other": {"parent": "user", "message": _chatgpt_message("other-1", "assistant", "不能导入的旁枝")},
-                "selected": {"parent": "user", "message": _chatgpt_message("answer-1", "assistant", "选定的回答♪")},
-            },
-        }
-    ]
-
-
-def test_chatgpt_uses_current_node_ancestor_path_and_keeps_source_identity():
-    document = _chatgpt()
-    result, files = transfer.decode_import(_json(document), character_id="other-character")
-    assert files == {} and result["source_format"] == "chatgpt" and result["scope"] == "chat"
-    assert result["source_user_id"] == "external/chatgpt"
-    assert [row["content"] for row in result["conversations"]] == ["用户中文🌟", "选定的回答♪"]
-    assert [row["source"] for row in result["conversations"]] == ["user", "agent"]
-    assert all(row["character_id"] == "other-character" for row in result["conversations"])
-    assert result["conversations"][0]["timestamp"] == datetime.fromtimestamp(1234567890, timezone.utc).isoformat()
-    assert result["warnings"]
-    assert result == transfer.decode_import(_json(document), "chatgpt", "other-character")[0]
-
-
-@pytest.mark.parametrize("change", ["missing-current", "unknown-current", "missing-parent", "cycle"])
-def test_chatgpt_rejects_ambiguous_or_broken_current_branch(change):
-    document = _chatgpt()
-    conversation = document[0]
-    if change == "missing-current":
-        del conversation["current_node"]
-    elif change == "unknown-current":
-        conversation["current_node"] = "absent"
-    elif change == "missing-parent":
-        conversation["mapping"]["user"]["parent"] = "absent"
-    else:
-        conversation["mapping"]["user"]["parent"] = "selected"
-    with pytest.raises(transfer.TransferFormatError):
-        transfer.decode_import(_json(document))
-
-
-def test_chatgpt_skips_unsupported_media_but_keeps_adjacent_text():
-    document = _chatgpt()
-    document[0]["mapping"]["selected"]["message"]["content"] = {
-        "content_type": "multimodal_text",
-        "parts": ["回答", {"asset_pointer": "https://not-fetched.invalid/image"}],
-    }
-    result, files = transfer.decode_import(_json(document))
-    assert result["conversations"][-1]["content"] == "回答" and files == {}
-    assert any("媒体" in warning for warning in result["warnings"])
-
-
-def test_sillytavern_header_is_skipped_roles_unicode_and_dates_survive():
-    rows = [
-        {"user_name": "测试用户", "character_name": "天依", "chat_metadata": {}},
-        {"name": "用户", "is_user": True, "mes": "你好♪", "send_date": "2023-7-30 @18h 36m 51s 209ms"},
-        {"name": "天依", "is_user": False, "mes": "你好，星光", "send_date": "2023-07-30T18:37:00Z"},
-        {"is_user": False, "is_system": True, "mes": "系统事件"},
-    ]
-    data = b"\xef\xbb\xbf" + b"\n".join(_json(row) for row in rows)
-    result, _ = transfer.decode_import(data)
-    assert result["source_format"] == "sillytavern"
-    assert [row["content"] for row in result["conversations"]] == ["你好♪", "你好，星光"]
-    assert [row["source"] for row in result["conversations"]] == ["user", "agent"]
-    assert result["conversations"][0]["timestamp"] == "2023-07-30T18:36:51.209000+00:00"
-    assert result == transfer.decode_import(data, "sillytavern")[0]
-
-
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_generic_supports_arrays_and_messages_objects_with_deterministic_missing_times(wrapped, monkeypatch):
-    rows = [{"role": "user", "content": "早上好☀"}, {"role": "assistant", "content": "你好！"}]
-    document = {"messages": rows} if wrapped else rows
-    data = _json(document)
-    first, _ = transfer.decode_import(data)
-
-    class NoCurrentClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            raise AssertionError("Import must not read the current clock")
-
-        @classmethod
-        def utcnow(cls):
-            raise AssertionError("Import must not read the current clock")
-
-    monkeypatch.setattr(_external, "datetime", NoCurrentClock)
-    second, _ = transfer.decode_import(data, "generic")
-    assert first == second
-    assert first["source_format"] == "generic" and first["source_user_id"] == "external/generic"
-    assert [row["timestamp"] for row in first["conversations"]] == [
-        "1970-01-01T00:00:00+00:00",
-        "1970-01-01T00:00:01+00:00",
-    ]
-    assert len({row["uuid"] for row in first["conversations"]}) == 2
-
-
-def test_external_stable_ids_include_character_and_preserve_explicit_message_identity():
-    document = {"id": "conversation", "messages": [{"id": "message", "role": "user", "content": "原文"}]}
-    first, _ = transfer.decode_import(_json(document))
-    document["messages"][0]["content"] = "同来源身份但冲突的新内容"
-    second, _ = transfer.decode_import(_json(document))
-    another, _ = transfer.decode_import(_json(document), character_id="another-character")
-    assert first["conversations"][0]["uuid"] == second["conversations"][0]["uuid"]
-    assert another["conversations"][0]["uuid"] != first["conversations"][0]["uuid"]
-    assert transfer.decode_import(transfer.encode_archive(first, {}))[0]["conversations"] == first["conversations"]
-    with pytest.raises(transfer.TransferFormatError, match="requested scope"):
-        transfer.decode_import(_json(document), scope="memory")
-
-
-def test_generic_warns_for_system_and_media_and_preserves_only_text():
-    data = _json(
-        [
-            {"role": "system", "content": "不能成为用户消息"},
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "文字"}, {"type": "image_url", "image_url": "https://invalid"}],
-            },
-        ]
-    )
-    result, files = transfer.decode_import(data)
-    assert [row["content"] for row in result["conversations"]] == ["文字"]
-    assert len(result["warnings"]) >= 2 and files == {}
-
-
 @pytest.mark.parametrize("format", ["markdown", "txt"])
 def test_readable_copies_include_unicode_call_facts_memory_profile_and_missing_media(payload, format):
     _with_media(payload)
@@ -505,31 +370,23 @@ def test_readable_copies_include_unicode_call_facts_memory_profile_and_missing_m
 def test_public_format_selectors_fail_explicitly(payload):
     with pytest.raises(transfer.TransferFormatError):
         transfer.render_readable(payload, "html")
-    for kwargs in (
-        {"source_format": "unknown"},
-        {"scope": "unknown"},
-        {"character_id": ""},
-        {"source_format": "native"},
-    ):
-        with pytest.raises(transfer.TransferFormatError):
-            transfer.decode_import(b"[]", **kwargs)
+    with pytest.raises(transfer.TransferFormatError):
+        transfer.decode_import(transfer.encode_archive(payload, {}), scope="unknown")
 
 
 @pytest.mark.parametrize(
-    "document",
+    "data",
     [
-        [{"role": "user", "content": "文字", "attachments": [{"url": "https://not-fetched.invalid/file"}]}],
-        [
-            {"user_name": "u", "character_name": "c"},
-            {"is_user": True, "mes": "文字", "extra": {"image": "https://not-fetched.invalid/image"}},
-        ],
+        b'[{"title":"chat","mapping":{"message":{"message":{"author":{"role":"user"},'
+        b'"content":{"content_type":"text","parts":["chat"]}}}},"current_node":"message"}]',
+        b'{"user_name":"u","character_name":"c"}\n{"is_user":true,"mes":"chat"}',
+        b'[{"role":"user","content":"chat"}]',
     ],
+    ids=["chatgpt", "sillytavern", "generic"],
 )
-def test_external_attachment_metadata_is_reported_without_fabricating_media(document):
-    result, files = transfer.decode_import(_json(document))
-    assert [row["content"] for row in result["conversations"]] == ["文字"]
-    assert files == {} and result["media"] == []
-    assert any("媒体附件" in warning for warning in result["warnings"])
+def test_native_decoder_rejects_third_party_history(data):
+    with pytest.raises(transfer.TransferFormatError, match="native ZIP archive"):
+        transfer.decode_import(data)
 
 
 def test_native_rejects_non_finite_metadata_numbers_and_surrogate_text(payload):

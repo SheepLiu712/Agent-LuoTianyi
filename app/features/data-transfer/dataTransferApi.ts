@@ -5,7 +5,6 @@ import type { AccountSession } from '../account/credentials';
 
 export type TransferScope = 'all' | 'chat' | 'memory';
 export type ExportFormat = 'zip' | 'markdown' | 'txt';
-export type SourceFormat = 'auto' | 'native' | 'chatgpt' | 'sillytavern' | 'generic';
 export type ImportMode = 'merge' | 'replace';
 
 export interface TransferCounts {
@@ -16,16 +15,9 @@ export interface TransferCounts {
 
 export interface ImportPreview {
   preview_id: string;
-  source_format: Exclude<SourceFormat, 'auto'>;
   scope: TransferScope;
   counts: TransferCounts;
   warnings: string[];
-}
-
-export interface ImportExtraction {
-  status: 'not_requested' | 'succeeded' | 'failed' | 'unavailable';
-  memories: number;
-  error?: string;
 }
 
 export interface ImportResult {
@@ -35,7 +27,6 @@ export interface ImportResult {
   imported?: TransferCounts;
   skipped?: TransferCounts;
   backup_id?: string | null;
-  extraction?: ImportExtraction;
   warnings?: string[];
   error?: string;
   rollback_error?: string | null;
@@ -112,7 +103,7 @@ function bearer(session: AccountSession) {
 
 export async function pickImportFile() {
   const result = await DocumentPicker.getDocumentAsync({
-    type: '*/*',
+    type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
     copyToCacheDirectory: true,
     multiple: false,
     base64: false,
@@ -123,9 +114,7 @@ export async function pickImportFile() {
 export async function previewImport(
   session: AccountSession,
   file: DocumentPicker.DocumentPickerAsset,
-  source: SourceFormat,
   scope: TransferScope,
-  characterId: string,
 ): Promise<ImportPreview> {
   const isCacheCopy = FileSystem.cacheDirectory && file.uri.startsWith(FileSystem.cacheDirectory);
   try {
@@ -137,7 +126,7 @@ export async function previewImport(
     if (!info.exists || info.isDirectory) throw new DataTransferError('所选文件不可读取，请重新选择。');
     if (info.size > MAX_IMPORT_BYTES) throw httpError(413);
 
-    const query = new URLSearchParams({ source_format: source, scope, character_id: characterId });
+    const query = new URLSearchParams({ scope });
     const response = await FileSystem.uploadAsync(transferUrl(session, `/import/preview?${query}`), file.uri, {
       httpMethod: 'POST',
       uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
@@ -146,8 +135,7 @@ export async function previewImport(
     const preview = parseResponse<ImportPreview>(response.body, response.status);
     if (typeof preview.preview_id !== 'string' || !preview.preview_id || !validCounts(preview.counts)
       || !validWarnings(preview.warnings)
-      || !(preview.scope === 'chat' || preview.scope === 'memory' || preview.scope === 'all')
-      || !(['native', 'chatgpt', 'sillytavern', 'generic'] as const).includes(preview.source_format)) {
+      || !(preview.scope === 'chat' || preview.scope === 'memory' || preview.scope === 'all')) {
       throw new DataTransferError('服务器未返回有效的文件预览。');
     }
     return preview;
@@ -161,7 +149,6 @@ export async function commitImport(
   previewId: string,
   mode: ImportMode,
   confirmReplace: boolean,
-  extractMemories: boolean,
 ): Promise<ImportResult> {
   if (mode === 'replace' && !confirmReplace) throw new DataTransferError('请先确认本次替换操作。');
   const response = await fetch(transferUrl(session, '/import/commit'), {
@@ -171,14 +158,11 @@ export async function commitImport(
       preview_id: previewId,
       mode,
       confirm_replace: mode === 'replace' && confirmReplace,
-      extract_memories: extractMemories,
     }),
   });
   const result = parseResponse<ImportResult>(await response.text(), response.status);
   const validCommitted = result.success === true && result.committed === true && result.failed_phase === null
-    && validCounts(result.imported) && validCounts(result.skipped) && result.extraction
-    && (['not_requested', 'succeeded', 'failed', 'unavailable'] as const).includes(result.extraction.status)
-    && Number.isInteger(result.extraction.memories) && validWarnings(result.warnings);
+    && validCounts(result.imported) && validCounts(result.skipped) && validWarnings(result.warnings);
   const validFailed = result.success === false && result.committed === false && result.failed_phase === 'commit';
   if (!validCommitted && !validFailed) {
     throw new DataTransferError('服务器未返回完整的导入结果。');

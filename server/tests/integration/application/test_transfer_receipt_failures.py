@@ -4,6 +4,7 @@ The shared fixture uses a fresh SQLite database, local temporary media and a
 controlled vector port. No live user data or external model is accessed.
 """
 
+import json
 import logging
 from datetime import datetime
 from uuid import uuid4
@@ -12,13 +13,13 @@ import pytest
 from integration.application import test_user_data_transfer as shared
 
 from src.infrastructure.data_transfer import decode_import
-from src.infrastructure.persistence.database.sql_database import Conversation
+from src.infrastructure.persistence.database.sql_database import AgentMemoryRecord, Conversation, MemoryEventBatch
 from src.utils.logger import get_logger
 
 transfer = shared.transfer
 
 
-DATA = b'[{"role":"user","content":"synthetic imported history"}]'
+CONTENT = "synthetic imported history"
 
 
 def _add_chat(state, content):
@@ -54,7 +55,7 @@ def _backup(state, identity):
 
 def test_committed_sidecar_failure_returns_success_and_sql_receipt_prevents_second_replace(transfer, monkeypatch):
     _add_chat(transfer, "original synthetic history")
-    view = shared.preview(transfer, DATA, source_format="generic")
+    view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
     workspace = transfer.service._workspace
     original_save = workspace.save_result
     failed_writes = []
@@ -86,10 +87,46 @@ def test_committed_sidecar_failure_returns_success_and_sql_receipt_prevents_seco
     assert transfer.repository.receipt("bob", view["preview_id"])["committed"] is True
 
 
+def test_cleanup_warning_remains_in_sql_receipt_after_preview_expires(transfer, monkeypatch):
+    _add_chat(transfer, "original synthetic history")
+    view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
+
+    def fail_clear_user(_user_id):
+        raise OSError("synthetic cache refresh failure")
+
+    monkeypatch.setattr(transfer.redis, "clear_user", fail_clear_user)
+    first = shared.commit(transfer, view, mode="replace", confirm_replace=True)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["success"] and result["committed"]
+    assert result["warnings"] == ["数据已提交，缓存刷新或旧投影清理失败：OSError"]
+    assert [row[1] for row in _chats(transfer)] == [CONTENT]
+    assert [row["content"] for row in _backup(transfer, result["backup_id"])["conversations"]] == [
+        "original synthetic history"
+    ]
+
+    workspace = transfer.service._workspace
+    directory = workspace.root / "previews" / view["preview_id"]
+    info_file = directory / "info.json"
+    info = json.loads(info_file.read_text(encoding="utf-8"))
+    info["created_at"] = 0
+    info_file.write_text(json.dumps(info), encoding="utf-8")
+    workspace.cleanup_expired()
+    assert not directory.exists()
+
+    _add_chat(transfer, "created after the completed replacement")
+    before_retry = _chats(transfer)
+    retry = shared.commit(transfer, view, mode="replace", confirm_replace=True)
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == result
+    assert _chats(transfer) == before_retry
+    assert [path.name for path in (workspace.root / "backups").iterdir()] == [result["backup_id"]]
+
+
 def test_replace_pending_sidecar_failure_returns_backup_and_preserves_original_sql(transfer, monkeypatch):
     _add_chat(transfer, "must remain untouched")
     original = _chats(transfer)
-    view = shared.preview(transfer, DATA, source_format="generic")
+    view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
 
     def fail_pending(identity, owner, result):
         raise OSError("synthetic pending sidecar failure")
@@ -107,47 +144,64 @@ def test_replace_pending_sidecar_failure_returns_backup_and_preserves_original_s
     assert transfer.interactions.blocked == set()
 
 
-@pytest.mark.parametrize("failure", ["all_committed_writes", "final_committed_write"])
-def test_sql_receipt_keeps_final_extraction_state_despite_stale_or_failed_sidecar(transfer, monkeypatch, failure):
-    view = shared.preview(transfer, DATA, source_format="generic")
+@pytest.mark.parametrize("status", ["failed", "unavailable"])
+def test_committed_legacy_preview_returns_existing_backup_without_replaying_candidates(transfer, status):
     workspace = transfer.service._workspace
-    original_save = workspace.save_result
-    committed_writes = 0
-    extraction_calls = []
-
-    def controlled_save(identity, owner, result):
-        nonlocal committed_writes
-        if result.get("committed"):
-            committed_writes += 1
-            if failure == "all_committed_writes" or committed_writes >= 2:
-                raise OSError("synthetic after-commit sidecar failure")
-        return original_save(identity, owner, result)
-
-    async def extract(owner, character, batch, rows):
-        extraction_calls.append((owner, character, batch))
-        assert rows and all(row["content"] == "synthetic imported history" for row in rows)
-        return 1
-
-    monkeypatch.setattr(workspace, "save_result", controlled_save)
-    monkeypatch.setattr(transfer.service, "_extract", extract)
-    response = shared.commit(transfer, view, extract_memories=True)
+    _add_chat(transfer, "historical imported chat")
+    backup = workspace.put("backups", "bob", shared.native_chat_archive(transfer, "pre-replace chat"))
+    preview_id = workspace.put(
+        "previews",
+        "bob",
+        b'[{"role":"user","content":"historical imported chat"}]',
+        {"source_format": "generic", "character_id": "luotianyi", "scope": "chat"},
+    )
+    counts = {"conversations": 1, "memories": 0, "media": 0}
+    committed = {
+        "success": True,
+        "committed": True,
+        "failed_phase": None,
+        "imported": counts,
+        "skipped": dict.fromkeys(counts, 0),
+        "backup_id": backup,
+        "warnings": ["历史媒体缺失"],
+    }
+    legacy = {**committed, "extraction": {"status": status, "memories": 0}}
+    with transfer.sessions.begin() as db:
+        db.add_all(
+            [
+                MemoryEventBatch(
+                    identity=f"data-transfer-commit:{preview_id}",
+                    subject_user_id="bob",
+                    envelope=json.dumps({"kind": "data_transfer_commit", "preview_id": preview_id}),
+                    candidates=json.dumps(legacy),
+                ),
+                MemoryEventBatch(
+                    identity="legacy-frozen",
+                    subject_user_id="bob",
+                    envelope=json.dumps({"kind": "explicit_external_import"}),
+                    candidates='[{"memory_type":"user_fact","content":"unwritten frozen candidate"}]',
+                ),
+            ]
+        )
+    workspace.save_result(preview_id, "bob", {"committed": False, "backup_id": backup})
+    sentinel = _add_chat(transfer, "created after historical replacement")
+    response = shared.commit(transfer, {"preview_id": preview_id}, mode="replace", confirm_replace=True)
     assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["success"] and result["committed"]
-    assert result["extraction"] == {"status": "succeeded", "memories": 1}
-    assert result["warnings"]
-    authoritative = transfer.repository.receipt("bob", view["preview_id"])
-    assert authoritative["committed"] is True and authoritative["extraction"] == result["extraction"]
-    retry = shared.commit(transfer, view, extract_memories=True)
-    assert retry.status_code == 200, retry.text
-    assert retry.json()["success"] and retry.json()["committed"]
-    assert retry.json()["extraction"] == result["extraction"]
-    assert len(extraction_calls) == 1 and len(_chats(transfer)) == 1
+    assert response.json() == committed
+    assert [row["content"] for row in _backup(transfer, backup)["conversations"]] == ["pre-replace chat"]
+    assert len(_chats(transfer)) == 2 and sentinel in {row[0] for row in _chats(transfer)}
+    with transfer.sessions() as db:
+        assert db.query(AgentMemoryRecord).filter_by(subject_user_id="bob").count() == 0
+        assert {row.identity for row in db.query(MemoryEventBatch)} == {
+            f"data-transfer-commit:{preview_id}",
+            "legacy-frozen",
+        }
+    assert transfer.repository.receipt("bob", preview_id) == legacy
 
 
 def test_commit_failure_logs_original_cause_with_operation_id(transfer, monkeypatch):
     """回执只暴露通用类型名时，服务端日志仍要能定位原始异常与操作标识。"""
-    view = shared.preview(transfer, DATA, source_format="generic")
+    view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
     logger = get_logger("application.user.data_transfer")
     messages = []
 
@@ -179,14 +233,12 @@ def test_commit_failure_logs_original_cause_with_operation_id(transfer, monkeypa
 
 def test_real_database_failure_hides_chat_parameters(transfer, tmp_path, monkeypatch):
     """实际SQL插入失败仍能诊断，但完整异常链不暴露聊天正文。"""
-    import json
-
     from sqlalchemy import event
 
     from src.infrastructure.persistence.database import sql_database
 
     marker = "PRIVATE_CHAT_CONTENT_MUST_NOT_ENTER_LOG"
-    view = shared.preview(transfer, json.dumps([{"role": "user", "content": marker}]).encode(), source_format="generic")
+    view = shared.preview(transfer, shared.native_chat_archive(transfer, marker))
     old_engine = transfer.sessions.kw["bind"]
     monkeypatch.setattr(sql_database, "engine", sql_database.engine)
     monkeypatch.setattr(sql_database, "SessionLocal", sql_database.SessionLocal)

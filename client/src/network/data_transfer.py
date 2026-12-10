@@ -227,15 +227,12 @@ class DataTransferRequest:
     token: str | None = field(repr=False)
     scope: str = "all"
     format: str = "zip"
-    source_format: str = "auto"
-    character_id: str = "luotianyi"
     source_path: str = field(default="", repr=False)
     destination: str = field(default="", repr=False)
     directory: bool = False
     preview_id: str = ""
     mode: str = "merge"
     confirm_replace: bool = False
-    extract_memories: bool = False
     backup_id: str = ""
 
     def execute(self, cancelled: Event) -> tuple[bool, str, dict]:
@@ -271,11 +268,7 @@ class DataTransferRequest:
             with read_import_payload(self.source_path, cancelled, file_backed=True) as payload:
                 response = session.post(
                     f"{self.base_url}/user/data/import/preview",
-                    params={
-                        "source_format": self.source_format,
-                        "scope": self.scope,
-                        "character_id": self.character_id,
-                    },
+                    params={"scope": self.scope},
                     data=payload,
                     **options,
                 )
@@ -290,7 +283,6 @@ class DataTransferRequest:
                     "preview_id": self.preview_id,
                     "mode": self.mode,
                     "confirm_replace": self.confirm_replace,
-                    "extract_memories": self.extract_memories,
                 },
                 **options,
             )
