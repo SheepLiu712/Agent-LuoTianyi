@@ -2,18 +2,18 @@ import io
 import json
 import os
 import pathlib
-import random
 import re
 import traceback
 from contextlib import suppress
-from typing import Any, Dict, List, Optional, Tuple
+from threading import RLock
+from typing import Any, Dict, List
 
 from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment, WishEntry
-from src.domain.tool_type import MyTool
 from src.infrastructure.media.song_asset_validation import playable_segments
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
 
+from .errors import EmptySongAudioError
 from .wishlist import WishlistManager
 
 
@@ -25,15 +25,12 @@ class SingingManager:
         self.resource_path = config.get("resource_path")
         if not self.resource_path:
             raise ValueError("SingingManager requires skills.singing.characters.<character_id>.resource_path")
-        self.all_songs: dict[str, SongMetadata] = {}
-        self.song_aliases: dict[str, str] = {}
-        self.tools: Dict[str, MyTool] = {}
         self.wishlist = WishlistManager(
             str(pathlib.Path(self.resource_path) / "metadata.json"),
             self.logger,
         )
-        self.get_music_data()
-        self.wishlist.sync_existing_songs(set(self.all_songs.keys()) | set(self.song_aliases.keys()))
+        self._catalog_lock = RLock()
+        self.reload_songs()
 
     @staticmethod
     def get_unified_song_name(song_name: str) -> str:
@@ -41,16 +38,21 @@ class SingingManager:
 
     # —————初始化获得所有歌曲数据————
 
-    def get_music_data(self):
+    @property
+    def all_songs(self) -> dict[str, SongMetadata]:
+        return self._catalog[0]
+
+    def _scan_catalog(self):
         self.logger.info(f"Loading music data from {self.resource_path}")
-        self.all_songs = {}
-        self.song_aliases = {}
+        songs = {}
+        names = {}
+        aliases = {}
         music_lib = pathlib.Path(self.resource_path) / "songs"
         if not music_lib.exists():
             self.logger.warning(f"Music library path does not exist: {music_lib}")
-            return
+            return songs, names, aliases
 
-        for song in os.listdir(music_lib):
+        for song in sorted(os.listdir(music_lib)):
             song_dir = music_lib / song
             if not song_dir.is_dir():
                 continue
@@ -61,13 +63,18 @@ class SingingManager:
                 continue
             if loaded is None:
                 continue
-            metadata, aliases = loaded
-            canonical = self.get_unified_song_name(metadata.title)
-            self.all_songs[canonical] = metadata
-            self._index_song_aliases(canonical_key=canonical, aliases=aliases)
-        self.logger.info(f"Loaded {len(self.all_songs)} songs into music manager.")
+            metadata, labels = loaded
+            songs[metadata.song_name] = metadata
+            for label in labels:
+                names.setdefault(label, set()).add(metadata.song_name)
+                key = get_unified_song_name(label)
+                if key:
+                    aliases.setdefault(key, set()).add(metadata.song_name)
+        return songs, names, aliases
 
-    def _load_song(self, song_dir: pathlib.Path, song: str) -> tuple[SongMetadata, list[str]] | None:
+    def _load_song(
+        self, song_dir: pathlib.Path, song: str, *, persist_duration: bool = True
+    ) -> tuple[SongMetadata, list[str]] | None:
         """校验并读取一首歌的歌词、音频和元数据文件。"""
         lyrics_file = song_dir / f"{song}.lrc"
         audio_file = song_dir / f"{song}.cleaned.mp3"
@@ -90,16 +97,16 @@ class SingingManager:
             self.logger.warning(f"Config file missing for song {song}")
             return None
         song_config = json.loads(config_file.read_text(encoding="utf-8"))
+        if not isinstance(song_config, dict):
+            self.logger.warning("Invalid song config %s: expected a JSON object", config_file)
+            return None
         title = song_config.get("title", song)
-        emotion_tags = song_config.get("emotion_tags", [])
-        if isinstance(emotion_tags, str):
-            emotion_tags = [emotion_tags]
-        if not isinstance(emotion_tags, list):
-            emotion_tags = []
+        emotion_tags = self._emotion_tags(song_config.get("emotion_tags"))
         raw_segments = song_config.get("segments", [])
         previous_duration = song_config.get("audio_duration")
         segments = playable_segments(raw_segments, audio_file, metadata=song_config)
-        self._save_audio_duration(config_file, song_config, previous_duration)
+        if persist_duration:
+            self._save_audio_duration(config_file, song_config, previous_duration)
         if not segments:
             self.logger.warning(f"No playable segments for song {song}")
             return None
@@ -111,9 +118,20 @@ class SingingManager:
             lrc_path=str(lyrics_file),
             lrc_offset=song_config.get("lrc_offset", 0),
             segments=segments,
-            emotion_tags=[str(tag).strip() for tag in emotion_tags if str(tag).strip()],
+            emotion_tags=emotion_tags,
         )
-        return metadata, [title, song, config_file.stem]
+        return metadata, self._song_names(metadata, song_config.get("aliases"))
+
+    @staticmethod
+    def _emotion_tags(tags) -> list[str]:
+        if isinstance(tags, str):
+            tags = [tags]
+        return [str(tag).strip() for tag in tags if str(tag).strip()] if isinstance(tags, list) else []
+
+    @staticmethod
+    def _song_names(metadata, aliases):
+        extras = [alias for alias in aliases if isinstance(alias, str)] if isinstance(aliases, list) else []
+        return [metadata.title, metadata.song_name, *extras]
 
     def _save_audio_duration(self, config_file: pathlib.Path, song_config: dict, previous_duration: Any) -> None:
         if song_config.get("audio_duration") == previous_duration:
@@ -128,18 +146,75 @@ class SingingManager:
             with suppress(OSError):
                 temporary.unlink(missing_ok=True)
 
-    def _index_song_aliases(self, canonical_key: str, aliases: List[str]) -> None:
-        for alias in aliases:
-            unified_alias = SingingManager.get_unified_song_name(alias)
-            if unified_alias:
-                self.song_aliases[unified_alias] = canonical_key
-
     def reload_songs(self) -> None:
-        """Re-scan songs/ directory to pick up newly learned songs."""
-        old_count = len(self.all_songs)
-        self.get_music_data()
-        self.wishlist.sync_existing_songs(set(self.all_songs.keys()) | set(self.song_aliases.keys()))
-        self.logger.info(f"Reloaded songs: {old_count} → {len(self.all_songs)}")
+        with self._catalog_lock:
+            songs, names, aliases = self._scan_catalog()
+            self._catalog = songs, names, aliases
+            self._live_songs = {}
+            self.wishlist.sync_existing_songs(set(aliases))
+        self.logger.info("Loaded %s songs into music manager", len(songs))
+
+    def _live_song(self, song_dir: pathlib.Path, indexed: SongMetadata) -> tuple[SongMetadata, list[str]] | None:
+        song_id = indexed.song_name
+        config = song_dir / f"{song_id}.json"
+        audio = pathlib.Path(indexed.song_path)
+        try:
+            if not (song_dir / f"{song_id}.lrc").is_file():
+                return None
+            # 资源刷新前仍绑定原音频路径，避免同一目录下的音频被替换为另一版本。
+            cleaned = song_dir / f"{song_id}.cleaned.mp3"
+            if cleaned != audio and cleaned.exists():
+                return None
+            revision = tuple(
+                (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) for stat in (config.stat(), audio.stat())
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        cached = self._live_songs.get(song_id)
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        try:
+            loaded = self._load_song(song_dir, song_id, persist_duration=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            self.logger.warning("Invalid song config %s: %s", config, error)
+            loaded = None
+        if loaded is not None and pathlib.Path(loaded[0].song_path) != audio:
+            return None
+        self._live_songs[song_id] = revision, loaded
+        return loaded
+
+    def _live_catalog(self) -> tuple[tuple[SongMetadata, list[str]], ...]:
+        with self._catalog_lock:
+            root = pathlib.Path(self.resource_path) / "songs"
+            try:
+                directories = set(os.listdir(root))
+            except (FileNotFoundError, NotADirectoryError):
+                return ()
+            return tuple(
+                loaded
+                for song_id, indexed in self.all_songs.items()
+                if song_id in directories and (loaded := self._live_song(root / song_id, indexed)) is not None
+            )
+
+    def playable_songs(self) -> tuple[SongMetadata, ...]:
+        return tuple(song for song, _ in self._live_catalog())
+
+    def playable_song_matches(self, song_name: str) -> tuple[str, ...]:
+        return tuple(song.song_name for song in self.matching_songs(song_name))
+
+    def matching_songs(self, song_name: str) -> tuple[SongMetadata, ...]:
+        catalog = self._live_catalog()
+        for song, _ in catalog:
+            if song.song_name == song_name:
+                return (song,)
+        name = get_unified_song_name(song_name)
+        return tuple(
+            song
+            for song, labels in catalog
+            if song_name in labels or (name and any(get_unified_song_name(label) == name for label in labels))
+        )
 
     def update_song_emotion_tags(self, song_name: str, emotion_tags: list[str]) -> bool:
         metadata = self.get_song_metadata(song_name)
@@ -170,88 +245,6 @@ class SingingManager:
 
     # ————歌曲选择相关————
 
-    def pick_segment_for_song(
-        self,
-        song_name: str,
-        excluded_segments: set[tuple[str, str]] | None = None,
-    ) -> Tuple[str, str]:
-        """为指定歌曲随机选择一个可唱唱段描述。"""
-        correct_song_name, segments = self.can_i_sing_song(song_name)
-        if not segments:
-            return "", ""
-        excluded = excluded_segments or set()
-        available = [segment for segment in segments if (correct_song_name, segment) not in excluded]
-        return correct_song_name, random.choice(available or segments)
-
-    def pick_random_song_and_segment(
-        self,
-        target_emotion_tags: list[str] | None = None,
-        excluded_segments: set[tuple[str, str]] | None = None,
-    ) -> Optional[Tuple[str, str]]:
-        """从可唱曲库中随机选择一首歌及其可唱唱段。"""
-        if not self.all_songs:
-            return None, None
-
-        target_tags = {str(tag).strip() for tag in (target_emotion_tags or []) if str(tag).strip()}
-        candidates = list(self.all_songs.items())
-        if target_tags:
-            tagged_candidates = [item for item in candidates if target_tags.intersection(item[1].emotion_tags)]
-            if tagged_candidates:
-                candidates = tagged_candidates
-
-        unified_song_names = [song_name for song_name, _ in candidates]
-        random.shuffle(unified_song_names)
-        for unified_song_name in unified_song_names:
-            correct_song_name, segment = self.pick_segment_for_song(
-                unified_song_name,
-                excluded_segments=excluded_segments,
-            )
-            if segment:
-                return correct_song_name, segment
-        return None, None
-
-    def can_i_sing_song(self, song_name: str) -> Tuple[str, List[str]]:
-        """
-        检查是否可以演唱指定歌曲，如果可以，返回能够唱的唱段列表，否则返回空列表
-        """
-        if not song_name:
-            return "", []
-        safe_song_name = SingingManager.get_unified_song_name(song_name)
-        song_metadata = self.get_song_metadata(safe_song_name)
-        if not song_metadata:
-            return "", []
-        segments = playable_segments(song_metadata.segments, song_metadata.song_path)
-        if not segments:
-            return "", []
-        return song_metadata.song_name, [segment.description for segment in segments]
-
-    def get_songs_can_sing(self, max_song_num: int = 5) -> Dict[str, Any]:
-        song_and_desc = {}
-        # shuffle and get max_song_num songs
-        singable = [
-            metadata for metadata in self.all_songs.values() if playable_segments(metadata.segments, metadata.song_path)
-        ]
-        selected_songs = random.sample(singable, min(max_song_num, len(singable)))
-        for metadata in selected_songs:
-            song_and_desc[metadata.song_name] = metadata.description
-
-        # to json string
-        return song_and_desc
-
-    async def get_songs_can_sing_llm(self, max_song_num: int = 5) -> str:
-        song_and_desc = self.get_songs_can_sing(max_song_num)
-        return json.dumps(song_and_desc, ensure_ascii=False)
-
-    async def can_i_sing_song_llm(self, song_name: str) -> str:
-        if not song_name:
-            return "没有指定歌曲名称。"
-        correct_song_name, segments = self.can_i_sing_song(song_name)
-        if not segments:
-            return f"{self.character_name}目前无法演唱{song_name}。"
-        return f"{self.character_name}可以演唱{correct_song_name}，可以唱的唱段有：{', '.join(segments)}。"
-
-    # ————愿望清单相关————
-
     def add_wished_song(self, song_name: str) -> bool:
         return self.wishlist.add(song_name)
 
@@ -266,12 +259,8 @@ class SingingManager:
     # ————获取唱段歌词和音频数据————
 
     def get_segment_lyrics(self, song_name: str, segment_description: str) -> str:
-        lyrics, _ = self.get_song_segment(song_name, segment_description, require_audio=False)
-        if not lyrics:
-            return ""
-        # 拼接歌词内容
-        lyrics_content = "\n".join([line.content for line in lyrics])
-        return lyrics_content
+        _, segment = self.resolve_segment(song_name, segment_description)
+        return "\n".join(line.content for line in segment.lyrics)
 
     def get_full_lyrics(self, song_name: str) -> str:
         """获取整首歌歌词。
@@ -295,46 +284,40 @@ class SingingManager:
 
         return self._read_lrc_lyrics(song_metadata.lrc_path)
 
-    def get_song_segment(
-        self, song_name: str, segment_description: str, require_audio: bool = True
-    ) -> Tuple[List[OneLyricLine], bytes | None]:
-        """
-        根据歌曲名称和唱段描述，获取对应唱段的歌词对象列表，并返回音频数据的base64编码
-        """
-        if not song_name or not segment_description:
-            return None, None
+    def _resolve_playable_song(self, song_id: str) -> SongMetadata:
+        with self._catalog_lock:
+            indexed = self.all_songs.get(song_id)
+            song_root = pathlib.Path(self.resource_path) / "songs"
+            if indexed is not None and song_root.is_dir() and song_id in os.listdir(song_root):
+                loaded = self._live_song(song_root / song_id, indexed)
+                if loaded is not None:
+                    return loaded[0]
+        raise EmptySongAudioError(f"歌曲资源已失效: {song_id}")
 
-        safe_song_name = SingingManager.get_unified_song_name(song_name)
-        song_metadata = self.get_song_metadata(safe_song_name)
+    def resolve_segment(self, song_id: str, segment_id: str) -> tuple[SongMetadata, SongSegment]:
+        metadata = self._resolve_playable_song(song_id)
+        segment = next((item for item in metadata.segments if item.description == segment_id), None)
+        if segment is None:
+            raise EmptySongAudioError(f"{song_id}/{segment_id}")
+        return metadata, segment
 
-        if not song_metadata:
-            self.logger.warning(f"Song not found: {song_name}")
-            return None, None
+    def prepare_segment(
+        self, song_id: str, recent_sung_segments: tuple[tuple[str, str], ...]
+    ) -> tuple[SongMetadata, SongSegment]:
+        metadata = self._resolve_playable_song(song_id)
+        last_sung = {
+            segment_id: index
+            for index, (played_song, segment_id) in enumerate(recent_sung_segments)
+            if played_song == song_id
+        }
+        return metadata, min(metadata.segments, key=lambda segment: last_sung.get(segment.description, -1))
 
-        target_segment = self._find_segment(song_metadata, segment_description)
-        if not target_segment:
-            self.logger.warning(f"Segment '{segment_description}' not found in song '{song_name}'")
-            return None, None
-
-        real_lyrics = self._normalize_lyric_lines(target_segment.lyrics) if target_segment.lyrics else []
-        if not require_audio:
-            return real_lyrics, None
-
-        audio = self._render_segment_audio(song_metadata, target_segment)
-        if audio is None:
-            return None, None
-        return real_lyrics, audio
-
-    @staticmethod
-    def _find_segment(song_metadata: SongMetadata, description: str) -> SongSegment | None:
-        return next(
-            (
-                segment
-                for segment in playable_segments(song_metadata.segments, song_metadata.song_path)
-                if segment.description == description
-            ),
-            None,
-        )
+    def get_song_segment(self, song_id: str, segment_id: str) -> bytes:
+        metadata, segment = self.resolve_segment(song_id, segment_id)
+        audio = self._render_segment_audio(metadata, segment)
+        if not audio:
+            raise EmptySongAudioError(f"{song_id}/{segment_id}")
+        return audio
 
     def _render_segment_audio(
         self,
@@ -370,16 +353,11 @@ class SingingManager:
             return None
 
     def get_song_metadata(self, song_name: str) -> SongMetadata | None:
-        if not song_name:
-            return None
-        safe_song_name = SingingManager.get_unified_song_name(song_name)
-        song_metadata = self.all_songs.get(safe_song_name)
-        if song_metadata is not None:
-            return song_metadata
-        canonical_key = self.song_aliases.get(safe_song_name)
-        if canonical_key:
-            return self.all_songs.get(canonical_key, None)
-        return None
+        songs, names, aliases = self._catalog
+        if song_name in songs:
+            return songs[song_name]
+        matches = names.get(song_name) or aliases.get(get_unified_song_name(song_name), ())
+        return songs[next(iter(matches))] if len(matches) == 1 else None
 
     @staticmethod
     def _normalize_lyric_lines(raw_lines: Any) -> List[OneLyricLine]:

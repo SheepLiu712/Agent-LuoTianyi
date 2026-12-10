@@ -39,6 +39,7 @@ class WishlistManager:
             self.logger.info("Migrating v1 wishlist (flat list) to v2 (dict)")
             for name in wished_raw:
                 self.wished_songs[name] = WishEntry(safe_name=name)
+            self._normalize_keys()
             raw["wished_songs"] = {name: self._entry_to_dict(entry) for name, entry in self.wished_songs.items()}
             raw.setdefault("recently_learned", [])
             self._atomic_write(raw)
@@ -52,10 +53,21 @@ class WishlistManager:
                     migrated_learned = True
                     continue
                 self.wished_songs[name] = entry
+            self._normalize_keys()
 
         if migrated_learned:
             self._save()
         self._prune_learned_entries()
+
+    def _normalize_keys(self) -> None:
+        for key, entry in tuple(self.wished_songs.items()):
+            unified_name = get_unified_song_name(self.clean_song_name(entry.safe_name or key))
+            if not unified_name:
+                continue
+            entry.unified_name = unified_name
+            # Retain both records if a legacy file already contains conflicting tasks.
+            if key != unified_name and unified_name not in self.wished_songs:
+                self.wished_songs[unified_name] = self.wished_songs.pop(key)
 
     def _save(self) -> None:
         data = {
@@ -74,12 +86,21 @@ class WishlistManager:
     def _entry_to_dict(entry: WishEntry) -> dict:
         return {key: value for key, value in asdict(entry).items() if value}
 
+    @staticmethod
+    def clean_song_name(song_name: str) -> str:
+        safe_name = song_name.replace("/", "").replace("\\", "").strip().strip("《》").strip()
+        return safe_name if get_unified_song_name(safe_name) else ""
+
+    def contains(self, song_name: str) -> bool:
+        unified_name = get_unified_song_name(self.clean_song_name(song_name))
+        return bool(unified_name) and unified_name in self.wished_songs
+
     def add(self, safe_name: str) -> bool:
         """Record or increment a wished song. Return whether it was created."""
-        safe_name = safe_name.replace("/", "").replace("\\", "").strip().strip("《》")
-        unified_name = get_unified_song_name(safe_name)
+        safe_name = self.clean_song_name(safe_name)
         if not safe_name:
             return False
+        unified_name = get_unified_song_name(safe_name)
         if unified_name in self.wished_songs:
             self.wished_songs[unified_name].request_count += 1
             self._save()

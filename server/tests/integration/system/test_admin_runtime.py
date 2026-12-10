@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from support.reply_capabilities import offline_selection_config
+from support.users import seed_authenticated_user
+
 from src.application.admin import qq_music_credential_refresh as qq_refresh_module
 from src.application.admin.admin_shell import init_admin_shell, shutdown_admin_shell
 from src.application.admin.auth import AdminAuthError, AdminAuthService
@@ -20,7 +23,6 @@ from src.infrastructure.persistence.database.database_service import DatabaseMan
 from src.infrastructure.persistence.database.sql_database import DynamicComment
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
-from support.users import seed_authenticated_user
 
 
 def minimal_config(tmp_path: Path) -> dict:
@@ -63,6 +65,14 @@ def minimal_config(tmp_path: Path) -> dict:
                     "base_url": "http://example.invalid",
                 }
             },
+            "available_decision_models": {
+                "singing_request": {
+                    "api_type": "bailian-systemone",
+                    "endpoint": "https://example.invalid/compatible-mode/v1/systemone",
+                    "api_key": "test",
+                    "model": "decision-model",
+                }
+            },
             "available_vlms": {
                 "vision": {
                     "api_type": "openai",
@@ -95,7 +105,8 @@ def minimal_config(tmp_path: Path) -> dict:
                     "user_profile": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                     "conversation_compaction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 },
-                "topic_extraction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
+                "singing_selection": offline_selection_config("main"),
+                "singing_decision": {"decision": {"name": "singing_request"}},
                 "reply": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 "singing": {
                     "song_emotion_tagger": {

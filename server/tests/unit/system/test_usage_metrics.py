@@ -4,14 +4,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.infrastructure.observability import ObservabilityService, get_observability_service, set_observability_service
-from src.infrastructure.observability import population, tts_metrics
+from src.domain.stage.lifecycle import StageLifecycleState
+from src.infrastructure.observability import (
+    ObservabilityService,
+    get_observability_service,
+    population,
+    set_observability_service,
+    tts_metrics,
+)
 from src.infrastructure.observability.population import PopulationSampler
 from src.infrastructure.observability.tts_metrics import TTSRequest, worker_event
-from src.stage.stage_manager import StageManager, _StageRegistration
-from src.stage.chat.chat_stage import ChatStage
 from src.stage.call.call_stage import CallStage
-from src.domain.stage.lifecycle import StageLifecycleState
+from src.stage.chat.chat_stage import ChatStage
+from src.stage.stage_manager import StageManager, _StageRegistration
 
 
 @pytest.fixture
@@ -176,6 +181,7 @@ def test_reopen_and_retention_preserve_then_expire_new_records(tmp_path):
 def test_metrics_api_auth_and_shared_window_validation(metrics, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from src.application.admin.auth import AdminAuthError
     from src.web.admin import admin_interface
 
@@ -211,10 +217,11 @@ async def test_real_tts_stream_lock_wait_and_worker_metrics(metrics, tmp_path):
     import threading
     import time
     from contextlib import aclosing
+
+    from src.agent.skills.contracts import SkillInvocation
     from src.agent.skills.expression.speaking.skill import SpeakingSkill
     from src.agent.skills.expression.speaking.streaming import AsyncTTS
     from src.agent.skills.expression.speaking.tts_server import TTSServer
-    from src.agent.skills.contracts import SkillInvocation
     from src.domain.agent import CancellationToken, Tone
 
     server = TTSServer(str(tmp_path / "unused.yaml"))
@@ -303,6 +310,7 @@ def test_call_v2_worker_first_audio_uses_submission_not_parent_delivery():
 @pytest.mark.asyncio
 async def test_chat_model_first_draft_and_output_acceptance_have_distinct_boundaries(metrics, monkeypatch):
     from dataclasses import dataclass
+
     import src.domain.agent as d
     from src.agent.context import UserContextSnapshot
     from src.agent.skills.cognitive.reply import ReplySkill
@@ -320,6 +328,7 @@ async def test_chat_model_first_draft_and_output_acceptance_have_distinct_bounda
 
     class Model:
         stream = True
+        prompt_template = SimpleNamespace(render=lambda **values: "测试提示")
 
         async def generate_response(self, on_delta, **kwargs):
             clock[0] = 20
@@ -339,7 +348,9 @@ async def test_chat_model_first_draft_and_output_acceptance_have_distinct_bounda
         ),
     )
     skill = object.__new__(ReplySkill)
+    resource.config = {}
     skill._resources = {"tianyi": resource}
+    skill._count_tokens = len
     with reply_metrics.chat_reply_scope(timing):
         drafts = [
             draft async for draft in skill.generate("tianyi", reply_topic="话题", user_context=UserContextSnapshot())

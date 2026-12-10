@@ -11,12 +11,14 @@ from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.vector_store import Document
 from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
+from support.reply_capabilities import offline_selection_config
 
 
 class DeterministicLLMModule:
     def __init__(self, name: str) -> None:
         self.name = name
-        self.prompt_template = SimpleNamespace(get_variables=lambda: [])
+        self.params = {}
+        self.prompt_template = SimpleNamespace(get_variables=list, render=lambda **values: str(values))
         self.calls: list[dict[str, object]] = []
 
     async def generate_response(self, **kwargs) -> str:
@@ -56,6 +58,10 @@ class DeterministicLLMService:
 
     def register_audio_model_module(self, name, _config):
         return DeterministicLLMModule(name)
+
+    def register_decision_module(self, name, _config):
+        # 通话只需要完成装配，演唱意图判断只在普通聊天调用。
+        return object()
 
     def register_embedding_module(self, name, config):
         provider = self.config["available_embeddings"][config["embedding"]["name"]]
@@ -180,6 +186,7 @@ def runtime_config(tmp_path) -> dict[str, object]:
         "omni_prompt_file": "res/agent/prompts/realtime_call_prompt.json",
         "skills": {
             "prepared_speech": {"characters": {"luotianyi": {"manifest": str(manifest)}}},
+            "singing_selection": offline_selection_config(),
             "reply": {"llm_module": {"llm": {"name": "test"}}},
             "memory_write": {"llm_module": {"llm": {"name": "test"}}},
             "cognitive_maintenance": {"user_profile": {"llm_module": {"llm": {"name": "test"}}}},

@@ -1,44 +1,16 @@
 """所有 Agent 共用 Skill 实例，同时按调用身份隔离角色和用户。"""
 
 import asyncio
-from datetime import datetime, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
 
 import pytest
+
 import src.domain.agent as d
-from src.agent.handlers.reply_skills import ReplySkills
-from src.agent.handlers.stimulus.chat import ChatReplyHandler
-from src.agent.memory.contracts import MemoryAccess, MemoryCandidates, MemoryQuery
-from src.agent.skills.cognitive import ReplyDraft
-from src.agent.skills.contracts import SkillInvocation, TopicExtraction
-from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
+from src.agent.memory.contracts import MemoryAccess
 from src.agent_runtime.agent_runtime import AgentRuntime
 from src.infrastructure.persistence.database.sql_database import User
-from support.reply_skill import make_reply_skill
-from support.retrieval import stub_singing
 from tests.integration.agent.test_memory_v1_chat_pipeline import CHARACTER, USER
 from tests.integration.agent.test_memory_v1_chat_pipeline import setup as chat_pipeline  # noqa: F401
 from tests.integration.persistence.test_memory_v1_search import fact
-
-
-class Generator:
-    def __init__(self, label: str, gate: asyncio.Event) -> None:
-        self.label = label
-        self.gate = gate
-        self.calls: list[dict] = []
-
-    async def generate(self, **kwargs):
-        self.calls.append(kwargs)
-        await self.gate.wait()
-        return (
-            ReplyDraft(
-                content=f"{self.label}:{kwargs['reply_topic']}",
-                sound_content="",
-                tone="normal",
-                expression=None,
-            ),
-        )
 
 
 @pytest.mark.asyncio
@@ -65,81 +37,6 @@ async def test_interleaved_chat_handlers_only_inject_each_users_private_memory(c
     assert second_private in b and first_private not in b
 
 
-class Singing:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    async def build_sing_plan(self, character_id, attempts, **kwargs):
-        self.calls.append(character_id)
-        return None
-
-    def get_segment_lyrics(self, character_id, song, segment):
-        return ""
-
-
-def invocation(character_id: str, user_id: str) -> SkillInvocation:
-    return SkillInvocation(
-        character_id=character_id,
-        user_id=user_id,
-        interaction_id=f"interaction-{user_id}",
-        cancellation=d.CancellationToken(),
-    )
-
-
-@pytest.mark.asyncio
-async def test_shared_composition_keeps_two_agents_and_users_isolated():
-    gate = asyncio.Event()
-    search = AsyncMock(return_value=MemoryCandidates(()))
-    retrieval = MemoryRetrievalSkill({}, memory=SimpleNamespace(search=search), memories={})
-    generators = {
-        "agent-a": Generator("a", gate),
-        "agent-b": Generator("b", gate),
-    }
-    singing = Singing()
-    skill = ReplySkills(
-        topic_extraction=SimpleNamespace(
-            extract=AsyncMock(
-                side_effect=[
-                    TopicExtraction(memory_queries=("query-a",), sing_attempts=("song-a",)),
-                    TopicExtraction(memory_queries=("query-b",), sing_attempts=("song-b",)),
-                ]
-            )
-        ),
-        retrieval=retrieval,
-        singing=stub_singing(singing),
-        reply=make_reply_skill(generators),
-    )
-
-    now = datetime.now(timezone.utc)
-    query_a = MemoryQuery("query-a", now, "UTC", ("user",))
-    query_b = MemoryQuery("query-b", now, "UTC", ("user",))
-
-    async def run(actor, query):
-        # SPEC A23 在回复前分别按身份召回，旧主题模型只用于演唱。
-        await retrieval.search_memory(actor, query=query, association="context", max_candidates=5)
-        return await ChatReplyHandler(skill)._generate_reply(
-            actor, user_context=SimpleNamespace(), reply_topic=f"topic-{actor.user_id[-1]}", conversation_history=""
-        )
-
-    tasks = (
-        asyncio.create_task(run(invocation("agent-a", "user-a"), query_a)),
-        asyncio.create_task(run(invocation("agent-b", "user-b"), query_b)),
-    )
-    await asyncio.sleep(0)
-    gate.set()
-    replies_a, replies_b = await asyncio.gather(*tasks)
-    search.assert_has_awaits(
-        [
-            call(MemoryAccess("agent-a", "user-a"), query_a, max_candidates=5, association="context"),
-            call(MemoryAccess("agent-b", "user-b"), query_b, max_candidates=5, association="context"),
-        ],
-        any_order=True,
-    )
-    assert sorted(singing.calls) == ["agent-a", "agent-b"]
-    assert replies_a.drafts[0].content == "a:topic-a"
-    assert replies_b.drafts[0].content == "b:topic-b"
-
-
 def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies):
     kwargs, _ = runtime_dependencies
     runtime = AgentRuntime(**kwargs)
@@ -154,9 +51,8 @@ def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies)
         assert first_say._speaking is runtime.skills.speaking
         assert second_say._speaking is runtime.skills.speaking
         assert first_reply._skills.reply is runtime.skills.reply
-        assert first_reply._skills.retrieval is runtime.skills.memory_retrieval
         assert second_reply._skills.reply is runtime.skills.reply
-        assert second_reply._skills.topic_extraction is runtime.skills.topic_extraction
+        assert second_reply._skills.singing_decision is runtime.skills.singing_decision
     finally:
         asyncio.run(runtime.shutdown())
 

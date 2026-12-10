@@ -1,7 +1,7 @@
 """处理器共用的回复交付：维护交互状态、记录与行动计划。"""
 
 import src.domain.agent as d
-from src.agent.processing.plan_emitter import ActionPlanDraft, _DeliveryCancelled
+from src.agent.processing.plan_emitter import ActionPlanDraft
 from src.agent.processing.reply_delivery import build_reply_delivery
 from src.domain.call import CallAudioRoute, CallSpeechDelivery
 
@@ -19,49 +19,40 @@ class ReplyDelivery:
 
     async def deliver(self, request, plans, generate, *, prefix, sources, call=False, round_id=None):
         delivered = 0
-        basis = request.interaction.interaction_revision
 
         async def emit(drafts):
             nonlocal delivered
-            if request.cancellation.is_cancelled or request.interaction.interaction_revision != basis:
-                raise _DeliveryCancelled()
+            plans.check_active()
             offset = delivered
             delivered += len(drafts)
             if call:
                 actions = tuple(
                     self.call_say(request, draft, suffix=f"{prefix}-{offset + index}")
                     for index, draft in enumerate(drafts)
-                    if draft.sing is None and draft.sound_content.strip()
+                    if draft.sound_content.strip()
                 )
-            else:
-                entries, actions = build_reply_delivery(request, tuple(drafts), prefix=f"{prefix}-{offset}-")
                 if actions:
-                    plans.set_interruptible(False)
-                    await save_formal_entries(plans.context.conversation, entries, round_id)
-            if actions:
-                await plans.emit(ActionPlanDraft(source_stimulus_ids=sources, actions=actions))
+                    await plans.emit(ActionPlanDraft(source_stimulus_ids=sources, actions=actions))
+            else:
+                await self.commit_chat(
+                    request, plans, drafts, prefix=f"{prefix}-{offset}-", sources=sources, round_id=round_id
+                )
 
         drafts = await generate(emit)
-        # 批量生成（包括演唱）仅在完整结果就绪后交付；已交付的流式前缀不重复发送。
+        # 兼容批量文字生成；已交付的流式前缀不重复发送。
         await emit(drafts[delivered:])
         return drafts
 
     @staticmethod
-    async def request_learning(request, plans, songs, *, sources):
-        if songs:
-            await plans.emit(
-                ActionPlanDraft(
-                    source_stimulus_ids=sources,
-                    actions=tuple(
-                        d.RequestSongLearning(
-                            action_id=f"{request.request_id}-learn-{index}",
-                            song_id=song,
-                            dedup_key=f"song-learning:{plans.context.identity.character_id}:{song}",
-                        )
-                        for index, song in enumerate(dict.fromkeys(songs))
-                    ),
-                )
-            )
+    async def commit_chat(request, plans, drafts, *, prefix, sources, round_id):
+        entries, actions = build_reply_delivery(request, tuple(drafts), prefix=prefix)
+        if not actions:
+            return
+        plans.check_active()
+        plans.set_interruptible(False)
+        if entries:
+            await save_formal_entries(plans.context.conversation, entries, round_id)
+        await plans.emit(ActionPlanDraft(source_stimulus_ids=sources, actions=actions))
 
     @staticmethod
     def call_say(request, draft, *, suffix, provisional=False):

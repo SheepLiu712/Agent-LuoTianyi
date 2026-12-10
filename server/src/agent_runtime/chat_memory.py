@@ -18,11 +18,13 @@ def _reply_counter(config):
         from tokenizers import Tokenizer
 
         tokenizer = Tokenizer.from_file(str(resolve_server_path(config["reply_tokenizer_file"])))
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
         return lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids)
     return len
 
 
-def build_chat_memory(config, *, llm_service, database, character_ids, profile_config=None):
+def build_chat_memory(config, *, llm_service, database, character_ids, profile_config=None, count_tokens=None):
     updaters = {
         character_id: UserProfileUpdater(
             llm_service.register_llm_module(
@@ -38,10 +40,10 @@ def build_chat_memory(config, *, llm_service, database, character_ids, profile_c
     }
     if config is None:
         return Memory(character_ids=character_ids, **profile_args)
-    return _build_indexed_memory(config, llm_service, database, character_ids, profile_args)
+    return _build_indexed_memory(config, llm_service, database, character_ids, profile_args, count_tokens)
 
 
-def _build_indexed_memory(config, llm_service, database, character_ids, profile_args):
+def _build_indexed_memory(config, llm_service, database, character_ids, profile_args, count_tokens):
     """配置存在时完整装配，任何依赖或索引配置错误直接传播。"""
     if not isinstance(config, dict):
         raise TypeError("agent_runtime.chat_memory 必须是对象")
@@ -50,7 +52,7 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
         raise RuntimeError("正式轮次记忆需要聊天轮次存储")
     if database.dynamic_store is None:
         raise RuntimeError("动态记忆需要正式动态权限读取")
-    search_config = MemorySearchConfig(count_tokens=_reply_counter(config), **config["search"])
+    search_config = MemorySearchConfig(count_tokens=count_tokens or _reply_counter(config), **config["search"])
     max_candidates = config["max_candidates"]
     if type(max_candidates) is not int or not 0 < max_candidates <= search_config.max_candidates_limit:
         raise ValueError("chat_memory.max_candidates 超出检索容量")

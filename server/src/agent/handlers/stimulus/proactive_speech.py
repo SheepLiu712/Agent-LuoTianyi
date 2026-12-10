@@ -9,7 +9,6 @@ from src.agent.handlers.stimulus.proactive import FirstLoginHandler
 from src.agent.processing.plan_emitter import ActionPlanDraft
 from src.agent.processing.reply_delivery import build_reply_delivery, render_conversation_history
 from src.agent.processing.reply_dispatch import save_formal_entries
-from src.agent.processing.reply_materials import ReplyGenerationResult, enrich_reply_drafts, resolve_song_selection
 from src.agent.skills.invocation import handling_invocation
 
 
@@ -91,7 +90,7 @@ class ProactiveSpeechHandler:
         )
         if request.cancellation.is_cancelled:
             return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
-        entries, actions = build_reply_delivery(request, result.drafts, prefix="proactive-")
+        entries, actions = build_reply_delivery(request, result, prefix="proactive-")
         if not actions:
             if self._skills.memory is None:
                 raise RuntimeError("主动发言未生成可执行回复")
@@ -105,17 +104,6 @@ class ProactiveSpeechHandler:
                     trigger_key=selected.trigger_key,
                 ),
             )
-        actions = (
-            *actions,
-            *(
-                d.RequestSongLearning(
-                    action_id=str(uuid4()),
-                    song_id=song,
-                    dedup_key=f"song-learning:{invocation.character_id}:{song}",
-                )
-                for song in dict.fromkeys(result.learning_requests)
-            ),
-        )
         await save_formal_entries(plans.context.conversation, entries, round_id)
         if request.cancellation.is_cancelled:
             return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
@@ -131,38 +119,10 @@ class ProactiveSpeechHandler:
         conversation_history,
         fact_hits,
         memory_hits=None,
-        excluded_segments=None,
-        on_drafts=None,
-    ) -> ReplyGenerationResult:
+    ):
         invocation.require_user_id()
         if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        decision = await self._skills.topic_extraction.extract(reply_topic, conversation_history=conversation_history)
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        candidate = (
-            await self._skills.singing.select(
-                invocation,
-                attempts=decision.sing_attempts,
-                excluded_segments=excluded_segments,
-                emotion_context="\n".join(part for part in (conversation_history, f"当前话题：{reply_topic}") if part),
-            )
-            if decision.sing_attempts
-            else None
-        )
-        sing_plan, learning_requests = resolve_song_selection(candidate)
-        lyrics = ""
-        if sing_plan is not None:
-            information = self._skills.singing.song_information(
-                invocation, song_id=sing_plan[0], segment_id=sing_plan[1]
-            )
-            if information is None:
-                sing_plan = None
-            else:
-                lyrics = information[2] or ""
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        drafts = []
+            return ()
         async with aclosing(
             self._skills.reply.generate(
                 invocation.character_id,
@@ -172,19 +132,9 @@ class ProactiveSpeechHandler:
                 conversation_history=conversation_history,
                 memory_hits=memory_hits or [],
                 fact_hits=fact_hits,
-                sing_plan=sing_plan,
             )
         ) as stream:
-            async for draft in stream:
-                if invocation.cancellation.is_cancelled:
-                    return ReplyGenerationResult()
-                drafts.append(draft)
-                if on_drafts is not None and sing_plan is None and draft.sing is None:
-                    await on_drafts((draft,))
-        return ReplyGenerationResult(
-            drafts=enrich_reply_drafts(drafts, sing_plan=sing_plan, lyrics=lyrics),
-            learning_requests=learning_requests,
-        )
+            return tuple([draft async for draft in stream])
 
     @staticmethod
     def _event_topic(event: d.EventReminder) -> str:

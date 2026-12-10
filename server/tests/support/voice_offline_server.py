@@ -25,21 +25,22 @@ from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.chat import ChatPreprocessingHandler, ChatReplyHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
-from src.agent.skills.cognitive import AudioUnderstandingSkill, JargonRecognitionSkill, TopicExtractionSkill
+from src.agent.skills.cognitive import AudioUnderstandingSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive._reply_resources import ReplyResources
+from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.speaking import SpeakingSkill
 from src.application.user.agreement_service import init_agreements
 from src.domain import CharacterProfile
 from src.infrastructure.media import PermanentMediaStore, create_media_resolver
+from src.infrastructure.models.llm.prompts import PromptTemplate
 from src.infrastructure.persistence.database import DatabaseManager, InviteCode
 from src.web.http import routes
 from src.web.http.user_interface import UserInterface
 from src.web.websocket import endpoint
 from src.web.websocket.service import WebSocketService
 from support.reply_skill import make_reply_skill
-from support.retrieval import stub_retrieval, stub_singing
 from support.stage_manager import make_stage_manager
 
 
@@ -47,7 +48,7 @@ class OfflineModels:
     def __init__(self):
         self.audio_calls = 0
         self.reply_calls = 0
-        self.prompt_template = SimpleNamespace(get_variables=lambda: [])
+        self.prompt_template = PromptTemplate("{{ reply_topic }}")
 
     async def generate_response(self, **kwargs):
         if "audio_base64" in kwargs:
@@ -83,16 +84,19 @@ def make_agent(root, resolver, models):
         "luotianyi", "天依", "offline", static_variables_file=str(persona), llm_tone_mapping_file=str(tones)
     )
     text = JargonRecognitionSkill()
-    memory = {"luotianyi": OfflineMemory()}
     # TTS 的 stream 方法与文本模型的 stream 布尔配置属于不同接口。
     reply_model = SimpleNamespace(
         stream=False, prompt_template=models.prompt_template, generate_response=models.generate_response
     )
+
+    async def decide(*args, **kwargs):
+        return SingingIntentDecision(False, False)
+
     composition = ReplySkills(
-        retrieval=stub_retrieval(memory),
-        singing=stub_singing(None),
+        singing=SimpleNamespace(),
         reply=make_reply_skill({"luotianyi": ReplyResources({}, reply_model, profile)}),
-        topic_extraction=TopicExtractionSkill({}, None, understanding=text),
+        singing_decision=SimpleNamespace(decide=decide),
+        singing_planner=SimpleNamespace(),
     )
     preprocessing = ChatPreprocessingHandler(
         text,
@@ -119,7 +123,7 @@ def make_agent(root, resolver, models):
                     d.ActionKind.COGNITIVE_MAINTENANCE,
                     CognitiveMaintenanceActionHandler(
                         "luotianyi",
-                        CognitiveMaintenanceSkill({}, llm_service=None, memory=memory["luotianyi"]),
+                        CognitiveMaintenanceSkill({}, llm_service=None, memory=OfflineMemory()),
                     ),
                 ),
             )

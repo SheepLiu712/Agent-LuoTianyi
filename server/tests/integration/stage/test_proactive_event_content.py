@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from support.routing_support import Sink, request
+
 import src.domain.agent as d
 from src.agent import Agent
 from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
@@ -43,7 +44,7 @@ async def add_reminder(store, case):
 
 
 async def generate(store):
-    skills, _, calls = pipeline(attempts=(), queries=())
+    skills, _, calls = pipeline(None, "[开心]今天好呀。", choice=1)
     handler = ProactiveSpeechHandler(skills=skills, events=EventStoreDueEventProvider(store))
     agent = Agent(
         character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.PROACTIVE_SPEECH_DUE, handler)])
@@ -67,7 +68,7 @@ async def generate(store):
     sink = Sink()
     report = await agent.handle_stimulus(req, sink, context=context())
     assert report.request_status is d.HandlingRequestStatus.COMPLETED
-    return calls["replier"], sink.values
+    return calls[0], sink.values
 
 
 @pytest.mark.parametrize("case", CASES)

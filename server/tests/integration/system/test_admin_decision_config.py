@@ -120,8 +120,50 @@ def test_decision_dangling_binding_and_old_draft(admin_client, monkeypatch):
     assert admin_client.shell.config_store.read_raw() == config
 
 
-def test_old_config_needs_no_workspace_or_decision_settings(admin_client):
+def test_old_config_remains_editable_and_runtime_reports_missing_singing_decision(admin_client):
+    config = admin_client.shell.config_store.read_raw()
+    del config["llm_service"]["available_decision_models"]
+    del config["agent_runtime"]["skills"]["singing_decision"]
+    admin_client.shell.config_store.write_raw(config)
+
     view = admin_client.client.get("/admin/api/llm/config", headers=admin_client.headers).json()
     assert view["available_decision_models"] == {}
     result = admin_client.shell.validator.validate(admin_client.shell.config_store.read_resolved())
-    assert not any(item["name"].startswith("decision.") for item in result["items"])
+    assert not result["core_ok"]
+    assert any(item["name"] == "agent.singing_decision" and item["status"] == "error" for item in result["items"])
+
+
+def test_singing_selection_binding_round_trips_without_changing_other_settings(admin_client):
+    state = admin_client
+    original = state.shell.config_store.read_raw()
+    view = state.client.get("/admin/api/llm/config", headers=state.headers).json()
+    path = "agent_runtime.skills.singing_selection.llm_module"
+    binding = next(item for item in view["module_bindings"] if item["path"] == path)
+    assert binding["kind"] == "llm" and binding["interface_name"] == "main"
+    assert binding["prompt_name"] == "singing_selection_prompt"
+    assert binding["use_json"] is True and binding["params"] == {"max_tokens": 256}
+    models = {**view["available_llms"], "flash": {**view["available_llms"]["main"], "model": "flash-offline"}}
+    result = state.client.post(
+        "/admin/api/llm/config/apply",
+        headers=state.headers,
+        json={"available_llms": models, "module_bindings": [{**binding, "interface_name": "flash"}]},
+    ).json()
+    assert result["written"], result
+    expected = original["agent_runtime"]["skills"]
+    expected["singing_selection"]["llm_module"]["llm"].update(name="flash", client_model_type="")
+    assert state.shell.config_store.read_raw()["agent_runtime"]["skills"] == expected
+    view = state.client.get("/admin/api/llm/config", headers=state.headers).json()
+    assert {**binding, "interface_name": "flash"} in view["module_bindings"]
+
+
+def test_missing_singing_selection_configuration_is_reported_with_full_path(admin_client):
+    state = admin_client
+    config = state.shell.config_store.read_raw()
+    del config["agent_runtime"]["skills"]["singing_selection"]
+    state.shell.config_store.write_raw(config)
+    result = state.shell.validator.validate(config)
+    assert result["core_ok"] is False
+    assert any(
+        item["status"] == "error" and "agent_runtime.skills.singing_selection.llm_module.llm.name" in item["message"]
+        for item in result["items"]
+    )

@@ -694,8 +694,8 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
         resumed._proactive_timer._expire(resumed._proactive_timer._generation)
         await _wait_for_agent_delivery(resumed, connection.websocket)
         assert any(item["type"] == "agent_message" for item in connection.websocket.events)
-        assert generation_calls["extract"]["conversation_history"].count(records[0].text) == 1
-        assert generation_calls["replier"]["conversation_history"].count(records[0].text) == 1
+        assert len(generation_calls) == 1
+        assert generation_calls[0]["conversation_history"].count(records[0].text) == 1
         assert all(provider.closed for provider in speech.sessions.values())
         assert len(speech.sessions) == 1
     finally:
@@ -726,7 +726,7 @@ def _reminder_agent():
             )
             return action_result(action)
 
-    composition, _, calls = pipeline(attempts=(), queries=())
+    composition, _, calls = pipeline(None, "[开心]好呀，我们继续聊。", choice=1)
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(

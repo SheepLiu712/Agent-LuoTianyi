@@ -8,7 +8,6 @@ from .intentional_memory import ExplicitMemoryIntentSkill
 from .jargon_recognition import JargonRecognitionSkill
 from .reply import ReplySkill
 from .song_entity_linker import SongEntityLinker
-from .topic_extraction import TopicExtractionSkill
 
 __all__ = [
     "ReplySkill",
@@ -17,7 +16,6 @@ __all__ = [
     "ExplicitMemoryIntentSkill",
     "ImageUnderstandingSkill",
     "ReplyDraft",
-    "TopicExtractionSkill",
     "SongEntityLinker",
     "JargonRecognitionSkill",
 ]

@@ -7,10 +7,11 @@ from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
-    TopicExtractionSkill,
 )
 from src.agent.skills.cognitive.call_settlement import CallSummarySkill
 from src.agent.skills.cognitive.reply import ReplySkill
+from src.agent.skills.cognitive.singing_decision import SingingDecisionSkill
+from src.agent.skills.cognitive.singing_planner import SingingPlanner
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.agent.skills.expression.diary import DiarySkill
 from src.agent.skills.expression.dynamic import DynamicSkill
@@ -54,12 +55,23 @@ class SharedSkills:
         }
         self._memories = memories
         self.imported_memory = ImportedMemorySkill(memories=memories, session_factory=database_manager.open_sql_session)
-        self.reply = ReplySkill(config.get("reply"), llm_service=llm_service, characters=characters)
+        self.reply = ReplySkill(
+            config.get("reply"),
+            llm_service=llm_service,
+            characters=characters,
+            count_tokens=resources.reply_count_tokens,
+        )
         narratives = self.reply.narratives()
         prepared_speech = PreparedSpeechCatalog(config.get("prepared_speech").get("characters", {}))
         touch_configs = config.get("touch_reaction").get("characters", {})
         # 先完成所有可能失败的配置与模型装配，最后创建拥有进程的语音技能。
         self.singing = SingingSkill(config.get("singing"), llm_service)
+        self.singing_planner = SingingPlanner(
+            config.get("singing_selection"),
+            llm_service=llm_service,
+            singing=self.singing,
+            count_tokens=resources.reply_count_tokens,
+        )
         self.jargon_recognition = JargonRecognitionSkill(
             config.get("jargon_recognition"),
             song_names=self.singing.song_names(),
@@ -80,8 +92,8 @@ class SharedSkills:
             memories=memories,
             memory=resources.chat_memory,
         )
-        self.topic_extraction = TopicExtractionSkill(
-            config.get("topic_extraction"), llm_service, understanding=self.jargon_recognition
+        self.singing_decision = SingingDecisionSkill(
+            llm_service.register_decision_module("skill.singing_decision", config.get("singing_decision"))
         )
         self.call_summary = CallSummarySkill(config.get("call_summary"), llm_service=llm_service, characters=characters)
         self.cognitive_maintenance = CognitiveMaintenanceSkill(

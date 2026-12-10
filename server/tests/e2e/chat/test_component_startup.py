@@ -256,6 +256,7 @@ def test_production_component_disabled_register_login_ws_history(component_serve
     assert evidence["published_dynamic_count"] == 2
     assert evidence["prompt_count"] > 0
     assert "FindMatchingEvent" in evidence["llm_module_names"]
+    assert "skill.singing_selection" in evidence["llm_module_names"]
     assert any("skill.reply.generate" in name for name in evidence["llm_module_names"])
     print(
         "A5_OFFLINE_PRODUCTION_LOOPBACK=PASS; text/terminal/history/world/disabled-resources; "

@@ -46,7 +46,8 @@ def _copy_locked_bundle(resource_dir: Path) -> None:
 
 
 def _write_prompt(prompts: Path, name: str) -> None:
-    template = name + (" {{ reply_topic }}" if "reply" in name else "")
+    variables = {"topic_reply_prompt": "{{ reply_topic }}", "singing_selection_prompt": "{{ planning_context }}"}
+    template = f"{name} {variables.get(name, '')}"
     (prompts / f"{name}.json").write_text(json.dumps({"name": name, "template": template}), encoding="utf-8")
 
 
@@ -181,8 +182,8 @@ class OfflineInterface:
     def answer(self, prompt: str) -> str:
         name = prompt.split(" ", 1)[0]
         self.calls.append(name)
-        if "topic_extraction" in prompt:
-            return '{"memory_attempts":[],"sing_attempts":[]}'
+        if name == "singing_selection_prompt":
+            return '{"kind":"no_match"}'
         if "audio" in prompt:
             return '{"transcript":"离线语音测试","emotion":null,"sound_description":null}'
         if "user_profile" in prompt or "profile" in prompt:
@@ -205,16 +206,22 @@ class OfflineInterface:
 def install_external_interfaces() -> dict[str, int]:
     from src.agent.skills.expression.speaking import backend as speech_backend
     from src.infrastructure.models.audio.interface import AudioModelAPIFactory
+    from src.infrastructure.models.decision.interface import DecisionAPIFactory, DecisionResponse
     from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory
     from src.infrastructure.models.llm.interface import LLMAPIFactory
     from src.infrastructure.models.rerank.interface import RerankAPIFactory
     from src.infrastructure.models.vlm.interface import VLMAPIFactory
     from src.infrastructure.persistence.database import vector_store
-
     from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
     for factory in (LLMAPIFactory, VLMAPIFactory, AudioModelAPIFactory):
         factory.create_interface = staticmethod(lambda config: OfflineInterface())
+
+    class OfflineDecision:
+        async def choose(self, state, choices):
+            return DecisionResponse(1, "decision-model", "offline", 0, 0.0, 0.0)
+
+    DecisionAPIFactory.create_interface = staticmethod(lambda config: OfflineDecision())
     EmbeddingAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryEmbedding(config["model"]))
     RerankAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryReranker())
     forbidden = {"tts": 0, "chroma": 0, "embedding": 0, "vector_executor": 0}
@@ -280,7 +287,6 @@ def main() -> None:
     import server_main
     from src.application.server_lifecycle import ServerLifecycle
     from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
-
     from support.dynamic_memory import PENDING_POST_ID, UNAVAILABLE_REPLY_ID
 
     with socket.socket() as listener:
