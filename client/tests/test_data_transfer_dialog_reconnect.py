@@ -115,15 +115,14 @@ def test_export_failure_enables_refresh_reconnect(export_dialog, monkeypatch, tm
 
 @pytest.fixture
 def import_dialog(qapp, network, tmp_path, monkeypatch):
-    path = tmp_path / "external.json"
-    path.write_text('[{"role":"user","content":"synthetic"}]')
+    path = tmp_path / "archive.zip"
+    path.write_bytes(archive_bytes())
     state = {
         "calls": [],
         "block": None,
         "started": threading.Event(),
         "release": threading.Event(),
         "status": 200,
-        "source_format": "generic",
         "commit_result": None,
     }
 
@@ -139,7 +138,6 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
         if action == "preview":
             payload = {
                 "preview_id": "preview-1",
-                "source_format": state["source_format"],
                 "scope": "chat",
                 "counts": {"conversations": 2, "memories": 0, "media": 0},
                 "warnings": ["仅导入文字"],
@@ -152,7 +150,6 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
                 "imported": {"conversations": 2},
                 "skipped": {},
                 "backup_id": "backup-1",
-                "extraction": {"status": "failed", "memories": 0, "error": "synthetic-model-unavailable"},
                 "warnings": [],
             }
         else:
@@ -222,25 +219,22 @@ def test_export_cancel_enables_refresh_reconnect(export_dialog, monkeypatch, tmp
     assert refreshed == [ui_thread]
 
 
-@pytest.mark.parametrize("extraction", ["not_requested", "failed"])
-def test_import_result_is_concise_and_usage_preserves_receipt(import_dialog, extraction, monkeypatch):
+@pytest.mark.parametrize("warnings", [[], ["旧媒体缺失"]])
+def test_import_result_is_concise_and_usage_preserves_receipt(import_dialog, warnings, monkeypatch):
     dialog, state = import_dialog
     state["commit_result"] = {
         "success": True,
         "committed": True,
         "imported": {"conversations": 2},
         "skipped": {},
-        "extraction": {"status": extraction, "memories": 0},
-        "warnings": [],
+        "warnings": warnings,
     }
     dialog.preview_button.click()
     wait_for(lambda: not dialog.operation.busy)
     dialog.commit_button.click()
     wait_for(lambda: not dialog.operation.busy)
-    assert dialog.details.isVisible() == (extraction == "failed")
-    assert "成功" in dialog.status_label.text()
-    if extraction == "failed":
-        assert "记忆提取未完成" in dialog.status_label.text()
+    assert dialog.details.isVisible() == bool(warnings)
+    assert dialog.status_label.text() == ("导入完成，请查看以下提示。" if warnings else "导入成功。")
     notices = []
     monkeypatch.setattr(dialog, "_show_information", lambda title, text: notices.append((title, text)))
     dialog.usage_button.click()

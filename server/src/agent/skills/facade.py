@@ -19,7 +19,6 @@ from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.singing import SingingSkill
 from src.agent.skills.expression.speaking import SpeakingSkill
 from src.agent.skills.expression.touch import TouchReactionSkill
-from src.agent.skills.imported_memory import ImportedMemorySkill
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
 from src.agent.skills.resources import SkillResources
@@ -54,7 +53,6 @@ class SharedSkills:
             for key in characters
         }
         self._memories = memories
-        self.imported_memory = ImportedMemorySkill(memories=memories, session_factory=database_manager.open_sql_session)
         self.reply = ReplySkill(
             config.get("reply"),
             llm_service=llm_service,

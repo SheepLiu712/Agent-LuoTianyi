@@ -4,7 +4,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 from src.domain import MemoryContext, MemoryHit
-from src.domain.agent.maintenance import MaintenanceCandidate, MemoryWriteResult
+from src.domain.agent.maintenance import MaintenanceCandidate
 from src.domain.memory_record import MemoryType, MemoryVisibility
 from src.infrastructure.observability.retrieval_timing import measure_retrieval, retrieval_phase
 from src.infrastructure.persistence.database.vector_store import VectorStore
@@ -239,22 +239,6 @@ class AgentMemory:
         return await self.memory_writer.extract_maintenance_candidates(
             history=history,
             current_dialogue=current_dialogue,
-        )
-
-    async def write_maintenance_candidates(
-        self,
-        *,
-        user_id: str,
-        maintenance_id: str,
-        candidates: tuple[MaintenanceCandidate, ...],
-    ) -> MemoryWriteResult:
-        return await self.memory_writer.write_maintenance_candidates(
-            vector_store=self.vector_store,
-            memory_store=self.memory_store,
-            user_id=user_id,
-            owner_character_id=self.owner_character_id,
-            maintenance_id=maintenance_id,
-            candidates=candidates,
         )
 
     async def write_user_memory(

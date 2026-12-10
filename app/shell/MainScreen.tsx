@@ -533,7 +533,7 @@ export default function MainScreen({ session, onLogout }: { session: AccountSess
         </ScrollView>
       </Animated.View>
     </View>
-    {showDataTransfer && <DataTransferScreen session={session} characterId="luotianyi" theme={theme}
+    {showDataTransfer && <DataTransferScreen session={session} theme={theme}
       pauseChat={chat.pauseChatForDataTransfer} resumeChat={chat.resumeChatAfterDataTransfer}
       onClose={() => setShowDataTransfer(false)} />}
   </>;

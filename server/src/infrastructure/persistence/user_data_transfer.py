@@ -245,20 +245,15 @@ class UserDataRepository:
                 return None
             return self._receipt_value(row, preview_id)
 
-    def update_receipt(self, user_id, preview_id, result):
-        """在显式提取完成后更新本人权威结果，不允许把已提交状态倒退为未提交。"""
+    def update_receipt_warnings(self, user_id, preview_id, warnings):
+        """补写提交后的清理告警，保持事务确定的导入结果及备份编号。"""
         with self._sessions() as db, db.begin():
             row = db.get(MemoryEventBatch, _RECEIPT_PREFIX + preview_id)
             if row is None or row.subject_user_id != user_id:
                 raise TransferConflict("TRANSFER_RECEIPT_NOT_FOUND")
             previous = self._receipt_value(row, preview_id)
-            if not isinstance(result, dict) or result.get("committed") is not True:
-                raise TransferConflict("TRANSFER_RECEIPT_INVALID")
-            stable_fields = ("imported", "skipped", "backup_id")
-            if any(result.get(key) != previous.get(key) for key in stable_fields):
-                raise TransferConflict("TRANSFER_RECEIPT_IDENTITY_CONFLICT")
-            row.candidates = dump_json(result)
-        return True
+            previous["warnings"] = warnings
+            row.candidates = dump_json(previous)
 
     @staticmethod
     def _receipt_value(row, preview_id):
@@ -277,9 +272,6 @@ class UserDataRepository:
         identity = _RECEIPT_PREFIX + receipt["preview_id"]
         if db.get(MemoryEventBatch, identity) is not None:
             raise TransferConflict("TRANSFER_RECEIPT_ALREADY_EXISTS")
-        extraction = {"status": "not_requested", "memories": 0}
-        if receipt.get("extract_memories", False):
-            extraction.update(status="failed", error="INTERRUPTED_EXTRACTION")
         result = {
             "success": True,
             "committed": True,
@@ -287,7 +279,6 @@ class UserDataRepository:
             "imported": imported,
             "skipped": skipped,
             "backup_id": receipt.get("backup_id"),
-            "extraction": extraction,
             "warnings": payload.get("warnings", []),
         }
         db.add(

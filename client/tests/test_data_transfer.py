@@ -51,32 +51,30 @@ def network():
 
 
 def test_preview_and_commit_use_bearer_raw_bytes_json_and_existing_tls(network, tmp_path, monkeypatch):
-    source = tmp_path / "external.json"
-    source.write_bytes(b'[{"role":"user","content":"synthetic"}]')
+    source = tmp_path / "archive.zip"
+    source.write_bytes(archive_bytes())
     calls = []
 
     def send(session, request, **kwargs):
         if hasattr(request.body, "read"):
             request.body = request.body.read()
         calls.append((request, kwargs))
-        data = {"preview_id": "preview-1", "scope": "chat", "source_format": "generic", "counts": {}}
+        data = {"preview_id": "preview-1", "scope": "chat", "counts": {}}
         if request.url.endswith("/commit"):
             data = {"success": True, "backup_id": "backup-1"}
         return response_for(request, data)
 
     monkeypatch.setattr(requests.Session, "send", send)
-    request = network.prepare_data_transfer_request("preview", source_path=str(source), source_format="generic")
+    request = network.prepare_data_transfer_request("preview", source_path=str(source), scope="chat")
     assert request.execute(threading.Event())[0]
     commit = network.prepare_data_transfer_request(
-        "commit", preview_id="preview-1", scope="chat", mode="replace", confirm_replace=True, extract_memories=True
+        "commit", preview_id="preview-1", scope="chat", mode="replace", confirm_replace=True
     )
     assert commit.execute(threading.Event())[0]
     request, options = calls[0]
     assert request.method == "POST"
     assert parse_qs(urlparse(request.url).query) == {
-        "source_format": ["generic"],
-        "scope": ["all"],
-        "character_id": ["luotianyi"],
+        "scope": ["chat"],
     }
     assert request.body == source.read_bytes()
     assert request.headers["Content-Type"] == "application/octet-stream"
@@ -88,7 +86,6 @@ def test_preview_and_commit_use_bearer_raw_bytes_json_and_existing_tls(network, 
         "preview_id": "preview-1",
         "mode": "replace",
         "confirm_replace": True,
-        "extract_memories": True,
     }
 
 
@@ -305,15 +302,14 @@ def wait_for(predicate):
 
 @pytest.fixture
 def window(qapp, network, tmp_path, monkeypatch):
-    path = tmp_path / "external.json"
-    path.write_text('[{"role":"user","content":"synthetic"}]')
+    path = tmp_path / "archive.zip"
+    path.write_bytes(archive_bytes())
     state = {
         "calls": [],
         "block": None,
         "started": threading.Event(),
         "release": threading.Event(),
         "status": 200,
-        "source_format": "generic",
         "commit_result": None,
     }
 
@@ -329,10 +325,9 @@ def window(qapp, network, tmp_path, monkeypatch):
         if action == "preview":
             payload = {
                 "preview_id": "preview-1",
-                "source_format": state["source_format"],
                 "scope": "chat",
                 "counts": {"conversations": 2, "memories": 0, "media": 0},
-                "warnings": ["仅导入文字"],
+                "warnings": ["部分旧媒体缺失"],
             }
         elif action == "commit":
             payload = state["commit_result"] or {
@@ -341,8 +336,7 @@ def window(qapp, network, tmp_path, monkeypatch):
                 "failed_phase": None,
                 "imported": {"conversations": 2},
                 "skipped": {},
-                "backup_id": "backup-1",
-                "extraction": {"status": "failed", "memories": 0, "error": "synthetic-model-unavailable"},
+                "backup_id": "backup-1" if json.loads(request.body)["mode"] == "replace" else None,
                 "warnings": [],
             }
         else:
@@ -388,38 +382,31 @@ def test_import_controls_remain_readable_with_preview_and_advanced_settings(wind
             assert dialog.advanced_group.height() <= dialog.advanced_group.sizeHint().height()
 
 
-def test_gui_preview_defaults_merge_then_commit_off_thread_and_backup_download(window, tmp_path, monkeypatch):
+def test_gui_preview_defaults_merge_then_commit_off_thread_and_refresh(window):
     dialog, state = preview(window)
     assert dialog.mode_combo.currentData() == "merge"
-    assert not dialog.extract_checkbox.isChecked()
     assert "聊天与关联媒体" in dialog.details.toPlainText()
-    assert "仅导入文字" in dialog.details.toPlainText()
+    assert "部分旧媒体缺失" in dialog.details.toPlainText()
     ui_thread = threading.get_ident()
     dialog.commit_button.click()
     dialog._commit()
     wait_for(lambda: not dialog.operation.busy)
     commits = [call for call in state["calls"] if call[0] == "commit"]
     assert len(commits) == 1
-    assert json.loads(commits[0][1].body)["mode"] == "merge"
-    assert json.loads(commits[0][1].body)["extract_memories"] is False
+    assert json.loads(commits[0][1].body) == {"preview_id": "preview-1", "mode": "merge", "confirm_replace": False}
     assert all(call[2] != ui_thread for call in state["calls"])
     assert not dialog.commit_button.isEnabled()
-    assert dialog.backup_button.isEnabled()
-    assert "失败（聊天保留）" in dialog.details.toPlainText()
+    assert not dialog.backup_button.isVisible()
+    assert "导入成功" in dialog.status_label.text()
     assert dialog.refresh_button.isEnabled()
     refreshed = []
     dialog.refresh_requested.connect(lambda: refreshed.append(threading.get_ident()))
     dialog.refresh_button.click()
     assert refreshed == [ui_thread]
-    target = tmp_path / "recovery.zip"
-    monkeypatch.setattr(dialog_module.QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
-    dialog.backup_button.click()
-    wait_for(lambda: not dialog.operation.busy)
-    with zipfile.ZipFile(target) as archive:
-        assert archive.namelist() == ["manifest.json", "data.json"]
 
 
-def test_replace_cancel_sends_nothing_then_confirms_actual_preview_scope(window, monkeypatch):
+
+def test_replace_confirms_actual_scope_and_downloads_backup(window, tmp_path, monkeypatch):
     dialog, state = preview(window)
     dialog.mode_combo.setCurrentIndex(1)
     confirmations = []
@@ -434,11 +421,17 @@ def test_replace_cancel_sends_nothing_then_confirms_actual_preview_scope(window,
     assert "聊天与关联媒体" in confirmations[0]
     assert "长期记忆" not in confirmations[0]
     monkeypatch.setattr(dialog_module.QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
-    dialog.extract_checkbox.setChecked(True)
     dialog.commit_button.click()
     wait_for(lambda: not dialog.operation.busy)
     body = json.loads(state["calls"][-1][1].body)
-    assert body == {"preview_id": "preview-1", "mode": "replace", "confirm_replace": True, "extract_memories": True}
+    assert body == {"preview_id": "preview-1", "mode": "replace", "confirm_replace": True}
+    assert dialog.backup_button.isEnabled()
+    target = tmp_path / "recovery.zip"
+    monkeypatch.setattr(dialog_module.QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    dialog.backup_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    with zipfile.ZipFile(target) as archive:
+        assert archive.namelist() == ["manifest.json", "data.json"]
 
 
 def test_pending_preview_remains_responsive_blocks_duplicates_and_cancel_discards_late_result(window):
@@ -553,35 +546,6 @@ def test_http_500_commit_receipt_enables_backup_and_downloads_same_id(window, tm
         assert thread != ui_thread
 
 
-def test_failed_extraction_retries_same_preview_without_reupload(window):
-    dialog, state = preview(window)
-    dialog.extract_checkbox.setChecked(True)
-    dialog.commit_button.click()
-    wait_for(lambda: not dialog.operation.busy)
-    assert dialog.retry_extraction_button.isEnabled()
-    first = json.loads(state["calls"][-1][1].body)
-    state["commit_result"] = {
-        "success": True,
-        "committed": True,
-        "extraction": {"status": "succeeded", "memories": 1},
-    }
-    dialog.retry_extraction_button.click()
-    dialog._retry_extraction()
-    wait_for(lambda: not dialog.operation.busy)
-    assert [call[0] for call in state["calls"]] == ["preview", "commit", "commit"]
-    assert json.loads(state["calls"][-1][1].body) == first
-    assert not dialog.retry_extraction_button.isVisible()
-    assert "成功；生成 1 条" in dialog.details.toPlainText()
-
-
-def test_native_preview_never_enables_extraction(window):
-    dialog, state = window
-    state["source_format"] = "native"
-    preview(window)
-    assert not dialog.extract_checkbox.isEnabled()
-    assert not dialog.extract_checkbox.isChecked()
-
-
 def test_account_switch_ignores_late_preview_and_changed_input_invalidates_preview(window, network):
     dialog, state = window
     state["block"] = "preview"
@@ -594,7 +558,7 @@ def test_account_switch_ignores_late_preview_and_changed_input_invalidates_previ
     assert "账号或服务器已变更" in dialog.status_label.text()
     state["block"] = None
     preview(window)
-    dialog.character_id.setText("another-character")
+    dialog.import_scope.setCurrentIndex(1)
     assert not dialog.commit_button.isEnabled()
 
 

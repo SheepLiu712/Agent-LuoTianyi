@@ -8,7 +8,7 @@ from fastapi import Header, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from src.application.user.data_transfer import TransferCommitError
+from src.application.user.data_transfer import DataTransferError, TransferCommitError
 from src.infrastructure.data_transfer import MAX_UPLOAD_BYTES, TransferFormatError
 from src.infrastructure.data_transfer._blob import FileBlob
 from src.infrastructure.persistence.user_data_transfer import TransferConflict
@@ -21,7 +21,6 @@ class ImportCommitRequest(BaseModel):
     preview_id: str
     mode: str = "merge"
     confirm_replace: StrictBool = False
-    extract_memories: StrictBool = False
 
 
 async def _owner(runtime, authorization):
@@ -40,6 +39,16 @@ async def _invoke(operation):
         return await operation
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail={"code": str(error)}) from error
+    except DataTransferError as error:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": str(error)[:200],
+                "backup_id": error.backup_id,
+                "committed": error.committed,
+                "failed_phase": error.failed_phase,
+            },
+        ) from error
     except (TransferFormatError, TransferConflict, ValueError, KeyError, TypeError) as error:
         code = str(error) if isinstance(error, ValueError) else "INVALID_TRANSFER_DATA"
         raise HTTPException(status_code=400, detail={"code": code[:200]}) from error
@@ -135,24 +144,14 @@ def register_data_transfer_routes(router, get_runtime):
     @router.post("/user/data/import/preview")
     async def preview_import(
         request: Request,
-        source_format: str = "auto",
         scope: str = "all",
-        character_id: str = "luotianyi",
         authorization: str | None = Header(default=None),
         runtime=Depends(get_runtime),
     ):
         owner, service = await _owner(runtime, authorization)
         data = await _read_upload(request)
         try:
-            return await _invoke(
-                service.preview(
-                    owner,
-                    data,
-                    source_format=source_format,
-                    scope=scope,
-                    character_id=character_id,
-                )
-            )
+            return await _invoke(service.preview(owner, data, scope=scope))
         finally:
             data.close()
 

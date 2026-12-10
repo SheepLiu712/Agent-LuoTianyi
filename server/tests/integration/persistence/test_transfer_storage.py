@@ -788,9 +788,8 @@ def test_corrupt_stored_checksum_becomes_missing_media_warning_not_exported_byte
     assert payload["warnings"] and payload["media"][0]["path"] is None
 
 
-@pytest.mark.parametrize("requested", [False, True])
 @pytest.mark.parametrize("mode", ["merge", "replace"])
-def test_authoritative_receipt_commits_with_sql_and_is_user_scoped(state, requested, mode):
+def test_authoritative_receipt_commits_with_sql_and_is_user_scoped(state, mode):
     payload = _payload(conversations=[_conversation()], memories=[_memory()])
     payload["warnings"] = ["测试迁移警告"]
     calls = []
@@ -804,16 +803,14 @@ def test_authoritative_receipt_commits_with_sql_and_is_user_scoped(state, reques
         payload,
         mode=mode,
         publish=publish,
-        receipt={"preview_id": "preview", "backup_id": "backup", "extract_memories": requested},
+        receipt={"preview_id": "preview", "backup_id": "backup"},
     )
     result = state.repo.receipt("a", "preview")
     assert calls == ["publish"]
     assert result["committed"] is True and result["failed_phase"] is None
     assert result["imported"] == imported and result["skipped"] == skipped
     assert result["backup_id"] == "backup" and result["warnings"] == payload["warnings"]
-    assert result["extraction"]["status"] == ("failed" if requested else "not_requested")
-    if requested:
-        assert result["extraction"]["error"] == "INTERRUPTED_EXTRACTION"
+    assert set(result) == {"success", "committed", "failed_phase", "imported", "skipped", "backup_id", "warnings"}
     assert state.repo.receipt("b", "preview") is None
     assert state.repo.receipt("a", "missing") is None
     assert "data_transfer_commit" not in dump_json(state.repo.snapshot("a"))
@@ -833,22 +830,6 @@ def test_publish_failure_does_not_leave_sql_receipt_or_imported_rows(state):
         )
     assert state.repo.receipt("a", "not-committed") is None
     assert state.repo.snapshot("a")["conversations"] == []
-
-
-def test_update_receipt_keeps_final_extraction_and_refuses_foreign_user_or_commit_reversal(state):
-    state.repo.apply("a", _payload(), mode="merge", receipt={"preview_id": "preview", "backup_id": "backup"})
-    original = state.repo.receipt("a", "preview")
-    updated = deepcopy(original)
-    updated["extraction"] = {"status": "succeeded", "memories": 2}
-    with pytest.raises(TransferConflict, match="TRANSFER_RECEIPT_NOT_FOUND"):
-        state.repo.update_receipt("b", "preview", updated)
-    assert state.repo.receipt("a", "preview") == original
-    assert state.repo.update_receipt("a", "preview", updated) is True
-    assert state.repo.receipt("a", "preview")["extraction"] == {"status": "succeeded", "memories": 2}
-    for changed in ({**updated, "committed": False}, {**updated, "backup_id": "different"}):
-        with pytest.raises(TransferConflict):
-            state.repo.update_receipt("a", "preview", changed)
-    assert state.repo.receipt("a", "preview") == updated
 
 
 def test_memory_replace_preserves_previous_receipts_and_other_users_memory_events(state):
@@ -875,8 +856,6 @@ def test_receipt_kind_collision_cannot_expose_or_change_normal_memory_batch(stat
         )
     with pytest.raises(TransferConflict, match="TRANSFER_RECEIPT_INVALID"):
         state.repo.receipt("a", "collision")
-    with pytest.raises(TransferConflict, match="TRANSFER_RECEIPT_INVALID"):
-        state.repo.update_receipt("a", "collision", {"committed": True})
     assert state.repo.receipt("b", "collision") is None
     with state.sessions() as db:
         assert db.get(MemoryEventBatch, "data-transfer-commit:collision").candidates == "[]"

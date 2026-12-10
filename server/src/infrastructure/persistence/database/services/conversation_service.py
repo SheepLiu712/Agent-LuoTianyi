@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 
 logger = get_logger("database.conversation")
-# 外部归档只用于历史展示；提取必须走用户显式选择的迁移用例。
+# 既有外部记录与仅展示的归档记录不进入运行上下文。
 _CONTEXT_ELIGIBLE = (func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_external"), 0) != 1) & (
     func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_history_only"), 0) != 1
 )

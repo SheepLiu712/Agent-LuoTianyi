@@ -19,7 +19,8 @@ def _expire(directory):
 @pytest.mark.asyncio
 async def test_startup_and_periodic_cleanup_remove_repeated_previews_but_keep_backups(transfer):
     workspace = transfer.service._workspace
-    identities = [shared.preview(transfer, b'[{"role":"user","content":"preview"}]') for _ in range(3)]
+    archive = shared.native_chat_archive(transfer, "preview")
+    identities = [shared.preview(transfer, archive) for _ in range(3)]
     directories = [workspace.root / "previews" / identity["preview_id"] for identity in identities]
     for directory in directories:
         _expire(directory)

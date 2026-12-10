@@ -284,7 +284,6 @@ class ServerRuntime:
                     resolve_server_path(config.get("database", {}).get("sql_db_folder", "data/database")) / "transfers"
                 ),
                 characters=agent_runtime.character_ids,
-                extract=agent_runtime.extract_imported_memories,
             )
             runtime._wire_dependencies()
             # 正式轮次与已发布动态的待索引记录先于交互和调度恢复。

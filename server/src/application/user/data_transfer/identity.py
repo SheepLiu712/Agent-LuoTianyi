@@ -176,7 +176,6 @@ def _bind_media(payload, files, source_user, user_id, maps):
 
 
 def _bind_rows(payload, source_user, user_id, maps):
-    external = payload.get("source_format", "native") != "native"
     for row in payload["conversations"]:
         metadata = row["meta_data"]
         if TRANSFER_ORDER_KEY in metadata:
@@ -192,8 +191,6 @@ def _bind_rows(payload, source_user, user_id, maps):
             metadata["_transfer_call_origin"] = {"user_id": call_owner, "id": call_id}
         row["uuid"], row["user_id"] = maps["conversation"][row["uuid"]], user_id
         row["meta_data"] = _map_metadata(metadata, maps)
-        if external:
-            row["meta_data"]["_transfer_external"] = True
     for row in payload["memories"]:
         owner, identity = _origin(row["meta_data"], source_user, row["id"])
         row["meta_data"]["_transfer_origin"] = {"user_id": owner, "id": identity}
