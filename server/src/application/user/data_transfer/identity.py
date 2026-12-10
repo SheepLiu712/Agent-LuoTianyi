@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import math
 import re
 from datetime import datetime
 from uuid import UUID
@@ -11,7 +10,6 @@ from uuid import UUID
 from src.agent.context import AudioContent, AudioUnderstandingStatus, ImageContent, TextContent, UserPreferences
 from src.domain.call import CallContent, CallEndReason, CallOutcome
 from src.domain.conversation_order import TRANSFER_ORDER_KEY, conversation_order
-from src.domain.memory_record import MemoryType, MemoryVisibility
 from src.infrastructure.persistence.user_data_transfer import as_json, parse_time, stable_id
 
 from .identity_v2 import bind_v2
@@ -117,25 +115,6 @@ def _validate_content(row):
             raise ValueError("INVALID_SONG_CONTENT")
 
 
-def _validate_memory(row, source_user, characters):
-    if row.get("subject_user_id") != source_user or row.get("owner_character_id") not in characters:
-        raise ValueError("MEMORY_OWNER_MISMATCH")
-    MemoryType(row["memory_type"])
-    if MemoryVisibility(row["visibility"]) is not MemoryVisibility.PRIVATE:
-        raise ValueError("ONLY_PRIVATE_USER_MEMORIES_CAN_BE_IMPORTED")
-    for key in ("importance", "confidence", "emotional_valence"):
-        value = row.get(key)
-        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
-            raise ValueError("INVALID_MEMORY_SCORE")
-    if not isinstance(row.get("content"), str) or not row["content"].strip():
-        raise ValueError("INVALID_MEMORY_CONTENT")
-    if not isinstance(row.get("source"), str) or not row["source"]:
-        raise ValueError("INVALID_MEMORY_SOURCE")
-    for key in ("created_at", "happened_at", "last_accessed_at"):
-        parse_time(row.get(key))
-    row["meta_data"] = as_json(row.get("meta_data"))
-
-
 def bind_import(payload, files, user_id, characters, *, scope="all"):
     """返回独立副本；所有归属及媒体引用绑定到已认证用户。"""
     payload = copy.deepcopy(payload)
@@ -153,22 +132,12 @@ def bind_import(payload, files, user_id, characters, *, scope="all"):
         _validate_record(row, source_user, characters)
         owner, identity = _origin(row["meta_data"], source_user, row["uuid"])
         maps["conversation"][row["uuid"]] = stable_id("conversation", user_id, owner, identity)
-    if payload["version"] == 1:
-        _legacy_memory_ids(payload, source_user, user_id, maps, characters)
     _bind_media(payload, files, source_user, user_id, maps)
-    if payload["version"] == 2:
-        bind_v2(payload, source_user, maps, characters, _map_metadata, scope)
+    bind_v2(payload, source_user, maps, characters, _map_metadata, scope)
     _bind_rows(payload, source_user, user_id, maps)
     _bind_contexts(payload, maps, characters)
     payload["source_user_id"] = user_id
     return payload
-
-
-def _legacy_memory_ids(payload, source_user, user_id, maps, characters):
-    for row in payload["memories"]:
-        _validate_memory(row, source_user, characters)
-        owner, identity = _origin(row["meta_data"], source_user, row["id"])
-        maps["memory"][row["id"]] = stable_id("memory", user_id, owner, identity)
 
 
 def _bind_media(payload, files, source_user, user_id, maps):
@@ -216,21 +185,6 @@ def _bind_rows(payload, source_user, user_id, maps):
             metadata["_transfer_call_origin"] = {"user_id": call_owner, "id": call_id}
         row["uuid"], row["user_id"] = maps["conversation"][row["uuid"]], user_id
         row["meta_data"] = _map_metadata(metadata, maps)
-    for row in payload["memories"] if payload["version"] == 1 else ():
-        owner, identity = _origin(row["meta_data"], source_user, row["id"])
-        row["meta_data"]["_transfer_origin"] = {"user_id": owner, "id": identity}
-        row["id"], row["subject_user_id"] = maps["memory"][row["id"]], user_id
-        row["meta_data"] = _map_metadata(row["meta_data"], maps)
-    for edge in payload.get("memory_edges", []):
-        if edge["from_memory_id"] not in maps["memory"] or edge["to_memory_id"] not in maps["memory"]:
-            raise ValueError(f"MEMORY_EDGE_OUTSIDE_ARCHIVE: {edge['id']} 的起点或终点不存在于归档中")
-        edge["from_memory_id"] = maps["memory"][edge["from_memory_id"]]
-        edge["to_memory_id"] = maps["memory"][edge["to_memory_id"]]
-        metadata = as_json(edge.get("meta_data"))
-        owner, identity = _origin(metadata, source_user, edge["id"])
-        metadata["_transfer_origin"] = {"user_id": owner, "id": identity}
-        edge["id"] = stable_id("edge", user_id, owner, identity)
-        edge["meta_data"] = _map_metadata(metadata, maps)
 
 
 def _bind_contexts(payload, maps, characters):

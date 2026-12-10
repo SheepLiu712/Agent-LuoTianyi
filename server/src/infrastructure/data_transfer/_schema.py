@@ -11,7 +11,7 @@ MAX_ENTRY_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
 MAX_RECORDS = 100_000
 FORMAT = "agentluo-data"
-VERSION = 1
+VERSION = 2
 SCOPES = {"chat", "memory", "all"}
 MEDIA_PATH = re.compile(r"media/([A-Za-z0-9_-]{1,128})/content\.bin\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -79,12 +79,6 @@ def timestamp(value, label, *, nullable=False):
         raise TransferFormatError(f"Invalid {label}") from exc
 
 
-def number(value, label, *, nullable=False):
-    if nullable and value is None:
-        return
-    require(type(value) in (int, float) and math.isfinite(value), f"Invalid {label}")
-
-
 def object_value(value, label, *, nullable=False):
     if value is None and nullable:
         return {}
@@ -121,54 +115,6 @@ def _conversation(row, owner):
     string(row["content"], "conversation.content")
     timestamp(row["timestamp"], "conversation.timestamp")
     row["meta_data"] = object_value(row["meta_data"], "conversation.meta_data", nullable=True)
-
-
-def _memory(row, owner):
-    required = (
-        "id",
-        "owner_character_id",
-        "subject_user_id",
-        "memory_type",
-        "visibility",
-        "source",
-        "content",
-        "summary",
-        "importance",
-        "confidence",
-        "emotional_valence",
-        "happened_at",
-        "created_at",
-        "last_accessed_at",
-        "meta_data",
-        "chunks",
-    )
-    fields(row, required, "memory")
-    for key in ("id", "owner_character_id", "subject_user_id", "memory_type", "visibility", "source"):
-        string(row[key], f"memory.{key}", empty=False)
-    require(row["subject_user_id"] == owner, "Memory belongs to another source user")
-    string(row["content"], "memory.content")
-    string(row["summary"], "memory.summary", nullable=True)
-    _memory_values(row)
-    row["meta_data"] = object_value(row["meta_data"], "memory.meta_data", nullable=True)
-    _chunks(row["chunks"])
-
-
-def _memory_values(row):
-    for key in ("importance", "confidence"):
-        number(row[key], f"memory.{key}")
-    number(row["emotional_valence"], "memory.emotional_valence", nullable=True)
-    timestamp(row["created_at"], "memory.created_at")
-    for key in ("happened_at", "last_accessed_at"):
-        timestamp(row[key], f"memory.{key}", nullable=True)
-
-
-def _chunks(chunks):
-    require(isinstance(chunks, list) and len(chunks) <= MAX_RECORDS, "Invalid memory chunks")
-    for chunk in chunks:
-        fields(chunk, ("chunk_text", "chunk_type"), "chunk")
-        string(chunk["chunk_text"], "chunk.chunk_text", empty=False)
-        string(chunk["chunk_type"], "chunk.chunk_type", empty=False)
-        require("embedding_id" not in chunk and "embedding" not in chunk, "Embedding values are not portable")
 
 
 def _context(row):
@@ -213,24 +159,32 @@ def _media(row, warnings):
     require(isinstance(row["sha256"], str) and SHA256.fullmatch(row["sha256"]) is not None, "Invalid media checksum")
 
 
-def validate_payload(payload):
-    """Validate a detached JSON payload; normalize metadata without losing extension fields."""
-    required = (
-        "format",
-        "version",
-        "scope",
-        "source_user_id",
-        "exported_at",
-        "conversations",
-        "memories",
-        "contexts",
-        "profile",
-        "media",
-        "warnings",
+COMMON_FIELDS = (
+    "format",
+    "version",
+    "scope",
+    "source_user_id",
+    "exported_at",
+    "conversations",
+    "memories",
+    "contexts",
+    "profile",
+    "media",
+    "warnings",
+)
+
+
+def validate_version(value, filename):
+    require(
+        type(value) is int and value == VERSION,
+        f"Unsupported archive version in {filename}: only version 2 is supported",
     )
-    fields(payload, required, "payload")
+
+
+def validate_common(payload):
+    """Validate the fields shared by all scopes and normalize metadata."""
+    fields(payload, COMMON_FIELDS, "payload")
     require(payload["format"] == FORMAT, "Unknown native transfer format")
-    require(type(payload["version"]) is int and payload["version"] == VERSION, "Unsupported archive version")
     require(isinstance(payload["scope"], str) and payload["scope"] in SCOPES, "Unknown transfer scope")
     string(payload["source_user_id"], "source_user_id", empty=False)
     timestamp(payload["exported_at"], "exported_at")
@@ -238,40 +192,20 @@ def validate_payload(payload):
     require(isinstance(warnings, list) and all(isinstance(item, str) for item in warnings), "Invalid warnings")
     _validate_rows(payload)
     _profile(payload)
-    return payload
 
 
 def _validate_rows(payload):
     owner = payload["source_user_id"]
     conversations = _rows(payload, "conversations")
-    memories = _rows(payload, "memories")
     contexts = _rows(payload, "contexts")
     media = _rows(payload, "media")
     for row in conversations:
         _conversation(row, owner)
-    for row in memories:
-        _memory(row, owner)
     for row in contexts:
         _context(row)
     for row in media:
         _media(row, payload["warnings"])
-    for rows, key in ((conversations, "uuid"), (memories, "id"), (contexts, "character_id"), (media, "id")):
+    for rows, key in ((conversations, "uuid"), (contexts, "character_id"), (media, "id")):
         _unique(rows, key, key)
     paths = [row["path"] for row in media if row["path"] is not None]
     require(len(paths) == len(set(paths)), "Duplicate media path")
-
-
-def apply_scope(payload, scope):
-    require(scope in SCOPES, "Unknown transfer scope")
-    available = payload["scope"]
-    require(scope == "all" or available in {scope, "all"}, "Archive does not contain the requested scope")
-    effective = available if scope == "all" else scope
-    payload["scope"] = effective
-    if effective == "chat":
-        payload.update(memories=[], profile={})
-        payload.pop("memory_edges", None)
-    if effective == "memory":
-        payload.update(conversations=[], contexts=[])
-        if payload["version"] == 1:
-            payload["media"] = []
-    return payload

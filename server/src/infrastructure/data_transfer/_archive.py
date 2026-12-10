@@ -21,6 +21,7 @@ from ._schema import (
     json_bytes,
     read_json,
     require,
+    validate_version,
 )
 from ._v2 import check_protected, validate_payload
 
@@ -93,10 +94,7 @@ def _read_members(archive, file_backed=False):
 def _manifest(value, members):
     require(isinstance(value, dict), "Invalid archive manifest")
     require(value.get("format") == FORMAT, "Unknown archive manifest format")
-    require(
-        type(value.get("version")) is int and value["version"] in (1, 2),
-        "Unsupported archive version",
-    )
+    validate_version(value.get("version"), "manifest.json")
     require(
         isinstance(value.get("scope"), str) and value["scope"] in SCOPES,
         "Unknown manifest scope",
@@ -149,7 +147,6 @@ def decode_archive(data):
         manifest = read_json(members["manifest.json"])
         _manifest(manifest, members)
         payload = validate_payload(read_json(members["data.json"]))
-        require(manifest["version"] == payload["version"], "Manifest version differs from payload")
         json_bytes(payload)
         require(manifest["scope"] == payload["scope"], "Manifest scope differs from payload")
         require(

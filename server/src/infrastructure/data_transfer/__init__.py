@@ -11,7 +11,6 @@ from ._schema import (
     MAX_UPLOAD_BYTES,
     SCOPES,
     TransferFormatError,
-    apply_scope,
     require,
 )
 from ._v2 import apply_v2_scope
@@ -51,10 +50,12 @@ def _decode_import(data, scope):
 
 
 def select_scope(payload, scope):
-    original = payload["scope"]
-    payload = apply_scope(payload, scope)
-    if payload["version"] == 2:
-        apply_v2_scope(payload, payload["scope"], narrowed=original != payload["scope"])
+    require(scope in SCOPES, "Unknown transfer scope")
+    available = payload["scope"]
+    require(scope == "all" or available in {scope, "all"}, "Archive does not contain the requested scope")
+    effective = available if scope == "all" else scope
+    payload["scope"] = effective
+    apply_v2_scope(payload, effective, narrowed=effective != available)
     return payload
 
 

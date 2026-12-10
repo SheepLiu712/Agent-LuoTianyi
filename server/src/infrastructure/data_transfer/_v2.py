@@ -2,8 +2,17 @@
 
 from src.infrastructure.persistence.transfer_business import JSON_FIELDS, TABLES, business_fields, ordered_parents
 
-from ._schema import _rows, _unique, read_json, require, string, timestamp
-from ._schema import validate_payload as validate_v1
+from ._schema import (
+    COMMON_FIELDS,
+    _rows,
+    _unique,
+    read_json,
+    require,
+    string,
+    timestamp,
+    validate_common,
+    validate_version,
+)
 
 CHAT = ("chat_rounds", "chat_maintenance", "call_sessions", "call_maintenance")
 MEMORY = ("memory_objects", "memory_acceptances", "dynamic_posts", "dynamic_comments", "memory_maintenance")
@@ -109,34 +118,10 @@ def _check_scope(payload):
 
 
 def validate_payload(payload):
-    if not isinstance(payload, dict) or payload.get("version") != 2:
-        payload = validate_v1(payload)
-        check_protected(payload)
-        for row in payload["memories"]:
-            require(
-                row["visibility"] in {"private", *PERSONAL}, "Archive cannot write public or character-private memory"
-            )
-            require(row["memory_type"] != "song_knowledge", "Archive cannot write public songs")
-        return payload
-    require(type(payload["version"]) is int, "Unsupported archive version")
-    common = {
-        "format",
-        "version",
-        "scope",
-        "source_user_id",
-        "source_format",
-        "exported_at",
-        "conversations",
-        "memories",
-        "contexts",
-        "profile",
-        "media",
-        "warnings",
-    }
-    legacy_view = {**payload, "version": 1, "memories": []}
-    validate_v1(legacy_view)
-    check_protected(payload)
-    require(not (set(payload) - common - set(CHAT) - set(MEMORY)), "Unexpected v2 archive field")
+    require(isinstance(payload, dict), "Invalid archive payload")
+    validate_version(payload.get("version"), "data.json")
+    validate_common(payload)
+    allowed = {*COMMON_FIELDS, "source_format", *CHAT, *MEMORY}
     objects = _canonical_rows(payload, "memory_objects", OBJECT)
     acceptances = _canonical_rows(payload, "memory_acceptances", ACCEPTANCE)
     contents = _canonical_rows(payload, "memories", CONTENT)
@@ -144,6 +129,8 @@ def validate_payload(payload):
     _validate_business(payload)
     _validate_dynamic_graph(payload, objects, acceptances, contents)
     _check_scope(payload)
+    check_protected(payload)
+    require(set(payload) <= allowed, "Unexpected v2 archive field")
     return payload
 
 
@@ -222,9 +209,9 @@ def _validate_dynamic_node(row, obj, acceptance, contents, posts, comments):
 
 def apply_v2_scope(payload, effective, *, narrowed):
     if effective == "chat":
-        payload.update({key: [] for key in MEMORY})
+        payload.update({key: [] for key in (*MEMORY, "memories")}, profile={})
     if effective == "memory":
-        payload.update({key: [] for key in CHAT})
+        payload.update({key: [] for key in (*CHAT, "conversations", "contexts")})
     if narrowed:
         ids = {row.get("meta_data", {}).get("media_id") for row in payload["conversations"]} | {
             identity for row in payload["dynamic_posts"] for identity in dynamic_image_ids(row)

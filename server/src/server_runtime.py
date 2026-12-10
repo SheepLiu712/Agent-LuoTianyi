@@ -270,14 +270,12 @@ class ServerRuntime:
             runtime.user_data_transfer_service = UserDataTransferService(
                 repository=transfer_repository,
                 projections=TransferProjections(
-                    agent_runtime.vector_store,
                     media_store,
                     runtime.media_resolver,
                     legacy_image_reader=LegacyImageReader(
                         database_manager.conversation_service, resolve_server_path("data/images"), media_store.max_bytes
                     ),
                 ),
-                vectors=agent_runtime.vector_store,
                 memory_store=agent_runtime.memory_store,
                 interactions=runtime.stage_manager,
                 redis=database_manager.redis,

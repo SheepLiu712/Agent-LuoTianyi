@@ -39,15 +39,15 @@ from src.infrastructure.persistence.database.sql_database import (
     ConversationContext,
     DynamicComment,
     DynamicPost,
-    MemoryEdgeRecord,
     User,
 )
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.infrastructure.persistence.user_data_transfer import UserDataRepository
+from tests.integration.application import test_user_data_transfer as shared
 from tests.integration.application.test_user_data_transfer import commit as request_commit
-from tests.integration.application.test_user_data_transfer import preview, seed_native, transfer  # noqa: F401
+from tests.integration.application.test_user_data_transfer import preview, seed_native
 from tests.integration.persistence.test_memory_v1_migration import create_songs
 from tests.integration.persistence.test_memory_v1_search import fact, query, texts
 from tests.integration.persistence.test_memory_v1_select import BUDGET, CONTEXT
@@ -61,6 +61,8 @@ from tests.integration.persistence.test_memory_v1_write import (
     initialize_schema,
     round_input,
 )
+
+transfer = shared.transfer
 
 
 class OrderRanker:
@@ -122,7 +124,7 @@ def search(memory, user, text, **filters):
     return asyncio.run(memory.search(MemoryAccess("luotianyi", user), query(text, **filters), max_candidates=20))
 
 
-def build_legacy_archive(state):
+def seed_display_history(state):
     with state.sessions() as db:
         db.add_all(
             [
@@ -172,7 +174,6 @@ def build_legacy_archive(state):
             )
         )
         db.commit()
-    return download(state, "alice")
 
 
 def tamper_archive(data, change):
@@ -272,16 +273,11 @@ def select(memory, user, candidates):
     return asyncio.run(memory.select(MemoryAccess("luotianyi", user), (candidates,), CONTEXT, BUDGET))
 
 
-def test_native_v2_cross_instance_round_dynamic_and_v1_conversion(transfer, tmp_path):
+def test_native_v2_cross_instance_round_dynamic_and_display_history(transfer, tmp_path):
     target, _, target_engine = make_memory(tmp_path / "target", transfer.sessions, alias="ilem")
-    legacy = build_legacy_archive(transfer)
-    transfer.service._memory_store = target._store
-    restore = preview(transfer, legacy, user="alice")
-    assert restore["counts"]["memories"] == 1
-    assert commit(transfer, restore, user="alice")["success"]
     source, _, source_engine = make_memory(tmp_path / "source", transfer.sessions, alias="源实例称谓")
     transfer.service._memory_store = source._store
-    assert commit(transfer, preview(transfer, legacy, user="alice"), user="alice")["success"]
+    seed_display_history(transfer)
     seed_round(transfer, source)
     post, parent = seed_private_thread(source)
     add_comment(source._dynamic_permissions, source, "alice", post, "南京博物院", parent)
@@ -301,8 +297,7 @@ def test_native_v2_cross_instance_round_dynamic_and_v1_conversion(transfer, tmp_
     target._dynamic_permissions = dynamic_store(target_sessions)
     view = preview(transfer, data)
     assert commit(transfer, view)["success"]
-    assert {"周五答辩", "好", "槐树原文"} <= set(texts(search(target, "bob", "答辩")))
-    assert texts(search(target, "bob", "槐树", kinds=("text_record",))) == ["槐树原文"]
+    assert {"周五答辩", "好"} <= set(texts(search(target, "bob", "答辩")))
     verify_restored_business(target_sessions)
     verify_restored_dynamic(target, target_sessions)
     for engine in (source_engine, target_engine, target_business):
@@ -414,7 +409,7 @@ def test_administrator_aliases_are_target_local_and_cannot_be_uploaded(transfer,
 
 
 def test_archive_after_offline_migration_preserves_fact_source_and_maintenance(transfer, tmp_path):
-    build_legacy_archive(transfer)
+    seed_display_history(transfer)
     with transfer.sessions.begin() as db:
         db.add(
             AgentMemoryRecord(
@@ -524,40 +519,6 @@ def test_chat_merge_preserves_same_account_pending_round(transfer, tmp_path):
     view = preview(transfer, data, user="alice")
     assert commit(transfer, view, user="alice", mode="merge")["success"]
     assert rounds.recover_pending_writes(character_id="luotianyi", user_id="alice") == pending
-    engine.dispose()
-
-
-@pytest.mark.parametrize("relation", ["contains", "reply_to"])
-def test_v1_unmappable_edge_reports_reason_before_commit(transfer, tmp_path, relation):
-    memory, _, engine = make_memory(tmp_path / "edge-target", transfer.sessions)
-    with transfer.sessions.begin() as db:
-        for identity in ("first", "second"):
-            db.add(
-                AgentMemoryRecord(
-                    id=identity,
-                    subject_user_id="alice",
-                    owner_character_id="luotianyi",
-                    visibility="private",
-                    memory_type="user_fact",
-                    source="chat",
-                    content=identity,
-                    created_at=NOW.replace(tzinfo=None),
-                )
-            )
-        db.flush()
-        db.add(
-            MemoryEdgeRecord(id="legacy-edge", from_memory_id="first", to_memory_id="second", relation_type=relation)
-        )
-    data = download(transfer, "alice", "memory")
-    assert decode_import(data)[0]["memory_edges"][0]["relation_type"] == relation
-    transfer.service._memory_store = memory.record_store
-    response = transfer.client.post("/user/data/import/preview", headers=transfer.headers("bob"), content=data)
-    assert response.status_code == 400
-    reason = "unknown_edge" if relation == "contains" else "cross_thread_reply"
-    detail = response.json()["detail"]["code"]
-    assert "legacy-edge" in detail and reason in detail
-    if relation == "contains":
-        assert relation in detail
     engine.dispose()
 
 

@@ -29,10 +29,8 @@ def _conversations(payload, markdown):
 def _memories(payload, markdown):
     lines = [_heading("长期记忆", 2, markdown)]
     for row in payload["memories"]:
-        label = f"{row['owner_character_id']} · {row.get('memory_type', row.get('content_kind'))} · {row['created_at']}"
+        label = f"{row['owner_character_id']} · {row['content_kind']} · {row['created_at']}"
         lines.extend([_heading(label, 3, markdown), "", row["content"], ""])
-        if row.get("summary"):
-            lines.extend([f"摘要：{row['summary']}", ""])
     profile = payload["profile"]
     if profile:
         lines.extend(

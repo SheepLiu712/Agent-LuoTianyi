@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import math
 import re
-from copy import deepcopy
 from dataclasses import replace
-from uuid import NAMESPACE_URL, uuid5
 
 from src.domain.agent import MediaRef
 from src.infrastructure.data_transfer import MAX_EXPANDED_BYTES
@@ -22,16 +18,10 @@ from src.infrastructure.media.media_resolver import (
     MediaResolutionError,
     MediaResolutionErrorCode,
 )
-from src.infrastructure.persistence.database.vector_store import Document
 
 _MAX_EXPANDED_BYTES = MAX_EXPANDED_BYTES
 _BATCH_SIZE = 128
 _MEDIA_PATH = re.compile(r"media/[A-Za-z0-9_-]{1,128}/content\.bin\Z")
-
-
-def _batches(values):
-    for start in range(0, len(values), _BATCH_SIZE):
-        yield values[start : start + _BATCH_SIZE]
 
 
 def _warning(payload, text):
@@ -74,41 +64,8 @@ def _references(payload):
     return references
 
 
-def _vector_document(user_id, row, index, chunk, occurrence):
-    # 分块重排不能把待补投影绑到旧下标对应的另一段内容。
-    identity = str(
-        uuid5(
-            NAMESPACE_URL,
-            json.dumps(
-                [
-                    "agentluo-transfer-vector-chunk",
-                    user_id,
-                    row["id"],
-                    chunk.get("chunk_type", "content"),
-                    chunk["chunk_text"],
-                    occurrence,
-                ],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-        )
-    )
-    metadata = {
-        "user_id": user_id,
-        "owner_character_id": row["owner_character_id"],
-        "memory_type": "user_memory" if row["memory_type"] == "user_fact" else "event_memory",
-        "memory_record_id": row["id"],
-        "memory_scope": "user",
-        "source": row["source"],
-        "chunk_index": index,
-        "chunk_type": chunk.get("chunk_type", "content"),
-    }
-    return Document(chunk["chunk_text"], metadata, id=identity)
-
-
 class TransferProjections:
-    def __init__(self, vector_store, media_store, media_resolver, *, legacy_image_reader=None):
-        self.vector_store = vector_store
+    def __init__(self, media_store, media_resolver, *, legacy_image_reader=None):
         self.media_store = media_store
         self.media_resolver = media_resolver
         self._legacy_image_reader = legacy_image_reader
@@ -199,43 +156,10 @@ class TransferProjections:
             row["meta_data"] = metadata
         return result
 
-    async def prepare(self, user_id, payload, mode):
-        """先完成所有内容校验和 embedding；本方法不会发布文件、向量或 SQL。"""
-        if mode not in {"merge", "replace"} or payload["scope"] not in {
-            "chat",
-            "memory",
-            "all",
-        }:
-            raise ValueError("INVALID_TRANSFER_MODE_OR_SCOPE")
+    async def prepare(self, user_id, payload):
         media = await asyncio.to_thread(self._prepare_media, user_id, payload)
-        previous, documents, vector_ids, embeddings = [], [], {}, []
-        if payload["version"] == 1 and payload["scope"] in {"memory", "all"}:
-            previous = deepcopy(self.vector_store.list_user_documents(user_id))
-            self._validate_snapshot(user_id, previous)
-            if self.vector_store.enabled:
-                documents, vector_ids = self._documents(user_id, payload)
-                for batch in _batches(documents):
-                    vectors = await self.vector_store.prepare_embeddings([doc.get_content() for doc in batch])
-                    self._validate_embeddings(vectors, len(batch))
-                    embeddings.extend(vectors)
-            elif payload.get("memories"):
-                _warning(
-                    payload,
-                    "向量检索已关闭：长期记忆以规范正本恢复，本次不生成向量投影。",
-                )
-        return TransferProjectionPlan(
-            self.vector_store,
-            self.media_store,
-            user_id,
-            mode,
-            payload["scope"] if payload["version"] == 1 else "chat",
-            media,
-            previous,
-            documents,
-            embeddings,
-            vector_ids,
-            await asyncio.to_thread(self._legacy_replays, user_id, payload),
-        )
+        legacy_images = await asyncio.to_thread(self._legacy_replays, user_id, payload)
+        return TransferProjectionPlan(self.media_store, media, legacy_images)
 
     def _legacy_replays(self, user_id, payload):
         verified = {}
@@ -305,69 +229,13 @@ class TransferProjections:
 
         return replace(prepared, data=data)
 
-    @staticmethod
-    def _documents(user_id, payload):
-        documents, vector_ids = [], {}
-        for row in payload.get("memories", []):
-            if row["subject_user_id"] != user_id:
-                raise ValueError("TRANSFER_MEMORY_OWNER_MISMATCH")
-            chunks = row.get("chunks") or [{"chunk_text": row["content"], "chunk_type": "content"}]
-            occurrences = {}
-            for index, chunk in enumerate(chunks):
-                key = (chunk["chunk_text"], chunk.get("chunk_type", "content"))
-                occurrence = occurrences.get(key, 0)
-                occurrences[key] = occurrence + 1
-                document = _vector_document(user_id, row, index, chunk, occurrence)
-                vector_ids[(row["id"], index)] = document.id
-                documents.append(document)
-        return documents, vector_ids
-
-    @staticmethod
-    def _validate_embeddings(vectors, count):
-        if len(vectors) != count:
-            raise ValueError("TRANSFER_EMBEDDING_COUNT_MISMATCH")
-        for vector in vectors:
-            if not vector or not all(type(value) in (float, int) and math.isfinite(value) for value in vector):
-                raise ValueError("TRANSFER_EMBEDDING_INVALID")
-
-    @classmethod
-    def _validate_snapshot(cls, user_id, previous):
-        identities = set()
-        for row in previous:
-            if row["id"] in identities or row["metadata"].get("user_id") != user_id:
-                raise ValueError("TRANSFER_VECTOR_SNAPSHOT_OWNER_MISMATCH")
-            cls._validate_embeddings([row["embedding"]], 1)
-            identities.add(row["id"])
-
 
 class TransferProjectionPlan:
-    """SQL 提交前 publish；失败时 rollback，成功后 finish 释放恢复材料。
-
-    所有调用都在用户迁移准入栅栏内，SQL 与 Chroma 不承诺跨进程崩溃原子性。
-    """
-
-    def __init__(
-        self,
-        vector_store,
-        media_store,
-        user_id,
-        mode,
-        scope,
-        media,
-        previous,
-        documents,
-        embeddings,
-        vector_ids,
-        legacy_images=None,
-    ):
-        self.vector_ids = vector_ids
-        self.legacy_images = legacy_images or {}
-        self._vector_store, self._media_store = vector_store, media_store
-        self._user_id, self._mode, self._scope = user_id, mode, scope
-        self._media, self._previous = media, previous
-        self._documents, self._embeddings = documents, embeddings
+    def __init__(self, media_store, media, legacy_images):
+        self.legacy_images = legacy_images
+        self._media_store = media_store
+        self._media = media
         self._created_media = []
-        self._vectors_touched = False
         self._started = False
         self._finished = False
 
@@ -378,35 +246,11 @@ class TransferProjectionPlan:
         for item in self._media:
             if self._media_store.publish_transfer(replace(item, data=content_bytes(item.data))):
                 self._created_media.append(item)
-        if self._scope not in {"memory", "all"} or not self._vector_store.enabled:
-            return
-        if self._mode == "replace":
-            self._vectors_touched = True
-            self._vector_store.delete_user_records_strict(self._user_id)
-        active = set(self.vector_ids.values())
-        pairs = [(doc, vector) for doc, vector in zip(self._documents, self._embeddings) if doc.id in active]
-        for batch in _batches(pairs):
-            self._vectors_touched = True
-            self._upsert([doc for doc, _ in batch], [vector for _, vector in batch])
-
-    def _upsert(self, documents, embeddings):
-        ids = [doc.id for doc in documents]
-        actual = self._vector_store.upsert_documents(documents, ids, embeddings=embeddings)
-        if actual != ids:
-            raise RuntimeError("TRANSFER_VECTOR_PUBLISH_INCOMPLETE")
 
     def rollback(self):
-        """向量恢复原 embedding；文件仅清理本次实际新建项，失败允许再次重试。"""
         if self._finished:
             raise RuntimeError("TRANSFER_PROJECTION_ALREADY_FINISHED")
         failures = []
-        if self._vectors_touched:
-            try:
-                self._restore_vectors()
-            except Exception as error:
-                failures.append(error)
-            else:
-                self._vectors_touched = False
         for item in list(reversed(self._created_media)):
             try:
                 self._media_store.rollback_transfer(replace(item, data=content_bytes(item.data)))
@@ -417,19 +261,8 @@ class TransferProjectionPlan:
         if failures:
             raise RuntimeError("TRANSFER_PROJECTION_ROLLBACK_FAILED") from failures[0]
 
-    def _restore_vectors(self):
-        self._vector_store.delete_user_records_strict(self._user_id)
-        for batch in _batches(self._previous):
-            self._upsert(
-                [Document(row["content"], row["metadata"], id=row["id"]) for row in batch],
-                [row["embedding"] for row in batch],
-            )
-
     def finish(self):
         if not self._started:
             raise RuntimeError("TRANSFER_PROJECTION_NOT_PUBLISHED")
         self._finished = True
-        self._previous.clear()
         self._created_media.clear()
-        self._documents.clear()
-        self._embeddings.clear()
