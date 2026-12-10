@@ -122,6 +122,7 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
   const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
   const [importScope, setImportScope] = useState<TransferScope>('all');
   const [preview, setPreview] = useState<{ fileName: string; data: ImportPreview }>();
+  const [recovery, setRecovery] = useState<Pick<ImportPreview, 'preview_id' | 'scope'>>();
   const [result, setResult] = useState<ImportResult>();
   const [failureBackupId, setFailureBackupId] = useState<string>();
   const [operation, setOperation] = useState<Operation>();
@@ -148,6 +149,12 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
     try {
       await task();
     } catch (error) {
+      if (error instanceof DataTransferError && error.pending) {
+        setRecovery(error.pending);
+        setResult(error.pending);
+        setTab('import');
+        return;
+      }
       const message = error instanceof DataTransferError ? error.message : '操作未完成，请检查网络或文件权限后重试。';
       const uncertain = kind === 'commit' && (!(error instanceof DataTransferError) || !error.status || error.status >= 500);
       if (error instanceof DataTransferError && error.backupId) setFailureBackupId(error.backupId);
@@ -187,6 +194,8 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
     }
   }
 
+  const indexPending = result?.committed === true && result.failed_phase === 'index';
+
   function exportData() {
     void run('export', async () => {
       const file = await withChatPaused(() => downloadExport(session, exportScope, exportFormat));
@@ -205,16 +214,19 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
   }
 
   function submit(mode: ImportMode, confirmed: boolean) {
-    if (!preview) return;
-    const { data } = preview;
+    const data = recovery ?? preview?.data;
+    if (!data) return;
     void run('commit', async () => {
       const committed = await withChatPaused(
         () => commitImport(session, data.preview_id, mode, confirmed),
-        value => value.committed && data.scope !== 'memory',
+        value => value.committed && data.scope !== 'memory' && (recovery ? value.success : !indexPending),
         data.scope !== 'memory',
       );
       setResult(committed);
-      if (committed.success) setPreview(undefined);
+      if (committed.success) {
+        setPreview(undefined);
+        setRecovery(undefined);
+      }
     });
   }
 
@@ -271,7 +283,7 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
       </View>
       {tab === 'export' && <Card theme={theme}>
         <Text style={body}>导出 {SCOPE_LABELS[exportScope]} · {EXPORT_LABELS[exportFormat]}。</Text>
-        <Action label="导出并打开系统分享" onPress={exportData} disabled={busy} theme={theme} tone="primary" />
+        <Action label="导出并打开系统分享" onPress={exportData} disabled={busy || indexPending} theme={theme} tone="primary" />
         <Disclosure title="导出高级设置" theme={theme} inline>
           <Choices label="导出范围" labels={SCOPE_LABELS} value={exportScope} onChange={setExportScope} disabled={busy} theme={theme} />
           <Choices label="保存格式" labels={EXPORT_LABELS} value={exportFormat} onChange={setExportFormat} disabled={busy} theme={theme} />
@@ -280,11 +292,12 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
       </Card>}
       {tab === 'import' && <Card theme={theme}>
         <Text style={body}>从 ZIP 恢复{SCOPE_LABELS[importScope]}。</Text>
-        <Action label="选择文件并预览" onPress={chooseFile} disabled={busy} theme={theme} tone="primary" />
+        <Action label="选择文件并预览" onPress={chooseFile} disabled={busy || indexPending} theme={theme} tone="primary" />
         <Disclosure title="导入高级设置" theme={theme} inline>
-          <Choices label="导入范围" labels={SCOPE_LABELS} value={importScope} onChange={value => { setImportScope(value); setPreview(undefined); }} disabled={busy} theme={theme} />
+          <Choices label="导入范围" labels={SCOPE_LABELS} value={importScope} disabled={busy || indexPending}
+            onChange={value => { setImportScope(value); setPreview(undefined); }} theme={theme} />
         </Disclosure>
-        {preview && <View style={[styles.preview, { backgroundColor: theme.surfaceAlt }]}>
+        {preview && !indexPending && <View style={[styles.preview, { backgroundColor: theme.surfaceAlt }]}>
           <Text accessibilityRole="header" style={[styles.label, { color: theme.text }]}>导入预览</Text>
           <Text style={body} accessibilityLiveRegion="polite">
             {`${preview.fileName}\n${SCOPE_LABELS[preview.data.scope]}\n${countsText(preview.data.counts)}`}
@@ -294,8 +307,12 @@ export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeC
           <Action label="备份后替换" onPress={confirmReplace} disabled={busy} theme={theme} tone="danger" />
         </View>}
       </Card>}
-      {tab === 'import' && result && <Card title={result.success ? '导入完成' : '导入未完成'} theme={theme}>
-        {!result.success && <Text style={body} accessibilityLiveRegion="polite">导入未完成，请查看详细信息后重试。</Text>}
+      {tab === 'import' && result && <Card
+        title={result.success ? '导入完成' : indexPending ? '数据已提交，索引恢复未完成' : '导入未完成'}
+        theme={theme}>
+        {!result.committed && <Text style={body} accessibilityLiveRegion="polite">数据尚未提交，请查看详细信息。</Text>}
+        {indexPending && <Action label="继续恢复索引" disabled={busy} theme={theme}
+          onPress={() => submit('merge', false)} tone="primary" />}
         {result.backup_id && <Action label="下载替换前的恢复备份" disabled={busy} theme={theme} onPress={() => {
           if (result.backup_id) saveBackup(result.backup_id);
         }} />}

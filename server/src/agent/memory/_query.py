@@ -1,10 +1,11 @@
 """读取参数与可见性规则；不依赖聊天业务记录。"""
 
 from datetime import date, datetime
+from typing import get_args
 from zoneinfo import ZoneInfo
 
 from ._input import identifier, timestamp
-from .contracts import MemoryAccess, MemoryNodeRef, MemoryQuery
+from .contracts import MemoryAccess, MemoryNodeRef, MemoryObjectKind, MemoryQuery
 
 
 def validate_query(
@@ -53,7 +54,7 @@ def validate_filters(access: MemoryAccess, query: MemoryQuery) -> None:
     """过滤条件只缩小范围；日期不接受 datetime 冒充 date。"""
     for values, allowed, name in (
         (query.scopes, {"public", "character", "user"}, "scopes"),
-        (query.kinds, {"chat_round", "proactive", "fact", "song", "citywalk", "dynamic_thread"}, "kinds"),
+        (query.kinds, get_args(MemoryObjectKind), "kinds"),
     ):
         if not isinstance(values, tuple) or any(not isinstance(v, str) or v not in allowed for v in values):
             raise ValueError(f"invalid {name}")

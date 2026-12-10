@@ -17,6 +17,7 @@ from src.infrastructure.data_transfer._blob import (
     content_bytes,
     content_digest,
 )
+from src.infrastructure.data_transfer._v2 import dynamic_image_ids
 from src.infrastructure.media.media_resolver import (
     MediaResolutionError,
     MediaResolutionErrorCode,
@@ -62,6 +63,14 @@ def _references(payload):
         if identity in references and references[identity] != descriptor:
             raise ValueError("TRANSFER_MEDIA_REFERENCE_CONFLICT")
         references[identity] = descriptor
+    for row in payload.get("dynamic_posts", []):
+        for identity in dynamic_image_ids(row):
+            current = references.setdefault(
+                identity,
+                dict(id=identity, kind="image", mime_type="image/jpeg", duration_ms=None, path=None, sha256=None),
+            )
+            if current["kind"] != "image":
+                raise ValueError("TRANSFER_MEDIA_REFERENCE_CONFLICT")
     return references
 
 
@@ -120,7 +129,6 @@ class TransferProjections:
                 else:
                     prepared = self._read_current_media(user_id, identity, descriptor)
             except MediaResolutionError as error:
-
                 if error.code == MediaResolutionErrorCode.UNAUTHORIZED:
                     raise
                 _warning(payload, f"媒体 {identity} 不可读取或校验失败：{error.code}。")
@@ -199,13 +207,9 @@ class TransferProjections:
             "all",
         }:
             raise ValueError("INVALID_TRANSFER_MODE_OR_SCOPE")
-        media = (
-            await asyncio.to_thread(self._prepare_media, user_id, payload)
-            if payload["scope"] in {"chat", "all"}
-            else []
-        )
+        media = await asyncio.to_thread(self._prepare_media, user_id, payload)
         previous, documents, vector_ids, embeddings = [], [], {}, []
-        if payload["scope"] in {"memory", "all"}:
+        if payload["version"] == 1 and payload["scope"] in {"memory", "all"}:
             previous = deepcopy(self.vector_store.list_user_documents(user_id))
             self._validate_snapshot(user_id, previous)
             if self.vector_store.enabled:
@@ -224,7 +228,7 @@ class TransferProjections:
             self.media_store,
             user_id,
             mode,
-            payload["scope"],
+            payload["scope"] if payload["version"] == 1 else "chat",
             media,
             previous,
             documents,
@@ -278,6 +282,11 @@ class TransferProjections:
         if set(references) - seen:
             raise ValueError("TRANSFER_MEDIA_DESCRIPTOR_MISSING")
         return prepared
+
+    def restore_media(self, user_id, payload):
+        """校验已提交的媒体，使用持久续跑材料补齐缺失文件。"""
+        for item in self._prepare_media(user_id, payload):
+            self.media_store.publish_transfer(replace(item, data=content_bytes(item.data)))
 
     def _prepare_media_item(self, user_id, descriptor):
         path, data = descriptor["path"], descriptor.get("data")

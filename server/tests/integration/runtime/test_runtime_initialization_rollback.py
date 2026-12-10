@@ -68,6 +68,7 @@ class FakeAgentRuntime:
         self.context_factories = {"luotianyi": object()}
         self.singing_backend = object()
         self.vector_store = object()
+        self.memory_store = object()
         self.call_tts_character_ids = ()
         self.call_summary_character_ids = ()
 

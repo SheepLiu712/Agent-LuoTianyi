@@ -278,6 +278,7 @@ class ServerRuntime:
                     ),
                 ),
                 vectors=agent_runtime.vector_store,
+                memory_store=agent_runtime.memory_store,
                 interactions=runtime.stage_manager,
                 redis=database_manager.redis,
                 workspace=TransferWorkspace(

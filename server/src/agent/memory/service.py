@@ -71,6 +71,11 @@ class Memory:
         self._profile_updaters = dict(profile_updaters or {})
 
     @property
+    def record_store(self) -> MemoryStore | None:
+        """供运行时装配个人归档，复用在线检索的持久存储。"""
+        return self._record_store
+
+    @property
     def _store(self) -> MemoryStore:
         if self._record_store is None:
             raise RuntimeError("未配置记忆正本和索引")

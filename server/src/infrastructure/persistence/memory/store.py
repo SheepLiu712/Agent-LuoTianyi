@@ -1,6 +1,7 @@
 """统一记忆存储入口：协调 SQL、Chroma、嵌入调用及关键词投影。"""
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import replace
 from weakref import WeakValueDictionary
 
@@ -11,6 +12,7 @@ from src.infrastructure.persistence.song_knowledge import SongContentConflict, S
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
 
+from . import _transfer
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
 from ._sql import SqlMemoryStore
 from .batches import song_batch
@@ -30,6 +32,7 @@ from .records import (
 )
 
 logger = get_logger(__name__)
+EMBEDDING_BATCH_SIZE = 10  # 百炼 text-embedding-v4 的单次请求上限。
 
 
 class MemoryStore:
@@ -38,7 +41,7 @@ class MemoryStore:
     业务结构、权限及分片策略由 Memory 决定。本类管理正本事务、嵌入、向量
     写入、关键词投影及就绪状态，不决定关联范围、排名融合或回复预算。
     SQL 与 Chroma 不构成原子事务；失败保留已提交正本，由相同批次显式重试。
-    连接和客户端由装配方创建并管理生命周期，本类不创建或迁移 SQL 表。
+    连接和客户端由装配方管理，构造时只核对现有 SQL 表。个人归档应用事务登记续跑身份。
     """
 
     def __init__(
@@ -160,29 +163,67 @@ class MemoryStore:
         return [fragment_row(fragment, self._config.config_hash) for fragment in expected]
 
     async def _ensure_index(self, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
-        ready = [node for node in nodes if node["index_state"] == "ready"]
-        ready_ids = {node["id"] for node in ready}
+        ready = [row for row in fragments if row["index_state"] == "ready"]
         if ready:
-            await asyncio.to_thread(
-                self._vector_index.verify, [row for row in fragments if row["content_id"] in ready_ids], ready
-            )
-        if len(ready) != len(nodes):
-            await self._index(
-                [node for node in nodes if node["id"] not in ready_ids],
-                [row for row in fragments if row["content_id"] not in ready_ids],
-            )
+            await asyncio.to_thread(self._vector_index.verify, ready, nodes)
+        await self._index(nodes, (row for row in fragments if row["index_state"] != "ready"))
 
-    async def _index(self, nodes: list[ContentRow], fragments: list[ChunkRow]) -> None:
-        """依次完成嵌入、Chroma 写入核对及 SQL 就绪提交；失败交由 write 记录。"""
-        response = await self._embeddings.aembed_documents([f["chunk_text"] for f in fragments])
-        vectors = normalized_vectors(fragments, response, self._config.dimensions)
-        terms = lexical_rows(fragments)
-        await asyncio.to_thread(self._vector_index.upsert, fragments, vectors, nodes)
-        await asyncio.to_thread(self._sql.finish_index, {node["id"] for node in nodes}, terms)
+    async def _index(self, nodes: list[ContentRow], fragments: Iterable[ChunkRow]) -> None:
+        """逐批核对向量并提交关键词进度，失败后从尚未就绪的片段继续。"""
+        by_id = {node["id"]: node for node in nodes}
+        for batch in _transfer.batches(fragments):
+            ids = {row["content_id"] for row in batch}
+            vectors = []
+            for request in _transfer.batches(batch, size=EMBEDDING_BATCH_SIZE):
+                response = await self._embeddings.aembed_documents([row["chunk_text"] for row in request])
+                vectors.extend(normalized_vectors(request, response, self._config.dimensions))
+            await asyncio.to_thread(self._vector_index.upsert, batch, vectors, [by_id[key] for key in ids])
+            await asyncio.to_thread(self._sql.finish_index, ids, lexical_rows(batch))
 
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
         return await asyncio.to_thread(self._sql.snapshot)
+
+    async def export_personal_archive(self, user_id: str) -> dict:
+        """读取归档所需的个人正本，不读取可重建索引。"""
+        return await asyncio.to_thread(_transfer.snapshot, self._sql.engine, user_id)
+
+    async def plan_personal_archive_replace(self, user_id: str, payload: dict) -> dict:
+        return await asyncio.to_thread(_transfer.replacement, self._sql.engine, user_id, payload)
+
+    async def check_personal_archive(self, payload: dict) -> None:
+        await asyncio.to_thread(_transfer.check_import, self._sql.engine, payload)
+
+    async def restore_personal_archive(self, user_id: str, preview_id: str, payload: dict, removed: dict) -> int:
+        """恢复正本一次，随后可按相同身份续建并核对两路投影。"""
+        rows = [dict(row, index_state="pending", index_config_hash=None) for row in payload["memories"]]
+        fragments = [
+            fragment_row(fragment, self._config.config_hash)
+            for node in rows
+            for fragment in split_content(node, self.chunker_version)
+        ]
+        nodes, stored, imported = await asyncio.to_thread(
+            _transfer.apply, self._sql.engine, user_id, preview_id, {**payload, "memories": rows}, removed, fragments
+        )
+        if {row["id"] for row in fragments} != {row["id"] for row in stored}:
+            raise IndexConfigurationConflict("archive projection does not cover the restored contents")
+        obsolete = await asyncio.to_thread(_transfer.obsolete_chunks, self._sql.engine, removed.get("chunks", []))
+        await asyncio.to_thread(self._vector_index.delete_personal, user_id, obsolete)
+        await self._ensure_index(nodes, stored)
+        await self.verify_contents({row["id"] for row in rows})
+        await asyncio.to_thread(self._verify_archive_lexical, stored)
+        return imported
+
+    def _verify_archive_lexical(self, fragments):
+        expected = {row["id"]: row for row in lexical_rows(fragments)}
+        with self._sql.engine.connect() as db:
+            for batch in _transfer.batches(list(expected)):
+                for saved in db.execute(_transfer.chunks.select().where(_transfer.chunks.c.id.in_(batch))).mappings():
+                    row = expected.pop(saved["id"])
+                    if any(saved[key] != value for key, value in row.items()):
+                        raise IndexConfigurationConflict("archive keyword projection differs from the content")
+        if expected:
+            raise IndexConfigurationConflict("archive keyword projection is incomplete")
 
     async def recall(
         self,

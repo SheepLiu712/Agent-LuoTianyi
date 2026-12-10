@@ -16,14 +16,18 @@ from src.infrastructure.persistence.database.sql_database import (
     CallMaintenanceBatch,
     CallSession,
     ChatHistoryMessage,
+    ChatRound,
     CognitiveMaintenanceBatch,
     Conversation,
     ConversationContext,
+    DynamicComment,
+    DynamicPost,
     MemoryChunkRecord,
     MemoryEdgeRecord,
     MemoryEventBatch,
     User,
 )
+from src.infrastructure.persistence.transfer_business import apply_business, business_snapshot
 
 _SCOPES = {"chat", "memory", "all"}
 _LOCAL_METADATA = {
@@ -41,6 +45,15 @@ _RECEIPT_PREFIX = "data-transfer-commit:"
 
 class TransferConflict(ValueError):
     """归档身份与现存内容不一致，不能把去重变成静默覆盖。"""
+
+
+class PendingRestore(RuntimeError):
+    """该账号已有已提交的恢复，旧预览编号可继续使用。"""
+
+    def __init__(self, preview_id, result):
+        self.details = {key: result[key] for key in ("scope", "success", "committed", "failed_phase", "backup_id")}
+        self.details["preview_id"] = preview_id
+        super().__init__("USER_DATA_TRANSFER_RESTORE_PENDING")
 
 
 def as_json(value):
@@ -101,16 +114,17 @@ class UserDataRepository:
     def __init__(self, session_factory):
         self._sessions = session_factory
 
-    def snapshot(self, user_id, scope="all"):
+    def snapshot(self, user_id, scope="all", *, version=1):
         if scope not in _SCOPES:
             raise ValueError("INVALID_TRANSFER_SCOPE")
         with self._sessions() as db:
+            db.connection().exec_driver_sql("BEGIN")
             user = db.get(User, user_id)
             if user is None:
                 raise ValueError("USER_NOT_FOUND")
             payload = {
                 "format": "agentluo-data",
-                "version": 1,
+                "version": version,
                 "scope": scope,
                 "source_format": "native",
                 "source_user_id": user_id,
@@ -144,8 +158,13 @@ class UserDataRepository:
                 )
                 payload["contexts"] = list(self._context_states(db, user).values())
             if scope in {"memory", "all"}:
-                self._snapshot_memory(db, user_id, payload)
+                if version == 1:
+                    self._snapshot_memory(db, user_id, payload)
                 payload["profile"] = {"description": user.description or "", "preferences": as_json(user.preferences)}
+            if version == 2:
+                payload.pop("memory_edges")
+                payload.update(business_snapshot(db, user_id, scope, _row_dict))
+                payload.update(memory_objects=[], memory_acceptances=[])
             return payload
 
     def link_legacy_image(self, user_id, conversation_id, media_id, mime_type):
@@ -255,6 +274,40 @@ class UserDataRepository:
             previous["warnings"] = warnings
             row.candidates = dump_json(previous)
 
+    def require_no_pending(self, user_id, preview_id=None):
+        with self._sessions() as db:
+            self._require_no_pending(db, user_id, preview_id)
+
+    @staticmethod
+    def _require_no_pending(db, user_id, preview_id=None):
+        pending = (
+            db.query(MemoryEventBatch)
+            .filter(
+                MemoryEventBatch.subject_user_id == user_id,
+                MemoryEventBatch.identity.startswith(_RECEIPT_PREFIX),
+                func.json_extract(MemoryEventBatch.candidates, "$.success") == 0,
+                MemoryEventBatch.identity != _RECEIPT_PREFIX + (preview_id or ""),
+            )
+            .first()
+        )
+        if pending is not None:
+            identity = pending.identity.removeprefix(_RECEIPT_PREFIX)
+            raise PendingRestore(identity, UserDataRepository._receipt_value(pending, identity))
+
+    def finish_receipt(self, user_id, preview_id, imported_memories, total_memories):
+        with self._sessions() as db, db.begin():
+            begin_write(db)
+            row = db.get(MemoryEventBatch, _RECEIPT_PREFIX + preview_id)
+            if row is None or row.subject_user_id != user_id:
+                raise TransferConflict("TRANSFER_RECEIPT_MISSING")
+            result = self._receipt_value(row, preview_id)
+            result.update(success=True, failed_phase=None)
+            result["imported"]["memories"] = imported_memories
+            result["skipped"]["memories"] = total_memories - imported_memories
+            result.pop("_recovery", None)
+            row.candidates = dump_json(result)
+        return result
+
     @staticmethod
     def _receipt_value(row, preview_id):
         try:
@@ -273,14 +326,17 @@ class UserDataRepository:
         if db.get(MemoryEventBatch, identity) is not None:
             raise TransferConflict("TRANSFER_RECEIPT_ALREADY_EXISTS")
         result = {
-            "success": True,
+            "success": "recovery" not in receipt,
             "committed": True,
-            "failed_phase": None,
+            "failed_phase": "index" if "recovery" in receipt else None,
             "imported": imported,
             "skipped": skipped,
             "backup_id": receipt.get("backup_id"),
             "warnings": payload.get("warnings", []),
         }
+        if "recovery" in receipt:
+            result["_recovery"] = receipt["recovery"]
+            result["scope"] = payload["scope"]
         db.add(
             MemoryEventBatch(
                 identity=identity,
@@ -313,12 +369,14 @@ class UserDataRepository:
         vector_ids = {} if vector_ids is None else vector_ids
         with self._sessions() as db, db.begin():
             begin_write(db)
+            if payload["version"] == 2:
+                self._require_no_pending(db, user_id)
             user = db.get(User, user_id)
             if user is None:
                 raise ValueError("USER_NOT_FOUND")
             states = self._context_states(db, user) if scope in {"chat", "all"} else {}
             if mode == "replace":
-                self._delete_scope(db, user_id, scope)
+                self._delete_scope(db, user_id, scope, version=payload["version"])
                 db.flush()
             preserved = set(states) if mode == "merge" else set()
             next_indices = self._next_conversation_indices(db, user_id)
@@ -336,6 +394,8 @@ class UserDataRepository:
                 self._apply_profile(user, payload["profile"], mode)
             if scope in {"chat", "all"}:
                 self._apply_contexts(db, user, payload, mode, states, native)
+            if payload["version"] == 2:
+                apply_business(db, payload, parse_time, _row_dict)
             db.flush()
             if publish is not None:
                 publish()
@@ -375,7 +435,7 @@ class UserDataRepository:
                     next_indices[character] = candidate
                     if not _external(row) and not history_only:
                         native[character].append(row)
-        if payload["scope"] in {"memory", "all"}:
+        if payload["version"] == 1 and payload["scope"] in {"memory", "all"}:
             for row in payload["memories"]:
                 added = self._add_memory(db, user_id, row, vector_ids)
                 (imported if added else skipped)["memories"] += 1
@@ -598,7 +658,7 @@ class UserDataRepository:
         return state
 
     @staticmethod
-    def _delete_scope(db, user_id, scope):
+    def _delete_scope(db, user_id, scope, *, version):
         if scope in {"all", "chat"}:
             reset_history(db, user_id)
             for model in (
@@ -610,16 +670,39 @@ class UserDataRepository:
             ):
                 db.query(model).filter_by(user_id=user_id).delete(synchronize_session=False)
         if scope in {"all", "memory"}:
-            ids = [value for (value,) in db.query(AgentMemoryRecord.id).filter_by(subject_user_id=user_id)]
-            if ids:
-                db.query(MemoryEdgeRecord).filter(
-                    or_(MemoryEdgeRecord.from_memory_id.in_(ids), MemoryEdgeRecord.to_memory_id.in_(ids))
-                ).delete(synchronize_session=False)
-                db.query(MemoryChunkRecord).filter(MemoryChunkRecord.memory_record_id.in_(ids)).delete(
-                    synchronize_session=False
-                )
-                db.query(AgentMemoryRecord).filter(AgentMemoryRecord.id.in_(ids)).delete(synchronize_session=False)
+            if version == 1:
+                UserDataRepository._delete_legacy_memory(db, user_id)
             db.query(MemoryEventBatch).filter(
                 MemoryEventBatch.subject_user_id == user_id,
                 ~MemoryEventBatch.identity.startswith(_RECEIPT_PREFIX),
+            ).delete(synchronize_session=False)
+        if version == 2:
+            UserDataRepository._delete_business(db, user_id, scope)
+
+    @staticmethod
+    def _delete_legacy_memory(db, user_id):
+        ids = [value for (value,) in db.query(AgentMemoryRecord.id).filter_by(subject_user_id=user_id)]
+        if ids:
+            db.query(MemoryEdgeRecord).filter(
+                or_(MemoryEdgeRecord.from_memory_id.in_(ids), MemoryEdgeRecord.to_memory_id.in_(ids))
+            ).delete(synchronize_session=False)
+            db.query(MemoryChunkRecord).filter(MemoryChunkRecord.memory_record_id.in_(ids)).delete(
+                synchronize_session=False
+            )
+            db.query(AgentMemoryRecord).filter(AgentMemoryRecord.id.in_(ids)).delete(synchronize_session=False)
+
+    @staticmethod
+    def _delete_business(db, user_id, scope):
+        if scope in {"chat", "all"}:
+            db.query(ChatRound).filter_by(user_id=user_id).delete(synchronize_session=False)
+        if scope in {"memory", "all"}:
+            roots = db.query(DynamicPost.id).filter_by(owner_user_id=user_id, visibility="private")
+            db.query(DynamicComment).filter(
+                DynamicComment.owner_user_id == user_id, DynamicComment.dynamic_id.in_(roots.statement)
+            ).delete(synchronize_session=False)
+            # ?????????????
+            db.query(DynamicPost).filter(
+                DynamicPost.owner_user_id == user_id,
+                DynamicPost.visibility == "private",
+                ~DynamicPost.id.in_(db.query(DynamicComment.dynamic_id).statement),
             ).delete(synchronize_session=False)

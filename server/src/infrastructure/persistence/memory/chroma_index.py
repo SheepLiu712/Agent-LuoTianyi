@@ -118,9 +118,13 @@ class ChromaMemoryIndex:
         """就绪来源重试时也确认向量未缺失，不以 SQL 状态冒充索引完好。"""
         self._check_manifest()
         self._check_collection()
+        by_id = {n["id"]: n for n in nodes}
+        for offset in range(0, len(rows), 300):
+            self._verify_batch(rows[offset : offset + 300], by_id)
+
+    def _verify_batch(self, rows, by_id):
         saved = self.collection.get(ids=[r["id"] for r in rows], include=["documents", "metadatas"])
         actual = {key: (text, meta) for key, text, meta in zip(saved["ids"], saved["documents"], saved["metadatas"])}
-        by_id = {n["id"]: n for n in nodes}
         for row in rows:
             if actual.get(row["id"]) != (row["chunk_text"], self._metadata(by_id[row["content_id"]])):
                 raise IndexConfigurationConflict("Chroma projection missing or inconsistent; explicit rebuild required")
@@ -141,3 +145,14 @@ class ChromaMemoryIndex:
             [VectorHit(key, float(distance)) for key, distance in zip(result["ids"][0], result["distances"][0])],
             key=lambda hit: (hit.distance, hit.chunk_id),
         )
+
+    def delete_personal(self, user_id: str, ids: list[str]) -> None:
+        """仅删除本次替换登记、且仍归目标账号所有的片段。"""
+        self._check_manifest()
+        self._check_collection()
+        for offset in range(0, len(ids), 300):
+            selected = ids[offset : offset + 300]
+            where = {"subject_user_id": user_id}
+            self.collection.delete(ids=selected, where=where)
+            if self.collection.get(ids=selected, where=where, include=[])["ids"]:
+                raise IndexConfigurationConflict("replaced archive vectors have not been removed")

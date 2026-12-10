@@ -6,15 +6,14 @@ import os
 import stat
 import threading
 import zipfile
-from urllib.parse import parse_qs, urlparse
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
-
 from src.gui import data_transfer_dialog as dialog_module
 from src.gui.data_transfer_dialog import DataTransferDialog
 from src.network import data_transfer as transfer_module
@@ -87,6 +86,15 @@ def test_preview_and_commit_use_bearer_raw_bytes_json_and_existing_tls(network, 
         "mode": "replace",
         "confirm_replace": True,
     }
+
+
+def test_commit_returns_pending_index_receipt_and_backup(network, monkeypatch):
+    receipt = {"success": False, "committed": True, "failed_phase": "index", "backup_id": "backup-1"}
+    monkeypatch.setattr(requests.Session, "send", lambda _session, request, **_: response_for(request, receipt))
+    job = network.prepare_data_transfer_request(
+        "commit", preview_id="preview-1", scope="chat", mode="replace", confirm_replace=True
+    )
+    assert job.execute(threading.Event()) == (False, "数据已提交，索引恢复未完成", receipt)
 
 
 def test_commit_requires_replace_confirmation_and_token_before_http(network, monkeypatch):
@@ -405,7 +413,6 @@ def test_gui_preview_defaults_merge_then_commit_off_thread_and_refresh(window):
     assert refreshed == [ui_thread]
 
 
-
 def test_replace_confirms_actual_scope_and_downloads_backup(window, tmp_path, monkeypatch):
     dialog, state = preview(window)
     dialog.mode_combo.setCurrentIndex(1)
@@ -583,7 +590,6 @@ def test_file_picker_cancellation_starts_no_request(window, monkeypatch):
 
 def test_settings_entry_refreshes_history_through_existing_async_binder(qapp, network, monkeypatch):
     from PySide6.QtWidgets import QLabel
-
     from src.gui import main_ui
     from src.gui.binder import AgentBinder
 

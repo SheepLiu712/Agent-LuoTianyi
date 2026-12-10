@@ -114,6 +114,14 @@ class TransferWorkspace:
         finally:
             data.close()
 
+    def remove_recovery(self, identity, user_id):
+        directory = self._directory("recovery", identity)
+        with self._lock:
+            self._information(directory, "recovery", user_id)
+            if self._active.get(directory):
+                raise RuntimeError("TRANSFER_RECOVERY_STILL_OPEN")
+            shutil.rmtree(directory)
+
     def _directory(self, kind, identity):
         try:
             if str(UUID(identity)) != identity:
@@ -129,4 +137,6 @@ class TransferWorkspace:
         with os.fdopen(descriptor, "wb") as stream:
             for chunk in content_chunks(data):
                 stream.write(chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)

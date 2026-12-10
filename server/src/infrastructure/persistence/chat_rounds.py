@@ -217,7 +217,12 @@ class ChatRoundStore:
 
 
 def _encode_messages(messages: tuple[FormalRoundMessage, ...]) -> str:
-    return json.dumps([dict(asdict(message), occurred_at=message.occurred_at.isoformat()) for message in messages])
+    return json.dumps(
+        [dict(asdict(message), occurred_at=message.occurred_at.isoformat()) for message in messages],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def _decode_messages(row: ChatRound) -> tuple[FormalRoundMessage, ...]:

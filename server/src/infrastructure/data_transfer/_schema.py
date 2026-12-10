@@ -271,5 +271,7 @@ def apply_scope(payload, scope):
         payload.update(memories=[], profile={})
         payload.pop("memory_edges", None)
     if effective == "memory":
-        payload.update(conversations=[], contexts=[], media=[])
+        payload.update(conversations=[], contexts=[])
+        if payload["version"] == 1:
+            payload["media"] = []
     return payload

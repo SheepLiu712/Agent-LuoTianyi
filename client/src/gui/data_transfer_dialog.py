@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette, QColor
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QLayout,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -52,6 +52,7 @@ class DataTransferDialog(QDialog):
         self.network_client = network_client
         self._preview = None
         self._preview_context = None
+        self._index_pending = False
         self._backup_id = ""
         self._backup_context = None
         self._action = ""
@@ -279,7 +280,9 @@ class DataTransferDialog(QDialog):
         busy = self.operation.busy
         for widget in self._editable:
             widget.setEnabled(not busy)
-        self.preview_button.setEnabled(not busy and bool(self.source_path.text()))
+        self.preview_button.setEnabled(not busy and not self._index_pending and bool(self.source_path.text()))
+        self.mode_combo.setEnabled(not busy and not self._index_pending)
+        self.commit_button.setText("继续恢复索引" if self._index_pending else "确认导入")
         self.commit_button.setEnabled(not busy and self._preview is not None)
         self.post_preview_area.setVisible(self._preview is not None)
         self.backup_button.setEnabled(not busy and bool(self._backup_id))
@@ -292,6 +295,8 @@ class DataTransferDialog(QDialog):
         self._fit_window()
 
     def _invalidate_preview(self, *_args):
+        if self._index_pending:
+            return
         self._preview = None
         self._preview_context = None
         self._update_controls()
@@ -357,7 +362,7 @@ class DataTransferDialog(QDialog):
         )
 
     def _preview_import(self):
-        if self.operation.busy or not self.source_path.text():
+        if self.operation.busy or self._index_pending or not self.source_path.text():
             return
         self._invalidate_preview()
         self._start(
@@ -385,11 +390,12 @@ class DataTransferDialog(QDialog):
         if self.operation.busy or self._preview is None:
             return
         if self._preview_context != self.network_client.account_context():
+            self._index_pending = False
             self._invalidate_preview()
             self.status_label.setText("账号或服务器已变更，请重新预览。")
             return
         preview = self._preview
-        mode = self.mode_combo.currentData()
+        mode = "merge" if self._index_pending else self.mode_combo.currentData()
         if mode == "replace" and not self._confirm_replace(preview["scope"]):
             return
         self._start(
@@ -404,6 +410,7 @@ class DataTransferDialog(QDialog):
     def _completed(self, request, result):
         if request.context != self.network_client.account_context():
             self._preview = None
+            self._index_pending = False
             self._backup_id = ""
             self.status_label.setText("账号或服务器已变更，已忽略旧账号结果，请重新打开迁移窗口。")
             return
@@ -412,42 +419,74 @@ class DataTransferDialog(QDialog):
             self._backup_id = str(data["backup_id"])
             self._backup_context = request.context
         if request.action == "commit":
-            self._preview = None
+            if not success and self._restore_pending_preview(request.context, data):
+                self._refresh_available = True
+                return
+            self._complete_commit(success, message, data)
+            return
+        if request.action == "preview" and self._restore_pending_preview(request.context, data):
+            return
+        if request.action == "export":
             self._refresh_available = True
         if not success:
             self.status_label.setText(f"操作失败：{message}。可检查后重新预览或重试。")
             if request.action == "export":
-                self._refresh_available = True
                 self.details.setPlainText(f"导出失败：{message}\n可刷新历史并重连后继续聊天。")
-                self._expand_details()
-            if request.action == "commit":
-                self.details.setPlainText(
-                    "未确认导入成功。若请求中断，服务器可能已完成提交，请先刷新历史；重试前重新预览。\n"
-                    + self._result_text(data)
-                )
                 self._expand_details()
             return
         if request.action == "preview":
-            self._preview = data
-            self._preview_context = request.context
-            text = f"实际导入范围：{_SCOPE_LABELS[data['scope']]}\n{_counts(data.get('counts'))}\n"
-            warnings = data.get("warnings") or []
-            text += "\n警告：\n" + "\n".join(str(item) for item in warnings) if warnings else "\n未报告警告。"
-            self.details.setPlainText(text)
-            self._expand_details()
-            self.status_label.setText("预览完成，请核对实际范围后选择合并或替换。")
-        elif request.action == "commit":
-            self.details.setPlainText(self._result_text(data))
-            self._collapse_details()
-            if data.get("warnings"):
-                self.status_label.setText("导入完成，请查看以下提示。")
-                self._expand_details()
-            else:
-                self.status_label.setText("导入成功。")
+            self._show_preview(request.context, data)
         else:
             self.status_label.setText(f"已保存：{data.get('path', '')}")
-            if request.action == "export":
-                self._refresh_available = True
+
+    def _restore_pending_preview(self, context, data):
+        scope = data.get("scope")
+        if data.get("code") != "USER_DATA_TRANSFER_RESTORE_PENDING" or not data.get("preview_id"):
+            return False
+        if not isinstance(scope, str) or scope not in _SCOPE_LABELS:
+            return False
+        self._preview = data
+        self._preview_context = context
+        self._backup_id = str(data.get("backup_id") or "")
+        self._backup_context = context if self._backup_id else None
+        self._show_index_pending(data)
+        return True
+
+    def _show_preview(self, context, data):
+        self._preview = data
+        self._preview_context = context
+        text = f"实际导入范围：{_SCOPE_LABELS[data['scope']]}\n{_counts(data.get('counts'))}\n"
+        warnings = data.get("warnings") or []
+        text += "\n警告：\n" + "\n".join(str(item) for item in warnings) if warnings else "\n未报告警告。"
+        self.details.setPlainText(text)
+        self._expand_details()
+        self.status_label.setText("预览完成，请核对实际范围后选择合并或替换。")
+
+    def _complete_commit(self, success, message, data):
+        self._refresh_available = True
+        if data.get("committed") is True and not success and data.get("failed_phase") == "index":
+            self._show_index_pending(data)
+            return
+        if self._index_pending and not success and data.get("committed") is not False:
+            self.status_label.setText(f"暂时无法确认索引状态：{message}。可继续核对。")
+            return
+        self._index_pending = False
+        self._preview = None
+        if not success:
+            self.status_label.setText(f"操作失败：{message}。可检查后重新预览或重试。")
+            self.details.setPlainText(
+                "未确认导入成功。若请求中断，服务器可能已完成提交，请先刷新历史；重试前重新预览。\n"
+                + self._result_text(data)
+            )
+            self._expand_details()
+            return
+        self.details.setPlainText(self._result_text(data))
+        self._collapse_details()
+        if data.get("warnings"):
+            self.status_label.setText("导入完成，请查看以下提示。")
+            self._expand_details()
+        else:
+            self.status_label.setText("导入成功。")
 
     @staticmethod
     def _result_text(data):
@@ -459,6 +498,12 @@ class DataTransferDialog(QDialog):
                 lines.append(f"{label}：{data[key]}")
         lines.extend(f"警告：{item}" for item in data.get("warnings") or [])
         return "\n".join(lines)
+
+    def _show_index_pending(self, data):
+        self._index_pending = True
+        self.status_label.setText("数据已提交，索引恢复未完成。可继续恢复索引。")
+        self.details.setPlainText(self._result_text(data))
+        self._expand_details()
 
     def _settled(self):
         if self._cancelled:

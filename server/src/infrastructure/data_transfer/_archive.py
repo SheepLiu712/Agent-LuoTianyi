@@ -17,13 +17,12 @@ from ._schema import (
     MAX_UPLOAD_BYTES,
     SCOPES,
     SHA256,
-    VERSION,
     TransferFormatError,
     json_bytes,
     read_json,
     require,
-    validate_payload,
 )
+from ._v2 import check_protected, validate_payload
 
 
 def _path(name):
@@ -95,13 +94,14 @@ def _manifest(value, members):
     require(isinstance(value, dict), "Invalid archive manifest")
     require(value.get("format") == FORMAT, "Unknown archive manifest format")
     require(
-        type(value.get("version")) is int and value["version"] == VERSION,
+        type(value.get("version")) is int and value["version"] in (1, 2),
         "Unsupported archive version",
     )
     require(
         isinstance(value.get("scope"), str) and value["scope"] in SCOPES,
         "Unknown manifest scope",
     )
+    check_protected(value)
     checksums = value.get("files")
     require(
         isinstance(checksums, dict) and "data.json" in checksums,
@@ -149,6 +149,7 @@ def decode_archive(data):
         manifest = read_json(members["manifest.json"])
         _manifest(manifest, members)
         payload = validate_payload(read_json(members["data.json"]))
+        require(manifest["version"] == payload["version"], "Manifest version differs from payload")
         json_bytes(payload)
         require(manifest["scope"] == payload["scope"], "Manifest scope differs from payload")
         require(
@@ -191,7 +192,7 @@ def encode_archive(payload, files, *, file_backed=False):
     members = {"data.json": json_bytes(payload), **files}
     manifest = {
         "format": FORMAT,
-        "version": VERSION,
+        "version": payload["version"],
         "scope": payload["scope"],
         "warnings": payload["warnings"],
         "files": {path: content_digest(data) for path, data in members.items()},

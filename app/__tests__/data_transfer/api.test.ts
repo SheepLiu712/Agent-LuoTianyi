@@ -10,6 +10,7 @@ jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///cache/', FileSystemUploadType: { BINARY_CONTENT: 0 },
   getInfoAsync: jest.fn(), uploadAsync: jest.fn(), createDownloadResumable: jest.fn(),
+  readAsStringAsync: jest.fn().mockResolvedValue(''),
   makeDirectoryAsync: jest.fn().mockResolvedValue(undefined), deleteAsync: jest.fn().mockResolvedValue(undefined),
 }));
 
@@ -87,11 +88,42 @@ it('HTTP200业务失败保留备份、错误和未提交状态', async () => {
   expect(await commitImport(session, 'preview-1', 'replace', true)).toEqual(failed);
 });
 
+it('数据已提交但索引恢复未完成时保留原备份回执', async () => {
+  const pending = { ...committed, success: false, failed_phase: 'index', backup_id: 'rescue' };
+  fetchMock.mockResolvedValue({ status: 200, text: async () => JSON.stringify(pending) });
+  await expect(commitImport(session, 'preview-1', 'replace', true)).resolves.toEqual(pending);
+});
+
+it('新预览被拒绝时取得本人原预览编号', async () => {
+  jest.mocked(FileSystem.uploadAsync).mockResolvedValue({
+    status: 409, headers: {}, mimeType: 'application/json', body: JSON.stringify({ detail: {
+      code: 'USER_DATA_TRANSFER_RESTORE_PENDING', preview_id: 'original', scope: 'memory', backup_id: 'rescue',
+    } }),
+  });
+  await expect(previewImport(session, file, 'all')).rejects.toMatchObject({
+    status: 409, pending: { preview_id: 'original', scope: 'memory', failed_phase: 'index', backup_id: 'rescue' },
+  });
+});
+
 it('异常HTTP的恢复备份仍携带到页面；拒绝缺字段的成功结果', async () => {
   fetchMock.mockResolvedValue({ status: 500, text: async () => JSON.stringify({ detail: { backup_id: 'rescue' } }) });
   await expect(commitImport(session, 'preview-1', 'replace', true)).rejects.toMatchObject({ backupId: 'rescue', status: 500 });
   fetchMock.mockResolvedValue({ status: 200, text: async () => JSON.stringify({ success: true }) });
   await expect(commitImport(session, 'preview-1', 'merge', false)).rejects.toBeInstanceOf(DataTransferError);
+});
+
+it('导出冲突从下载的响应正文取回原预览编号、范围和备份', async () => {
+  const uri = 'file:///cache/conflict.json';
+  downloadAsync.mockResolvedValue({ status: 409, uri });
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(JSON.stringify({ detail: {
+    code: 'USER_DATA_TRANSFER_RESTORE_PENDING', preview_id: 'original', scope: 'memory', backup_id: 'rescue',
+  } }));
+  await expect(downloadExport(session, 'all', 'zip')).rejects.toMatchObject({
+    status: 409, backupId: 'rescue',
+    pending: { preview_id: 'original', scope: 'memory', committed: true, failed_phase: 'index', backup_id: 'rescue' },
+  });
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(uri);
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true });
 });
 
 it('导出与备份原生流式下载后分享本地URI，错误文件不可分享', async () => {

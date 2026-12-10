@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -23,7 +24,7 @@ def repo(tmp_path):
     return create_release_repo(tmp_path)
 
 
-def create_release_repo(tmp_path):
+def create_release_repo(tmp_path, *, full_source=False):
     server = tmp_path / "server"
     shutil.copytree(CLI.parent, server / "scripts/deploy", ignore=shutil.ignore_patterns("__pycache__"))
     for path in ("server_main.py", "README.md", "pyproject.toml", "src/server_runtime.py"):
@@ -33,6 +34,7 @@ def create_release_repo(tmp_path):
         "config/config.json.template",
         "config/public_term_aliases.json",
         "scripts/rebuild_memory_v1.py",
+        "scripts/migrate_memory_v1.py",
         "src/utils/database_schema.json",
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
@@ -46,6 +48,10 @@ def create_release_repo(tmp_path):
     ):
         (server / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(SERVER / path, server / path)
+    if full_source:
+        shutil.copytree(
+            SERVER / "src", server / "src", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__")
+        )
     resource = "res/agent/prompts/example.txt"
     (server / resource).parent.mkdir(parents=True)
     (server / resource).write_bytes(b"original")
@@ -137,6 +143,70 @@ def test_release_preserves_call_availability_and_maintenance_budget(repo):
     assert call["realtime_speech"]["endpoint"] == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
     assert config["agent_runtime"]["omni_prompt_file"]
     assert config["stage_manager"]["stage"]["termination_timeout"] == 90
+
+
+def test_release_package_can_run_all_memory_migration_commands(tmp_path):
+    repo = create_release_repo(tmp_path / "repo", full_source=True)
+    result = build(repo, "HEAD")
+    assert result.returncode == 0, result.stderr
+    instance = tmp_path / "package"
+    with tarfile.open(json.loads(result.stdout)["package"]) as archive:
+        for member in archive.getmembers():
+            assert member.isfile()
+            destination = instance / member.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.extractfile(member).read())
+    business, songs = tmp_path / "business.sqlite", tmp_path / "songs.sqlite"
+    with closing(sqlite3.connect(business)) as db, db:
+        db.execute("CREATE TABLE users (uuid TEXT)")
+        db.execute("CREATE TABLE conversations (uuid, user_id, character_id, source, type, content, timestamp)")
+    with closing(sqlite3.connect(songs)) as db, db:
+        db.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+    manifest = tmp_path / "index.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "embedding_model": "offline-release-test",
+                "dimensions": 2,
+                "vector_collection": "release-migration",
+                "chunker_version": "memory-v1-song-window-v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    paths = [
+        "--database",
+        str(business),
+        "--song-database",
+        str(songs),
+        "--manifest",
+        str(manifest),
+        "--work",
+        str(tmp_path / "report"),
+    ]
+    target = tmp_path / "target"
+    env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8", "MIGRATION_RELEASE_TEST_KEY": "local-test"}
+    commands = {
+        "preflight": [],
+        "build": [
+            "--target",
+            str(target),
+            "--offline",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--key-env",
+            "MIGRATION_RELEASE_TEST_KEY",
+        ],
+        "verify": ["--target", str(target)],
+    }
+    for action, options in commands.items():
+        command = [sys.executable, "scripts/migrate_memory_v1.py", action, *paths, *options]
+        executed = subprocess.run(command, cwd=instance, env=env, capture_output=True, check=False, timeout=60)
+        assert executed.returncode == 0, (executed.stdout, executed.stderr)
+    assert (target / "memory.sqlite").is_file() and (target / "index.json").is_file()
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["changed", "missing"])
