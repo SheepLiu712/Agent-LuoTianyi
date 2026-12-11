@@ -37,6 +37,7 @@ from fastapi import HTTPException  # noqa: E402
 from src.application.server_lifecycle import ServerLifecycle  # noqa: E402
 from src.domain.call import omni  # noqa: E402
 from src.infrastructure.models.realtime_speech import RealtimeSpeechConfig  # noqa: E402
+from src.infrastructure.persistence.song_knowledge import open_song_database  # noqa: E402
 
 from support.call_coherent_runtime import (  # noqa: E402
     DeterministicCallTTSModule,
@@ -137,7 +138,6 @@ def _runtime_config(root: Path) -> Path:
     resources = root / "resources"
     resources.mkdir(exist_ok=True)
     for name in (
-        "knowledge.db",
         "song_names.txt",
         "song_lyrics.txt",
         "lyrics.json",
@@ -159,6 +159,7 @@ def _runtime_config(root: Path) -> Path:
         "db_folder": str(resources),
         "db_file": "knowledge.db",
     }
+    open_song_database(agent["chat_memory"]["song_database"]).dispose()
     agent["skills"]["jargon_recognition"]["song_entity_linker"] = {
         "songname_file": str(resources / "song_names.txt"),
         "lyric_file": str(resources / "song_lyrics.txt"),

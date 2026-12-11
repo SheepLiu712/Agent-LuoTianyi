@@ -11,6 +11,7 @@ from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.models.service import LLMService
+from src.infrastructure.persistence.song_knowledge import open_song_database
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 
 from tests.integration.system.test_component_startup_admin import admin_client  # noqa: F401
@@ -30,7 +31,8 @@ def test_checked_in_configs_pass_runtime_admin_validation(filename, tmp_path, mo
     (data / "singing/luotianyi").mkdir(parents=True)
     knowledge = data / "knowledge"
     knowledge.mkdir()
-    for name in ("knowledge_db.db", "song_name_keywords.txt", "song_lyric_keywords.txt"):
+    open_song_database({"db_folder": str(knowledge), "db_file": "knowledge_db.db"}).dispose()
+    for name in ("song_name_keywords.txt", "song_lyric_keywords.txt"):
         (knowledge / name).touch()
     tts = assets / "tts/luotianyi"
     (tts / "reference_audio").mkdir(parents=True)
