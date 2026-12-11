@@ -19,10 +19,11 @@ from support.call_omni import (
     factory,
     send_reply,
 )
+from support.context_support import make_context_factory
 from support.stage_lifecycle import finish_call, wait_call_finished
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory, ConversationMode
+from src.agent.context import ConversationMode
 from src.agent.facade import Agent
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
 from src.agent.ledgers._execution_codec import ActionFact, decode_facts, encode_facts
@@ -802,7 +803,7 @@ async def test_a30_omni_reverifies_pool_and_requires_fresh_search_for_new_object
     call_id = uuid4()
     from tests.integration.stage.test_call_stage import _ContextDatabase
 
-    context = await ContextFactory(character_id=ACCESS.character_id, database=_ContextDatabase()).create(
+    context = await make_context_factory(character_id=ACCESS.character_id, database=_ContextDatabase()).create(
         str(call_id), user_id=ACCESS.user_id, mode=ConversationMode.CALL, requested_at=datetime(2026, 11, 1)
     )
     retrieval = MemoryRetrievalSkill(memory=memory)

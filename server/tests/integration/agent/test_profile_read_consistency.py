@@ -4,10 +4,12 @@ import asyncio
 from datetime import date
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Query, sessionmaker
+from support.skill_support import invocation
 
 from src.agent.context.context_factory import ContextFactory
 from src.agent.context.models import ConversationMode
@@ -20,7 +22,6 @@ from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.database.sql_database import Base, User
-from support.skill_support import invocation
 
 PROFILE_KEY = "user_description:user"
 ACCESS = MemoryAccess("luotianyi", "user")
@@ -28,7 +29,7 @@ DAY = date(2026, 12, 10)
 
 
 @pytest.fixture
-def instance(tmp_path):
+def instance(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'profiles.sqlite'}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -40,6 +41,12 @@ def instance(tmp_path):
     message = ConversationItem("message", "2026-12-10 09:00:00", "user", "text", "今天聊了音乐")
     assert conversations.add_conversations("user", (message,), character_id="luotianyi") == ["message"]
     memory = Memory(character_ids=frozenset({"luotianyi"}), profile_store=users)
+    monkeypatch.setattr(memory, "get_user_profile", AsyncMock(wraps=memory.get_user_profile))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("业务层直接通过对话服务读取画像")
+
+    monkeypatch.setattr(conversations, "get_user_description", forbidden)
     try:
         yield SimpleNamespace(redis=redis, conversations=conversations, memory=memory)
     finally:
@@ -54,6 +61,7 @@ async def diary_description(instance):
         {},
         dynamic=SimpleNamespace(generate=generate),
         database=SimpleNamespace(conversation_service=instance.conversations, dynamic_store=None),
+        memory=instance.memory,
     )
     draft = await diary.generate(invocation(user_id="user"), local_date=DAY)
     return draft.body.split("\n")[-1]
@@ -74,10 +82,10 @@ async def test_committed_profile_immediately_visible_to_diary_and_new_context(in
     if cache == "stale":
         instance.redis.setex(PROFILE_KEY, 3600, "遗留缓存正文")
     production = ContextFactory(character_id="luotianyi", database=instance.conversations, memory=instance.memory)
-    offline = ContextFactory(character_id="luotianyi", database=instance.conversations)
     assert await diary_description(instance) == "最新画像正文"
+    instance.memory.get_user_profile.assert_awaited_once_with(ACCESS)
     assert await context_description(production, "production") == "最新画像正文"
-    assert await context_description(offline, "offline") == "最新画像正文"
+    assert instance.memory.get_user_profile.await_args_list == [call(ACCESS), call(ACCESS)]
     if cache == "missing":
         assert instance.redis.get(PROFILE_KEY) is None
 
@@ -95,8 +103,8 @@ async def test_inflight_cache_miss_cannot_republish_old_profile_after_commit(ins
         return value
 
     monkeypatch.setattr(Query, "first", delayed_first)
-    offline = ContextFactory(character_id="luotianyi", database=instance.conversations)
-    reading = asyncio.create_task(context_description(offline, "overlap"))
+    factory = ContextFactory(character_id="luotianyi", database=instance.conversations, memory=instance.memory)
+    reading = asyncio.create_task(context_description(factory, "overlap"))
     try:
         assert await asyncio.to_thread(read_old.wait, 5)
         await instance.memory.commit_user_profile(ACCESS, ProfileProposal("user", "并发提交的新画像"))
@@ -107,4 +115,4 @@ async def test_inflight_cache_miss_cannot_republish_old_profile_after_commit(ins
     assert previous == "旧画像正文"
     assert instance.redis.get(PROFILE_KEY) is None
     assert await diary_description(instance) == "并发提交的新画像"
-    assert await context_description(offline, "after_commit") == "并发提交的新画像"
+    assert await context_description(factory, "after_commit") == "并发提交的新画像"

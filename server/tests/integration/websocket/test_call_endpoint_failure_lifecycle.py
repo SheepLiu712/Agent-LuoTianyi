@@ -7,12 +7,12 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_manager import make_call_adapter, make_stage_manager
 
 from src.adapter.websocket.call_v1 import CallTransportError
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.infrastructure.persistence.call_sessions import SqlCallSessionRepository
 from src.infrastructure.persistence.database.sql_database import Base
@@ -105,7 +105,9 @@ async def test_physical_send_failure_cancels_receive_disconnects_and_allows_resu
     manager = make_stage_manager(
         get_agent=lambda _character: RecordingAgent(),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _character: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _character: make_context_factory(
+            character_id="luotianyi", database=_ContextDatabase()
+        ),
         call_sessions=repository,
         realtime_speech_factory=speech,
         user_reset_fence=UserResetFence(),

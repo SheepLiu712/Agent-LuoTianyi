@@ -25,6 +25,7 @@ from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.chat import ChatPreprocessingHandler, ChatReplyHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
+from src.agent.memory import Memory
 from src.agent.skills.cognitive import AudioUnderstandingSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive._reply_resources import ReplyResources
 from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
@@ -155,7 +156,8 @@ def make_runtime(root):
     models = OfflineModels()
     agent = make_agent(root, resolver, models)
     adapter = WebSocketAdapter(config)
-    factory = ContextFactory(character_id="luotianyi", database=database.conversation_service)
+    memory = Memory(character_ids=frozenset({"luotianyi"}), profile_store=database.user_store)
+    factory = ContextFactory(character_id="luotianyi", database=database.conversation_service, memory=memory)
     manager = make_stage_manager(get_agent=lambda _: agent, adapter=adapter, get_context_factory=lambda _: factory)
     interface = UserInterface(database, resolver)
     interface.generate_rsa_keys()

@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.agent.context import ContextFactory, ConversationEntry, TextContent
+from src.agent.memory import Memory
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.user_store import UserStore
@@ -28,8 +29,14 @@ def database(tmp_path):
     engine.dispose()
 
 
-def factory(database, **kwargs):
-    return ContextFactory(character_id="luotianyi", database=database, **kwargs)
+def make_context_factory(*, character_id, database):
+    store = database.user_store if isinstance(database, ConversationService) else database
+    memory = Memory(character_ids=frozenset({character_id}), profile_store=store)
+    return ContextFactory(character_id=character_id, database=database, memory=memory)
+
+
+def factory(database):
+    return make_context_factory(character_id="luotianyi", database=database)
 
 
 def entry(number, content=None):

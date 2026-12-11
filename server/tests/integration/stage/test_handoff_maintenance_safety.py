@@ -6,13 +6,12 @@ from types import SimpleNamespace
 import pytest
 from support.call_output import output_sink
 from support.call_session_repository import InMemoryCallSessionRepository
-from support.context_support import database, entry  # noqa: F401
+from support.context_support import database, entry, make_context_factory  # noqa: F401
 from support.stage_manager import make_stage_manager
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.agent import Agent
-from src.agent.context import ContextFactory
 from src.agent.handlers.action.call import AnswerCallHandler
 from src.agent.handlers.action.cognitive_maintenance import CognitiveMaintenanceActionHandler
 from src.agent.handlers.action.router import ActionRouter
@@ -46,7 +45,12 @@ class _RejectedModel:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [RuntimeError, LLMContentInspectionError])
 async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_call_rings(
-    database, tmp_path, monkeypatch, capture_project_log, caplog, error_type  # noqa: F811
+    database,
+    tmp_path,
+    monkeypatch,
+    capture_project_log,
+    caplog,
+    error_type,  # noqa: F811
 ):
     memory = _RejectedModel(error_type)
     maintenance = CognitiveMaintenanceSkill({}, llm_service=None, memory=memory)
@@ -71,7 +75,7 @@ async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_cal
     stages = make_stage_manager(
         get_agent=lambda _: agent,
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=database),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=database),
         call_sessions=repository,
         call_output_sink=output_sink(_Transport()),
     )
@@ -180,7 +184,7 @@ async def test_real_agent_cancel_cleanup_failure_does_not_release_handoff(databa
     stages = make_stage_manager(
         get_agent=lambda _: agent,
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=database),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=database),
         call_sessions=InMemoryCallSessionRepository(),
         call_output_sink=output_sink(_Transport()),
     )
@@ -246,7 +250,10 @@ class _MaintenanceDeadline:
 @pytest.mark.parametrize("preparation_delay", [0, 0.3])
 @pytest.mark.parametrize("phase", ["handler", "execution", "branch_failure"])
 async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
-    database, phase, preparation_delay, monkeypatch  # noqa: F811
+    database,
+    phase,
+    preparation_delay,
+    monkeypatch,  # noqa: F811
 ):
     import src.stage.chat.chat_stage as chat_stage_module
 
@@ -304,7 +311,7 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
     stages = make_stage_manager(
         get_agent=lambda _: agent,
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=database),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=database),
         call_sessions=InMemoryCallSessionRepository(),
         call_output_sink=output_sink(_Transport()),
         config={"stage": {"termination_timeout": 10 if phase == "branch_failure" else 0.2}},

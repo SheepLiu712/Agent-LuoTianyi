@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from support.call_protocol import bind_protocol_connection
 from support.call_session_repository import InMemoryCallSessionRepository
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_lifecycle import finish_call, wait_call_finished
 from support.stage_manager import make_call_adapter, make_stage_manager
@@ -19,7 +20,6 @@ from src.adapter.websocket.call_v1 import CallTransportError
 from src.adapter.websocket.call_v1._binding import Binding
 from src.adapter.websocket.call_v1._session import Session
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallAnswerDecision, CallEndReason, CallState
 from src.domain.stage.lifecycle import StageEndReason
@@ -64,7 +64,9 @@ def manager(*, speech_factory, repository=None, wall_clock=None):
     stages = make_stage_manager(
         get_agent=lambda _character: RecordingAgent(),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _character: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _character: make_context_factory(
+            character_id="luotianyi", database=_ContextDatabase()
+        ),
         call_sessions=repository,
         realtime_speech_factory=speech_factory,
         user_reset_fence=UserResetFence(),

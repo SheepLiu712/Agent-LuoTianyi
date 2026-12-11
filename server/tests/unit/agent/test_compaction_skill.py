@@ -78,9 +78,9 @@ async def test_shared_skill_keeps_concurrent_contexts_separate(database):
 
     compactor = skill(Echo())
     a = await factory(database).create("a", mode=ConversationMode.CHAT, user_id="u")
-    from src.agent.context import ContextFactory
+    from support.context_support import make_context_factory
 
-    b = await ContextFactory(character_id="miku", database=database).create(
+    b = await make_context_factory(character_id="miku", database=database).create(
         "b", mode=ConversationMode.CHAT, user_id="u"
     )
     await a.conversation.append((entry(1), entry(2), entry(3)))

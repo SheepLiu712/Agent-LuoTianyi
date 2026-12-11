@@ -149,12 +149,6 @@ class UserStore:
         finally:
             db.close()
 
-    def get_user_description_in_session(self, db: Session, user_id: str) -> str:
-        user = db.query(User).filter(User.uuid == user_id).first()
-        if user is None:
-            return ""
-        return user.description or ""
-
     def read_profile_description(self, user_id: str) -> str:
         description = self.get_user_description(user_id)
         if description is None:

@@ -38,7 +38,7 @@ async def network_call(call_setup):
         ownership=ownership,
         record=record,
         agent=b._agent(handler),
-        context_factory=b.ContextFactory(character_id="luotianyi", database=b._ContextDatabase()),
+        context_factory=b.make_context_factory(character_id="luotianyi", database=b._ContextDatabase()),
         call_sessions=repository,
         speech_factory=b.FakeRealtimeSpeechSessionFactory(),
         output_sink=adapter.submit_output,

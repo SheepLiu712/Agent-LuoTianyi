@@ -1,7 +1,10 @@
 """日记材料与私密发布；模型生成复用统一动态能力。"""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 import src.domain.agent as d
 from src.agent.skills.contracts import SkillInvocation
@@ -13,6 +16,9 @@ from src.agent.skills.expression.dynamic import (
     DynamicWritingRequest,
 )
 
+if TYPE_CHECKING:
+    from src.agent.memory import Memory
+
 
 @dataclass(frozen=True)
 class DiaryDraft:
@@ -22,9 +28,9 @@ class DiaryDraft:
 
 
 class DiarySkill:
-    def __init__(self, config: dict, *, dynamic, database) -> None:
+    def __init__(self, config: dict, *, dynamic, database, memory: Memory | None = None) -> None:
         self._dynamic = dynamic
-        self._materials = DiaryMaterials(config, database=database)
+        self._materials = DiaryMaterials(config, database=database, memory=memory)
 
     async def generate(self, invocation: SkillInvocation, *, local_date: date) -> DiaryDraft:
         if type(local_date) is not date:
@@ -42,7 +48,7 @@ class DiarySkill:
                 diary=DiaryGenerationMaterial(
                     local_date.isoformat(),
                     self._materials._get_user_name(user_id),
-                    self._materials._get_user_description(user_id),
+                    await self._materials._get_user_description(invocation.character_id, user_id),
                     self._materials._get_user_preferences(user_id),
                 ),
             ),

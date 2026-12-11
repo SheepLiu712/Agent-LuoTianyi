@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import event
+from support.users import seed_authenticated_user
+
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.infrastructure.media import create_media_resolver
 from src.infrastructure.persistence.database.database_service import DatabaseManager
@@ -19,7 +21,6 @@ from src.web.http.types import (
     DynamicReadMarkRequest,
     DynamicUnreadRequest,
 )
-from support.users import seed_authenticated_user
 
 
 def test_dynamic_operations_accept_nested_module_config_and_fail_on_invalid_llm():
@@ -501,7 +502,6 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
     auth = seed_authenticated_user(db_manager, "threaduser")
 
     db_manager.conversation_service.save_user_preferences(auth["user_uuid"], {"relationship": "朋友"})
-    db_manager.conversation_service.update_user_description(auth["user_uuid"], "用户最近在记录自己的日常状态。")
     ok, _, created = db_manager.dynamic_store.create_dynamic(
         author_type="user",
         author_id=auth["user_uuid"],
@@ -533,7 +533,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_posts = db_manager.dynamic_store.list_pending_dynamic_posts_for_reply()
     post_item = next(item for item in pending_posts if item["id"] == dynamic_id)
-    assert post_item["user_description"] == "用户最近在记录自己的日常状态。"
+    assert "user_description" not in post_item
     assert post_item["preferences"] == {"relationship": "朋友"}
     assert [item["content"] for item in post_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
@@ -542,6 +542,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_comments = db_manager.dynamic_store.list_pending_dynamic_comments_for_reply()
     comment_item = next(item for item in pending_comments if item["id"] == user_comment["id"])
+    assert "user_description" not in comment_item
     assert comment_item["dynamic"]["content"] == "今天路过海边，风很大。"
     assert [item["content"] for item in comment_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
@@ -563,7 +564,6 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         "author_type": "user",
         "author_name": "Dpon",
         "username": "Dpon",
-        "user_description": "用户喜欢散步。",
         "preferences": {"relationship": "朋友"},
         "content": "今天去了海边。",
         "thread_comments": [
@@ -582,7 +582,11 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         ],
     }
 
-    reply = asyncio.run(dynamic_operations.replier.generate_reply_for_post(item, character_name="洛天依"))
+    reply = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_post(
+            item, character_name="洛天依", user_description="用户喜欢散步。"
+        )
+    )
 
     assert "海边的风" in reply
     assert "海边听起来很舒服" in captured["message_list"]
@@ -631,7 +635,9 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
         ],
     }
 
-    decision = asyncio.run(dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依"))
+    decision = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依", user_description="")
+    )
 
     assert decision == {"should_reply": True, "reply": "我看到你的补充啦。"}
     message_list = captured["message_list"]

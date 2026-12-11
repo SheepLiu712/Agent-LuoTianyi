@@ -27,9 +27,9 @@ class ContextFactory:
         *,
         character_id: str,
         database: "ConversationService",
-        memory: "Memory | None" = None,
+        memory: "Memory",
     ) -> None:
-        """绑定角色 character_id 与数据库 database，不保存已创建的 context。"""
+        """绑定角色、对话服务与画像读取入口，不保存已创建的上下文。"""
         self._character_id = character_id
         self._database = database
         self._memory = memory
@@ -85,7 +85,7 @@ class ContextFactory:
         async def load() -> InteractionContext:
             async with lock:
                 profile = None
-                if user_id is not None and self._memory is not None:
+                if user_id is not None:
                     profile = await self._memory.get_user_profile(MemoryAccess(identity.character_id, user_id))
 
                 def build() -> InteractionContext:

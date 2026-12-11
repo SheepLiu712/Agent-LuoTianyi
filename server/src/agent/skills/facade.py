@@ -90,11 +90,14 @@ class SharedSkills:
             llm_service=llm_service,
             database=database_manager,
             narratives=narratives,
+            memory=resources.chat_memory,
             index_publication=(
                 self.memory_write.index_published_dynamic if resources.index_dynamic_publications else None
             ),
         )
-        self.diary = DiarySkill(config.get("diary"), dynamic=self.dynamic, database=database_manager)
+        self.diary = DiarySkill(
+            config.get("diary"), dynamic=self.dynamic, database=database_manager, memory=resources.chat_memory
+        )
         self.song_learning_tasks = self.singing.learning_tasks()
         self.prepared_speech = prepared_speech
         self.touch_reaction = TouchReactionSkill(touch_configs, prepared_speech)

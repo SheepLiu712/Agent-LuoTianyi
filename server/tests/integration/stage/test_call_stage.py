@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from support.call_output import output_sink
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.reply_skill import make_reply_skill
 from support.retrieval import stub_retrieval
@@ -14,7 +15,6 @@ from support.stage_lifecycle import finish_call, observe_release, wait_call_fini
 from support.stage_manager import start_call_stage
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory
 from src.agent.facade import Agent
 from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.stimulus.call import CallReplyConfirmedHandler, CallTurnCompletedHandler
@@ -50,7 +50,7 @@ from src.stage.call.call_stage import CallIngressReceipt, CallStage, CallStageOw
 
 
 class _ContextDatabase:
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -502,7 +502,7 @@ def test_time_limit_configuration_requires_finite_ordered_values(call_setup, con
             ownership=ownership,
             record=record,
             agent=_agent(_TurnHandler()),
-            context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+            context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
             call_sessions=repository,
             speech_factory=FakeRealtimeSpeechSessionFactory(),
             output_sink=output_sink(_Transport()),
@@ -571,7 +571,7 @@ async def _create(
     speech = FakeRealtimeSpeechSessionFactory()
     transport = _Transport()
     turn_handler = _TurnHandler()
-    context_factory = ContextFactory(character_id="luotianyi", database=_ContextDatabase())
+    context_factory = make_context_factory(character_id="luotianyi", database=_ContextDatabase())
     stage = await start_call_stage(
         ownership=ownership,
         record=record,
@@ -650,7 +650,7 @@ async def test_decline_and_setup_deadline_are_terminal_without_active_duration(c
             ownership=expired,
             record=second,
             agent=_agent(_TurnHandler()),
-            context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+            context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
             call_sessions=repository,
             speech_factory=FakeRealtimeSpeechSessionFactory(),
             output_sink=output_sink(_Transport()),
@@ -700,7 +700,7 @@ async def test_reconnect_preserves_accepted_pcm_and_completed_turn_exactly_once(
         ownership=ownership,
         record=record,
         agent=_agent(turn_handler),
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=speech,
         output_sink=output_sink(transport),
@@ -755,7 +755,7 @@ async def test_reconnect_timeout_discards_paused_pcm_and_provider_events(call_se
         ownership=ownership,
         record=record,
         agent=_agent(turn_handler),
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=speech,
         output_sink=output_sink(_Transport()),
@@ -918,7 +918,7 @@ async def test_failed_terminal_delivery_cannot_hold_realtime_resources_or_skip_s
         ownership=ownership,
         record=record,
         agent=_agent(_TurnHandler()),
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=speech,
         output_sink=output_sink(transport),
@@ -958,7 +958,7 @@ async def test_blocked_terminal_delivery_is_bounded_before_history_write(call_se
         ownership=ownership,
         record=record,
         agent=_agent(_TurnHandler()),
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=speech,
         output_sink=output_sink(transport),
@@ -1019,7 +1019,7 @@ async def test_setup_await_is_bounded_by_original_deadline(call_setup):
             ownership=ownership,
             record=record,
             agent=_agent(_TurnHandler()),
-            context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+            context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
             call_sessions=repository,
             speech_factory=_BlockingProviderFactory(),
             output_sink=output_sink(_Transport()),

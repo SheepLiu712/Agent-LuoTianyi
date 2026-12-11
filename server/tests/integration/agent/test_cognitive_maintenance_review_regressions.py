@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from support.context_support import entry
+from support.context_support import entry, make_context_factory
 from support.maintenance import ProfileMemory, make_maintenance
 from support.skill_support import invocation
 
-from src.agent.context import ContextFactory, ConversationCompaction, ConversationMode, ConversationSummary
+from src.agent.context import ConversationCompaction, ConversationMode, ConversationSummary
 from src.agent.skills.cognitive_maintenance import MaintenanceRequest
 from src.domain.agent.maintenance import (
     MaintenanceReason,
@@ -92,7 +92,7 @@ def skill(memory):
 
 
 async def context_with(database, numbers):
-    context = await ContextFactory(character_id="luotianyi", database=database).create(
+    context = await make_context_factory(character_id="luotianyi", database=database).create(
         "interaction", mode=ConversationMode.CHAT, user_id="u"
     )
     await context.conversation.append(tuple(entry(number) for number in numbers))

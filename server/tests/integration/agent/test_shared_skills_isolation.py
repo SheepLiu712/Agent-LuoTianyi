@@ -25,7 +25,7 @@ async def test_interleaved_chat_handlers_only_inject_each_users_private_memory(c
     second_private = "答辩地点是乙楼 902"
     for user, text in ((USER, first_private), (second_user, second_private)):
         await env.memory.write(MemoryAccess(CHARACTER, user), fact(user, text, user=user, character=CHARACTER))
-    contexts = {user: env.context(user) for user in (USER, second_user)}
+    contexts = {user: await env.context(user) for user in (USER, second_user)}
     req_a, req_b = await asyncio.gather(
         env.batch(contexts[USER], "请核对答辩地点，用户甲"),
         env.batch(contexts[second_user], "请核对答辩地点，用户乙"),
