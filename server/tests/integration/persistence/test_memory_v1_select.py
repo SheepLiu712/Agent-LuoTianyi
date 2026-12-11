@@ -7,7 +7,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, event, update
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
 from src.agent.memory.contracts import (
     ExcludedMemory,
@@ -252,6 +252,76 @@ async def test_select_rechecks_current_content_and_object_without_cascade(backen
         assert texts(result) == ["好", "到时候一起检查"]
         assert not result.items[0].source_truncated
         assert "周五答辩" not in rerank.call_args.args[1][0]
+
+
+@pytest.mark.asyncio
+async def test_select_batches_more_than_999_content_refs_and_rechecks_latest_rights(backend):
+    configure, engine, _ = backend
+    memory = configure()
+    revoked = await memory.write(ACCESS, round_input())
+    kept = await memory.write(ACCESS, fact("kept", "仍可交付的答辩安排"))
+    round_batch = await memory.search(ACCESS, query("", object_ref=revoked.object_ref), max_candidates=2)
+    fact_batch = await memory.search(ACCESS, query("", object_ref=kept.object_ref), max_candidates=1)
+    template = fact_batch.items[0]
+    missing_refs = [MemoryNodeRef("content", f"!removed-{index:04}") for index in range(1000)]
+    stale = tuple(
+        replace(template, materials=(replace(template.materials[0], content_ref=ref),)) for ref in missing_refs
+    )
+
+    with engine.begin() as db:
+        user_side, character_side = revoked.memory_ids
+        db.execute(delete(chunks).where(chunks.c.content_id == user_side))
+        db.execute(delete(contents).where(contents.c.id == user_side))
+        db.execute(update(contents).where(contents.c.id == character_side).values(subject_user_id="another-user"))
+
+    def check_sqlite_variable_limit(_conn, _cursor, _sql, parameters, _context, _executemany):
+        # 当前 SQLite 的编译上限可能更高，为查询施加历史 SQLite 的 999 参数上限。
+        assert len(parameters) <= 999
+
+    event.listen(engine, "before_cursor_execute", check_sqlite_variable_limit)
+    try:
+        result = await memory.select(ACCESS, (MemoryCandidates(stale), round_batch, fact_batch), CONTEXT, BUDGET)
+    finally:
+        event.remove(engine, "before_cursor_execute", check_sqlite_variable_limit)
+
+    assert texts(result) == ["仍可交付的答辩安排"]
+    assert result.excluded[: len(missing_refs)] == tuple(ExcludedMemory(ref, "unavailable") for ref in missing_refs)
+    assert set(result.excluded[len(missing_refs) :]) == {
+        ExcludedMemory(MemoryNodeRef("content", user_side), "unavailable"),
+        ExcludedMemory(MemoryNodeRef("content", character_side), "access_revoked"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_select_reads_candidate_and_owner_at_one_time_during_revoke(backend):
+    configure, engine, _ = backend
+    memory = configure()
+    with engine.connect() as db:
+        assert db.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one() == "wal"
+    written = await memory.write(ACCESS, fact("hit", "答辩"))
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    revoked = False
+
+    def revoke_after_content_read(_conn, _cursor, sql, _parameters, _context, _executemany):
+        nonlocal revoked
+        if revoked or f"WHERE {contents.name}.id IN (" not in sql:
+            return
+        revoked = True
+        with engine.begin() as db:
+            db.execute(
+                update(objects).where(objects.c.id == written.object_ref.node_id).values(subject_user_id="another-user")
+            )
+
+    event.listen(engine, "after_cursor_execute", revoke_after_content_read)
+    try:
+        current = await memory.select(ACCESS, (batch,), CONTEXT, BUDGET)
+    finally:
+        event.remove(engine, "after_cursor_execute", revoke_after_content_read)
+
+    assert revoked and texts(current) == ["答辩"]
+    latest = await memory.select(ACCESS, (batch,), CONTEXT, BUDGET)
+    assert not latest.items
+    assert latest.excluded == (ExcludedMemory(MemoryNodeRef("content", written.memory_ids[0]), "access_revoked"),)
 
 
 @pytest.mark.asyncio

@@ -272,9 +272,9 @@ async def recheck_dynamic_groups(store, reader, access, groups, units, excluded)
     }
     if not requested:
         return units
-    snapshot = await store.snapshot()
-    objects = {row["id"]: row for row in snapshot.objects}
-    contents = {row["id"]: row for row in snapshot.contents if row["id"] in requested}
+    object_rows, content_rows = await store.read_contents_and_objects(requested)
+    objects = {row["id"]: row for row in object_rows}
+    contents = {row["id"]: row for row in content_rows}
     denied = await selection_denials(reader, access, requested, objects, contents)
     if not denied:
         return units
@@ -303,10 +303,10 @@ async def select(
     if not items:
         return SelectedMemories((), (), 0, source_truncated)
     present = {(ref.namespace, ref.record_id) for ref in context.present_source_refs}
-    snapshot = await store.snapshot()
-    objects = {row["id"]: row for row in snapshot.objects}
-    contents = {row["id"]: row for row in snapshot.contents}
     requested = {item.materials[0].content_ref.node_id for item in items}
+    object_rows, content_rows = await store.read_contents_and_objects(requested)
+    objects = {row["id"]: row for row in object_rows}
+    contents = {row["id"]: row for row in content_rows}
     denials = await selection_denials(dynamic_permissions, access, requested, objects, contents)
     groups, excluded = _group(items, objects, contents, present, denials)
     if not groups:

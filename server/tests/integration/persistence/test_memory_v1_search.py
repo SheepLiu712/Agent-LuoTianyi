@@ -208,6 +208,65 @@ async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        ("missing", "content or projection missing"),
+        ("pending", "content or projection pending"),
+        ("corrupt", "Chroma projection missing or inconsistent"),
+    ],
+)
+async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatch, damage, error):
+    memory, engine, _ = setup
+    written = await memory.write(ACCESS, round_input())
+    memory = reader(memory)
+    related_id = written.memory_ids[1]
+    verify = memory._store.verify_contents
+
+    async def damage_then_verify(content_ids):
+        assert content_ids == set(written.memory_ids)
+        with engine.begin() as db:
+            statement = {
+                "missing": delete(chunks),
+                "pending": update(chunks).values(index_state="pending"),
+                "corrupt": update(chunks).values(chunk_text="与已存向量文档不一致"),
+            }[damage]
+            db.execute(statement.where(chunks.c.content_id == related_id))
+        await verify(content_ids)
+
+    monkeypatch.setattr(memory._store, "verify_contents", damage_then_verify)
+    with pytest.raises(MemoryIndexNotReadyError, match=error):
+        await memory.search(ACCESS, query(), max_candidates=1, association="context")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [True, False])
+async def test_recall_rechecks_hit_after_concurrent_delete_or_revoke(setup, monkeypatch, remove):
+    memory, engine, _ = setup
+    written = await memory.write(ACCESS, fact("hit", "答辩"))
+    memory = reader(memory)
+    recall = memory._store.recall
+
+    async def recall_then_change(*args):
+        hits = await recall(*args)
+        content_id = written.memory_ids[0]
+        with engine.begin() as db:
+            if remove:
+                db.execute(delete(chunks).where(chunks.c.content_id == content_id))
+                db.execute(delete(contents).where(contents.c.id == content_id))
+            else:
+                db.execute(
+                    update(objects)
+                    .where(objects.c.id == written.object_ref.node_id)
+                    .values(subject_user_id="another-user")
+                )
+        return hits
+
+    monkeypatch.setattr(memory._store, "recall", recall_then_change)
+    assert not (await memory.search(ACCESS, query(), max_candidates=1)).items
+
+
+@pytest.mark.asyncio
 async def test_date_scope_and_object_read_authorization(setup):
     memory, _, _ = setup
     written = await memory.write(ACCESS, round_input())
@@ -399,6 +458,14 @@ async def test_citywalk_exact_event_and_related_summary_respect_scope(setup):
             await memory.search(ACCESS, replace(search, **{key: value}), max_candidates=1)
 
 
+@pytest.mark.asyncio
+async def test_exact_event_remains_accessible_without_matching_content(setup):
+    memory, _, _ = setup
+    await memory.write(ACCESS, write_cases.citywalk_input("walk", "r1", write_cases.walk_material("flower", "花店")))
+    search = query("花店", event_id="walk", date_from=date(2027, 1, 1))
+    assert not (await reader(memory).search(ACCESS, search, max_candidates=1)).items
+
+
 async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_targets(setup):
     memory, _, embedder = setup
     later_report = write_cases.citywalk_input(
@@ -516,7 +583,9 @@ async def test_dynamic_context_is_finite_and_does_not_cross_scopes(setup, db_man
 
 @pytest.mark.asyncio
 async def test_dynamic_permission_precedes_recall_readiness_and_is_refreshed_after_recall(
-    setup, db_manager, monkeypatch  # noqa: F811
+    setup,
+    db_manager,
+    monkeypatch,  # noqa: F811
 ):
     memory, engine, _ = setup
     access, _, post_id, _ = await indexed_dynamic_thread(memory, db_manager)
