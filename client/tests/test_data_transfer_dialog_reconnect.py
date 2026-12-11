@@ -12,7 +12,6 @@ import requests
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-
 from src.gui import data_transfer_dialog as dialog_module
 from src.gui.data_transfer_dialog import DataTransferDialog
 from src.network.network_client import NetworkClient
@@ -124,6 +123,8 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
         "release": threading.Event(),
         "status": 200,
         "commit_result": None,
+        "error_detail": "synthetic-error",
+        "preview_id": "preview-1",
     }
 
     def send(_session, request, **kwargs):
@@ -134,10 +135,10 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
             if not state["release"].wait(5):
                 raise requests.Timeout("test watchdog")
         if state["status"] != 200:
-            return response_for(request, {"detail": "synthetic-error"}, state["status"])
+            return response_for(request, {"detail": state["error_detail"]}, state["status"])
         if action == "preview":
             payload = {
-                "preview_id": "preview-1",
+                "preview_id": state["preview_id"],
                 "scope": "chat",
                 "counts": {"conversations": 2, "memories": 0, "media": 0},
                 "warnings": ["仅导入文字"],
@@ -193,6 +194,81 @@ def test_import_preview_reachable_with_stage_based_ui(import_dialog):
     assert dialog.commit_button.isEnabled()
     assert "聊天与关联媒体" in dialog.details.toPlainText()
     assert dialog.details.isVisible()
+
+
+def test_pending_index_keeps_original_preview_and_backup(import_dialog):
+    dialog, state = import_dialog
+    state["commit_result"] = {"success": False, "committed": True, "failed_phase": "index", "backup_id": "backup-1"}
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert "数据已提交，索引恢复未完成" in dialog.status_label.text()
+    assert dialog.backup_button.isEnabled()
+    assert dialog.refresh_button.isEnabled()
+    assert not dialog.preview_button.isEnabled()
+    assert dialog.commit_button.text() == "继续恢复索引"
+    state["commit_result"] = None
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    requests_sent = [(action, json.loads(request.body)) for action, request, _ in state["calls"] if action == "commit"]
+    assert [request["preview_id"] for _, request in requests_sent] == ["preview-1", "preview-1"]
+    assert dialog.status_label.text() == "导入成功。"
+
+
+def test_new_preview_recovers_pending_receipt_when_window_is_reopened(import_dialog):
+    dialog, state = import_dialog
+    state["status"] = 409
+    state["error_detail"] = {
+        "code": "USER_DATA_TRANSFER_RESTORE_PENDING",
+        "preview_id": "original",
+        "scope": "memory",
+        "committed": True,
+        "failed_phase": "index",
+        "backup_id": "backup-1",
+    }
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert dialog.backup_button.isVisible()
+    assert dialog.commit_button.text() == "继续恢复索引"
+    state["status"] = 200
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "original"
+
+
+@pytest.mark.parametrize("backup_id", ["other-backup", None])
+def test_commit_conflict_switches_to_other_devices_pending_preview(import_dialog, backup_id):
+    dialog, state = import_dialog
+    state["preview_id"] = "completed-preview"
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert dialog.backup_button.isEnabled() and dialog._backup_id == "backup-1"
+    state["preview_id"] = "preview-1"
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    state["status"] = 409
+    state["error_detail"] = {
+        "code": "USER_DATA_TRANSFER_RESTORE_PENDING",
+        "preview_id": "other-device",
+        "scope": "memory",
+        "committed": True,
+        "failed_phase": "index",
+        "backup_id": backup_id,
+    }
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "preview-1"
+    assert dialog.backup_button.isEnabled() == bool(backup_id)
+    assert dialog._backup_id == (backup_id or "")
+    assert dialog._preview["scope"] == "memory"
+    state["status"] = 200
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "other-device"
+    assert dialog.status_label.text() == "导入成功。"
 
 
 def test_export_cancel_enables_refresh_reconnect(export_dialog, monkeypatch, tmp_path):

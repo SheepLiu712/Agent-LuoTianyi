@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from src.application.user.data_transfer import DataTransferError, TransferCommitError
 from src.infrastructure.data_transfer import MAX_UPLOAD_BYTES, TransferFormatError
 from src.infrastructure.data_transfer._blob import FileBlob
-from src.infrastructure.persistence.user_data_transfer import TransferConflict
+from src.infrastructure.persistence.user_data_transfer import PendingRestore, TransferConflict
 from src.utils.owned_operation import complete_owned
 from src.web.http.runtime_access import require_bearer_token
 
@@ -21,6 +21,7 @@ class ImportCommitRequest(BaseModel):
     preview_id: str
     mode: str = "merge"
     confirm_replace: StrictBool = False
+    status_only: StrictBool = False
 
 
 async def _owner(runtime, authorization):
@@ -63,6 +64,8 @@ async def _invoke(operation):
                 "rollback_error": error.rollback_error,
             },
         ) from error
+    except PendingRestore as error:
+        raise HTTPException(status_code=409, detail={"code": str(error), "retryable": True, **error.details}) from error
     except RuntimeError as error:
         if str(error).startswith(("USER_", "STAGE_MANAGER_")):
             raise HTTPException(status_code=409, detail={"code": str(error), "retryable": True}) from error

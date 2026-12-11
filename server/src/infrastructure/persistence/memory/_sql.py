@@ -101,14 +101,14 @@ class SqlMemoryStore:
             return (created, *saved_projection(db, acceptance, nodes, fragments))
 
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> None:
-        """原子提交指定内容的关键词投影，并将对应内容和片段标为 ready。
+        """原子提交本批片段的关键词投影；内容的所有片段就绪后才标为 ready。
 
         Args:
             content_ids: 本次完成索引的内容标识。相同材料可由多份漫步报告引用。
-            rows: 指定内容的关键词投影，每个片段恰好出现一次。
+            rows: 本批片段的关键词投影，每个片段恰好出现一次。
 
         Raises:
-            ValueError: rows 为空、重复，或未精确覆盖指定内容的片段集合。
+            ValueError: rows 为空、重复，或包含不属于指定内容的片段。
             IndexConfigurationConflict: 数据库中的索引配置不匹配。
 
         调用方必须先完成 Chroma 写入及核对；本方法不访问 Chroma，因此不能
@@ -117,8 +117,10 @@ class SqlMemoryStore:
         """
         with self.engine.begin() as db:
             self._check_config(db)
-            expected = set(db.execute(select(chunks.c.id).where(chunks.c.content_id.in_(content_ids))).scalars())
-            if not rows or {r["id"] for r in rows} != expected or len(rows) != len(expected):
+            ids = {row["id"] for row in rows}
+            query = select(chunks.c.id).where(chunks.c.content_id.in_(content_ids), chunks.c.id.in_(ids))
+            expected = set(db.execute(query).scalars())
+            if not rows or ids != expected or len(rows) != len(expected):
                 raise ValueError("index completion does not cover the specified contents")
             for row in rows:
                 db.execute(
@@ -128,7 +130,12 @@ class SqlMemoryStore:
                 )
             db.execute(
                 update(contents)
-                .where(contents.c.id.in_(content_ids))
+                .where(
+                    contents.c.id.in_(content_ids),
+                    ~select(chunks.c.id)
+                    .where(chunks.c.content_id == contents.c.id, chunks.c.index_state != "ready")
+                    .exists(),
+                )
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 

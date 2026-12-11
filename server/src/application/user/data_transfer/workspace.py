@@ -107,12 +107,19 @@ class TransferWorkspace:
             data.close()
 
     def result(self, identity, user_id):
-        data, _ = self.get("previews", identity, user_id)
-        try:
-            path = self._directory("previews", identity) / "result.json"
+        directory = self._directory("previews", identity)
+        with self._lock:
+            self._information(directory, "previews", user_id)
+            path = directory / "result.json"
             return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-        finally:
-            data.close()
+
+    def remove_recovery(self, identity, user_id):
+        directory = self._directory("recovery", identity)
+        with self._lock:
+            self._information(directory, "recovery", user_id)
+            if self._active.get(directory):
+                raise RuntimeError("TRANSFER_RECOVERY_STILL_OPEN")
+            shutil.rmtree(directory)
 
     def _directory(self, kind, identity):
         try:
@@ -129,4 +136,6 @@ class TransferWorkspace:
         with os.fdopen(descriptor, "wb") as stream:
             for chunk in content_chunks(data):
                 stream.write(chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)

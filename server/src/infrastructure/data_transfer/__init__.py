@@ -11,9 +11,9 @@ from ._schema import (
     MAX_UPLOAD_BYTES,
     SCOPES,
     TransferFormatError,
-    apply_scope,
     require,
 )
+from ._v2 import apply_v2_scope
 
 __all__ = [
     "MAX_ARCHIVE_ENTRIES",
@@ -44,13 +44,23 @@ def _decode_import(data, scope):
     )
     require(isinstance(scope, str) and scope in SCOPES, "Unknown transfer scope")
     payload, files = decode_archive(data)
-    payload = apply_scope(payload, scope)
+    payload = select_scope(payload, scope)
     paths = {row["path"] for row in payload["media"] if row["path"] is not None}
     return payload, {path: content for path, content in files.items() if path in paths}
 
 
+def select_scope(payload, scope):
+    require(scope in SCOPES, "Unknown transfer scope")
+    available = payload["scope"]
+    require(scope == "all" or available in {scope, "all"}, "Archive does not contain the requested scope")
+    effective = available if scope == "all" else scope
+    payload["scope"] = effective
+    apply_v2_scope(payload, effective, narrowed=effective != available)
+    return payload
+
+
 def encode_archive(payload, files, *, file_backed=False):
-    """Create a version-1 restoration ZIP with media and SHA-256 manifest."""
+    """Create a versioned restoration ZIP with media and SHA-256 manifest."""
     try:
         return _encode_archive(payload, files, file_backed=file_backed)
     except TransferFormatError:

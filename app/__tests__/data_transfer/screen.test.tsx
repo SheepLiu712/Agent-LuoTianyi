@@ -132,6 +132,54 @@ it('HTTP200失败不显示成功，仍展示备份；409可重试且失败后仍
   expect(text()).toContain('导入完成');
 });
 
+it('索引失败后下载原备份并使用同一预览编号续跑', async () => {
+  jest.mocked(api.commitImport).mockResolvedValueOnce({ ...committed, success: false, failed_phase: 'index' });
+  await mount();
+  await press('选择文件并预览');
+  await press('合并去重');
+  expect(text()).toContain('数据已提交，索引恢复未完成');
+  expect(text()).not.toContain('导入完成');
+  expect(label('选择文件并预览').props.disabled).toBe(true);
+  await press('下载替换前的恢复备份');
+  expect(api.downloadBackup).toHaveBeenCalledWith(session, 'backup-1');
+  await press('继续恢复索引');
+  expect(api.commitImport).toHaveBeenLastCalledWith(session, 'preview-1', 'merge', false);
+  expect(api.previewImport).toHaveBeenCalledTimes(1);
+  expect(text()).toContain('导入完成');
+});
+
+it('重新进入页面后可从被拒绝的新预览找回待恢复操作', async () => {
+  jest.mocked(api.previewImport).mockRejectedValueOnce(new api.DataTransferError('待恢复', 409, 'backup-1', {
+    preview_id: 'original', scope: 'memory', success: false, committed: true, failed_phase: 'index',
+  }));
+  await mount();
+  await press('选择文件并预览');
+  await press('继续恢复索引');
+  expect(api.commitImport).toHaveBeenCalledWith(session, 'original', 'merge', false);
+  expect(resume).toHaveBeenLastCalledWith(false);
+  expect(text()).toContain('导入完成');
+});
+
+it.each([['all', true], ['chat', true], ['memory', false]] as const)(
+  '导出接管另一设备的 %s 替换后使用回执范围决定是否刷新聊天', async (scope, refreshHistory) => {
+    jest.mocked(api.downloadExport).mockRejectedValueOnce(new api.DataTransferError('待恢复', 409, 'original-backup', {
+      preview_id: 'original', scope, success: false, committed: true, failed_phase: 'index',
+      backup_id: 'original-backup',
+    }));
+    await mount(THEMES.light, false);
+    await press('导出并打开系统分享');
+    expect(label('导入').props.accessibilityState.selected).toBe(true);
+    expect(api.shareTransferFile).not.toHaveBeenCalled();
+    await press('下载替换前的恢复备份');
+    expect(api.downloadBackup).toHaveBeenCalledWith(session, 'original-backup');
+    await press('继续恢复索引');
+    expect(api.commitImport).toHaveBeenCalledWith(session, 'original', 'merge', false);
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(resume).toHaveBeenLastCalledWith(refreshHistory);
+    expect(text()).toContain('导入完成');
+  },
+);
+
 it('导出选项传递正确，分享前恢复聊天；重连失败提供显式重试', async () => {
   await mount();
   await press('导出');

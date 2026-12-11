@@ -129,7 +129,7 @@ class MemoryWriteResult:
     status: Literal["created", "unchanged"]
 
 
-MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song", "citywalk", "dynamic_thread"]
+MemoryObjectKind = Literal["chat_round", "proactive", "fact", "song", "citywalk", "dynamic_thread", "text_record"]
 MemoryContentKind = Literal[
     "user_turn",
     "character_turn",
@@ -141,6 +141,7 @@ MemoryContentKind = Literal[
     "observation",
     "post",
     "comment",
+    "original_text",
 ]
 
 

@@ -153,6 +153,7 @@ class AgentRuntime:
                 profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
                 count_tokens=reply_count_tokens,
             )
+            self.memory_store = memory.record_store
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
                 skills_config,

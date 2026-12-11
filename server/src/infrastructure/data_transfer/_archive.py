@@ -17,13 +17,13 @@ from ._schema import (
     MAX_UPLOAD_BYTES,
     SCOPES,
     SHA256,
-    VERSION,
     TransferFormatError,
     json_bytes,
     read_json,
     require,
-    validate_payload,
+    validate_version,
 )
+from ._v2 import check_protected, validate_payload
 
 
 def _path(name):
@@ -94,14 +94,12 @@ def _read_members(archive, file_backed=False):
 def _manifest(value, members):
     require(isinstance(value, dict), "Invalid archive manifest")
     require(value.get("format") == FORMAT, "Unknown archive manifest format")
-    require(
-        type(value.get("version")) is int and value["version"] == VERSION,
-        "Unsupported archive version",
-    )
+    validate_version(value.get("version"), "manifest.json")
     require(
         isinstance(value.get("scope"), str) and value["scope"] in SCOPES,
         "Unknown manifest scope",
     )
+    check_protected(value)
     checksums = value.get("files")
     require(
         isinstance(checksums, dict) and "data.json" in checksums,
@@ -191,7 +189,7 @@ def encode_archive(payload, files, *, file_backed=False):
     members = {"data.json": json_bytes(payload), **files}
     manifest = {
         "format": FORMAT,
-        "version": VERSION,
+        "version": payload["version"],
         "scope": payload["scope"],
         "warnings": payload["warnings"],
         "files": {path: content_digest(data) for path, data in members.items()},

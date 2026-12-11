@@ -58,6 +58,7 @@ def test_owned_legacy_image_exports_restores_and_returns_without_duplicates(tran
     response = transfer.client.get("/user/data/export?scope=chat", headers=transfer.headers("alice"))
     assert response.status_code == 200, response.text
     payload, files = decode_import(response.content)
+    assert payload["version"] == 2
     assert len(files) == 1 and payload["warnings"] == []
     assert "image_server_path" not in payload["conversations"][0]["meta_data"]
     assert payload["conversations"][0]["meta_data"]["media_id"]
@@ -147,6 +148,7 @@ def test_export_never_writes_legacy_metadata_or_publishes_media(transfer, tmp_pa
 def test_large_legacy_export_import_and_replace_backup(transfer, tmp_path, monkeypatch):
     """真实图片组成超过旧 64 MiB 限制的 ZIP，验证导入与替换前备份均可用。"""
     import os
+
     from src.infrastructure.data_transfer._blob import FileBlob
 
     original_read = FileBlob.read

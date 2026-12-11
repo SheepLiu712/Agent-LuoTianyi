@@ -1,7 +1,7 @@
 """HTTP-visible commit receipts remain truthful when result-file writes fail.
 
 The shared fixture uses a fresh SQLite database, local temporary media and a
-controlled vector port. No live user data or external model is accessed.
+controlled embedding provider. No live user data or external model is accessed.
 """
 
 import json
@@ -53,53 +53,47 @@ def _backup(state, identity):
     return decode_import(response.content)[0]
 
 
-def test_committed_sidecar_failure_returns_success_and_sql_receipt_prevents_second_replace(transfer, monkeypatch):
+def test_sql_receipt_prevents_second_replace_when_sidecar_is_unreadable(transfer, monkeypatch):
     _add_chat(transfer, "original synthetic history")
     view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
     workspace = transfer.service._workspace
-    original_save = workspace.save_result
-    failed_writes = []
-
-    def fail_committed(identity, owner, result):
-        if result.get("committed"):
-            failed_writes.append(identity)
-            raise OSError("synthetic committed sidecar failure")
-        return original_save(identity, owner, result)
-
-    monkeypatch.setattr(workspace, "save_result", fail_committed)
     first = shared.commit(transfer, view, mode="replace", confirm_replace=True)
     assert first.status_code == 200, first.text
     result = first.json()
     assert result["success"] and result["committed"] and result["failed_phase"] is None
-    assert result["warnings"] and failed_writes
+    workspace.save_result(view["preview_id"], "bob", {"committed": False})
     assert [row[1] for row in _chats(transfer)] == ["synthetic imported history"]
     assert [row["content"] for row in _backup(transfer, result["backup_id"])["conversations"]] == [
         "original synthetic history"
     ]
     # A second replace would delete this record, even if merge-style dedup were correct.
     sentinel = _add_chat(transfer, "created after the completed replacement")
+
+    def fail_result(_identity, _owner):
+        raise OSError("synthetic unreadable sidecar")
+
+    monkeypatch.setattr(workspace, "result", fail_result)
     retried = shared.commit(transfer, view, mode="replace", confirm_replace=True)
     assert retried.status_code == 200, retried.text
     assert retried.json()["committed"] and retried.json()["success"]
     assert retried.json()["backup_id"] == result["backup_id"]
     assert len(_chats(transfer)) == 2 and sentinel in {row[0] for row in _chats(transfer)}
-    assert workspace.result(view["preview_id"], "bob")["committed"] is False
     assert transfer.repository.receipt("bob", view["preview_id"])["committed"] is True
 
 
-def test_cleanup_warning_remains_in_sql_receipt_after_preview_expires(transfer, monkeypatch):
+def test_cache_refresh_failure_resumes_from_sql_receipt_after_preview_expires(transfer, monkeypatch):
     _add_chat(transfer, "original synthetic history")
     view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
 
     def fail_clear_user(_user_id):
         raise OSError("synthetic cache refresh failure")
 
+    clear_user = transfer.redis.clear_user
     monkeypatch.setattr(transfer.redis, "clear_user", fail_clear_user)
     first = shared.commit(transfer, view, mode="replace", confirm_replace=True)
     assert first.status_code == 200, first.text
     result = first.json()
-    assert result["success"] and result["committed"]
-    assert result["warnings"] == ["数据已提交，缓存刷新或旧投影清理失败：OSError"]
+    assert (result["success"], result["committed"], result["failed_phase"]) == (False, True, "index")
     assert [row[1] for row in _chats(transfer)] == [CONTENT]
     assert [row["content"] for row in _backup(transfer, result["backup_id"])["conversations"]] == [
         "original synthetic history"
@@ -116,22 +110,28 @@ def test_cleanup_warning_remains_in_sql_receipt_after_preview_expires(transfer, 
 
     _add_chat(transfer, "created after the completed replacement")
     before_retry = _chats(transfer)
+    monkeypatch.setattr(transfer.redis, "clear_user", clear_user)
     retry = shared.commit(transfer, view, mode="replace", confirm_replace=True)
     assert retry.status_code == 200, retry.text
-    assert retry.json() == result
+    assert retry.json()["success"] and retry.json()["backup_id"] == result["backup_id"]
     assert _chats(transfer) == before_retry
     assert [path.name for path in (workspace.root / "backups").iterdir()] == [result["backup_id"]]
 
 
-def test_replace_pending_sidecar_failure_returns_backup_and_preserves_original_sql(transfer, monkeypatch):
+def test_replace_recovery_file_failure_returns_backup_and_preserves_original_sql(transfer, monkeypatch):
     _add_chat(transfer, "must remain untouched")
     original = _chats(transfer)
     view = shared.preview(transfer, shared.native_chat_archive(transfer, CONTENT))
 
-    def fail_pending(identity, owner, result):
-        raise OSError("synthetic pending sidecar failure")
+    workspace = transfer.service._workspace
+    original_put = workspace.put
 
-    monkeypatch.setattr(transfer.service._workspace, "save_result", fail_pending)
+    def fail_recovery(kind, *args):
+        if kind == "recovery":
+            raise OSError("synthetic recovery file failure")
+        return original_put(kind, *args)
+
+    monkeypatch.setattr(workspace, "put", fail_recovery)
     response = shared.commit(transfer, view, mode="replace", confirm_replace=True)
     assert response.status_code == 500, response.text
     detail = response.json()["detail"]
@@ -152,8 +152,8 @@ def test_committed_legacy_preview_returns_existing_backup_without_replaying_cand
     preview_id = workspace.put(
         "previews",
         "bob",
-        b'[{"role":"user","content":"historical imported chat"}]',
-        {"source_format": "generic", "character_id": "luotianyi", "scope": "chat"},
+        shared.v1_chat_archive(transfer, "historical imported chat"),
+        {"scope": "chat"},
     )
     counts = {"conversations": 1, "memories": 0, "media": 0}
     committed = {
@@ -197,6 +197,46 @@ def test_committed_legacy_preview_returns_existing_backup_without_replaying_cand
             "legacy-frozen",
         }
     assert transfer.repository.receipt("bob", preview_id) == legacy
+
+
+@pytest.mark.parametrize("receipt", ["absent", "failed", "backup"])
+def test_uncommitted_v1_preview_is_rejected_without_replacing_data(transfer, receipt):
+    _add_chat(transfer, "existing chat")
+    original = _chats(transfer)
+    data = shared.v1_chat_archive(transfer, CONTENT)
+    upload = transfer.client.post("/user/data/import/preview", content=data, headers=transfer.headers("bob"))
+    assert upload.status_code == 400 and "only version 2 is supported" in upload.json()["detail"]["code"]
+
+    workspace = transfer.service._workspace
+    assert not list((workspace.root / "previews").glob("*"))
+    preview_id = workspace.put("previews", "bob", data, {"scope": "chat"})
+    backup = workspace.put("backups", "bob", data) if receipt == "backup" else None
+    old = {"success": False, "committed": False, "failed_phase": "commit", "backup_id": backup}
+    if receipt != "absent":
+        workspace.save_result(preview_id, "bob", old)
+
+    view = {"preview_id": preview_id}
+    options = {"mode": "replace", "confirm_replace": True}
+    status = shared.commit(transfer, view, status_only=True)
+    assert status.status_code == 200 and status.json() == old
+    other = shared.commit(transfer, view, user="alice", status_only=True)
+    assert other.status_code == 404 and "backup_id" not in other.json()["detail"]
+    other = shared.commit(transfer, view, user="alice", **options)
+    assert other.status_code == 404 and "backup_id" not in other.json()["detail"]
+
+    rejected = shared.commit(transfer, view, **options)
+    assert rejected.status_code == 400, rejected.text
+    detail = rejected.json()["detail"]
+    assert "only version 2 is supported" in detail.pop("code")
+    assert detail == {"committed": False, "failed_phase": "commit", "backup_id": backup}
+    assert workspace.result(preview_id, "bob") == (None if receipt == "absent" else old)
+    assert [path.name for path in (workspace.root / "backups").glob("*")] == ([backup] if backup else [])
+    assert transfer.repository.receipt("bob", preview_id) is None
+    assert _chats(transfer) == original
+    if backup:
+        path = f"/user/data/backups/{backup}"
+        assert transfer.client.get(path, headers=transfer.headers("alice")).status_code == 404
+        assert transfer.client.get(path, headers=transfer.headers("bob")).content == data
 
 
 def test_commit_failure_logs_original_cause_with_operation_id(transfer, monkeypatch):

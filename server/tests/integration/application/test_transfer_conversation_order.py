@@ -2,8 +2,8 @@
 
 import subprocess
 import sys
-from pathlib import Path
 from datetime import datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -55,6 +55,7 @@ def _seed(state, owner="alice", count=40, retained=1, character="luotianyi"):
 def _export(state, owner):
     response = state.client.get("/user/data/export?scope=chat", headers=state.headers(owner))
     assert response.status_code == 200, response.text
+    assert decode_import(response.content)[0]["version"] == 2
     return response.content
 
 
@@ -181,16 +182,9 @@ def test_restore_preserves_archive_list_order_even_when_timestamps_disagree(tran
 
     result = _restore(transfer, reversed_archive, mode="replace")
     assert result["success"], result
-    assert [
-        row["content"] for row in decode_import(_export(transfer, "bob"))[0]["conversations"]
-    ] == expected
+    assert [row["content"] for row in decode_import(_export(transfer, "bob"))[0]["conversations"]] == expected
     with transfer.sessions() as db:
-        rows = (
-            db.query(Conversation)
-            .filter(Conversation.user_id == "bob")
-            .order_by(Conversation.index)
-            .all()
-        )
+        rows = db.query(Conversation).filter(Conversation.user_id == "bob").order_by(Conversation.index).all()
         assert [row.index for row in rows] == [1, 2, 3]
         # 导入只重排目标序号，不改原始时间。
         assert [row.timestamp.isoformat() for row in rows] == [
@@ -214,7 +208,8 @@ def test_invalid_order_metadata_is_rejected_before_write(transfer):
 @pytest.mark.parametrize(
     "statement",
     [
-        "from src.infrastructure.persistence.conversation_order import conversation_order_columns; conversation_order_columns()",
+        "from src.infrastructure.persistence.conversation_order import conversation_order_columns; "
+        "conversation_order_columns()",
         "from src.application.user.data_transfer import UserDataTransferService",
     ],
 )
