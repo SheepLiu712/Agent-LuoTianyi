@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import uuid
@@ -215,10 +216,13 @@ def plan(package, config, name, out):
         manifest, assets, lock = read_package(package)
         result["target_release"] = manifest["release_id"]
         inspect(instance, manifest, assets, lock, result)
-        result["freshness"] = freshness(instance, result)
+        if not result["blockers"]:
+            result["freshness"] = freshness(instance, result)
         validate_urls(instance)
     except DeploymentError as error:
         result["blockers"].append(str(error))
+    except sqlite3.Error as error:
+        result["blockers"].append(f"无法确认数据库状态：{error}")
     except (ValueError, OSError, KeyError, TypeError, tarfile.TarError) as error:
         result["blockers"].append(f"预检失败：{type(error).__name__}")
     result["executable"] = not result["blockers"]

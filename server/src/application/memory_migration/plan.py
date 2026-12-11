@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from src.infrastructure.config.memory_cutover import retired_memory_options
 from src.infrastructure.persistence.memory._projection import TOKENIZER_VERSION
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
+from src.utils.database_schema import require_song_schema
 
 from .chat import map_chats
 from .legacy import character_claims, map_legacy, ownership
@@ -74,8 +75,7 @@ def load_tables(sources):
                 raise ValueError(f"源业务库缺少必需表或字段（请检查 --database）：{table} {sorted(columns - names)}")
         tables = {table: rows(db, table) for table in BUSINESS_TABLES}
     with read_sql(sources.songs) as db:
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='songs'").fetchone():
-            raise ValueError("歌曲源缺少 songs 表")
+        require_song_schema(db)
         tables["songs"] = rows(db, "songs")
     return tables, {r["uuid"] for r in tables["users"]}
 

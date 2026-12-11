@@ -6,6 +6,7 @@ import math
 from src.infrastructure.persistence.memory._projection import lexical_rows
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
+from src.utils.database_schema import require_song_schema
 
 from .build import check_outputs, fragments_for
 from .mapping import require, stable_row
@@ -86,20 +87,52 @@ def check_business(sources, paths, plan):
         for table in tables:
             name = table["name"]
             require(rows(source, name) == rows(target, name), "business_mismatch", f"业务正本副本不同：{name}")
+    with read_sql(sources.songs) as source:
+        original = {row["uuid"]: row for row in rows(source, "songs")}
     with read_sql(paths["songs"]) as target:
+        require_song_schema(target, target_only=True)
         saved = {row["uuid"]: row for row in rows(target, "songs")}
     require(saved.keys() == plan.songs.keys(), "song_mismatch", "歌曲副本 UUID 集合不一致")
     for identity, song in plan.songs.items():
-        row, record = saved[identity], song.record
-        require(
-            (row["index_state"], row["memory_object_id"], row["input_hash"], row["index_owner"])
-            == ("ready", song.object_id, song.input_hash, song.owner)
-            and (row["name"], row["introduction"], row["lyrics"] or None)
-            == (record["name"], record["introduction"], record["lyrics"]),
-            "song_mismatch",
-            "歌曲副本和记忆对象映射不一致",
-            song_id=identity,
-        )
+        check_song(saved[identity], original[identity], song)
+
+
+def check_song(row, source, song):
+    record = song.record
+    # Accepted rows keep their original structured singer field. Newly bound rows materialize it from the plan.
+    singer_names = (
+        list(record["singers"]) if source.get("input_hash") is None else decoded(source.get("singer_names"), None)
+    )
+    expected = {
+        "name": record["name"],
+        "safe_name": source["safe_name"],
+        "introduction": record["introduction"],
+        "lyrics": record["lyrics"],
+        "uploader": source["uploader"],
+        "singers": source["singers"],
+        "singer_names": singer_names,
+        "aliases": list(record["aliases"]),
+        "lyric_keywords": list(record["lyric_keywords"]),
+        "occurred_at": song.occurred_at,
+        "index_state": "ready",
+        "memory_object_id": song.object_id,
+        "input_hash": song.input_hash,
+        "index_owner": song.owner,
+    }
+    actual = {
+        **row,
+        "lyrics": row["lyrics"] or None,
+        "singer_names": decoded(row["singer_names"], None),
+        "aliases": decoded(row["aliases"], []),
+        "lyric_keywords": decoded(row["lyric_keywords"], []),
+    }
+    different = [field for field, value in expected.items() if actual[field] != value]
+    require(
+        not different,
+        "song_mismatch",
+        f"歌曲副本和来源计划不一致：{', '.join(different)}",
+        song_id=record["uuid"],
+    )
 
 
 def verify(sources, config, work, target, *, character_id=None):

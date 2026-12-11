@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -21,11 +22,18 @@ from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory.contracts import MemoryAccess, MemoryIndexNotReadyError, MemoryQuery
 from src.agent_runtime.chat_memory import build_chat_memory
 from src.application.memory_migration import MigrationSources, build, preflight, verify
-from src.application.memory_migration.sources import file_hash, read_sql, rows
+from src.application.memory_migration.sources import (
+    ensure_isolated,
+    file_hash,
+    read_sql,
+    rows,
+    sqlite_info,
+    sqlite_sidecars,
+)
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig
 from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
 from src.infrastructure.persistence.memory.store import MemoryStore
-from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database
+from src.infrastructure.persistence.song_knowledge import SongRows, migrate_song_database, open_song_database
 from tests.integration.persistence.test_memory_v1_write import NOW, round_input, song_input
 
 CONFIG = IndexConfig("offline-test", 2, "migration-test", chunker_version=SONG_WINDOWS)
@@ -259,6 +267,7 @@ async def source_snapshot(tmp_path):
     initialize_schema(engine)
     old_config = replace(CONFIG, chunker_version="whole-content-v1")
     index = initialize_index(source_index, old_config)
+    migrate_song_database(songs)
     song_engine = open_song_database({"db_folder": str(tmp_path), "db_file": songs.name})
     try:
         memory = Memory(
@@ -391,6 +400,199 @@ async def test_preflight_preserves_wal_and_refuses_overlapping_target(source_sna
         await build(
             sources, CONFIG, work, sources.legacy_index, Embeddings(), offline=True, character_id=ACCESS.character_id
         )
+
+
+def minimal_sources(tmp_path):
+    business, songs = tmp_path / "business.sqlite", tmp_path / "song-source.sqlite"
+    with closing(sqlite3.connect(business)) as db, db:
+        db.execute("CREATE TABLE users(uuid TEXT)")
+        db.execute("CREATE TABLE conversations(uuid, user_id, character_id, source, type, content, timestamp)")
+    create_songs(songs)
+    return MigrationSources(business, songs)
+
+
+def test_database_alias_uses_resolved_sidecars_for_read_digest_and_isolation(tmp_path):
+    sources = minimal_sources(tmp_path)
+    path = sources.songs
+    alias = path.with_name(path.name + ("." if os.name == "nt" else ".alias"))
+    if os.name != "nt":
+        alias.symlink_to(path)
+    assert alias.samefile(path)
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA user_version=1")
+        wal, shm = sqlite_sidecars(alias)
+        assert (wal, shm) == sqlite_sidecars(path)
+        assert sqlite_info(alias) == sqlite_info(path)
+        assert sqlite_info(alias)["wal_sha256"]
+        with read_sql(alias) as snapshot:
+            assert snapshot.execute("PRAGMA user_version").fetchone()[0] == 1
+        output = tmp_path / "output.sqlite-wal"
+        os.link(wal, output)
+        with pytest.raises(ValueError, match="同一物理文件"):
+            ensure_isolated(replace(sources, songs=alias), output)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["songs", "business"])
+async def test_same_receipt_resume_rejects_hard_link_to_source(tmp_path, kind):
+    sources = minimal_sources(tmp_path)
+    with closing(sqlite3.connect(sources.songs)) as db, db:
+        db.execute("DELETE FROM songs WHERE uuid='s2'")
+        db.execute("PRAGMA user_version=1")
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"offline": True, "character_id": ACCESS.character_id}
+    await build(sources, CONFIG, work, target, Embeddings(), **options)
+    receipt = (target / "migration.json").read_bytes()
+    source = getattr(sources, kind)
+    aliased = target / f"{kind}.sqlite"
+    aliased.unlink()
+    os.link(source, aliased)
+    assert aliased.samefile(source)
+    before = {path: sqlite_info(path) for path in (sources.business, sources.songs)}
+    embedder = Embeddings()
+    with pytest.raises(ValueError, match="同一物理文件"):
+        await build(sources, CONFIG, work, target, embedder, **options)
+    assert embedder.calls == 0 and (target / "migration.json").read_bytes() == receipt
+    assert {path: sqlite_info(path) for path in before} == before
+    with read_sql(sources.songs) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+async def test_same_receipt_resume_rejects_hard_link_to_source_song_sidecar(tmp_path, suffix):
+    sources = minimal_sources(tmp_path)
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"offline": True, "character_id": ACCESS.character_id}
+    with closing(sqlite3.connect(sources.songs)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("DELETE FROM songs WHERE uuid='s2'")
+        writer.execute("PRAGMA user_version=1")
+        writer.commit()
+        await build(sources, CONFIG, work, target, Embeddings(), **options)
+        target_songs = target / "songs.sqlite"
+        assert not target_songs.samefile(sources.songs)
+        source_sidecar = sources.songs.with_name(sources.songs.name + suffix)
+        target_sidecar = target_songs.with_name(target_songs.name + suffix)
+        target_sidecar.unlink(missing_ok=True)
+        os.link(source_sidecar, target_sidecar)
+        before = sqlite_info(sources.songs)
+        before_sidecar = file_hash(source_sidecar)
+        receipt = (target / "migration.json").read_bytes()
+        assert before["wal_sha256"] and target_sidecar.samefile(source_sidecar)
+        with pytest.raises(ValueError, match="同一物理文件"):
+            await build(sources, CONFIG, work, target, Embeddings(), **options)
+        assert sqlite_info(sources.songs) == before
+        assert file_hash(source_sidecar) == before_sidecar
+        assert (target / "migration.json").read_bytes() == receipt
+        assert writer.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("aliases", '["篡改别名"]'),
+        ("singers", "篡改旧署名"),
+        ("singer_names", '["篡改署名"]'),
+        ("uploader", "篡改上传者"),
+        ("lyric_keywords", '["篡改关键词"]'),
+        ("occurred_at", "2025-01-01T00:00:00+00:00"),
+    ],
+)
+async def test_verify_checks_song_fields_even_when_input_hash_matches(tmp_path, field, value):
+    sources = minimal_sources(tmp_path)
+    migrate_song_database(sources.songs)
+    with closing(sqlite3.connect(sources.songs)) as db, db:
+        db.execute("DELETE FROM songs WHERE uuid='s2'")
+        db.execute(
+            "UPDATE songs SET aliases=?, singer_names=?, lyric_keywords=?, occurred_at=? WHERE uuid='s1'",
+            ('["原别名"]', '["洛天依","另一位歌手"]', '["原关键词"]', WHEN),
+        )
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert verify(sources, CONFIG, work, target, **options)["unresolved_records"] == 0
+    with closing(sqlite3.connect(target / "songs.sqlite")) as db, db:
+        original_hash = db.execute("SELECT input_hash FROM songs WHERE uuid='s1'").fetchone()
+        assert original_hash[0]
+        db.execute(f"UPDATE songs SET {field}=? WHERE uuid='s1'", (value,))
+        assert db.execute("SELECT input_hash FROM songs WHERE uuid='s1'").fetchone() == original_hash
+    with pytest.raises(ValueError, match=f"歌曲副本和来源计划不一致：{field}"):
+        verify(sources, CONFIG, work, target, **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "extension"),
+    [(0, "pure"), (1, "pure"), (1, "partial"), (1, "full"), (2, "full")],
+)
+async def test_song_source_versions_pass_all_commands_without_rewriting_snapshot(tmp_path, version, extension):
+    sources = minimal_sources(tmp_path)
+    if extension == "full":
+        migrate_song_database(sources.songs)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(
+        json.dumps(
+            {"songs": {"s1": {"source": "bilibili", "external_song_id": "s1", "evidence": "源存档"}}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    sources = replace(sources, mapping=mapping)
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    with closing(sqlite3.connect(sources.songs)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        if extension == "partial":
+            db.execute("ALTER TABLE songs ADD COLUMN aliases JSON")
+        db.execute(f"PRAGMA user_version={version}")
+        db.execute("DELETE FROM songs WHERE uuid='s2'")
+        db.execute("UPDATE songs SET lyrics='已提交到 WAL 的歌词' WHERE uuid='s1'")
+        db.commit()
+        before = sqlite_info(sources.songs)
+        assert before["wal_sha256"]
+        assert preflight(sources, CONFIG, work, **options)["can_build"]
+        await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+        assert verify(sources, CONFIG, work, target, **options)["unresolved_records"] == 0
+        assert sqlite_info(sources.songs) == before
+    path = target / "songs.sqlite"
+    open_song_database({"db_folder": str(target), "db_file": path.name}).dispose()
+    (row,) = sqlite_rows(path, "songs")
+    assert (row["uuid"], row["lyrics"], row["index_state"]) == ("s1", "已提交到 WAL 的歌词", "ready")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["PRAGMA user_version=1", "DROP INDEX songs_pending_index"])
+async def test_verify_rejects_damaged_target_schema_even_when_songs_are_empty(tmp_path, damage):
+    sources = minimal_sources(tmp_path)
+    with closing(sqlite3.connect(sources.songs)) as db, db:
+        db.execute("DELETE FROM songs")
+    work, target = tmp_path / "work", tmp_path / "target"
+    assert preflight(sources, CONFIG, work)["can_build"]
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True)
+    assert verify(sources, CONFIG, work, target)["contents"] == 0
+    with closing(sqlite3.connect(target / "songs.sqlite")) as db, db:
+        db.execute(damage)
+    error = "schema 1 requires schema 2" if damage.startswith("PRAGMA") else "missing index songs_pending_index"
+    with pytest.raises(RuntimeError, match=error):
+        verify(sources, CONFIG, work, target)
+    if damage.startswith("DROP"):
+        with pytest.raises(RuntimeError, match=error):
+            await build(sources, CONFIG, work, target, Embeddings(), offline=True)
+
+
+def test_preflight_rejects_invalid_song_source_even_when_empty(tmp_path):
+    sources = minimal_sources(tmp_path)
+    with closing(sqlite3.connect(sources.songs)) as db, db:
+        db.execute("DELETE FROM songs")
+        db.execute("ALTER TABLE songs ADD COLUMN aliases VARCHAR")
+        db.execute("PRAGMA user_version=1")
+    with pytest.raises(RuntimeError, match="songs.aliases must be a stored JSON"):
+        preflight(sources, CONFIG, tmp_path / "work")
 
 
 @pytest.mark.asyncio

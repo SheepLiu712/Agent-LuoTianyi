@@ -4,12 +4,11 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import tempfile
-from contextlib import closing
 from pathlib import Path
 
 from cli import json_bytes, tomllib
+from plan_database import read_database_version
 
 
 class DeploymentError(RuntimeError):
@@ -86,8 +85,7 @@ def freshness(instance, report):
         databases[name] = dict(record)
         path = Path(record["path"])
         if path.is_file():
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
-                databases[name]["current_version"] = connection.execute("PRAGMA user_version").fetchone()[0]
+            databases[name]["current_version"] = read_database_version(path)
     return {
         "instance_mapping": hashlib.sha256(json_bytes(instance)).hexdigest(),
         "root_identity": [root_stat.st_dev, root_stat.st_ino],

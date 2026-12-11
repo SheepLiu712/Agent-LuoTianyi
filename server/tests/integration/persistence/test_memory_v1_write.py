@@ -1,6 +1,8 @@
 """通过写入入口和持久化结果验证 #483 的写入切片，不代表检索已验收。"""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -35,7 +37,7 @@ from src.infrastructure.persistence.memory.schema import (
     chunks as fragments,
 )
 from src.infrastructure.persistence.memory.store import MemoryStore
-from src.infrastructure.persistence.song_knowledge import Song, SongRows, open_song_database
+from src.infrastructure.persistence.song_knowledge import Song, SongRows, migrate_song_database, open_song_database
 
 NOW = datetime(2026, 12, 3, tzinfo=timezone.utc)
 ACCESS = MemoryAccess("luotianyi", "user-1")
@@ -710,9 +712,11 @@ def song_input(*, lyrics="枫叶飘过春风", song_id="song-1"):
 
 
 @pytest.fixture
-def songs_backend(tmp_path):
+def songs_backend(tmp_path, request):
     engine = create_engine(f"sqlite:///{tmp_path / 'memory.sqlite'}")
     initialize_schema(engine)
+    if getattr(request, "param", None) == "legacy":
+        seed_legacy_songs(tmp_path / "songs.sqlite")
     song_db = open_song_database({"db_folder": str(tmp_path), "db_file": "songs.sqlite"})
     embedder = Embeddings()
     config = replace(CONFIG, chunker_version=SONG_WINDOWS)
@@ -726,24 +730,37 @@ def songs_backend(tmp_path):
     engine.dispose()
 
 
+def seed_legacy_songs(path):
+    material = song_input(song_id="legacy-target").materials[0]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+        db.executemany(
+            "INSERT INTO songs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    uuid,
+                    material.name,
+                    material.name,
+                    material.uploader,
+                    ",".join(material.singers),
+                    intro,
+                    material.lyrics,
+                )
+                for uuid, intro in (("legacy-other", "同名的另一首歌"), (material.song_id, material.introduction))
+            ],
+        )
+        db.execute("PRAGMA user_version=1")
+    migrate_song_database(path)
+
+
+@pytest.mark.parametrize("songs_backend", ["legacy"], indirect=True)
 async def test_legacy_song_is_accepted_by_exact_uuid(songs_backend):
     memory, engine, _, song_db = songs_backend
     value = song_input(song_id="legacy-target")
     material = value.materials[0]
-    with Session(song_db) as session:
-        for uuid, introduction in (("legacy-other", "同名的另一首歌"), (material.song_id, material.introduction)):
-            session.add(
-                Song(
-                    uuid=uuid,
-                    name=material.name,
-                    safe_name=material.name,
-                    introduction=introduction,
-                    lyrics=material.lyrics,
-                    uploader=material.uploader,
-                    singers=",".join(material.singers),
-                )
-            )
-        session.commit()
 
     invalid = replace(value, materials=(replace(material, introduction="不同的简介"),))
     with pytest.raises(MemoryConflictError):
