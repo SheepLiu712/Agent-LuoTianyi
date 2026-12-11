@@ -145,6 +145,17 @@ def citywalk_files(path: Path) -> list[Path]:
     )
 
 
+def read_citywalk_reports(path: Path):
+    for file in citywalk_files(path):
+        value = load_json(file, {})
+        if isinstance(value, list):
+            yield from value
+        elif file.name.startswith("citywalk_") and not (value.get("report_id") or value.get("id")):
+            yield {**value, "report_id": file.stem}
+        else:
+            yield value
+
+
 def legacy_vectors(path: Path, collection: str) -> list[dict]:
     with read_sql(path / "chroma.sqlite3") as db:
         known = db.execute("SELECT id FROM collections WHERE name=?", (collection,)).fetchall()

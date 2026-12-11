@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import closing
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -801,6 +801,304 @@ async def test_dual_chat_tables_merge_image_description_and_timestamp(source_sna
             row for row in sqlite_rows(target / "memory.sqlite", "agent_memory_records") if row["content"] == text
         ]
         assert len(matched) == 1 and matched[0]["occurred_at"] == WHEN
+
+
+@pytest.fixture
+def historical_sources(tmp_path):
+    sources = minimal_sources(tmp_path)
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        db.execute("INSERT INTO users VALUES (?)", (ACCESS.user_id,))
+    with closing(sqlite3.connect(sources.songs)) as db, db:
+        db.execute("DELETE FROM songs")
+    return sources
+
+
+@pytest.mark.asyncio
+async def test_migration_preserves_non_textual_history(historical_sources, tmp_path):
+    sources = historical_sources
+    audio = {"media_id": "voice", "duration_ms": 1064}
+    history = [
+        {**message("image-empty", "", meta_data={"media_id": "img"}), "type": "image"},
+        {**message("image-placeholder", "[图片]", meta_data={"media_id": "img2"}), "type": "image"},
+        {**message("audio-placeholder", "[语音消息]", meta_data=audio), "type": "audio"},
+        {**message("audio-with-text", "[语音消息]", meta_data={**audio, "transcript": "有语音转写"}), "type": "audio"},
+        message("empty-text", ""),
+        {**message("untyped-empty", "  "), "type": None},
+    ]
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        make_table(db, "chat_history_messages", history)
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    assert preflight(sources, CONFIG, work, **options)["blocking_issues"] == 2
+    assert {(r["source_id"], r["code"]) for r in json_lines(work / "issues.jsonl")} == {
+        ("empty-text", "missing_text"),
+        ("untyped-empty", "missing_text"),
+    }
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        db.execute("DELETE FROM chat_history_messages WHERE uuid IN ('empty-text', 'untyped-empty')")
+    assert preflight(sources, CONFIG, work, **options)["can_build"]
+    media = [entry for entry in json_lines(work / "dispositions.jsonl") if entry["reason"] == "non_textual_media"]
+    assert {r["source_id"] for r in media} == {"image-empty", "image-placeholder", "audio-placeholder"}
+    assert all(r["target"] is None and r["source_kind"] == "chat_history_messages" for r in media)
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert verify(sources, CONFIG, work, target, **options)["unresolved_records"] == 0
+    assert sqlite_rows(target / "business.sqlite", "chat_history_messages") == sqlite_rows(
+        sources.business, "chat_history_messages"
+    )
+    assert [r["content"] for r in sqlite_rows(target / "memory.sqlite", "agent_memory_records")] == ["有语音转写"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "transcript"),
+    [("[音频]听不清", None), ("[音频]用户说：“明天见”", "明天见")],
+)
+async def test_migration_of_audio_saved_in_both_chat_tables(historical_sources, tmp_path, content, transcript):
+    sources = historical_sources
+    media = {"media_id": "voice", "duration_ms": 1064}
+    history = {**message("audio", "[语音消息]", meta_data=media), "type": "audio"}
+    original = {
+        **history,
+        "content": content,
+        "meta_data": json.dumps({**media, "transcript": transcript, "sound_description": None}),
+    }
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        make_table(db, "chat_history_messages", [history])
+        db.execute("ALTER TABLE conversations ADD COLUMN meta_data")
+        db.execute(
+            "INSERT INTO conversations VALUES (:uuid, :user_id, :character_id, :source, :type, :content,"
+            " :timestamp, :meta_data)",
+            original,
+        )
+
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    assert preflight(sources, CONFIG, work, **options)["can_build"]
+    receipts = [r for r in json_lines(work / "dispositions.jsonl") if r["source_id"] == "audio"]
+    assert {r["source_kind"] for r in receipts} == {"conversations", "chat_history_messages"}
+    reason = "independent_original" if transcript else "non_textual_media"
+    assert {r["reason"] for r in receipts} == {reason}
+    assert receipts[0]["target"] == receipts[1]["target"]
+    if transcript is None:
+        assert receipts[0]["target"] is None
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert verify(sources, CONFIG, work, target, **options)["contents"] == int(transcript is not None)
+    assert [r["content"] for r in sqlite_rows(target / "memory.sqlite", "agent_memory_records")] == (
+        [transcript] if transcript else []
+    )
+    for table in ("conversations", "chat_history_messages"):
+        assert sqlite_rows(target / "business.sqlite", table) == sqlite_rows(sources.business, table)
+
+
+def write_historical_report(directory):
+    directory.mkdir()
+    path = directory / "citywalk_20261117_043822.json"
+    report = {
+        "title": "逛街小洛",
+        "created_at": "2026-11-17T04:38:22",
+        "overview": {"city": "杭州"},
+        "places": ["西湖"],
+        "event_cards": [
+            {
+                "index": 1,
+                "time": "10:15",
+                "poi": {"name": "西湖"},
+                "moving_activity": "步行到湖边",
+                "poi_activity": "看到了水鸟",
+                "environment_feedback": "湖面有微风",
+            },
+        ],
+        "poi_details": [],
+        "diary_text": "今天到西湖看水鸟",
+        "dynamic_content": "今天到西湖看水鸟",
+        "dynamic_id": "old-dynamic",
+    }
+    path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_migration_uses_legacy_citywalk_filename_as_source(historical_sources, tmp_path):
+    report = write_historical_report(tmp_path / "reports")
+    sources = replace(historical_sources, citywalk=report.parent)
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    original = file_hash(report)
+    assert preflight(sources, CONFIG, work, **options)["can_build"]
+    audit = (work / "dispositions.jsonl").read_bytes()
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert (work / "dispositions.jsonl").read_bytes() == audit
+    assert verify(sources, CONFIG, work, target, **options)["contents"] == 2
+    (disposition,) = (r for r in json_lines(work / "dispositions.jsonl") if r["source_kind"] == "citywalk_reports")
+    assert (disposition["source_kind"], disposition["source_id"], disposition["reason"]) == (
+        "citywalk_reports",
+        report.stem,
+        "migrated_walk",
+    )
+    (acceptance,) = sqlite_rows(target / "memory.sqlite", "memory_acceptances")
+    assert (acceptance["source_namespace"], acceptance["source_record_id"]) == ("citywalk_report", report.stem)
+    nodes = sqlite_rows(target / "memory.sqlite", "agent_memory_records")
+    assert {r["content_kind"]: r["content"] for r in nodes} == {
+        "observation": "西湖\n步行到湖边\n看到了水鸟\n湖面有微风",
+        "summary": "今天到西湖看水鸟",
+    }
+    assert all(json.loads(r["material_map"])[0]["report_id"] == report.stem for r in nodes)
+    memory = open_runtime_memory(target, target / "songs.sqlite")
+    query = MemoryQuery(
+        "西湖",
+        NOW,
+        "Asia/Shanghai",
+        ("character",),
+        kinds=("citywalk",),
+        date_from=date(2026, 11, 16),
+        date_to=date(2026, 11, 16),
+    )
+    (found,) = await memory.locate_citywalk(ACCESS, query, "西湖")
+    assert found.node_id == disposition["target"]["object_id"]
+    assert file_hash(report) == original
+
+
+def add_historical_walk_vectors(sources, tmp_path, records):
+    sources = replace(sources, legacy_index=tmp_path / "vector_store")
+    client = chromadb.PersistentClient(path=str(sources.legacy_index), settings=Settings(anonymized_telemetry=False))
+    collection = client.create_collection(sources.legacy_collection, embedding_function=None)
+    meta = {
+        "memory_type": "citywalk_memory",
+        "source": "citywalk",
+        "user_id": "__citywalk__",
+        "city": "杭州",
+        "citywalk_date": "2026-11-16",
+    }
+    collection.add(
+        ids=[identity for identity, _, _ in records],
+        embeddings=[[1.0, 0.0]] * len(records),
+        documents=[text for _, text, _ in records],
+        metadatas=[{**meta, **extra} for _, _, extra in records],
+    )
+    return sources, collection
+
+
+@pytest.mark.asyncio
+async def test_migration_deduplicates_or_recovers_only_identified_citywalk_vectors(historical_sources, tmp_path):
+    report = write_historical_report(tmp_path / "reports")
+    sources, collection = add_historical_walk_vectors(
+        replace(historical_sources, citywalk=report.parent),
+        tmp_path,
+        [
+            ("covered", "10:15 西湖    看到了水鸟", {}),
+            ("uncovered", "15:30 运河 见到货船经过", {}),
+            ("wrong-city", "看到了水鸟", {"city": "苏州"}),
+            ("by-activity", "报告省略了这一原文", {"activity_id": report.stem}),
+            ("by-report", "旧版摘要表述不同", {"report_id": report.stem, "activity_id": report.stem}),
+            ("unknown-type", "旧事实", {"memory_type": "user_fact"}),
+            ("unknown-origin", "未知来源", {"source": "other"}),
+            ("unknown-user", "其他用户", {"user_id": ACCESS.user_id}),
+        ],
+    )
+    unknown = ["unknown-type", "unknown-origin", "unknown-user"]
+    work, target = tmp_path / "work", tmp_path / "target"
+    assert not preflight(sources, CONFIG, work)["can_build"]
+    assert {r["source_id"] for r in json_lines(work / "issues.jsonl") if r["code"] == "unknown_ownership"} >= {
+        "covered",
+        "uncovered",
+    }
+    options = {"character_id": ACCESS.character_id}
+    assert preflight(sources, CONFIG, work, **options)["blocking_issues"] == len(unknown)
+    assert {(r["source_id"], r["code"]) for r in json_lines(work / "issues.jsonl")} == {
+        (identity, "unknown_ownership") for identity in unknown
+    }
+    collection.delete(ids=unknown)
+    assert preflight(sources, CONFIG, work, **options)["can_build"]
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert verify(sources, CONFIG, work, target, **options)["contents"] == 4
+    disposition = {r["source_id"]: r for r in json_lines(work / "dispositions.jsonl")}
+    for identity in ("covered", "by-activity", "by-report"):
+        assert disposition[identity]["reason"] == "covered_by_citywalk_report"
+        assert disposition[identity]["target"] == disposition[report.stem]["target"]
+    assert disposition["wrong-city"]["reason"] == "summary_only_details_unavailable"
+    recovered = disposition["uncovered"]
+    assert recovered["reason"] == "summary_only_details_unavailable"
+    assert recovered["owner_character_id"] == ACCESS.character_id and recovered["subject_user_id"] is None
+    nodes = {r["content"]: r for r in sqlite_rows(target / "memory.sqlite", "agent_memory_records")}
+    assert "10:15 西湖    看到了水鸟" not in nodes
+    node = nodes["15:30 运河 见到货船经过"]
+    assert node["id"] == recovered["target"]["content_ids"][0]
+    assert node["content_kind"] == "summary" and node["visibility"] == "character_private"
+    assert node["owner_character_id"] == ACCESS.character_id and node["subject_user_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_citywalk_vector_keeps_its_metadata_character(historical_sources, tmp_path):
+    report = write_historical_report(tmp_path / "reports")
+    owner = "other-character"
+    sources, _ = add_historical_walk_vectors(
+        replace(historical_sources, citywalk=report.parent),
+        tmp_path,
+        [("other-walk", "今天到西湖看水鸟", {"character_id": owner, "report_id": report.stem})],
+    )
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    assert preflight(sources, CONFIG, work, **options)["can_build"]
+    dispositions = {r["source_id"]: r for r in json_lines(work / "dispositions.jsonl")}
+    saved = dispositions["other-walk"]
+    assert saved["owner_character_id"] == owner and saved["reason"] == "summary_only_details_unavailable"
+    assert saved["target"] != dispositions[report.stem]["target"]
+    await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert verify(sources, CONFIG, work, target, **options)["contents"] == 3
+    (node,) = (
+        r
+        for r in sqlite_rows(target / "memory.sqlite", "agent_memory_records")
+        if r["id"] in saved["target"]["content_ids"]
+    )
+    assert (node["owner_character_id"], node["visibility"]) == (owner, "character_private")
+
+
+@pytest.mark.asyncio
+async def test_conflicting_citywalk_vector_evidence_blocks_migration(historical_sources, tmp_path):
+    report = write_historical_report(tmp_path / "reports")
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(
+        json.dumps(
+            {
+                "legacy_character_memory_ids": {
+                    "mapped-conflict": {"character_id": ACCESS.character_id, "evidence": "已核对历史记录"}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with closing(sqlite3.connect(historical_sources.business)) as db, db:
+        make_table(
+            db,
+            "citywalk_reports",
+            [dict(report_id="report-b", event_id="event-b", summary="另一场报告", created_at=WHEN)],
+        )
+    sources, _ = add_historical_walk_vectors(
+        replace(historical_sources, citywalk=report.parent, mapping=mapping),
+        tmp_path,
+        [
+            ("mapped-conflict", "人工证据与已有归属不同", {"owner_character_id": "other-character"}),
+            (
+                "fields-conflict",
+                "已有归属字段冲突",
+                {"owner_character_id": "other-character", "character_id": ACCESS.character_id},
+            ),
+            ("references-conflict", "指向两个报告", {"report_id": report.stem, "activity_id": "event-b"}),
+            ("legacy-references-conflict", "指向两个报告", {"report_id": report.stem, "event_id": "event-b"}),
+        ],
+    )
+    work, target = tmp_path / "work", tmp_path / "target"
+    options = {"character_id": ACCESS.character_id}
+    assert not preflight(sources, CONFIG, work, **options)["can_build"]
+    assert {(r["source_id"], r["code"]) for r in json_lines(work / "issues.jsonl")} == {
+        ("mapped-conflict", "unknown_ownership"),
+        ("fields-conflict", "unknown_ownership"),
+        ("references-conflict", "target_conflict"),
+        ("legacy-references-conflict", "target_conflict"),
+    }
+    with pytest.raises(ValueError, match="issues.jsonl"):
+        await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)
+    assert not target.exists()
 
 
 @pytest.mark.asyncio

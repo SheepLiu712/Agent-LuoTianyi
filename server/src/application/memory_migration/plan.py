@@ -14,7 +14,7 @@ from src.infrastructure.persistence.memory.schema import acceptances, chunks, co
 from src.utils.database_schema import require_song_schema
 
 from .chat import map_chats
-from .legacy import character_claims, map_legacy, ownership
+from .legacy import character_claims, map_legacy
 from .mapping import (
     MATERIAL_FIELDS,
     RULE_VERSION,
@@ -22,15 +22,16 @@ from .mapping import (
     MappingError,
     MigrationPlan,
     node_target,
+    ownership,
     require,
     text_present,
 )
 from .sources import (
-    citywalk_files,
     decoded,
     ensure_isolated,
     legacy_vectors,
     load_json,
+    read_citywalk_reports,
     read_sql,
     rows,
     source_info,
@@ -390,12 +391,12 @@ def compile_plan(sources, config, character_id):
         plan.issue("config", "index", "unsupported_index", "目标必须采用当前分词器和歌曲窗口规则")
     tables, user_ids = load_tables(sources)
     copy_canonical(plan, sources.memory)
-    map_business(plan, tables, sources, evidence, user_ids, character_id)
+    walk_reports = map_business(plan, tables, sources, evidence, user_ids, character_id)
     old_config = {key: value for key, value in character_config(instance)}
-    claims = character_claims(plan, old_config, evidence)
     vectors = legacy_vectors(sources.legacy_index, sources.legacy_collection) if sources.legacy_index else []
+    claims = character_claims(plan, old_config, evidence, vectors)
     check_character_claims(plan, tables, vectors, claims)
-    projections = map_legacy(plan, tables, vectors, user_ids, claims)
+    projections = map_legacy(plan, tables, vectors, user_ids, claims, walk_reports)
     validate_edges(plan, tables["memory_edges"], projections)
     validate_plan(plan, user_ids)
     if initial != source_info(sources):
@@ -429,11 +430,10 @@ def map_business(plan, tables, sources, evidence, user_ids, owner):
     map_songs(plan, tables["songs"], evidence.get("songs", {}), owner)
     walks = tables["citywalk_reports"]
     if sources.citywalk is not None:
-        for path in citywalk_files(sources.citywalk):
-            value = load_json(path, {})
-            walks.extend(value if isinstance(value, list) else [value])
-    map_walks(plan, walks, owner)
+        walks.extend(read_citywalk_reports(sources.citywalk))
+    walk_reports = map_walks(plan, walks, owner)
     map_dynamics(plan, tables, user_ids, evidence.get("dynamics", {}))
+    return walk_reports
 
 
 def preflight(sources, config, work: Path, *, character_id=None) -> dict:

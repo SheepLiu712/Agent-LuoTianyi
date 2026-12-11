@@ -11,6 +11,7 @@ from .sources import digest
 RULE_VERSION = "memory-v1-offline-v1"
 SONG_WINDOW = SONG_WINDOWS
 EPOCH = "1970-01-01T00:00:00+00:00"
+PRIVATE = {"private": "user_character_private", "user_memory": "user_character_private"}
 MATERIAL_FIELDS = {
     "source_namespace",
     "source_record_id",
@@ -37,6 +38,25 @@ def require(condition, code, message, **related):
 
 def text_present(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def ownership(owner, subject, visibility, user_ids):
+    require(text_present(owner), "unknown_ownership", "无法核实所属角色")
+    visibility = PRIVATE.get(visibility, visibility)
+    restricted = visibility in ("user_private", "user_character_private")
+    require(
+        restricted or visibility in ("public", "character_private"),
+        "unknown_ownership",
+        "可见范围未知",
+        visibility=visibility,
+    )
+    require(
+        (text_present(subject) and (user_ids is None or subject in user_ids)) if restricted else subject is None,
+        "unknown_ownership",
+        "用户归属与可见范围不匹配",
+        user_id=subject,
+    )
+    return owner, subject, visibility
 
 
 def timestamp(value):

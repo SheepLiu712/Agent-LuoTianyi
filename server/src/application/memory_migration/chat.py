@@ -3,7 +3,6 @@
 from src.agent.memory._prepare import prepare
 from src.agent.memory.contracts import MemoryInput, MemorySourceRef, TextMemoryMaterial
 
-from .legacy import ownership
 from .mapping import (
     MATERIAL_FIELDS,
     SONG_WINDOW,
@@ -13,11 +12,15 @@ from .mapping import (
     legacy_batch,
     material,
     node_target,
+    ownership,
     require,
     text_present,
     timestamp,
 )
 from .sources import decoded
+
+MEDIA_TYPES = {"image", "audio"}
+MEDIA_PLACEHOLDERS = {"[图片]", "[语音消息]", "[音频]听不清"}
 
 
 def displayed(row):
@@ -160,8 +163,9 @@ def migrate_original(plan, identity, representations, user_ids):
         for table, row in representations:
             plan.block(table, identity, row, "invalid_source", str(exc))
     else:
+        reason = "non_textual_media" if target is None else "independent_original"
         for table, row in representations:
-            plan.disposition(table, identity, row, "independent_original", target=target)
+            plan.disposition(table, identity, row, reason, target=target)
 
 
 def original_target(plan, identity, rows, user_ids):
@@ -188,6 +192,8 @@ def original_target(plan, identity, rows, user_ids):
         value = original_text(representation)
         if text_present(value):
             texts.append(value)
+    if not texts and row.get("type") in MEDIA_TYPES:
+        return None
     require(texts, "missing_text", "聊天记录没有可核实的文字原文")
     text = texts[0]
     if row.get("type") == "text":
@@ -229,7 +235,18 @@ def check_covered_original(plan, identity, row, target):
 
 
 def original_text(row):
-    if row.get("type") in ("text", "image", "sing"):
-        return row.get("content")
-    metadata = decoded(row.get("meta_data"), {})
-    return metadata.get("transcript") or metadata.get("sound_description")
+    kind, content = row.get("type"), row.get("content")
+    if not kind or kind in ("text", "sing"):
+        return content
+    metadata = decoded(row.get("meta_data"), {}) if kind != "image" else {}
+    descriptions = (metadata.get("transcript"), metadata.get("sound_description"))
+    if kind not in MEDIA_TYPES:
+        return descriptions[0] or descriptions[1]
+    return next(
+        (
+            value
+            for value in (*descriptions, content)
+            if text_present(value) and value.strip() not in MEDIA_PLACEHOLDERS
+        ),
+        None,
+    )

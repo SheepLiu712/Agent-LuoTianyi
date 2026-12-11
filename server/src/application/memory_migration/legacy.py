@@ -2,10 +2,10 @@
 
 from collections import defaultdict
 
-from .mapping import instant, legacy_batch, material, node_target, require, text_present, timestamp
+from .mapping import instant, legacy_batch, material, node_target, ownership, require, text_present, timestamp
 from .sources import decoded
+from .structured import map_walk_vector, walk_vector_owner
 
-PRIVATE = {"private": "user_character_private", "user_memory": "user_character_private"}
 KINDS = {
     "user_profile",
     "user_fact",
@@ -27,25 +27,6 @@ OPERATIONS = {
     "write_user_memory": "add",
     "write_event_memory": "add",
 }
-
-
-def ownership(owner, subject, visibility, user_ids):
-    require(text_present(owner), "unknown_ownership", "无法核实所属角色")
-    visibility = PRIVATE.get(visibility, visibility)
-    restricted = visibility in ("user_private", "user_character_private")
-    require(
-        restricted or visibility in ("public", "character_private"),
-        "unknown_ownership",
-        "可见范围未知",
-        visibility=visibility,
-    )
-    require(
-        (text_present(subject) and (user_ids is None or subject in user_ids)) if restricted else subject is None,
-        "unknown_ownership",
-        "用户归属与可见范围不匹配",
-        user_id=subject,
-    )
-    return owner, subject, visibility
 
 
 def legacy_fact(plan, kind, source_id, row, user_ids, verified):
@@ -97,7 +78,7 @@ def reference(row, metadata, source_id):
     return (source, record_id) if text_present(source) and text_present(record_id) else ("legacy_memory", source_id)
 
 
-def character_claims(plan, config, mapping):
+def character_claims(plan, config, mapping, vectors):
     configured = config.get("legacy_character_memory_ids", {})
     verified = mapping.get("legacy_character_memory_ids", {})
     claims = {}
@@ -116,6 +97,13 @@ def character_claims(plan, config, mapping):
                     "旧角色私有记录缺少人工证据",
                     owner=owner,
                 )
+    for vector in vectors:
+        identity = vector["id"]
+        evidence = verified.get(identity, {})
+        if is_walk_vector(vector) and text_present(evidence.get("evidence")):
+            owner = evidence.get("character_id")
+            if text_present(owner):
+                claims.setdefault(identity, owner)
     return claims
 
 
@@ -222,7 +210,7 @@ def map_version(plan, identity, base, commands, projection_ids, vector, user_ids
     return target
 
 
-def map_legacy(plan, tables, vectors, user_ids, claims):
+def map_legacy(plan, tables, vectors, user_ids, claims, walk_reports):
     projections = {}
 
     def remember(identity, target):
@@ -257,21 +245,33 @@ def map_legacy(plan, tables, vectors, user_ids, claims):
         "legacy_vector",
         vectors,
         lambda r: r.get("id"),
-        lambda identity, row: map_vector(plan, identity, row, projections, handled, user_ids, claims),
+        lambda identity, row: map_vector(plan, identity, row, projections, handled, user_ids, claims, walk_reports),
     )
     return projections
 
 
-def map_vector(plan, identity, row, projections, handled, user_ids, claims):
+def map_vector(plan, identity, row, projections, handled, user_ids, claims, walk_reports):
+    walk = is_walk_vector(row)
+    owner = walk_vector_owner(row, claims.get(identity)) if walk else None
     target = projections.get(identity)
     if target or identity in handled:
+        resolved = target or handled.get(identity)
+        if owner and resolved:
+            require(
+                plan.objects[resolved["object_id"]]["owner_character_id"] == owner,
+                "unknown_ownership",
+                "旧漫步向量与已关联正本的角色归属冲突",
+            )
         plan.disposition(
             "legacy_vector",
             identity,
             row,
             "linked_to_canonical" if target else ("superseded" if handled[identity] else "deleted"),
-            target=target or handled.get(identity),
+            target=resolved,
         )
+        return
+    if walk:
+        map_walk_vector(plan, identity, row, owner, walk_reports)
         return
     candidate = vector_record(row)
     require(text_present(candidate["content"]), "orphan_vector", "孤立向量没有可验证正文")
@@ -282,6 +282,15 @@ def map_vector(plan, identity, row, projections, handled, user_ids, claims):
         candidate,
         user_ids,
         claims.get(identity),
+    )
+
+
+def is_walk_vector(row):
+    meta = row.get("metadata", {})
+    return (meta.get("memory_type"), meta.get("source"), meta.get("user_id")) == (
+        "citywalk_memory",
+        "citywalk",
+        "__citywalk__",
     )
 
 
