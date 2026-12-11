@@ -9,7 +9,7 @@ from threading import RLock
 from typing import Any, Dict, List
 
 from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment, WishEntry
-from src.infrastructure.media.song_asset_validation import playable_segments
+from src.infrastructure.media.song_asset_validation import playable_segments, segment_milliseconds
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
 
@@ -339,15 +339,18 @@ class SingingManager:
 
         try:
             audio: AudioSegment = AudioSegment.from_file(audio_path)
-            start_ms = int(target_segment.start_time * 1000)
-            end_ms = int(target_segment.end_time * 1000)
+            start_ms, end_ms = segment_milliseconds(target_segment)
             segment_audio = audio[start_ms:end_ms]
+            if segment_audio.frame_count() <= 0:
+                raise EmptySongAudioError(f"{song_metadata.song_name}/{target_segment.description}")
             target_dbfs = -26.48
             change_in_dbfs = target_dbfs - segment_audio.dBFS
             segment_audio = segment_audio.apply_gain(change_in_dbfs)
             wav_io = io.BytesIO()
             segment_audio.export(wav_io, format="wav")
             return wav_io.getvalue()
+        except EmptySongAudioError:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to process audio for {song_metadata.song_name}: {e}\n{traceback.format_exc()}")
             return None

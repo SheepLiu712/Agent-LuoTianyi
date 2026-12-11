@@ -38,6 +38,7 @@ class RealizationPromptAssembler:
         fact_hits: Optional[list[str]] = None,
         memory_hits: Optional[list[str]] = None,
         singing_context: str = "",
+        current_time: str | None = None,
     ) -> RealizationPromptInput:
         return RealizationPromptInput(
             scene=scene,
@@ -47,7 +48,7 @@ class RealizationPromptAssembler:
             user_persona=self.build_user_persona(user_nickname, user_description),
             preference_context=preference_context,
             conversation_history=conversation_history or "无",
-            current_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            current_time=current_time if current_time is not None else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             reply_topic=reply_topic or "",
             singing_context=singing_context,
             extra_knowledge=self.build_extra_knowledge(fact_hits or [], memory_hits or []),

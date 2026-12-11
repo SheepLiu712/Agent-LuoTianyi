@@ -4,7 +4,18 @@ import json
 import re
 
 
+def provider_status_code(error: BaseException) -> int | None:
+    """从供应商异常或其直接原因中读取 HTTP 状态码。"""
+    for cause in (error, error.__cause__):
+        for source in (cause, getattr(cause, "response", None)):
+            status = getattr(source, "status_code", None)
+            if type(status) is int and 100 <= status <= 599:
+                return status
+    return None
+
+
 def provider_error_details(error):
+    status = provider_status_code(error)
     if getattr(error, "__cause__", None) is not None:
         error = error.__cause__
     response = getattr(error, "response", None)
@@ -21,7 +32,7 @@ def provider_error_details(error):
         detail = {}
     headers = getattr(response, "headers", {})
     fields = {
-        "status": getattr(response, "status_code", getattr(error, "status_code", None)),
+        "status": status,
         "code": detail.get("code", getattr(error, "code", None)),
         "type": detail.get("type"),
         "param": detail.get("param"),

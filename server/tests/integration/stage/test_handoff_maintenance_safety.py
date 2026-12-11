@@ -1,6 +1,7 @@
 """#411：真实维护失败与清理安全事实分别决定通话准入。"""
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,8 @@ from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.stimulus.call import CallAnswerRequestedHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
+from src.agent.memory import Memory
+from src.agent.memory._profile import UserProfileUpdater
 from src.agent.processing.plan_emitter import ActionPlanDraft
 from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.domain.call import CallEndReason, CallState
@@ -35,25 +38,15 @@ from .test_chat_stage import RecordingAgent
 class _RejectedModel:
     def __init__(self, error_type):
         self.error_type = error_type
-        self.calls = 0
+        self.calls = []
 
-    async def propose_user_profile(self, access, history, current_profile):
-        self.calls += 1
+    async def generate_response(self, **kwargs):
+        self.calls.append(kwargs)
         raise self.error_type("maintenance model rejected")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error_type", [RuntimeError, LLMContentInspectionError])
-async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_call_rings(
-    database,
-    tmp_path,
-    monkeypatch,
-    capture_project_log,
-    caplog,
-    error_type,  # noqa: F811
-):
-    memory = _RejectedModel(error_type)
-    maintenance = CognitiveMaintenanceSkill({}, llm_service=None, memory=memory)
+@asynccontextmanager
+async def _maintenance_handoff(database, maintenance):
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(
@@ -69,8 +62,6 @@ async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_cal
             )
         ),
     )
-    metrics = ObservabilityService({"db_path": str(tmp_path / "metrics.sqlite3")})
-    monkeypatch.setattr(stage_timing, "get_observability_service", lambda: metrics)
     repository = InMemoryCallSessionRepository()
     stages = make_stage_manager(
         get_agent=lambda _: agent,
@@ -79,42 +70,116 @@ async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_cal
         call_sessions=repository,
         call_output_sink=output_sink(_Transport()),
     )
-    connection, chat = await connected(stages, user="u")
-    context = chat.context
-    await context.conversation.append((entry(1),))
-    capture_project_log("src.agent.facade")
-    capture_project_log(chat._logger.name)
     try:
+        connection, chat = await connected(stages, user="u")
+        context = chat.context
+        await context.conversation.append((entry(1), entry(2)))
         await stages.prepare_call_transition(connection, character_id="luotianyi", client_request_id="request-1")
         call = await stages.try_to_get_stage(
             stage_type="call", user_id="u", character_id="luotianyi", client_request_id="request-1"
         )
         await call.start()
         result = await chat.terminate(StageEndReason.SWITCH)
-        assert call.state is CallState.RINGING
         record = repository.find_by_request("request-1")
+        assert call.state is CallState.RINGING
         assert record.state is CallState.RINGING and record.end_reason is None
-        assert result.finalization_error == "interaction ending maintenance failed"
         assert result.resources_released and result.cleanup_error is None
         with pytest.raises(RuntimeError, match="已经释放"):
             context.conversation.read()
-        assert memory.calls == 1
-        assert database.get_cognitive_maintenance_progress("u", character_id="luotianyi") is None
-        spans = metrics.get_recent_pipeline_spans(trace_id=f"stage:{chat.interaction_id}")
-        by_name = {span["span_name"]: span for span in spans}
-        assert by_name["agent.cognitive_maintenance"]["status"] == "error"
-        assert by_name["stage.termination.maintenance"]["status"] == "error"
-        assert by_name["stage.termination.total"]["status"] == "error"
-        assert by_name["stage.termination.total"]["metadata"]["resources_released"] is True
-        messages = "\n".join(record.getMessage() for record in caplog.records)
-        assert "Stage termination maintenance failed" in messages
-        assert error_type.__name__ in messages
-        # 真实 Agent 接听策略继续使本次通话接通，不仅是创建了一个 PREPARING 对象。
+        yield result, chat.interaction_id
         assert await call.connection_changed(True, 1)
         await _eventually(lambda: repository.find_by_request("request-1").state is CallState.ACTIVE)
         assert call.state is CallState.ACTIVE
     finally:
         await stages.close()
+
+
+def _profile_memory(database, model):
+    return Memory(
+        character_ids=frozenset({"luotianyi"}),
+        profile_store=database.user_store,
+        profile_updaters={"luotianyi": UserProfileUpdater(model)},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, LLMContentInspectionError])
+async def test_profile_model_rejection_warns_and_advances_progress_before_connecting(
+    database,
+    monkeypatch,
+    capture_project_log,
+    caplog,
+    error_type,  # noqa: F811
+):
+    model = _RejectedModel(error_type)
+    memory = _profile_memory(database, model)
+    proposals = []
+    propose = memory.propose_user_profile
+
+    async def record_proposal(*args, **kwargs):
+        result = await propose(*args, **kwargs)
+        proposals.append(result)
+        return result
+
+    monkeypatch.setattr(memory, "propose_user_profile", record_proposal)
+    capture_project_log("UserProfileUpdater")
+    maintenance = CognitiveMaintenanceSkill({}, llm_service=None, memory=memory)
+    async with _maintenance_handoff(database, maintenance) as (result, _):
+        assert result.finalization_error is None
+        [call] = model.calls
+        assert call["current_profile"] == "画像" and "消息2" in call["history"]
+        assert proposals == [None]
+        assert database.user_store.read_profile_description("u") == "画像"
+        assert database.get_cognitive_maintenance_progress("u", character_id="luotianyi") == "2"
+        assert any(
+            record.levelname == "WARNING" and "User profile update LLM call failed" in record.getMessage()
+            for record in caplog.records
+        )
+
+
+@pytest.mark.asyncio
+async def test_real_maintenance_failure_keeps_progress_and_error_spans_while_call_rings(
+    database,
+    tmp_path,
+    monkeypatch,
+    capture_project_log,
+    caplog,  # noqa: F811
+):
+    model = _RejectedModel(RuntimeError)
+
+    async def keep_profile(**kwargs):
+        return "无需更新"
+
+    memory = _profile_memory(database, SimpleNamespace(generate_response=keep_profile))
+    models = SimpleNamespace(register_llm_module=lambda name, config: model)
+    config = {
+        "conversation_compaction": {
+            "raw_conversation_context_limit": 1,
+            "not_zip_conversation_count": 0,
+            "llm_module": {},
+        }
+    }
+    maintenance = CognitiveMaintenanceSkill(config, llm_service=models, memory=memory)
+    metrics = ObservabilityService({"db_path": str(tmp_path / "metrics.sqlite3")})
+    monkeypatch.setattr(stage_timing, "get_observability_service", lambda: metrics)
+    capture_project_log("src.agent.facade")
+    capture_project_log(ChatStage.__module__)
+    try:
+        async with _maintenance_handoff(database, maintenance) as (result, interaction_id):
+            assert result.finalization_error == "interaction ending maintenance failed"
+            [call] = model.calls
+            assert "消息2" in call["recent_conversation"]
+            assert database.get_cognitive_maintenance_progress("u", character_id="luotianyi") is None
+            spans = metrics.get_recent_pipeline_spans(trace_id=f"stage:{interaction_id}")
+            by_name = {span["span_name"]: span for span in spans}
+            assert by_name["agent.cognitive_maintenance"]["status"] == "error"
+            assert by_name["stage.termination.maintenance"]["status"] == "error"
+            assert by_name["stage.termination.total"]["status"] == "error"
+            assert by_name["stage.termination.total"]["metadata"]["resources_released"] is True
+            messages = "\n".join(record.getMessage() for record in caplog.records)
+            assert "Stage termination maintenance failed" in messages
+            assert "RuntimeError" in messages
+    finally:
         metrics.close()
 
 

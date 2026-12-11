@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from src.agent.context.models import UserContextSnapshot
@@ -18,6 +18,30 @@ from ._streaming_reply_parser import StreamingReplyParser
 
 class ReplyPromptCapacityError(ValueError):
     """完整回复提示超过配置允许的容量。"""
+
+
+@dataclass(frozen=True)
+class ReplyPromptCapacity:
+    measured: int
+    effective_limit: int
+    headroom: int
+    model_context_window: int
+    output_reserve: int
+
+
+def measure_reply_prompt_capacity(resource: ReplyResources, prompt: dict, count_tokens) -> ReplyPromptCapacity:
+    """渲染并计量发送给模型的完整提示，同时计入实际生效的输出预留。"""
+    config = resource.config
+    measured = count_tokens(resource.llm.prompt_template.render(**prompt))
+    window = config.get("model_context_window", 128_000)
+    params = getattr(resource.llm, "params", {})
+    reserve = max(
+        config.get("reply_output_reserve", 8192),
+        params.get("max_tokens") or 0,
+        params.get("max_completion_tokens") or 0,
+    )
+    limit = min(config.get("reply_prompt_limit", window), window - reserve)
+    return ReplyPromptCapacity(measured, limit, limit - measured, window, reserve)
 
 
 class ReplySkill:
@@ -52,6 +76,32 @@ class ReplySkill:
     def expression_for_tone(self, character_id: str, tone: str) -> tuple[str, str]:
         """复用角色语气映射，返回表情及语音合成语气，不生成回复。"""
         return self._resources[character_id]._get_expressions_and_tts_tone(tone)
+
+    def measure_prompt_capacity(
+        self,
+        character_id: str,
+        *,
+        reply_topic: str,
+        user_context: UserContextSnapshot,
+        conversation_history: str,
+        current_time: str,
+        memory_hits: list[str] | None = None,
+        singing_context: tuple[SingingCatalogDisplay, ...] | None = None,
+    ) -> ReplyPromptCapacity:
+        """用生产聊天模板计量固定输入，可保留超限后的负余量。"""
+        resource = self._resources[character_id]
+        prompt = self._prompt(
+            resource,
+            "chat",
+            user_context,
+            reply_topic,
+            conversation_history,
+            None,
+            memory_hits,
+            self._singing_context(singing_context),
+            current_time=current_time,
+        )
+        return measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
 
     async def generate(
         self,
@@ -123,7 +173,7 @@ class ReplySkill:
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
-    def _prompt(resource, scene, user, topic, history, facts, memories, singing_context):
+    def _prompt(resource, scene, user, topic, history, facts, memories, singing_context, *, current_time=None):
         return asdict(
             resource.prompt_assembler.build(
                 scene=scene,
@@ -138,22 +188,18 @@ class ReplySkill:
                 fact_hits=facts,
                 memory_hits=memories,
                 singing_context=singing_context,
+                current_time=current_time,
             )
         )
 
     def _check_capacity(self, character_id, resource, prompt):
-        config = resource.config
-        measured = self._count_tokens(resource.llm.prompt_template.render(**prompt))
-        window = config.get("model_context_window", 128_000)
-        reserved = config.get("reply_output_reserve", 8192)
-        params = getattr(resource.llm, "params", {})
-        reserved = max(reserved, params.get("max_tokens") or 0, params.get("max_completion_tokens") or 0)
-        limit = min(config.get("reply_prompt_limit", window), window - reserved)
-        if measured > limit:
+        capacity = measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
+        if capacity.headroom < 0:
             model = resource.llm.llm_client.get_interface_info().get("model")
             message = (
                 f"回复提示超限 character={character_id} model={model} "
-                f"measured={measured} limit={limit} output_reserve={reserved}"
+                f"measured={capacity.measured} limit={capacity.effective_limit} "
+                f"output_reserve={capacity.output_reserve}"
             )
             get_logger(__name__).error(message)
             raise ReplyPromptCapacityError(message)

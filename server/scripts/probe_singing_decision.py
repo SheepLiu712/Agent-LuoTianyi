@@ -1,123 +1,229 @@
-"""使用 QWEN_API_KEY 运行 #489 的真实演唱请求识别样例并保留逐例证据。"""
+"""用生产唱歌决策技能采样四类意图，保留逐例结果与供应商计量。"""
 
 import argparse
 import asyncio
 import json
 import logging
-import math
 import os
 import sys
 import time
 from dataclasses import asdict
-from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+SERVER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SERVER))
 
+from scripts._probe_report import (
+    CASE_DIRECTORY,
+    compare_reports,
+    digest,
+    latency_ms,
+    new_report,
+    read_baseline,
+    read_cases,
+    validate_sampling,
+    write_report,
+)
 from src.agent.skills.cognitive.singing_decision import SingingDecisionSkill
 from src.infrastructure.models.service import LLMService
+from src.utils.helpers import apply_env_variables
 from src.utils.logger import get_logger
 
-CASES = [
-    ("指定歌曲", "请唱一首《普通DISCO》", "", True),
-    ("指定情感", "给我唱一首开心的歌吧", "", True),
-    ("随机点歌", "随便唱首歌给我听", "", True),
-    ("讨论歌曲", "这首歌的编曲挺有意思，我们聊聊它", "", False),
-    ("能力询问", "你会唱《普通DISCO》吗？", "", False),
-    ("明确拒绝", "今天不要唱歌了，陪我聊会天", "", False),
-    ("历史点歌", "我们来讨论明天的答辩", "用户：唱首歌。天依：刚才已经唱完了。", False),
-    ("历史取消", "不用唱了", "用户：唱一首开心的歌。天依：好。", False),
-    ("指代请求", "那就唱这首吧", "用户：你知道普通DISCO吗？天依：知道。", True),
-    ("引用他人", "朋友昨天对你说‘唱首歌’，那时你怎么回答的？", "", False),
-]
+DEFAULT_CASES = CASE_DIRECTORY / "singing_decision.json"
+MODULE_NAME = "SingingDecisionProbe"
+DIMENSIONS = ("wants_singing", "asks_singing_capability")
+CLASSES = ((True, False), (False, False), (False, True), (True, True))
+METRIC_KEYS = ("choice", "model", "request_id", "input_tokens", "provider_latency_ms")
 
 
 class MetricsCapture(logging.Handler):
-    """读取模块已有计量事件；不改变生产调用接口。"""
+    """只接收当前任务内此探针模块的一次调用计量。"""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.events: list[dict] = []
+    event: dict | None = None
+    task: asyncio.Task | None = None
 
     def emit(self, record: logging.LogRecord) -> None:
-        if hasattr(record, "decision_metrics"):
-            self.events.append(record.decision_metrics)
+        metrics = getattr(record, "decision_metrics", {})
+        if self.task is not None and metrics.get("module") == MODULE_NAME and asyncio.current_task() is self.task:
+            self.event = {key: metrics[key] for key in METRIC_KEYS if key in metrics}
+
+
+def _config(args):
+    if args.config:
+        config = apply_env_variables(json.loads(args.config.read_text(encoding="utf-8")))
+        name = config["agent_runtime"]["skills"]["singing_decision"]["decision"]["name"]
+        interface = config["llm_service"]["available_decision_models"][name].copy()
+    else:
+        name = "singing"
+        interface = {"api_key": os.environ["QWEN_API_KEY"], "model": "decision-model", "timeout_seconds": 30}
+    endpoint = args.endpoint or (
+        interface.get("endpoint") if args.config else os.environ.get("BAILIAN_DECISION_ENDPOINT")
+    )
+    if not endpoint or endpoint.startswith("$"):
+        raise ValueError("必须配置决策模型完整 Endpoint")
+    return name, {**interface, "endpoint": endpoint}
+
+
+def decision_summary(rows, planned: int) -> dict:
+    matrix = [[0] * 4 for _ in CLASSES]
+    counts = {name: {"negative": 0, "positive": 0, "false_positive": 0, "false_negative": 0} for name in DIMENSIONS}
+    completed = [row for row in rows if "result" in row]
+    for row in completed:
+        actual = row["actual_class"]
+        expected = row["expected"]
+        matrix[expected][actual] += 1
+        for name, want, predicted in zip(DIMENSIONS, CLASSES[expected], CLASSES[actual], strict=True):
+            stats = counts[name]
+            stats["positive" if want else "negative"] += 1
+            stats["false_positive"] += int(predicted and not want)
+            stats["false_negative"] += int(want and not predicted)
+    for stats in counts.values():
+        stats["false_positive_rate"] = stats["false_positive"] / stats["negative"] if stats["negative"] else None
+        stats["false_negative_rate"] = stats["false_negative"] / stats["positive"] if stats["positive"] else None
+    cost = [row["estimated_cost_cny"] for row in rows if row["estimated_cost_cny"] is not None]
+    return {
+        "passed": len(completed) == planned and all(row["passed"] for row in completed),
+        "planned": planned,
+        "completed": len(completed),
+        "failed": len(rows) - len(completed),
+        "unexecuted": planned - len(rows),
+        "correct": sum(row["passed"] for row in completed),
+        "confusion_matrix": matrix,
+        "class_order": [0, 1, 2, 3],
+        "dimensions": counts,
+        "local_latency": latency_ms(row["elapsed_ms"] for row in rows),
+        "provider_latency": latency_ms((row["metrics"] or {}).get("provider_latency_ms") for row in rows),
+        "metered_cost_cases": len(cost),
+        "estimated_cost_cny": sum(cost) if cost else None,
+    }
+
+
+def _validate_cases(cases):
+    for case in cases:
+        inputs, expected = case["input"], case["expected"]
+        if set(inputs) != {"message", "history"} or not all(isinstance(value, str) for value in inputs.values()):
+            raise ValueError(f"{case['id']} 需要字符串 message 和 history")
+        if not inputs["message"].strip() or type(expected) is not int or expected not in range(4):
+            raise ValueError(f"{case['id']} 需要非空 message 和 0 至 3 的分类预期")
+
+
+async def _sample(skill, capture, case, repeat, price):
+    inputs = case["input"]
+    row = {
+        "id": case["id"],
+        "repeat": repeat,
+        "input": inputs,
+        "input_sha256": digest(inputs),
+        "expected": case["expected"],
+        "passed": False,
+    }
+    capture.event = None
+    capture.task = asyncio.current_task()
+    start = time.perf_counter()
+    try:
+        result = asdict(await skill.decide(inputs["message"], conversation_history=inputs["history"]))
+        actual = CLASSES.index(tuple(result[name] for name in DIMENSIONS))
+        row.update(result=result, actual_class=actual, passed=actual == case["expected"], **result)
+    except Exception as error:
+        row["error_type"] = type(error).__name__
+        if isinstance(error, httpx.HTTPStatusError):
+            row["http_status"] = error.response.status_code
+    finally:
+        capture.task = None
+    metrics = capture.event
+    tokens = (metrics or {}).get("input_tokens")
+    row.update(
+        metrics=metrics,
+        estimated_cost_cny=tokens * price / 1_000_000 if tokens is not None else None,
+        elapsed_ms=round((time.perf_counter() - start) * 1000, 3),
+    )
+    return row
+
+
+def _legacy_baseline(baseline):
+    if "schema_version" in baseline or not all(
+        isinstance(row, dict)
+        and {"name", "message", "history", "expected"} <= row.keys()
+        and type(row["expected"]) is bool
+        for row in baseline["cases"]
+    ):
+        return None
+    _, cases = read_cases(DEFAULT_CASES)
+    known = {case["legacy_name"]: case["id"] for case in cases if "legacy_name" in case}
+    rows = [
+        {
+            "id": known.get(row["name"], row["name"]),
+            "repeat": 1,
+            "input_sha256": digest({"message": row["message"], "history": row["history"]}),
+            "wants_singing": row.get("result", {}).get("wants_singing"),
+        }
+        for row in baseline["cases"]
+    ]
+    return {"schema_version": 1, "probe": "singing-decision", "run": {"units": {}}, "cases": rows}
 
 
 async def run(args) -> dict:
-    service = LLMService(
-        {
-            "available_decision_models": {
-                "singing": {
-                    "endpoint": args.endpoint,
-                    "api_key": os.environ["QWEN_API_KEY"],
-                    "model": "decision-model",
-                    "timeout_seconds": 30,
-                }
-            }
-        }
+    validate_sampling(args.repeat, args.input_price)
+    version, cases = read_cases(args.cases)
+    _validate_cases(cases)
+    baseline = read_baseline(args.baseline) if args.baseline else None
+    name, interface = _config(args)
+    service = LLMService({"available_decision_models": {name: interface}})
+    skill = SingingDecisionSkill(service.register_decision_module(MODULE_NAME, {"decision": {"name": name}}))
+    public = {
+        "interface": name,
+        "model": interface["model"],
+        "timeout_seconds": interface.get("timeout_seconds", 30),
+        "provider_host": urlsplit(interface["endpoint"]).hostname,
+        "input_price_cny_per_million": args.input_price,
+    }
+    report = new_report(
+        "singing-decision", version, args.repeat, {"latency": "ms", "input": "provider_token", "cost": "CNY"}, public
     )
-    module = service.register_decision_module("SingingDecisionProbe", {"decision": {"name": "singing"}})
-    skill = SingingDecisionSkill(module)
+    await _collect(report["cases"], cases, args.repeat, args.input_price, skill)
+    report["summary"] = decision_summary(report["cases"], len(cases) * args.repeat)
+    if baseline is not None:
+        legacy = _legacy_baseline(baseline)
+        fields = ("wants_singing",) if legacy else (*DIMENSIONS, "actual_class", "elapsed_ms")
+        report["comparison"] = compare_reports(report, legacy or baseline, fields=fields, legacy=legacy is not None)
+    return report
+
+
+async def _collect(rows, cases, repeat, price, skill):
     capture = MetricsCapture()
     logger = get_logger("src.infrastructure.models.decision.module")
+    level = logger.level
+    logger.setLevel(min(logger.getEffectiveLevel(), logging.INFO))
     logger.addHandler(capture)
-    report = {
-        "time_utc": datetime.now(timezone.utc).isoformat(),
-        "model": "decision-model",
-        "endpoint": args.endpoint,
-        "input_price_cny_per_million": args.input_price,
-        "price_source": "https://help.aliyun.com/zh/model-studio/decision-model-stable",
-        "cost_note": "按输入量与指定单价估算，不是账单结算；失败请求费用未知。",
-        "cases": [],
-    }
     try:
-        for name, message, history, expected in CASES:
-            started = time.perf_counter()
-            row = {"name": name, "message": message, "history": history, "expected": expected}
-            try:
-                result = await skill.decide(message, conversation_history=history)
-                metrics = capture.events[-1]
-                row.update(
-                    {
-                        "result": asdict(result),
-                        "metrics": metrics,
-                        "passed": result.wants_singing == expected,
-                        "estimated_cost_cny": metrics["input_tokens"] * args.input_price / 1000000,
-                    }
-                )
-            except Exception as exc:
-                row.update({"error_type": type(exc).__name__, "passed": False, "estimated_cost_cny": None})
-                if isinstance(exc, httpx.HTTPStatusError):
-                    row["http_status"] = exc.response.status_code
-                row["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
-                report["cases"].append(row)
-                report["remaining_cases"] = len(CASES) - len(report["cases"])
-                break  # 认证或协议错误不重复计费探测，不伪造后续结果。
-            row["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
-            report["cases"].append(row)
+        for index in range(1, repeat + 1):
+            for case in cases:
+                row = await _sample(skill, capture, case, index, price)
+                rows.append(row)
+                if "error_type" in row:
+                    return
     finally:
         logger.removeHandler(capture)
-    report["passed"] = len(report["cases"]) == len(CASES) and all(r["passed"] for r in report["cases"])
-    report["estimated_success_cost_cny"] = sum(r["estimated_cost_cny"] or 0 for r in report["cases"])
-    return report
+        logger.setLevel(level)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--endpoint", default=os.environ.get("BAILIAN_DECISION_ENDPOINT"))
-    parser.add_argument("--input-price", type=float, required=True, help="所在地域每百万输入 token 的人民币单价")
+    parser.add_argument("--endpoint")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--cases", type=Path, default=DEFAULT_CASES)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--input-price", type=float, required=True, help="每百万输入 token 的人民币单价")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if not args.endpoint or not math.isfinite(args.input_price) or args.input_price < 0:
-        parser.error("必须提供决策模型完整 Endpoint 及有效单价")
     report = asyncio.run(run(args))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"passed": report["passed"], "cases": len(report["cases"])}))
-    if not report["passed"]:
+    write_report(args.output, report)
+    print(json.dumps({"passed": report["summary"]["passed"], "cases": len(report["cases"])}))
+    if not report["summary"]["passed"]:
         raise SystemExit(1)
 
 
