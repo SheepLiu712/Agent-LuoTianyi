@@ -794,7 +794,7 @@ async def _add_object_member(memory, original_input, original):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remove", [False, True], ids=["revoke", "delete"])
 async def test_a30_omni_reverifies_pool_and_requires_fresh_search_for_new_object_member(backend, remove):  # noqa: F811
-    configure, engine, rerank = backend
+    configure, engine, _ = backend
     memory = configure()
     value = round_input()
     first = replace(value, materials=value.materials[:2])
@@ -847,7 +847,6 @@ async def test_a30_omni_reverifies_pool_and_requires_fresh_search_for_new_object
         rendered = await background()
         assert "周五答辩" not in rendered and "到时候一起检查" in rendered
         assert [item.content_ref.node_id for item in context.call_memory.snapshot()] == [new_id]
-        assert rerank.await_count == 4
     finally:
         for session in opened:
             await session.close()

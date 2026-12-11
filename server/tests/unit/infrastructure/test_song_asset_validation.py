@@ -1,13 +1,15 @@
 import json
 import wave
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from io import BytesIO
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from src.agent.skills.expression.singing import EmptySongAudioError
 from src.agent.skills.expression.singing.manager import SingingManager
+from src.domain.music_type import SongSegment
 from src.infrastructure.media.song_asset_validation import playable_segments
 
 
@@ -43,7 +45,38 @@ def test_song_catalog_advertises_only_segments_that_can_render(tmp_path):
     assert [part.description for part in manager.all_songs["部分可唱"].segments] == ["副歌"]
     with pytest.raises(EmptySongAudioError):
         manager.get_song_segment("部分可唱", "越界")
-    assert manager.get_song_segment("部分可唱", "副歌").startswith(b"RIFF")
+    with wave.open(BytesIO(manager.get_song_segment("部分可唱", "副歌"))) as audio:
+        assert audio.getnframes() > 0
+
+
+def test_catalog_skips_empty_intervals_without_consuming_names(tmp_path):
+    segments = [
+        {"description": "起点为零", "start_time": 0, "end_time": 0.0005},
+        {"description": "跨毫秒", "start_time": 0.0011, "end_time": 0.0018},
+        {"description": "跨毫秒", "start_time": 0.0018, "end_time": 0.0021},
+    ]
+    write_song(tmp_path, "短唱段", segments)
+    manager = SingingManager({"resource_path": str(tmp_path)})
+    assert [part.start_time for part in manager.all_songs["短唱段"].segments] == [0.0018]
+    with wave.open(BytesIO(manager.get_song_segment("短唱段", "跨毫秒"))) as audio:
+        assert audio.getnframes() > 0
+
+
+def test_tail_clipping_can_leave_empty_millisecond_interval(tmp_path, monkeypatch):
+    from src.infrastructure.media import song_asset_validation
+
+    segments = [{"description": "裁尾", "start_time": 1.0001, "end_time": 1.1}]
+    directory = write_song(tmp_path, "短尾段", segments)
+    monkeypatch.setattr(song_asset_validation, "audio_duration_seconds", lambda *args, **kwargs: 1.0005)
+    assert playable_segments(segments, directory / "短尾段.mp3") == []
+
+
+@pytest.mark.parametrize("start,end", [(0, 0.0005), (2, 2.1)])
+def test_render_rejects_zero_frames_even_without_catalog_filter(tmp_path, start, end):
+    write_song(tmp_path, "原曲", [{"description": "副歌", "start_time": 0, "end_time": 1}])
+    manager = SingingManager({"resource_path": str(tmp_path)})
+    with pytest.raises(EmptySongAudioError):
+        manager._render_segment_audio(manager.all_songs["原曲"], SongSegment("无帧", start, end, []))
 
 
 def test_asset_validation_rejects_duplicate_and_missing_audio(tmp_path):
