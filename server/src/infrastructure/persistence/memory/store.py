@@ -26,6 +26,7 @@ from .records import (
     KeywordHit,
     MemorySnapshot,
     MemoryWriteBatch,
+    ObjectRow,
     SongRecord,
     StoredWriteResult,
     VectorHit,
@@ -184,6 +185,18 @@ class MemoryStore:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
         return await asyncio.to_thread(self._sql.snapshot)
 
+    async def read_contents_and_objects(self, content_ids: set[str]) -> tuple[list[ObjectRow], list[ContentRow]]:
+        """按候选内容标识读取当前正本及所属对象，供选择复核。"""
+        return await asyncio.to_thread(self._sql.read_contents_and_objects, content_ids)
+
+    async def read_recalled(
+        self, content_ids: set[str], *, include_related: bool, event_id: str | None
+    ) -> MemorySnapshot:
+        """读取当前命中、目标活动及所需关联材料，供召回后复核。"""
+        return await asyncio.to_thread(
+            self._sql.read_recalled, content_ids, include_related=include_related, event_id=event_id
+        )
+
     async def delete_personal_memory(self, user_id: str) -> int:
         """在删除正本前清除投影，失败保留正本供重试定位片段。"""
         return await complete_owned(
@@ -239,9 +252,7 @@ class MemoryStore:
         keyword_limit: int,
     ) -> tuple[list[VectorHit], list[KeywordHit]]:
         """核验所需索引后执行双路召回；不在存储层融合名次。"""
-        snapshot = await self.snapshot()
-        rows = [r for r in snapshot.chunks if r["id"] in allowed_chunk_ids]
-        nodes = [n for n in snapshot.contents if n["id"] in {r["content_id"] for r in rows}]
+        rows, nodes, corpus = await asyncio.to_thread(self._sql.read_recall, allowed_chunk_ids)
         if {r["id"] for r in rows} != allowed_chunk_ids or any(r["index_state"] != "ready" for r in rows):
             raise IndexConfigurationConflict("requested projection is not ready")
         if any(n["index_state"] != "ready" for n in nodes):
@@ -254,7 +265,7 @@ class MemoryStore:
             raise ValueError("query embedding response must contain exactly one vector")
         vector = normalize(response[0], self._config.dimensions)
         hits = await asyncio.to_thread(self._vector_index.query, vector, allowed_chunk_ids, vector_limit)
-        ready = [r for r in snapshot.chunks if r["index_state"] == "ready"]
+        ready = [r for r in corpus if r["index_state"] == "ready"]
         lexical = BM25Index(ready).search(query, allowed_chunk_ids, keyword_limit)
         return hits, lexical
 
@@ -262,9 +273,7 @@ class MemoryStore:
         """核验将交付正文的向量存在性；关联读取也不掩盖投影损坏。"""
         if not content_ids:
             return
-        snapshot = await self.snapshot()
-        nodes = [n for n in snapshot.contents if n["id"] in content_ids]
-        rows = [r for r in snapshot.chunks if r["content_id"] in content_ids]
+        nodes, rows = await asyncio.to_thread(self._sql.read_content_projections, content_ids)
         if {n["id"] for n in nodes} != content_ids or {r["content_id"] for r in rows} != content_ids:
             raise IndexConfigurationConflict("content or projection missing")
         if any(n["index_state"] != "ready" for n in nodes) or any(r["index_state"] != "ready" for r in rows):

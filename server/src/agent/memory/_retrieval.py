@@ -196,7 +196,7 @@ async def retrieve(
     if not query.text.strip():
         await store.verify_contents(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
-    latest = await store.snapshot()
+    latest = await store.read_recalled(set(direct), include_related=association == "context", event_id=query.event_id)
     objects, allowed = permitted(latest, access, query)
     direct = [
         key for key in direct if key in allowed and matches(allowed[key], objects[allowed[key]["object_id"]], query)

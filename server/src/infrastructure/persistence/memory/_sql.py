@@ -1,5 +1,7 @@
 """统一存储入口内部的同步 SQL 事务，不由 Agent 直接调用。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import cast
 
 from sqlalchemy import Connection, Engine, select, update
@@ -9,11 +11,22 @@ from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import AcceptanceRow, ChunkRow, ContentRow, LexicalProjection, MemorySnapshot, ObjectRow
 from .schema import acceptances, check_schema, chunks, contents, enable_foreign_keys, objects
 
+SQLITE_IN_LIMIT = 999
+
+
+def _rows_by_ids(db: Connection, column, ids: set[str]) -> list[dict]:
+    ordered_ids = sorted(ids)
+    rows = []
+    for offset in range(0, len(ordered_ids), SQLITE_IN_LIMIT):
+        batch = ordered_ids[offset : offset + SQLITE_IN_LIMIT]
+        rows.extend(dict(row) for row in db.execute(select(column.table).where(column.in_(batch))).mappings())
+    return sorted(rows, key=lambda row: row["id"])
+
 
 class SqlMemoryStore:
     """管理接纳正本事务及索引完成事务，仅供统一 MemoryStore 内部调用。
 
-    内部操作为 accept 和 finish_index，均为同步阻塞方法；异步调用方
+    读写操作均为同步阻塞方法；异步调用方
     应在线程中执行。业务结构、权限及正式材料完整性在上游保证，本类负责
     SQL 约束、接纳冲突和持久化一致性。每次操作独立管理连接与事务，异常
     向上传播且事务回滚；不执行模型请求或 Chroma 操作，也不接管引擎生命周期。
@@ -139,16 +152,61 @@ class SqlMemoryStore:
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
-    def snapshot(self) -> MemorySnapshot:
+    @contextmanager
+    def _read(self) -> Iterator[Connection]:
         """显式开启 SQLite 读事务，避免多张表读取跨越写入提交。"""
         with self.engine.connect() as db:
             db.exec_driver_sql("BEGIN")
             self._check_config(db)
+            yield db
+
+    def snapshot(self) -> MemorySnapshot:
+        with self._read() as db:
             return MemorySnapshot(
                 [cast(ObjectRow, dict(r)) for r in db.execute(select(objects).order_by(objects.c.id)).mappings()],
                 [cast(ContentRow, dict(r)) for r in db.execute(select(contents).order_by(contents.c.id)).mappings()],
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
+
+    def read_recall(self, allowed_chunk_ids: set[str]) -> tuple[list[ChunkRow], list[ContentRow], list[ChunkRow]]:
+        """读取全库片段供关键词统计，仅读取授权召回片段对应的正文。"""
+        with self._read() as db:
+            corpus = [cast(ChunkRow, dict(row)) for row in db.execute(select(chunks).order_by(chunks.c.id)).mappings()]
+            rows = [row for row in corpus if row["id"] in allowed_chunk_ids]
+            content_ids = {row["content_id"] for row in rows}
+            nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
+            return rows, nodes, corpus
+
+    def read_contents_and_objects(self, content_ids: set[str]) -> tuple[list[ObjectRow], list[ContentRow]]:
+        """在选择复核的同一读事务内读取候选及其实际所属对象。"""
+        with self._read() as db:
+            nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
+            owners = {row["object_id"] for row in nodes}
+            return cast(list[ObjectRow], _rows_by_ids(db, objects.c.id, owners)), nodes
+
+    def read_recalled(self, content_ids: set[str], *, include_related: bool, event_id: str | None) -> MemorySnapshot:
+        """从新读事务取得命中、关联材料及同一时点的片段状态。"""
+        with self._read() as db:
+            nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
+            object_ids = {row["object_id"] for row in nodes}
+            owner_ids = object_ids
+            if event_id is not None:
+                event_rows = db.execute(
+                    select(objects.c.id).where(objects.c.kind == "citywalk", objects.c.source_record_id == event_id)
+                ).scalars()
+                owner_ids = object_ids.union(event_rows)
+            owners = cast(list[ObjectRow], _rows_by_ids(db, objects.c.id, owner_ids))
+            if include_related:
+                nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.object_id, object_ids))
+            fragments = cast(list[ChunkRow], _rows_by_ids(db, chunks.c.content_id, {row["id"] for row in nodes}))
+            return MemorySnapshot(owners, nodes, fragments)
+
+    def read_content_projections(self, content_ids: set[str]) -> tuple[list[ContentRow], list[ChunkRow]]:
+        """读取交付内容及全部对应片段，供索引核验。"""
+        with self._read() as db:
+            nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
+            fragments = cast(list[ChunkRow], _rows_by_ids(db, chunks.c.content_id, content_ids))
+            return nodes, fragments
 
 
 def prepare_object(db, obj, acceptance, nodes, dynamic_reply):
