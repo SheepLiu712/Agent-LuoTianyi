@@ -13,11 +13,11 @@ from src.infrastructure.persistence.memory.chroma_index import initialize_index
 from src.infrastructure.persistence.memory.chunking import fragment_row, split_content
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, initialize_schema, objects
 from src.infrastructure.persistence.memory.store import MemoryStore
-from src.infrastructure.persistence.song_knowledge import Song, open_song_database
+from src.infrastructure.persistence.song_knowledge import Song, migrate_song_database, open_song_database
 
 from .mapping import stable_row
 from .plan import compile_plan, ordered_contents, report
-from .sources import digest, ensure_isolated, read_sql, source_info
+from .sources import digest, ensure_isolated, read_sql, source_info, sqlite_sidecars
 
 
 def target_files(target):
@@ -33,8 +33,13 @@ def target_files(target):
 def check_outputs(sources, work, target):
     paths = target_files(target)
     reports = [work / name for name in ("plan.json", "summary.json", "issues.jsonl", "dispositions.jsonl")]
-    ensure_isolated(sources, work, target, *paths.values(), *reports)
-    for path in [*paths.values(), *reports, paths["index"] / "chroma", paths["index"] / "index.json"]:
+    chroma = paths["index"] / "chroma"
+    vector_database = chroma / "chroma.sqlite3"
+    databases = [paths["business"], paths["songs"], paths["memory"], vector_database]
+    sidecars = [sidecar for db in databases for sidecar in sqlite_sidecars(db)]
+    outputs = [*paths.values(), *reports, *sidecars, chroma, vector_database, paths["index"] / "index.json"]
+    ensure_isolated(sources, work, *outputs)
+    for path in outputs:
         if path.is_symlink():
             raise ValueError(f"迁移输出不能是符号链接：{path}")
     if {path.resolve() for path in reports}.intersection(path.resolve() for path in paths.values()):
@@ -76,6 +81,7 @@ def prepare_target(plan, sources, paths):
     copy_database(sources.songs, paths["songs"])
     if source_info(sources) != plan.manifest["sources"]:
         raise RuntimeError("源快照在复制期间发生变化")
+    migrate_song_database(paths["songs"])
 
 
 def fragments_for(nodes, config):

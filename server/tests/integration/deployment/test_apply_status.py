@@ -12,28 +12,27 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from integration.deployment.test_database_schema_version import prepare_song_source
 from integration.deployment.test_release_build import CLI, SERVER, build, create_release_repo, git
 
 
-def initialize_databases(root, manifest):
+def initialize_databases(root, manifest, main_version):
     for kind, requirement in manifest["databases"].items():
-        source = "database/sql_database.py" if kind == "main" else "song_knowledge.py"
+        path = root / requirement["path"]
+        if kind == "songs":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            prepare_song_source(path, 1, "full")
+            continue
         spec = importlib.util.spec_from_file_location(
-            "deployment_" + kind, SERVER / "src/infrastructure/persistence" / source
+            "deployment_main", SERVER / "src/infrastructure/persistence/database/sql_database.py"
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        path = root / requirement["path"]
-        if kind == "main":
-            module.init_sql_db(str(path.parent), path.name)
-        else:
-            module.init_song_db({"db_folder": str(path.parent), "db_file": path.name})
+        module.init_sql_db(str(path.parent), path.name)
         module.engine.dispose()
-        with closing(sqlite3.connect(path)) as connection:
-            if kind == "main":
-                connection.execute("INSERT INTO users(uuid, username, password) VALUES('u', 'kept', 'hash')")
-            connection.execute("PRAGMA user_version=0")
-            connection.commit()
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute("INSERT INTO users(uuid, username, password) VALUES('u', 'kept', 'hash')")
+            connection.execute(f"PRAGMA user_version={main_version}")
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +50,12 @@ def release_package(tmp_path_factory):
 
 
 @pytest.fixture
-def deployment(tmp_path, release_package, monkeypatch):
+def main_version(request):
+    return getattr(request, "param", 1)
+
+
+@pytest.fixture
+def deployment(tmp_path, release_package, monkeypatch, main_version):
     monkeypatch.syspath_prepend(str(CLI.parent / "release"))
     monkeypatch.syspath_prepend(str(SERVER))
     import apply as executor
@@ -81,10 +85,10 @@ def deployment(tmp_path, release_package, monkeypatch):
     (environment / "bin").mkdir(parents=True)
     (environment / "bin/python").write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n')
     (environment / "bin/python").chmod(0o755)
-    initialize_databases(root, manifest)
+    initialize_databases(root, manifest, main_version)
     config = tmp_path / "deploy.toml"
     config.write_text(
-        f'[instances.test]\nroot = "{root}"\nservice = "test.service"\n'
+        f'[instances.test]\nroot = "{root.as_posix()}"\nservice = "test.service"\n'
         'health_url = "http://127.0.0.1:12345/admin/api/health"\n'
         'admin_url = "http://127.0.0.1:12345/admin"\n'
     )
@@ -146,9 +150,23 @@ def deployment(tmp_path, release_package, monkeypatch):
     return executor, plan, status, root, config, package, out, controller, manifest
 
 
-def test_apply_migrates_preserves_credentials_and_records_verified_success(deployment):
+@pytest.mark.parametrize("main_version", [1, 0], indirect=True, ids=["songs-only", "main-and-songs"])
+def test_apply_migrates_preserves_credentials_and_records_verified_success(deployment, main_version):
     executor, _, observer, root, config, _, out, controller, manifest = deployment
-    result, code = executor.apply(out)
+    requested = json.loads(out.read_text(encoding="utf-8"))["migrations"]
+    expected = [("main", 0, 1), ("songs", 1, 2)] if main_version == 0 else [("songs", 1, 2)]
+    assert [(item["kind"], item["from"], item["to"]) for item in requested] == expected
+    songs = root / manifest["databases"]["songs"]["path"]
+    with closing(sqlite3.connect(songs)) as connection:
+        assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        connection.execute("PRAGMA wal_autocheckpoint=0")
+        connection.execute(
+            "INSERT INTO songs (uuid, name, safe_name, introduction, lyrics, index_state, memory_object_id) "
+            "VALUES ('wal-song', 'song', 'song', 'intro', 'committed in WAL', 'pending', 'object')"
+        )
+        connection.commit()
+        assert songs.with_name(songs.name + "-wal").stat().st_size > 0
+        result, code = executor.apply(out)
     assert code == 0, result
     assert result["outcome"] == "succeeded"
     assert controller.stops == controller.starts == 1
@@ -159,8 +177,19 @@ def test_apply_migrates_preserves_credentials_and_records_verified_success(deplo
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
         assert connection.execute("SELECT username FROM users WHERE uuid='u'").fetchone() == ("kept",)
     backup = Path(result["backup"])
-    with closing(sqlite3.connect(backup / "main.sqlite")) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    if main_version == 0:
+        with closing(sqlite3.connect(backup / "main.sqlite")) as connection:
+            assert connection.execute("PRAGMA user_version").fetchone() == (0,)
+            assert connection.execute("SELECT username FROM users WHERE uuid='u'").fetchone() == ("kept",)
+    else:
+        assert not (backup / "main.sqlite").exists()
+    (standalone_backup,) = songs.parent.glob(songs.name + ".schema-1-backup-*")
+    for path, version in ((songs, 2), (backup / "songs.sqlite", 1), (standalone_backup, 1)):
+        with closing(sqlite3.connect(path)) as connection:
+            assert connection.execute("PRAGMA user_version").fetchone() == (version,)
+            assert connection.execute(
+                "SELECT lyrics, index_state, memory_object_id FROM songs WHERE uuid='wal-song'"
+            ).fetchone() == ("committed in WAL", "pending", "object")
     state = observer.status(config, "test")
     assert state["healthy"] and state["actual_release"] == result["target_release"]
     assert state["last_success"]["release_id"] == result["target_release"]
@@ -168,6 +197,67 @@ def test_apply_migrates_preserves_credentials_and_records_verified_success(deplo
     repeated, code = executor.apply(out)
     assert code == 0 and repeated["outcome"] == "unchanged"
     assert controller.stops == 1
+
+
+@pytest.mark.parametrize("activity", ["continuous", "wal-disappears", "wal-created"])
+def test_wal_activity_during_post_health_schema_checks_keeps_service_running(deployment, monkeypatch, activity):
+    from src.utils import database_schema
+
+    executor, _, observer, root, config, _, out, controller, manifest = deployment
+    main = root / manifest["databases"]["main"]["path"]
+    wal = main.with_name(main.name + "-wal")
+    accepted = False
+    commits = 0
+    copy_file = shutil.copyfile
+    connect = database_schema.connect_read_only
+
+    with closing(sqlite3.connect(main)) as writer:
+
+        def commit_user_change():
+            nonlocal commits
+            commits += 1
+            writer.execute("UPDATE users SET username=? WHERE uuid='u'", (f"healthy-{commits}",))
+            writer.commit()
+
+        def healthy(*args):
+            nonlocal accepted
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            if activity != "wal-created":
+                commit_user_change()
+            else:
+                assert not wal.exists()
+            accepted = True
+            return {"healthy": True}
+
+        def copy_while_writing(source, target, *args, **kwargs):
+            result = copy_file(source, target, *args, **kwargs)
+            if accepted and source == wal:
+                if activity == "wal-disappears":
+                    writer.close()
+                    assert not wal.exists()
+                elif activity == "continuous":
+                    commit_user_change()
+            return result
+
+        def open_before_first_commit(path, *, immutable=False):
+            connection = connect(path, immutable=immutable)
+            if accepted and activity == "wal-created" and path == main and immutable:
+                commit_user_change()
+            return connection
+
+        monkeypatch.setattr(executor, "await_healthy", healthy)
+        monkeypatch.setattr(database_schema.shutil, "copyfile", copy_while_writing)
+        monkeypatch.setattr(database_schema, "connect_read_only", open_before_first_commit)
+        operation, code = executor.apply(out)
+        assert code == 0 and operation["outcome"] == "succeeded", operation
+        assert commits > 1 if activity == "continuous" else commits == 1
+        assert controller.stops == controller.starts == 1 and controller.active
+
+    with closing(sqlite3.connect(main)) as reader:
+        assert reader.execute("SELECT username FROM users WHERE uuid='u'").fetchone() == (f"healthy-{commits}",)
+    state = observer.status(config, "test")
+    assert state["healthy"] and state["actual_release"] == operation["target_release"]
+    assert state["last_success"]["release_id"] == operation["target_release"]
 
 
 @pytest.mark.parametrize("change", ["package", "credentials", "mapping", "schema"])
@@ -257,7 +347,7 @@ def test_online_preparation_failure_leaves_old_service_running(deployment, monke
 
 
 def test_migration_failure_retains_backup_without_switching(deployment, monkeypatch):
-    executor, _, _, root, _, _, out, controller, _ = deployment
+    executor, _, _, root, _, _, out, controller, manifest = deployment
     from deployment_state import DeploymentError
 
     def fail(*args):
@@ -268,6 +358,10 @@ def test_migration_failure_retains_backup_without_switching(deployment, monkeypa
     assert code == 5 and Path(result["backup"]).exists()
     assert not controller.active and controller.starts == 0
     assert (root / "current").resolve().name == "old"
+    songs = root / manifest["databases"]["songs"]["path"]
+    for path in (songs, Path(result["backup"]) / "songs.sqlite"):
+        with closing(sqlite3.connect(path)) as connection:
+            assert connection.execute("PRAGMA user_version").fetchone() == (1,)
 
 
 def test_runtime_lock_refuses_migration(deployment):
@@ -294,7 +388,7 @@ def test_assets_can_be_prepared_from_verified_local_source(deployment):
     executor, planner, _, root, config, package, _, controller, _ = deployment
     source = root.parent / "asset-source"
     (root / "assets/test").rename(source)
-    config.write_text(config.read_text() + f'asset_source = "{source}"\n')
+    config.write_text(config.read_text() + f'asset_source = "{source.as_posix()}"\n')
     out = root.parent / "asset-plan.json"
     report = planner.plan(package, config, "test", out)
     assert report["executable"]
@@ -318,10 +412,11 @@ def test_apply_reuses_verified_offline_backup_without_copying_again(deployment):
     source_files = {str(p.relative_to(root)): file_digest(p) for p in (root / "config").rglob("*") if p.is_file()}
     for kind, requirement in manifest["databases"].items():
         path = root / requirement["path"]
-        with closing(sqlite3.connect(path)) as source, closing(
-            sqlite3.connect(existing / (kind + ".sqlite"))
-        ) as target:
-            source.execute("PRAGMA user_version=1")
+        with (
+            closing(sqlite3.connect(path)) as source,
+            closing(sqlite3.connect(existing / (kind + ".sqlite"))) as target,
+        ):
+            source.execute(f"PRAGMA user_version={requirement['version']}")
             source.commit()
             source.backup(target)
             target.execute("PRAGMA journal_mode=DELETE")
@@ -343,4 +438,4 @@ def test_apply_reuses_verified_offline_backup_without_copying_again(deployment):
     assert code == 0, result
     assert result["backup"] == str(existing)
     assert not (root / "deployments/backups").exists()
-    assert not list((root / "data").rglob("*.schema-0-backup-*"))
+    assert not list((root / "data").rglob("*.schema-*-backup-*"))

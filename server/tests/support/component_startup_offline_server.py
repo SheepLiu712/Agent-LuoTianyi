@@ -10,7 +10,6 @@ import os
 import secrets
 import shutil
 import socket
-import sqlite3
 import sys
 import wave
 import weakref
@@ -73,6 +72,8 @@ def _rewrite_models(node, prompts: Path) -> None:
 
 def prepare_instance(root: Path) -> None:
     """所有路径在导入 server_main 前确定；仅生成测试实例的合法静态材料。"""
+    from src.infrastructure.persistence.song_knowledge import open_song_database
+
     root.mkdir(parents=True, exist_ok=True)
     paths = {
         name: root / directory
@@ -133,14 +134,11 @@ def prepare_instance(root: Path) -> None:
     character.update(static_variables_file=str(persona), llm_tone_mapping_file=str(tones))
     knowledge = paths["DATA"] / "knowledge"
     knowledge.mkdir()
-    with sqlite3.connect(knowledge / "knowledge.sqlite") as connection:
-        connection.execute(
-            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
-            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
-        )
+    song_database = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
+    open_song_database(song_database).dispose()
     for filename in ("names.txt", "lyrics.txt"):
         (knowledge / filename).write_text("", encoding="utf-8")
-    agent["chat_memory"]["song_database"] = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
+    agent["chat_memory"]["song_database"] = song_database
     agent["skills"]["jargon_recognition"]["song_entity_linker"] = {
         "songname_file": str(knowledge / "names.txt"),
         "lyric_file": str(knowledge / "lyrics.txt"),

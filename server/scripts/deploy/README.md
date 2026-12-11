@@ -48,7 +48,7 @@ startup_timeout_seconds = 180
 
 使用外部配置/数据或自定义环境文件的实例，先阅读[外部路径与链接部署](#外部路径与链接部署)。
 
-**1. 获取目标代码并构建。** 在仓库中获取要发布的提交或标签，从 `server/` 执行。下例更新到本地 `HEAD`；也可将其换成已获取的标签。build 仅读取 Git 提交，未提交的改动不会发布。
+**1. 获取目标代码并构建。** 在仓库中获取要发布的提交或标签，从 `server/` 执行。下例更新到本地 `HEAD`，也可将其换成已获取的标签。构建读取所选 Git 提交的数据库契约，重建历史双 v1 提交时沿用该提交的版本和迁移声明。未提交的改动不会发布。
 
 ```bash
 INSTALL_DIR="$HOME/agentluo-production"
@@ -211,18 +211,29 @@ python scripts/deploy/release/check_resources.py --assets-root /path/to/assets
 
 ### 数据库版本与迁移
 
-主库与歌曲知识库分别使用 SQLite `PRAGMA user_version`，当前目标均为 1，0 表示历史未标记库。
-`src/utils/database_schema.json` 保存版本 1 所需的表、列与类型；启动和 plan 都检查版本，
-版本匹配时还核验这些结构并执行 SQLite quick_check。数据库结构变更时必须维护契约并提供对应迁移。
+主库（`main`）的目标结构版本为 1，歌曲知识库（`songs`）为 2。版本登记在 SQLite 的
+`PRAGMA user_version` 中，0 表示历史未标记库。`src/utils/database_schema.json` 声明必需列、类型和
+歌曲待索引记录的部分索引 `songs_pending_index`。部分索引只包含 `index_state = 'pending'` 的记录。
+首次初始化直接创建对应的目标版本。服务启动时打开已有歌曲库，将校验版本 2、完整结构和 SQLite 完整性。
 
-新库初始化成功后标记版本 1；历史库沿用已有迁移逻辑，迁移前通过 SQLite backup API 留下一致性备份，
-验证结构后才标记版本。备份权限为 0600，保留在原数据库旁的 `.schema-0-backup-*` 文件，不自动清理。
-未知或更高版本、版本 1 但结构损坏的库会在初始化写入前拒绝，不通过重建或清空数据库解决。
+部署预检 `plan` 只读取实例数据库。数据库带 WAL 文件时，先在临时副本中读取已提交状态。复制期间持续有业务提交时，
+预检短暂重试；已有 WAL 和共享内存文件的活跃库可通过 SQLite 只读事务获取一致视图。
+预检按库生成直接迁移路径 `main 0→1`、`songs 0→2` 或
+`songs 1→2`。歌曲库即使已具备全部 15 列和部分索引，只要登记版本仍为 1，就必须停写迁移。
+版本和结构均合格的歌曲库无需迁移。缺文件、未来版本、必需列损坏、扩展列类型或同名索引不匹配都会阻断。
 
-plan 从发布声明和实例实际版本生成迁移清单，不执行迁移；数据库缺失也会阻断，避免误用空库。
-当前提供 0→1 的离线迁移入口，必须停止所有写入进程后使用对应发布环境执行：
+`apply` 按计划停服务并检查写入进程。单独运行迁移器时，先停止对应服务并停用其它数据库写入进程，再从目标发布目录使用该发布的 Python 环境执行。以下命令中的服务名和绝对路径需替换为实例的实际值。
 
 ```bash
+sudo systemctl stop agentluo.service
 python scripts/deploy/release/migrate_database.py --kind main --database /absolute/data/database/luotianyi.db
 python scripts/deploy/release/migrate_database.py --kind songs --database /absolute/data/knowledge/knowledge_db.db
 ```
+
+迁移器通过 SQLite 备份接口保存包含已提交 WAL 数据的一致快照。WAL 是 SQLite 的预写日志。备份通过
+`PRAGMA quick_check` 验证，权限为 0600，保留在原库旁的 `.schema-0-backup-*` 或
+`.schema-1-backup-*` 文件。命令输出源版本、目标版本和实际备份路径。歌曲库补列、建索引、核验和版本登记在同一事务完成。
+
+歌曲迁移事务失败会回滚结构变更并保留备份。部署失败时保持停写，核对 `deployments/latest.json`、对应操作记录及备份，
+修复原因后重新生成计划。若需恢复旧发布，停写期间先移出并保留故障数据库及其同名 `-wal`、`-shm` 文件，
+再将已核验的迁移前备份放回数据库路径，避免重放旧日志。根据操作记录恢复相应配置和发布指向，核对结构版本后再启动服务。

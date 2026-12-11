@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -24,7 +25,7 @@ def repo(tmp_path):
     return create_release_repo(tmp_path)
 
 
-def create_release_repo(tmp_path, *, full_source=False):
+def create_release_repo(tmp_path, *, full_source=False, legacy_schema=False):
     server = tmp_path / "server"
     shutil.copytree(CLI.parent, server / "scripts/deploy", ignore=shutil.ignore_patterns("__pycache__"))
     for path in ("server_main.py", "README.md", "pyproject.toml", "src/server_runtime.py"):
@@ -52,6 +53,11 @@ def create_release_repo(tmp_path, *, full_source=False):
         shutil.copytree(
             SERVER / "src", server / "src", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__")
         )
+    if legacy_schema:
+        path = server / "src/utils/database_schema.json"
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["databases"]["songs"] = {"version": 1, "tables": schema["databases"]["songs"]["legacy_tables"]}
+        path.write_text(json.dumps(schema), encoding="utf-8")
     resource = "res/agent/prompts/example.txt"
     (server / resource).parent.mkdir(parents=True)
     (server / resource).write_bytes(b"original")
@@ -110,6 +116,13 @@ def test_build_from_commit_with_dirty_worktree_and_existing_package(repo):
         alias_path = "config/public_term_aliases.json"
         assert archive.extractfile(alias_path).read() == (SERVER / alias_path).read_bytes()
         assert manifest["databases"]["main"]["version"] == 1
+        assert manifest["databases"]["songs"]["version"] == 2
+        assert [
+            (item["kind"], item["from"], item["to"], item["entrypoint"]) for item in manifest["database_migrations"]
+        ] == [
+            (kind, source, target, "scripts/deploy/release/migrate_database.py")
+            for kind, source, target in (("main", 0, 1), ("songs", 0, 2), ("songs", 1, 2))
+        ]
         assert not {"data/music.wav", "res/tts/model.bin", "src/untracked.py"} & set(files)
         assert not any(path.startswith("app/") for path in files)
         for path, row in files.items():
@@ -207,6 +220,17 @@ def test_release_package_can_run_all_memory_migration_commands(tmp_path):
         executed = subprocess.run(command, cwd=instance, env=env, capture_output=True, check=False, timeout=60)
         assert executed.returncode == 0, (executed.stdout, executed.stderr)
     assert (target / "memory.sqlite").is_file() and (target / "index.json").is_file()
+    with closing(sqlite3.connect(target / "songs.sqlite")) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert [row[2] for row in db.execute("PRAGMA index_info(songs_pending_index)")] == [
+            "index_state",
+            "memory_object_id",
+        ]
+        assert (
+            db.execute("SELECT sql FROM sqlite_schema WHERE name='songs_pending_index'")
+            .fetchone()[0]
+            .endswith("WHERE index_state = 'pending'")
+        )
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["changed", "missing"])
@@ -262,7 +286,8 @@ def test_seed_public_aliases_preserves_instance_file(repo, monkeypatch):
     assert filename.read_text(encoding="utf-8") == "[]"
 
 
-def test_packaged_song_migration_preserves_legacy_data(repo):
+@pytest.mark.parametrize("version", [0, 1])
+def test_packaged_song_migration_preserves_legacy_data(repo, version):
     built = build(repo, "HEAD")
     assert built.returncode == 0, built.stderr
     installed = repo / "installed"
@@ -278,6 +303,7 @@ def test_packaged_song_migration_preserves_legacy_data(repo):
             "INSERT INTO songs VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("kept", "旧歌", "旧歌", None, None, "旧简介", "旧歌词"),
         )
+        connection.execute(f"PRAGMA user_version={version}")
     result = subprocess.run(
         [
             sys.executable,
@@ -293,12 +319,77 @@ def test_packaged_song_migration_preserves_legacy_data(repo):
         check=False,
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    (backup,) = repo.glob(f"old-songs.sqlite.schema-{version}-backup-*")
+    assert f"songs schema {version} -> 2".encode() in result.stdout
+    assert os.fsencode(backup).replace(b"\\", b"/") in result.stdout.replace(b"\\", b"/")
     with closing(sqlite3.connect(database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
         assert connection.execute("SELECT uuid, lyrics, index_state FROM songs").fetchall() == [
             ("kept", "旧歌词", None)
         ]
-    (backup,) = repo.glob("old-songs.sqlite.schema-0-backup-*")
     with closing(sqlite3.connect(backup)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (0,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (version,)
         assert connection.execute("SELECT uuid, lyrics FROM songs").fetchall() == [("kept", "旧歌词")]
+
+
+def rewrite_release(original, target, edit):
+    with tarfile.open(original, "r:gz") as archive:
+        files = {name: archive.extractfile(name).read() for name in archive.getnames()}
+    manifest = json.loads(files["release.json"])
+    edit(manifest, files)
+    for entry in manifest["files"]:
+        data = files[entry["path"]]
+        entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    files["release.json"] = json.dumps(manifest).encode()
+    with tarfile.open(target, "w:gz") as archive:
+        for name, data in files.items():
+            header = tarfile.TarInfo(name)
+            header.size = len(data)
+            archive.addfile(header, io.BytesIO(data))
+
+
+def test_read_package_rejects_declaration_different_from_schema_json(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent / "release"))
+    from plan import read_package
+
+    original = json.loads(build(repo, "HEAD").stdout)["package"]
+    altered = repo / "altered.tar.gz"
+
+    def edit(manifest, files):
+        manifest["databases"]["songs"]["version"] = 1
+
+    rewrite_release(original, altered, edit)
+    with pytest.raises(ValueError, match="发布声明与文件不一致：databases"):
+        read_package(altered)
+
+
+def test_build_historical_ref_and_read_dual_v1_with_generic_migration(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent / "release"))
+    from plan import read_package
+    from plan_database import inspect_databases
+
+    repo = create_release_repo(tmp_path, legacy_schema=True)
+    ref = git(repo, "rev-parse", "HEAD")
+    # A newer worktree schema must not affect rebuilding the historical commit.
+    schema_path = "src/utils/database_schema.json"
+    shutil.copyfile(SERVER / schema_path, repo / "server" / schema_path)
+    result = build(repo, ref)
+    assert result.returncode == 0, result.stderr
+    historical = Path(json.loads(result.stdout)["package"])
+    generic = {"from": 0, "to": 1, "entrypoint": "scripts/deploy/release/migrate_database.py"}
+
+    manifest, _, _ = read_package(historical)
+    assert [item["version"] for item in manifest["databases"].values()] == [1, 1]
+    assert manifest["database_migrations"] == [generic]
+    for kind, item in manifest["databases"].items():
+        path = repo / item["path"]
+        path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(f"CREATE TABLE {'users' if kind == 'main' else 'songs'} (uuid VARCHAR)")
+    result = {"blockers": []}
+    inspect_databases(repo, manifest, result)
+    assert not result["blockers"]
+    assert [(item["kind"], item["from"], item["to"]) for item in result["migrations"]] == [
+        ("main", 0, 1),
+        ("songs", 0, 1),
+    ]

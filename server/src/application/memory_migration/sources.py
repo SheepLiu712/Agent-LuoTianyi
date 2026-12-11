@@ -44,8 +44,9 @@ def file_hash(path: Path) -> str:
     return result.hexdigest()
 
 
-def wal_path(path: Path) -> Path:
-    return path.with_name(path.name + "-wal")
+def sqlite_sidecars(path: Path) -> tuple[Path, Path]:
+    path = path.resolve()
+    return path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")
 
 
 @contextmanager
@@ -53,13 +54,14 @@ def read_sql(path: Path):
     """有 WAL 时在临时副本恢复已提交事务，避免 SQLite 在源目录写共享内存文件。"""
     path = path.resolve(strict=True)
     with TemporaryDirectory(prefix="memory-migration-") as directory:
-        wal = wal_path(path)
+        wal, _ = sqlite_sidecars(path)
         snapshot = path
         immutable = "&immutable=1"
         if wal.is_file() and wal.stat().st_size:
             snapshot = Path(directory) / path.name
             shutil.copyfile(path, snapshot)
-            shutil.copyfile(wal, wal_path(snapshot))
+            copied_wal, _ = sqlite_sidecars(snapshot)
+            shutil.copyfile(wal, copied_wal)
             immutable = ""
         with closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro{immutable}", uri=True)) as db:
             db.row_factory = sqlite3.Row
@@ -76,9 +78,10 @@ def rows(db, table: str) -> list[dict]:
 
 
 def sqlite_info(path: Path) -> dict:
-    wal = wal_path(path)
+    path = path.resolve()
+    wal, _ = sqlite_sidecars(path)
     return {
-        "path": str(path.resolve()),
+        "path": str(path),
         "sha256": file_hash(path),
         "wal_sha256": file_hash(wal) if wal.is_file() and wal.stat().st_size else None,
     }
@@ -165,7 +168,13 @@ def legacy_vectors(path: Path, collection: str) -> list[dict]:
 
 
 def ensure_isolated(sources: MigrationSources, *outputs: Path) -> None:
-    files = [sources.business, sources.songs, sources.memory, sources.config, sources.mapping, sources.citywalk]
+    databases = [sources.business, sources.songs, sources.memory]
+    if sources.legacy_index:
+        databases.append(sources.legacy_index / "chroma.sqlite3")
+    if sources.source_index:
+        databases.append(sources.source_index / "chroma" / "chroma.sqlite3")
+    database_files = [file for db in filter(None, databases) for file in (db, *sqlite_sidecars(db))]
+    files = [*database_files, sources.config, sources.mapping, sources.citywalk]
     directories = [sources.legacy_index, sources.source_index]
     if sources.memory and any((sources.memory.parent / name).exists() for name in ("chroma", "index.json")):
         directories.append(sources.memory.parent)
@@ -175,3 +184,5 @@ def ensure_isolated(sources: MigrationSources, *outputs: Path) -> None:
             source = path.resolve()
             if resolved == source or resolved in source.parents or (source.is_dir() and source in resolved.parents):
                 raise ValueError(f"输出目录与源路径重叠：{resolved}，{source}")
+            if output.is_file() and source.is_file() and output.samefile(source):
+                raise ValueError(f"迁移输出与源指向同一物理文件：{resolved}，{source}")

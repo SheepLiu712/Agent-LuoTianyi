@@ -21,6 +21,7 @@ from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import DynamicComment
+from src.infrastructure.persistence.song_knowledge import open_song_database
 from src.server_runtime import ServerRuntime
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
@@ -34,7 +35,6 @@ def minimal_config(tmp_path: Path) -> dict:
         "tone.json",
         "song_name_keywords.txt",
         "song_lyric_keywords.txt",
-        "knowledge_db.db",
         "lyrics.json",
         "tts.yaml",
         "tts_interface.json",
@@ -45,6 +45,8 @@ def minimal_config(tmp_path: Path) -> dict:
     (tmp_path / "knowledge").mkdir()
     (tmp_path / "ref_audio").mkdir()
     (tmp_path / "sing").mkdir()
+    song_database = {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"}
+    open_song_database(song_database).dispose()
     return {
         "llm_service": {
             "prompt_manager": {"template_dir": str(prompt_dir)},
@@ -109,7 +111,7 @@ def minimal_config(tmp_path: Path) -> dict:
                 "embedding": {"name": "memory"},
                 "rerank": {"name": "memory"},
                 "public_aliases_file": str(aliases_file),
-                "song_database": {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"},
+                "song_database": song_database,
             },
             "skills": {
                 "jargon_recognition": {

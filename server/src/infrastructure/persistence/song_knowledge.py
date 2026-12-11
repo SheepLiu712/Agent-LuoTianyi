@@ -1,4 +1,7 @@
+import sqlite3
 import uuid
+from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Dict
 
@@ -7,7 +10,14 @@ from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from src.infrastructure.persistence.memory.batches import batch_identity, song_hash
 from src.infrastructure.persistence.memory.records import AcceptedSong, SongRecord
-from src.utils.database_schema import guard_version, stamp
+from src.utils.database_schema import (
+    backup_database,
+    connect_read_only,
+    contract,
+    read_schema_snapshot,
+    require_song_schema,
+    stamp,
+)
 from src.utils.server_paths import resolve_server_path
 
 Base = declarative_base()
@@ -47,35 +57,51 @@ def init_song_db(config: Dict):
 
 def open_song_database(config: dict):
     path = song_database_path(config)
-    schema_version = guard_version(path, "songs")
-    path.parent.mkdir(parents=True, exist_ok=True)
     database = create_engine(URL.create("sqlite", database=str(path)), connect_args={"check_same_thread": False})
+    if path.exists():
+        read_schema_snapshot(path, partial(require_song_schema, target_only=True))
+        return database
+    path.parent.mkdir(parents=True, exist_ok=True)
     with database.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        Base.metadata.create_all(bind=connection)
-        existing = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(songs)")}
-        # 只补齐新增的可空字段，旧版必需列仍由版本契约校验。
-        additions = (
-            "occurred_at",
-            "singer_names",
-            "aliases",
-            "lyric_keywords",
-            "input_hash",
-            "index_state",
-            "index_owner",
-            "memory_object_id",
-        )
-        for name in additions:
-            if name not in existing:
-                column = Song.__table__.c[name]
-                connection.exec_driver_sql(f"ALTER TABLE songs ADD COLUMN {name} {column.type}")
-        connection.exec_driver_sql(
-            "CREATE INDEX IF NOT EXISTS songs_pending_index ON songs (index_state, memory_object_id) "
-            "WHERE index_state = 'pending'"
-        )
-        if schema_version == 0:
-            stamp(connection.connection.driver_connection, "songs")
+        Base.metadata.create_all(bind=connection, checkfirst=False)
+        raw = connection.connection.driver_connection
+        create_song_indexes(raw, contract()["databases"]["songs"])
+        stamp(raw, "songs")
     return database
+
+
+def create_song_indexes(connection, requirement):
+    # The caller has checked any indexes already present against the contract.
+    for name, index in requirement["indexes"].items():
+        columns = ", ".join(index["columns"])
+        connection.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {index['table']} ({columns}) WHERE {index['where']}")
+
+
+def migrate_song_database(path: Path) -> tuple[int, int, Path | None]:
+    """Upgrade an existing offline song database and keep a verified snapshot of the old schema."""
+    path = path.resolve(strict=True)
+    requirement = contract()["databases"]["songs"]
+    target = requirement["version"]
+    version = read_schema_snapshot(path, require_song_schema)
+    if version == target:
+        return version, target, None
+
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        version = require_song_schema(connection)
+        if version == target:
+            return version, target, None
+        # Keep the write reservation while backing up through a separate SQLite reader.
+        with closing(connect_read_only(path)) as source:
+            backup = backup_database(source, path, version)
+        existing = {row[1] for row in connection.execute("PRAGMA table_info(songs)")}
+        for name, kind in requirement["tables"]["songs"].items():
+            if name not in existing:
+                connection.execute(f"ALTER TABLE songs ADD COLUMN {name} {kind}")
+        create_song_indexes(connection, requirement)
+        stamp(connection, "songs")
+    return version, target, backup
 
 
 def song_database_path(config: dict) -> Path:
