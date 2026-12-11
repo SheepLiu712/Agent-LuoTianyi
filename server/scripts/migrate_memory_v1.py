@@ -41,7 +41,7 @@ def arguments():
             ),
         )
         entry.add_argument("--citywalk", type=Path, help="包含原始漫步报告的 JSON 文件或目录")
-        entry.add_argument("--character-id", help="未接纳歌曲及独立漫步报告的已核实角色")
+        entry.add_argument("--character-id", help="未接纳歌曲、独立漫步报告及无角色标识的历史漫步向量的已核实角色")
         entry.add_argument("--manifest", type=Path, required=True, help="目标索引配置 JSON")
         entry.add_argument("--work", type=Path, required=True, help="审计报告的独立目录")
         if action != "preflight":

@@ -1,15 +1,19 @@
 """按正式来源身份恢复歌曲、漫步和动态。"""
 
+import re
 from collections import defaultdict
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from src.agent.memory._prepare import prepare
 from src.agent.memory.contracts import DynamicReplyInput, MemoryInput, MemorySourceRef, TextMemoryMaterial
 from src.infrastructure.persistence.memory.batches import batch_identity, song_batch, song_hash
 from src.infrastructure.persistence.memory.records import AcceptedSong
 
-from .legacy import ownership
-from .mapping import SONG_WINDOW, freeze_created_at, instant, require, text_present
+from .mapping import SONG_WINDOW, freeze_created_at, instant, ownership, require, text_present
 from .sources import decoded
+
+WALK_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 def song_source(entry):
@@ -112,42 +116,35 @@ def song_rows(plan, identity, row, supplied_owner):
 
 
 def map_walks(plan, rows, default_owner):
+    reports = defaultdict(dict)
+
     def handle(report_id, row):
-        event_id = row.get("event_id")
+        legacy = not row.get("event_id") and "diary_text" in row
+        event_id = report_id if legacy else row.get("event_id")
         require(text_present(event_id), "unknown_identity", "漫步缺少活动标识")
-        owner, _, visibility = ownership(
-            row.get("character_id") or row.get("owner_character_id") or default_owner, None, "character_private", None
-        )
+        owner = row.get("character_id") or row.get("owner_character_id") or default_owner
+        created = walk_time(row["created_at"])
+        city = row.get("city") or decoded(row.get("overview"), {}).get("city")
+        # 旧向量写入器以报告生成时间减 18 小时后的日期登记活动。
+        day = (created - timedelta(hours=18)).date() if legacy else created.date()
+        recorded_date = row.get("citywalk_date") or day.isoformat()
+        occurred = datetime.combine(date.fromisoformat(recorded_date), time.min, WALK_TIMEZONE) if legacy else created
         cards = decoded(row.get("event_cards"), [])
         materials = [
-            walk_material(card.get("material_key"), card.get("observation"), card.get("occurred_at"), "observation")
-            for card in cards
+            walk_observation(report_id, card, index, occurred.date(), legacy)
+            for index, card in enumerate(cards, start=1)
         ]
-        if text_present(row.get("summary")):
+        summary = row.get("summary") or (row.get("diary_text") if legacy else None)
+        if text_present(summary):
             materials.append(
                 walk_material(
                     f"{event_id}:summary",
-                    row["summary"],
-                    row.get("summary_occurred_at") or row.get("created_at"),
+                    summary,
+                    walk_time(row["summary_occurred_at"]) if row.get("summary_occurred_at") else occurred,
                     "summary",
                 )
             )
-        require(materials, "missing_text", "漫步没有可恢复的摘要或见闻")
-        require(len({m.source_ref for m in materials}) == len(materials), "target_conflict", "漫步报告重复引用材料")
-        value = MemoryInput(
-            "citywalk",
-            MemorySourceRef("citywalk_report", report_id),
-            owner,
-            None,
-            visibility,
-            instant(row["created_at"]),
-            tuple(sorted(materials, key=lambda m: m.occurred_at)),
-            event_id,
-            None,
-        )
-        batch = prepare(value, SONG_WINDOW)
-        freeze_created_at(batch, value.occurred_at.isoformat())
-        target = plan.add(batch)
+        target = add_walk(plan, report_id, event_id, owner, occurred, materials, created_at=created)
         plan.disposition(
             "citywalk_reports",
             report_id,
@@ -157,8 +154,139 @@ def map_walks(plan, rows, default_owner):
             owner=owner,
             event_id=event_id,
         )
+        report = {"event_id": event_id, "target": target, "city": city, "materials": materials}
+        reports[owner, "report_id", report_id][report_id] = report
+        reports[owner, "event_id", event_id][report_id] = report
+        reports[owner, "date", recorded_date][report_id] = report
 
-    plan.map_rows("citywalk_reports", rows, lambda r: r.get("report_id"), handle)
+    plan.map_rows("citywalk_reports", rows, lambda r: r.get("report_id") or r.get("id"), handle)
+    return reports
+
+
+def walk_time(value):
+    when = datetime.fromisoformat(value)
+    return when.replace(tzinfo=WALK_TIMEZONE) if when.utcoffset() is None else when.astimezone(WALK_TIMEZONE)
+
+
+def walk_observation(report_id, card, index, day, legacy):
+    if not legacy or card.get("material_key"):
+        return walk_material(card.get("material_key"), card.get("observation"), card.get("occurred_at"), "observation")
+    when = datetime.combine(day, time.fromisoformat(card["time"]), WALK_TIMEZONE)
+    parts = (card.get("poi", {}).get("name"), *(card.get(k) for k in ("moving_activity", "poi_activity")))
+    feedback = card.get("environment_feedback")
+    if text_present(feedback) and feedback.strip() not in (card.get("poi_activity") or ""):
+        parts += (feedback,)
+    observation = "\n".join(text for text in parts if text_present(text))
+    return walk_material(f"{report_id}:observation:{index}", observation, when, "observation")
+
+
+def add_walk(plan, report_id, event_id, owner, occurred_at, materials, *, created_at):
+    owner, _, visibility = ownership(owner, None, "character_private", None)
+    require(materials, "missing_text", "漫步没有可恢复的摘要或见闻")
+    require(len({m.source_ref for m in materials}) == len(materials), "target_conflict", "漫步报告重复引用材料")
+    value = MemoryInput(
+        "citywalk",
+        MemorySourceRef("citywalk_report", report_id),
+        owner,
+        None,
+        visibility,
+        instant(occurred_at),
+        tuple(sorted(materials, key=lambda m: m.occurred_at)),
+        event_id,
+        None,
+    )
+    batch = prepare(value, SONG_WINDOW)
+    freeze_created_at(batch, instant(created_at).isoformat())
+    return plan.add(batch)
+
+
+def walk_vector_owner(row, verified_owner):
+    metadata = row["metadata"]
+    candidates = [
+        owner
+        for owner in (
+            row.get("owner_character_id"),
+            metadata.get("owner_character_id"),
+            metadata.get("character_id"),
+            verified_owner,
+        )
+        if owner is not None
+    ]
+    require(all(text_present(owner) for owner in candidates), "unknown_ownership", "旧漫步向量的角色标识无效")
+    owners = set(candidates)
+    require(len(owners) <= 1, "unknown_ownership", "旧漫步向量的角色归属证据冲突", characters=sorted(owners))
+    return next(iter(owners), None)
+
+
+def walk_report_match(reports, owner, metadata):
+    report_id = metadata.get("report_id")
+    activity_id, event_id = metadata.get("activity_id"), metadata.get("event_id")
+    require(not (activity_id and event_id) or activity_id == event_id, "target_conflict", "旧漫步向量的活动标识冲突")
+    event_id = activity_id or event_id
+    if text_present(report_id):
+        report = reports.get((owner, "report_id", report_id), {}).get(report_id)
+        require(
+            report is None or not text_present(event_id) or report["event_id"] == event_id,
+            "target_conflict",
+            "旧漫步向量的报告标识与活动标识冲突",
+            report_id=report_id,
+            event_id=event_id,
+        )
+        return report
+    if text_present(event_id):
+        matches = list(reports.get((owner, "event_id", event_id), {}).values())
+    else:
+        city, day = metadata.get("city"), metadata.get("citywalk_date")
+        matches = [
+            report
+            for report in reports.get((owner, "date", day), {}).values()
+            if (not city or report["city"] == city)
+            and report_contains_walk_text(report, metadata.get("chroma:document"))
+        ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def report_contains_walk_text(report, document):
+    if not text_present(document):
+        return False
+    # 旧漫步写入器的逐站回退文本采用“时分 地点 见闻”。
+    text = " ".join(re.sub(r"^\s*\d{2}:\d{2}\s+", "", document).split())
+    if not text:
+        return False
+    for material in report["materials"]:
+        if text.replace(" ", "") in "".join(material.text.split()):
+            return True
+        if material.citywalk_role == "observation":
+            place, _, details = material.text.partition("\n")
+            core = text.removeprefix(" ".join(place.split()) + " ")
+            if core != text and core.replace(" ", "") in "".join(details.split()):
+                return True
+    return False
+
+
+def map_walk_vector(plan, identity, row, owner, reports):
+    metadata = row["metadata"]
+    owner = owner or plan.manifest["character_id"]
+    require(text_present(owner), "unknown_ownership", "旧漫步向量缺少已核实角色，请指定 --character-id")
+    report = walk_report_match(reports, owner, metadata)
+    if report is not None:
+        plan.disposition(
+            "legacy_vector",
+            identity,
+            row,
+            "covered_by_citywalk_report",
+            target=report["target"],
+            owner=owner,
+            event_id=report["event_id"],
+        )
+        return
+    text = metadata.get("chroma:document")
+    require(text_present(text), "orphan_vector", "孤立漫步向量没有可验证正文")
+    when = datetime.combine(date.fromisoformat(metadata["citywalk_date"]), time.min, WALK_TIMEZONE)
+    report_id = f"vector_store:{identity}"
+    summary = walk_material(f"{report_id}:summary", text, when, "summary")
+    target = add_walk(plan, report_id, report_id, owner, when, [summary], created_at=when)
+    plan.disposition("legacy_vector", identity, row, "summary_only_details_unavailable", target=target, owner=owner)
 
 
 def walk_material(identity, text, timestamp, kind):
