@@ -47,7 +47,6 @@ class UserResetService:
         conversation_service,
         memory_store,
         user_store,
-        vector_store,
         redis_buffer,
         media_store,
         call_sessions,
@@ -57,7 +56,6 @@ class UserResetService:
         self._conversation_service = conversation_service
         self._memory_store = memory_store
         self._user_store = user_store
-        self._vector_store = vector_store
         self._redis = redis_buffer
         self._media_store = media_store
         self._call_sessions = call_sessions
@@ -72,13 +70,12 @@ class UserResetService:
             steps = [UserResetStep("interactions", True)]
             steps.extend(
                 [
-                    await self._count("vectors", self._delete_vectors, user_id),
-                    await self._count("canonical_memory", self._memory_store.delete_user_memory_records, user_id),
+                    await self._count("conversations", self._conversation_service.reset_user_conversations, user_id),
+                    await self._delete_memory(user_id),
                     await self._count(
                         "call_maintenance_batches", self._call_maintenance_batches.delete_by_user, user_id
                     ),
                     await self._count("call_sessions", self._call_sessions.delete_by_user, user_id),
-                    await self._count("conversations", self._conversation_service.reset_user_conversations, user_id),
                     await self._count("profile", self._user_store.reset_user_profile, user_id),
                     await self._void("cache", self._redis.clear_user, user_id),
                     await self._media(user_id),
@@ -88,11 +85,12 @@ class UserResetService:
         finally:
             await self._interactions.end_user_data_reset(user_id, token)
 
-    def _delete_vectors(self, user_id: str) -> int:
-        operation = getattr(self._vector_store, "delete_user_records_strict", None)
-        if operation is None:
-            raise RuntimeError("strict vector deletion is unavailable")
-        return operation(user_id)
+    async def _delete_memory(self, user_id: str) -> UserResetStep:
+        try:
+            count = await self._memory_store.delete_personal_memory(user_id)
+        except Exception as error:
+            return UserResetStep("canonical_memory", False, error=type(error).__name__)
+        return UserResetStep("canonical_memory", True, count)
 
     @staticmethod
     async def _count(name: str, operation: Callable[[str], int], user_id: str) -> UserResetStep:

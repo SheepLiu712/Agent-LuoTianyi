@@ -188,7 +188,7 @@ class DiaryMaterials:
         return "你"
 
     def _get_user_description(self, user_id: str) -> str:
-        """获取用户画像描述，用于 prompt 背景信息。"""
+        """从 SQLite 正本读取画像，用于日记提示词。"""
         if self.database_manager is None:
             return ""
         desc = self.database_manager.conversation_service.get_user_description(user_id)

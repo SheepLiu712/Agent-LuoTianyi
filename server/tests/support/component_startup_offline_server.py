@@ -88,7 +88,7 @@ def prepare_instance(root: Path) -> None:
         path.mkdir(exist_ok=True)
         os.environ[f"AGENTLUO_{name}_DIR"] = str(path)
     from support.dynamic_memory import seed_pending_dynamic
-    from support.offline_memory_models import EMBEDDING_DIMENSIONS
+    from support.offline_memory_models import EMBEDDING_DIMENSIONS, initialize_memory_before_seeding_history
 
     for name in ("AMAP_KEY", "QWEN_API_KEY", "SILICONFLOW_API_KEY", "OPENAI_API_KEY"):
         os.environ.pop(name, None)
@@ -96,7 +96,6 @@ def prepare_instance(root: Path) -> None:
     config = json.loads((SERVER_ROOT / "config/config.json.template").read_text(encoding="utf-8"))
     config["call_transport"] = {"enabled": False, "realtime_speech": {"enabled": False}}
     config["database"].update(sql_db_folder=str(paths["DATA"] / "database"), sql_db_file="isolated.sqlite")
-    seed_pending_dynamic(paths["DATA"] / "database/isolated.sqlite", include_unavailable_reply=True)
     config["infrastructure"]["media_resolution"]["root"] = str(paths["DATA"] / "media")
     config["observability"] = {"db_path": str(paths["RUNTIME"] / "observability.sqlite")}
     _copy_locked_bundle(paths["RESOURCE"])
@@ -107,10 +106,11 @@ def prepare_instance(root: Path) -> None:
     config["llm_service"]["prompt_manager"]["template_dir"] = str(prompts)
     agent = config["agent_runtime"]
     agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
+    initialize_memory_before_seeding_history(config)
+    seed_pending_dynamic(paths["DATA"] / "database/isolated.sqlite", include_unavailable_reply=True)
     agent["chat_memory"]["public_aliases_file"] = str(SERVER_ROOT / "config/public_term_aliases.json")
     agent["omni_prompt_file"] = None
     agent["skills"]["speaking"] = {"enabled": False}
-    agent["vector_store"] = {"enabled": False, "vector_store_path": str(paths["DATA"] / "not-created-vectors")}
     for key in WORLD_KEYS:
         config["world"][key] = {"enabled": False}
     persona = paths["RESOURCE"] / "persona.json"
@@ -317,7 +317,7 @@ def main() -> None:
             "world_daily_count": len(world.world_clock._daily_actions),
             "world_execution_count": len(world.world_clock.last_results),
             "speaking_enabled": runtime.agent_runtime.skills.speaking.enabled,
-            "vector_enabled": runtime.agent_runtime.vector_store.enabled,
+            "legacy_vector_directory_exists": (root / "data/database/vector_store").exists(),
             "published_dynamic_memory_status": runtime.database_manager.dynamic_store.read_memory_status(
                 "post", PENDING_POST_ID
             ),

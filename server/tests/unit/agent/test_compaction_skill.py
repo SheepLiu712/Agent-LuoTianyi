@@ -96,7 +96,7 @@ async def test_shared_skill_keeps_concurrent_contexts_separate(database):
 async def test_runtime_registers_compaction_once_for_all_characters(runtime_dependencies):
     from src.agent_runtime.agent_runtime import AgentRuntime
 
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     original = kwargs["llm_service"].register_llm_module
     calls = []
 

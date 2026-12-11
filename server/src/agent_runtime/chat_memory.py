@@ -1,4 +1,4 @@
-"""从开发运行配置装配正式轮次记忆及独立索引。"""
+"""从运行配置装配统一记忆及独立索引。"""
 
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
@@ -6,10 +6,11 @@ from sqlalchemy.pool import NullPool
 from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory._profile import UserProfileUpdater
 from src.infrastructure.config.public_aliases import load_public_aliases
-from src.infrastructure.persistence.memory.chroma_index import IndexConfig, initialize_index
+from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig, initialize_index
+from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.infrastructure.persistence.memory.schema import initialize_schema
 from src.infrastructure.persistence.memory.store import MemoryStore
-from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database
+from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database, song_database_path
 from src.utils.server_paths import resolve_server_path
 
 
@@ -58,16 +59,10 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
         raise ValueError("chat_memory.max_candidates 超出检索容量")
     embeddings = llm_service.register_embedding_module("chat_memory", config)
     reranker = llm_service.register_rerank_module("chat_memory", config)
-    index_config = IndexConfig(embedding_model=embeddings.model, **config["index"])
-    directory = resolve_server_path(config["index_directory"])
-    directory.mkdir(parents=True, exist_ok=True)
-    # 旧记忆表在聊天业务库中仍供其他技能使用，第一版索引和正本同目录独立持久化。
-    engine = create_engine(URL.create("sqlite", database=str(directory / "memory.sqlite")), poolclass=NullPool)
-    initialize_schema(engine)
-    vector_index = initialize_index(directory, index_config)
-    songs = SongRows(open_song_database(config.get("song_database")))
+    song_database = config.get("song_database")
+    song_database_path(song_database)
     return Memory(
-        store=MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs),
+        store=open_chat_memory_store(config, embeddings, create=True, song_database=song_database, database=database),
         public_aliases=aliases,
         character_ids=character_ids,
         search_config=search_config,
@@ -75,3 +70,36 @@ def _build_indexed_memory(config, llm_service, database, character_ids, profile_
         dynamic_permissions=database.dynamic_store,
         **profile_args,
     )
+
+
+def open_chat_memory_store(config, embeddings, *, song_database=None, create=False, database=None):
+    """业务库没有历史时才允许初始化空目录。"""
+    index_config = IndexConfig(embedding_model=embeddings.model, **config["index"])
+    directory = resolve_server_path(config["index_directory"])
+    canonical = directory / "memory.sqlite"
+    if directory.exists() and not directory.is_dir():
+        raise IndexConfigurationConflict("新版记忆索引路径必须是目录")
+    empty = not directory.exists() or not any(directory.iterdir())
+    if empty and create:
+        if database is not None and database.has_memory_source_data():
+            raise IndexConfigurationConflict(
+                f"业务库已有历史数据，记忆目录为空或不存在：{directory}。"
+                "请检查 agent_runtime.chat_memory.index_directory，或运行 scripts/migrate_memory_v1.py 迁移。"
+            )
+        vector_index = initialize_index(directory, index_config)
+    else:
+        vector_index = _open_existing_index(directory, canonical, index_config)
+
+    engine = create_engine(URL.create("sqlite", database=str(canonical)), poolclass=NullPool)
+    if empty:
+        initialize_schema(engine)
+    songs = SongRows(open_song_database(song_database)) if song_database is not None else None
+    return MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs)
+
+
+def _open_existing_index(directory, canonical, index_config):
+    if not canonical.is_file() or not (directory / "index.json").is_file():
+        raise IndexConfigurationConflict("新版记忆正本或索引清单缺失，请核对目录并离线迁移或重建")
+    if not (directory / "chroma" / "chroma.sqlite3").is_file():
+        raise IndexConfigurationConflict("新版记忆向量索引缺失，请离线重建")
+    return ChromaMemoryIndex(directory, index_config)

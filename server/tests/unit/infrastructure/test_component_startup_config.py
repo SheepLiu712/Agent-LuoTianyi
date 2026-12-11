@@ -10,7 +10,7 @@ def test_component_startup_view_defaults_to_full_capabilities_without_mutation()
 
     view = build_llm_config_view(config)
 
-    assert view["component_startup"] == {"speaking_enabled": True, "vector_store_enabled": True}
+    assert view["component_startup"] == {"speaking_enabled": True}
     assert config == {}
 
 
@@ -19,7 +19,7 @@ def test_component_patch_maps_only_supplied_leaf_and_preserves_raw_configuration
         "llm_service": {"available_llms": {"main": {"api_key": "$UNCHANGED", "model": "existing"}}},
         "agent_runtime": {
             "skills": {"speaking": {"characters": {"luotianyi": {"reference_audio_dir": "retained"}}}},
-            "vector_store": {"enabled": False, "embedding_model": {"api_key": "$EMBEDDING"}},
+            "chat_memory": {"embedding": {"name": "kept"}},
         },
         "world": {"citywalk": {"enabled": False}},
     }
@@ -34,15 +34,8 @@ def test_component_patch_maps_only_supplied_leaf_and_preserves_raw_configuration
     assert "component_startup" not in result
     assert build_llm_config_view(result)["component_startup"] == {
         "speaking_enabled": False,
-        "vector_store_enabled": False,
     }
     assert apply_llm_config_draft(result, {}) == result
     assert apply_llm_config_draft(result, {"component_startup": {}}) == result
-    both = apply_llm_config_draft(
-        result, {"component_startup": {"speaking_enabled": True, "vector_store_enabled": True}}
-    )
-    assert both["agent_runtime"]["vector_store"] == {
-        "enabled": True,
-        "embedding_model": {"api_key": "$EMBEDDING"},
-    }
-    assert both["agent_runtime"]["skills"]["speaking"]["enabled"] is True
+    enabled = apply_llm_config_draft(result, {"component_startup": {"speaking_enabled": True}})
+    assert enabled["agent_runtime"]["skills"]["speaking"]["enabled"] is True

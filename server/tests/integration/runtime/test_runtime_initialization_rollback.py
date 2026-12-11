@@ -67,7 +67,6 @@ class FakeAgentRuntime:
         self.character_ids = ("luotianyi",)
         self.context_factories = {"luotianyi": object()}
         self.singing_backend = object()
-        self.vector_store = object()
         self.memory_store = object()
         self.call_tts_character_ids = ()
         self.call_summary_character_ids = ()
@@ -246,6 +245,14 @@ async def test_late_initialization_failure_rolls_back_resources_and_globals(monk
 async def test_server_rejects_missing_chat_memory_before_opening_database(config, monkeypatch):
     monkeypatch.setattr(runtime_module, "DatabaseManager", lambda *_: pytest.fail("配置错误时启动了数据库"))
     with pytest.raises(ValueError, match=r"agent_runtime\.chat_memory"):
+        await runtime_module.ServerRuntime.initialize(config)
+
+
+@pytest.mark.asyncio
+async def test_server_rejects_retired_explicit_memory_before_opening_database(monkeypatch):
+    monkeypatch.setattr(runtime_module, "DatabaseManager", lambda *_: pytest.fail("配置错误时启动了数据库"))
+    config = {"agent_runtime": {"chat_memory": {}, "skills": {"explicit_memory_intent": None}}}
+    with pytest.raises(ValueError, match=r"agent_runtime\.skills\.explicit_memory_intent.*preflight"):
         await runtime_module.ServerRuntime.initialize(config)
 
 
@@ -454,54 +461,17 @@ async def _record_wait(calls, started, stopped, release):
 
 
 @pytest.mark.asyncio
-async def test_agent_runtime_shutdown_closes_owned_vector_store_once(monkeypatch):
-    class FakeVectorStore:
-        def __init__(self):
-            self.close_calls = 0
-
-        def close(self):
-            self.close_calls += 1
-
-    vector_store = FakeVectorStore()
-    runtime = object.__new__(AgentRuntime)
-    runtime.vector_store = vector_store
-    runtime._shutdown_lock = asyncio.Lock()
-    runtime._shutdown_complete = False
-    monkeypatch.setattr(agent_runtime_module, "_agent_runtime", runtime)
-    monkeypatch.setattr(vector_store_module, "vector_store", vector_store)
-
-    await runtime.shutdown()
-    await runtime.shutdown()
-
-    assert vector_store.close_calls == 1
-    assert agent_runtime_module._agent_runtime is None
-    assert vector_store_module.vector_store is None
-
-
-@pytest.mark.asyncio
-async def test_old_agent_shutdown_preserves_replacement_globals(monkeypatch):
-    class FakeVectorStore:
-        def __init__(self):
-            self.close_calls = 0
-
-        def close(self):
-            self.close_calls += 1
-
-    old_store = FakeVectorStore()
-    replacement_store = FakeVectorStore()
+async def test_old_agent_shutdown_preserves_replacement_runtime(monkeypatch):
     old_runtime = object.__new__(AgentRuntime)
-    old_runtime.vector_store = old_store
     old_runtime._shutdown_lock = asyncio.Lock()
     old_runtime._shutdown_complete = False
-    replacement_runtime = object()
-    monkeypatch.setattr(agent_runtime_module, "_agent_runtime", replacement_runtime)
-    monkeypatch.setattr(vector_store_module, "vector_store", replacement_store)
+    replacement = object()
+    monkeypatch.setattr(agent_runtime_module, "_agent_runtime", replacement)
 
     await old_runtime.shutdown()
+    await old_runtime.shutdown()
 
-    assert old_store.close_calls == 1
-    assert agent_runtime_module._agent_runtime is replacement_runtime
-    assert vector_store_module.vector_store is replacement_store
+    assert agent_runtime_module._agent_runtime is replacement
 
 
 def test_chroma_vector_store_close_is_idempotent():

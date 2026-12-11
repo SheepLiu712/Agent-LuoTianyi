@@ -45,6 +45,7 @@ class _Storage:
         if self.identity.user_id is None:
             return UserContextSnapshot()
         user_id = self.identity.user_id
+        # ConversationService 从 SQLite 读取画像，离线创建上下文也使用同一正本。
         description = profile.description if profile is not None else self.database.get_user_description(user_id)
         if description is None:
             raise LookupError("上下文所属用户不存在")

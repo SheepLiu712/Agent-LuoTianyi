@@ -162,16 +162,8 @@ class Pipeline:
             character_ids=frozenset({CHARACTER}),
             profile_config={"llm_module": {}},
         )
-        writer = MemoryWriteSkill(
-            {},
-            llm_service=None,
-            memory_store=database.memory_store,
-            vector_store=None,
-            characters=(),
-            memory=self.memory,
-            dynamic_store=database.dynamic_store,
-        )
-        self.retrieval = MemoryRetrievalSkill({}, memory=self.memory, memories={})
+        writer = MemoryWriteSkill(memory=self.memory, dynamic_store=database.dynamic_store)
+        self.retrieval = MemoryRetrievalSkill(memory=self.memory)
         self.select = AsyncMock(wraps=self.retrieval.select_memory)
         self.search = AsyncMock(wraps=self.retrieval.search_memory)
         self.write = AsyncMock(wraps=self.memory.write)
@@ -540,7 +532,7 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
     assert created
     published_count = _published_dynamic_count(original.database)
 
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["database_manager"] = original.database
     kwargs["config"]["chat_memory"] = {
         "index_directory": str(original.memory._store._vector_index.directory),
@@ -1085,7 +1077,7 @@ async def test_production_reply_and_planner_capacity_use_runtime_tokenizer(
     configure, embeddings = setup
     env, _ = configure()
     directory = env.memory._store._vector_index.directory
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["database_manager"] = env.database
     kwargs["config"]["chat_memory"] = {
         "index_directory": str(directory),

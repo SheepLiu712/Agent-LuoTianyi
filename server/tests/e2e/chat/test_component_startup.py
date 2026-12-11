@@ -288,7 +288,7 @@ def test_production_component_disabled_register_login_ws_history(component_serve
         == evidence["world_execution_count"]
         == 0
     )
-    assert evidence["speaking_enabled"] is False and evidence["vector_enabled"] is False
+    assert evidence["speaking_enabled"] is False and evidence["legacy_vector_directory_exists"] is False
     assert not any(evidence["resource_attempts"].values())
     assert evidence["chat_memory_embedding_modules"] == evidence["chat_memory_rerank_modules"] == ["chat_memory"]
     assert evidence["published_dynamic_memory_status"] == "written"

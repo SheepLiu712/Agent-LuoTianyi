@@ -56,71 +56,11 @@ def test_runtime_exposes_no_legacy_character_object_graph(runtime):
     assert not hasattr(runtime, "get_character_runtime")
 
 
-async def test_shutdown_repeatedly_closes_owned_store_once(runtime, runtime_dependencies):
-    _, store = runtime_dependencies
-    await runtime.shutdown()
-    await runtime.shutdown()
-    assert store.close_calls == 1
-
-
-async def test_shutdown_cancellation_keeps_vector_store_close_owned(runtime):
-    started = threading.Event()
-    release = threading.Event()
-
-    class BlockingStore:
-        def __init__(self):
-            self.close_calls = 0
-
-        def close(self):
-            self.close_calls += 1
-            started.set()
-            release.wait(2)
-
-    store = BlockingStore()
-    runtime.vector_store = store
-    runtime.shutdown_timeout_seconds = 1
-    closing = asyncio.create_task(runtime.shutdown())
-    assert await asyncio.to_thread(started.wait, 0.5)
-    closing.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await closing
-
-    assert store.close_calls == 1
-    assert runtime._shutdown_complete is False
-    await runtime.shutdown()
-    assert runtime._shutdown_complete is True
-    assert store.close_calls == 1
-
-
-async def test_shutdown_retries_vector_store_close_after_failure(runtime):
-    class FlakyStore:
-        def __init__(self):
-            self.close_calls = 0
-
-        def close(self):
-            self.close_calls += 1
-            if self.close_calls == 1:
-                raise RuntimeError("close failed")
-
-    store = FlakyStore()
-    runtime.vector_store = store
-    with pytest.raises(RuntimeError, match="close failed"):
-        await runtime.shutdown()
-
-    assert runtime._shutdown_complete is False
-    assert runtime._shutdown_task is None
-    await runtime.shutdown()
-    assert runtime._shutdown_complete is True
-    assert store.close_calls == 2
-
-
-def test_initialization_failure_clears_global_and_closes_store(runtime_dependencies):
-    kwargs, store = runtime_dependencies
+def test_initialization_failure_clears_global(runtime_dependencies):
+    kwargs = runtime_dependencies
     kwargs["config"]["character_registry"]["characters"]["miku"]["default_target"] = True
     runtime_module.set_agent_runtime(None)
     with pytest.raises(ValueError, match="Multiple default"):
         runtime_module.AgentRuntime(**kwargs)
-    assert store.close_calls == 1
     with pytest.raises(ValueError, match="not been initialized"):
         runtime_module.get_agent_runtime()

@@ -1,6 +1,6 @@
 /** 各模型共用接口字段；差异参数按实际供应商能力展示。 */
-export type ServerModelKind = 'embedding' | 'decision';
-export type InterfaceKind = 'available_llms' | 'available_vlms' | 'available_audio_models' | 'available_embeddings' | 'available_decision_models';
+export type ServerModelKind = 'embedding' | 'rerank' | 'decision';
+export type InterfaceKind = 'available_llms' | 'available_vlms' | 'available_audio_models' | 'available_embeddings' | 'available_rerankers' | 'available_decision_models';
 type InterfaceConfig = Record<string, unknown>;
 
 const numericLabels: Record<string, string> = {
@@ -17,15 +17,18 @@ export function InterfaceEditor({ title, kind, rows, onChange }: {
 }) {
   const embedding = kind === 'available_embeddings';
   const decision = kind === 'available_decision_models';
-  const addressField = decision ? 'endpoint' : 'base_url';
+  const rerank = kind === 'available_rerankers';
+  const usesEndpoint = decision || rerank;
+  const addressField = usesEndpoint ? 'endpoint' : 'base_url';
   const audio = kind === 'available_audio_models';
-  const chat = !embedding && !audio && !decision;
+  const chat = !embedding && !audio && !usesEndpoint;
   const defaults: InterfaceConfig = embedding ? {
     api_type: 'siliconflow', model: '', api_key: '', base_url: '',
     connect_timeout_seconds: 5, read_timeout_seconds: 10,
     request_timeout_seconds: 10, total_timeout_seconds: 30, max_attempts: 3,
-  } : decision ? {
-    api_type: 'bailian-systemone', model: 'decision-model', api_key: '', endpoint: '', timeout_seconds: 30,
+  } : usesEndpoint ? {
+    api_type: rerank ? 'bailian' : 'bailian-systemone',
+    model: rerank ? '' : 'decision-model', api_key: '', endpoint: '', timeout_seconds: 30,
   } : audio ? {
     api_type: 'openai', model: '', api_key: '', base_url: '', max_tokens: 2048, temperature: 0.1,
   } : {
@@ -36,7 +39,7 @@ export function InterfaceEditor({ title, kind, rows, onChange }: {
     onChange(kind, { ...rows, [name]: { ...rows[name], [field]: value } });
   }
   function add() {
-    const prefix = { available_llms: 'llm', available_vlms: 'vlm', available_audio_models: 'audio', available_embeddings: 'embedding', available_decision_models: 'decision' }[kind];
+    const prefix = { available_llms: 'llm', available_vlms: 'vlm', available_audio_models: 'audio', available_embeddings: 'embedding', available_rerankers: 'rerank', available_decision_models: 'decision' }[kind];
     let index = 1;
     while (`${prefix}_${index}` in rows) index += 1;
     onChange(kind, { ...rows, [`${prefix}_${index}`]: { ...defaults } });
@@ -59,7 +62,7 @@ export function InterfaceEditor({ title, kind, rows, onChange }: {
     } catch { item.default_params_text = text; }
     onChange(kind, { ...rows, [name]: item });
   }
-  const numericFields = embedding ? ['connect_timeout_seconds', 'read_timeout_seconds', 'request_timeout_seconds', 'total_timeout_seconds', 'max_attempts'] : decision ? ['timeout_seconds'] : audio ? ['max_tokens', 'temperature'] : [];
+  const numericFields = embedding ? ['connect_timeout_seconds', 'read_timeout_seconds', 'request_timeout_seconds', 'total_timeout_seconds', 'max_attempts'] : usesEndpoint ? ['timeout_seconds'] : audio ? ['max_tokens', 'temperature'] : [];
   return <section className="interface-editor">
     <div className="editor-head"><h3>{title}</h3><button onClick={add}>新增</button></div>
     {decision && <p>填写包含业务空间及地域的完整 HTTPS 地址，路径为 /compatible-mode/v1/systemone；无需另填业务空间 ID。此模型仅在服务端调用。</p>}

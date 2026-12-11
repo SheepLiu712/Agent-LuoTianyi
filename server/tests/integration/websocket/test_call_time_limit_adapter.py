@@ -7,7 +7,6 @@ import pytest
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
@@ -33,9 +32,6 @@ from tests.integration.websocket.test_call_websocket_adapter import start_messag
 
 @pytest.mark.asyncio
 async def test_public_config_warning_audio_playback_ack_and_complete_deadline_settlement(tmp_path, monkeypatch):
-    vector = DeterministicVectorStore()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config: DeterministicCallTTSModule())
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "deadline.sqlite"})
     with database.open_sql_session() as sql:

@@ -38,7 +38,7 @@ async def test_interleaved_chat_handlers_only_inject_each_users_private_memory(c
 
 
 def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     runtime = AgentRuntime(**kwargs)
     try:
         first = runtime.get_agent("luotianyi")
@@ -59,7 +59,7 @@ def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies)
 
 @pytest.mark.asyncio
 async def test_audio_registration_failure_does_not_silently_disable_skill(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
 
     def reject_registration(*_args):
         raise ValueError("audio model configuration missing")
@@ -71,7 +71,7 @@ async def test_audio_registration_failure_does_not_silently_disable_skill(runtim
 
 @pytest.mark.asyncio
 async def test_missing_audio_registration_capability_is_not_silently_ignored(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     del kwargs["llm_service"].register_audio_model_module
     with pytest.raises(AttributeError, match="register_audio_model_module"):
         AgentRuntime(**kwargs)

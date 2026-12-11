@@ -49,7 +49,7 @@ def assert_running_restart(before, after, result):
         {"event": "initialize.begin", "runtime_id": new_id},
         {"event": "initialize.complete", "runtime_id": new_id},
     ], "runtime lifecycle did not close the old owner before creating the new one"
-    assert after["speaking_enabled"] is False and after["vector_enabled"] is False
+    assert after["speaking_enabled"] is False and after["legacy_vector_directory_exists"] is False
     assert not any(after["resource_attempts"].values())
 
 
@@ -98,7 +98,7 @@ def run_running_restart(url, root, screenshot=None):
             finally:
                 ws.close()
             before = http.get(url + "/test/evidence", timeout=5).json()
-            assert before["speaking_enabled"] is False and before["vector_enabled"] is False
+            assert before["speaking_enabled"] is False and before["legacy_vector_directory_exists"] is False
             model_panel = page.locator("section.panel").filter(
                 has=page.get_by_role("heading", name="模型 Interface（供应商接口）", exact=True)
             )
@@ -109,7 +109,7 @@ def run_running_restart(url, root, screenshot=None):
             result = saved.value.json()
             after = http.get(url + "/test/evidence", timeout=5).json()
             assert_running_restart(before, after, result)
-            assert result["config"]["component_startup"] == {"speaking_enabled": False, "vector_store_enabled": False}
+            assert result["config"]["component_startup"] == {"speaking_enabled": False}
             assert result["config"]["available_llms"]["dsv4-flash"]["model"] == "offline-restart-verified"
             ws = connect_chat(url, username, token)
             try:
@@ -167,28 +167,9 @@ def run_console(url, root, screenshot=None):
         tts = panel.get_by_label("启用语音合成（TTS）", exact=True)
         vector = panel.get_by_label("启用长期记忆向量库", exact=True)
         expect(tts).not_to_be_checked()
-        expect(vector).not_to_be_checked()
+        expect(vector).to_have_count(0)
         page.get_by_role("button", name="停止", exact=True).click()
         expect(page.get_by_text("业务未启动", exact=True)).to_be_visible(timeout=15000)
-        for checkbox, leaf in ((vector, "vector_store_enabled"),):
-            checkbox.check()
-            with page.expect_response(
-                lambda response: response.url.endswith("/admin/api/llm/config/apply")
-            ) as response:
-                panel.get_by_role("button", name="修改", exact=True).click()
-            result = response.value.json()
-            assert result["written"] is True and result["restarted"] is False
-            assert result["runtime"]["running"] is False
-            assert result["config"]["component_startup"][leaf] is True
-            page.reload()
-            page.get_by_role("button", name="服务配置", exact=True).click()
-            expect(vector).to_be_checked()
-            vector.uncheck()
-            with page.expect_response(
-                lambda response: response.url.endswith("/admin/api/llm/config/apply")
-            ) as response:
-                panel.get_by_role("button", name="修改", exact=True).click()
-            assert response.value.json()["config"]["component_startup"][leaf] is False
         before = (root / "config/config.json").read_bytes()
         tts.check()
         with page.expect_response(lambda response: response.url.endswith("/admin/api/llm/config/apply")) as response:
@@ -203,11 +184,9 @@ def run_console(url, root, screenshot=None):
         page.reload()
         page.get_by_role("button", name="服务配置", exact=True).click()
         expect(tts).not_to_be_checked()
-        expect(vector).not_to_be_checked()
+        expect(vector).to_have_count(0)
         assert errors == []
-        assert requests_seen[0][2] == {"component_startup": {"vector_store_enabled": True}}
-        assert requests_seen[1][2] == {"component_startup": {"vector_store_enabled": False}}
-        assert requests_seen[2][2] == {"component_startup": {"speaking_enabled": True}}
+        assert requests_seen[0][2] == {"component_startup": {"speaking_enabled": True}}
         if screenshot:
             page.screenshot(path=str(screenshot), full_page=True)
         browser.close()
@@ -215,9 +194,8 @@ def run_console(url, root, screenshot=None):
         "actual_api": True,
         "intercepted_api": False,
         "page_errors": errors,
-        "stopped_save_refresh": True,
         "tts_missing_resources_rejected": True,
-        "vector_enabled_save_only_not_started": True,
+        "retired_vector_switch_absent": True,
         "apply_requests": [item[2] for item in requests_seen],
     }
 

@@ -13,7 +13,6 @@ from support.aliyun_realtime_speech import FakeAliyunWebSocket
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
@@ -73,10 +72,7 @@ def _completed(call_id, seq, stream):
 @pytest.mark.asyncio
 async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_call(monkeypatch, tmp_path):
     """Exercise production components; only paid/provider/vector/TTS ports are deterministic fakes."""
-    vector = DeterministicVectorStore()
     tts = DeterministicCallTTSModule()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config: tts)
 
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "coherent.sqlite"})
@@ -220,7 +216,6 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
             item["item"]["output"] for item in socket.sent if item.get("item", {}).get("call_id") == "memory-1"
         )
         assert json.loads(tool_result)["hits"] == [{"memory_id": written.memory_ids[0], "content": "用户喜欢音乐"}]
-        assert vector.searches == []
         await send_reply(
             socket, response_id="answer", text="我记得你喜欢音乐，我们继续聊吧。未播第二句。", item_id=None, done=False
         )

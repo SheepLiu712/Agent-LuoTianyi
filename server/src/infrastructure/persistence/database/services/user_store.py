@@ -132,10 +132,7 @@ class UserStore:
                     db.commit()
                 return True
 
-            updated = run_sql_write(_write)
-            if updated:
-                self.redis.setex(f"user_description:{user_id}", 3600, new_description)
-            return updated
+            return run_sql_write(_write)
         except Exception as e:
             logger.error(f"update_user_description error: {e}")
             db.rollback()
@@ -144,19 +141,11 @@ class UserStore:
             db.close()
 
     def get_user_description(self, user_id: str) -> Optional[str]:
-        redis_key = f"user_description:{user_id}"
-        description = self.redis.get(redis_key)
-        if description is not None:
-            return description
-
+        """读取 SQLite 画像；用户不存在时返回 None。"""
         db = self._get_session()
         try:
             user = db.query(User).filter(User.uuid == user_id).first()
-            if not user:
-                return None
-            description = user.description or ""
-            self.redis.setex(redis_key, 3600, description)
-            return description
+            return None if user is None else (user.description or "")
         finally:
             db.close()
 
@@ -167,9 +156,10 @@ class UserStore:
         return user.description or ""
 
     def read_profile_description(self, user_id: str) -> str:
-        """从 SQLite 正本读取，绕过用户描述缓存。"""
-        with self._get_session() as db:
-            return self._profile_user(db, user_id).description or ""
+        description = self.get_user_description(user_id)
+        if description is None:
+            raise PermissionError("画像所属用户不存在")
+        return description
 
     def replace_profile_description(
         self, user_id: str, description: str
@@ -183,7 +173,6 @@ class UserStore:
                 return "unchanged", previous
             user.description = description
             db.commit()
-        self.redis.delete(f"user_description:{user_id}")
         return "updated", description
 
     @staticmethod
@@ -205,7 +194,6 @@ class UserStore:
             user.context_memory_count = 0
             user.all_memory_count = 0
             db.commit()
-            self.redis.delete(f"user_description:{user_id}")
             return 1
         except Exception:
             db.rollback()

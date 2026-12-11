@@ -72,7 +72,7 @@ async def context_for(character_id, user_id):
 async def test_configured_prompt_is_loaded_when_agent_is_created_and_uses_each_session_background(
     runtime_dependencies, tmp_path, monkeypatch
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     config = kwargs["config"]
     source = Path(__file__).resolve().parents[3] / "res/agent/prompts/realtime_call_prompt.json"
     resource = json.loads(source.read_text(encoding="utf-8"))
@@ -166,7 +166,7 @@ class OutputSink:
 async def test_call_tone_uses_the_current_character_mapping_and_only_speaks_clean_text(
     runtime_dependencies, tmp_path, monkeypatch
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     for character_id, tone in (("luotianyi", "tender"), ("miku", "happy")):
         tones = tmp_path / f"{character_id}-tones.json"
         tones.write_text(

@@ -153,7 +153,7 @@ async def test_missing_prepared_name_fails_without_silent_skip(monkeypatch):
 @pytest.mark.asyncio
 async def test_runtime_injects_configured_names_into_real_handler(runtime_dependencies):
     # Given: AgentRuntime receives the owner-approved first-login config contract.
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["proactive"] = {
         "first_login": {"prepared_names": ["welcome_1", "welcome_2"]},
     }

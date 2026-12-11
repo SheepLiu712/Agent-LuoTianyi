@@ -69,8 +69,8 @@ def offline_voice_server(tmp_path, monkeypatch):
             assert process.returncode == 0, log_path.read_text(encoding="utf-8")
 
 
-def test_voice_cli_real_ws_reply_history_and_authenticated_download(offline_voice_server, tmp_path):
-    from cli_client.network.network_client import NetworkClient
+def test_voice_cli_real_ws_reply_history_and_authenticated_download(offline_voice_server, tmp_path, monkeypatch):
+    from cli_client.network import network_client
     from cli_client.session import HeadlessSession, ReplyTimeoutError
 
     url, http, root = offline_voice_server
@@ -79,7 +79,9 @@ def test_voice_cli_real_ws_reply_history_and_authenticated_download(offline_voic
     padding = b"\0" * 100_000
     data = recorded_aac_bytes(android_metadata=True) + (len(padding) + 8).to_bytes(4, "big") + b"free" + padding
     source.write_bytes(data)
-    network = NetworkClient(url)
+    cached_history = network_client.CachedHistory
+    monkeypatch.setattr(network_client, "CachedHistory", lambda client: cached_history(client, root=tmp_path / "cache"))
+    network = network_client.NetworkClient(url)
     network.session.trust_env = False
     client = HeadlessSession(url, network_client=network, audio_output_dir=tmp_path / "client-audio")
     acknowledgements = []

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from src.agent.skills.adapters.memory import AgentMemory
 from src.agent.skills.cognitive import (
     AudioUnderstandingSkill,
     ImageUnderstandingSkill,
@@ -28,7 +27,7 @@ from src.infrastructure.config.skills import SkillsConfig
 class SharedSkills:
     """一个 AgentRuntime 中所有 Agent 共用的完整 Skill 集合。
 
-    角色级模型、记忆适配器和资源表只是共享 Skill 的内部依赖；调用身份由
+    角色级模型和资源表只是共享 Skill 的内部依赖；调用身份由
     SkillInvocation 显式传入。这里使用具名属性而不是通用 get/register，避免
     运行时服务定位和不完整装配。
     """
@@ -38,21 +37,6 @@ class SharedSkills:
         database_manager = resources.database
         media_resolver = resources.media_resolver
         characters = resources.characters
-        memory_config = {
-            **config.get("memory_retrieval"),
-            "memory_writer": config.get("memory_write"),
-        }
-        memories = {
-            key: AgentMemory(
-                memory_config,
-                llm_service,
-                database_manager=database_manager,
-                vector_store=resources.vector_store,
-                owner_character_id=key,
-            )
-            for key in characters
-        }
-        self._memories = memories
         self.reply = ReplySkill(
             config.get("reply"),
             llm_service=llm_service,
@@ -85,11 +69,7 @@ class SharedSkills:
             else None
         )
 
-        self.memory_retrieval = MemoryRetrievalSkill(
-            config.get("memory_retrieval"),
-            memories=memories,
-            memory=resources.chat_memory,
-        )
+        self.memory_retrieval = MemoryRetrievalSkill(memory=resources.chat_memory)
         self.singing_decision = SingingDecisionSkill(
             llm_service.register_decision_module("skill.singing_decision", config.get("singing_decision"))
         )
@@ -101,11 +81,6 @@ class SharedSkills:
             batches=getattr(database_manager, "call_maintenance_batches", None),
         )
         self.memory_write = MemoryWriteSkill(
-            config.get("memory_write"),
-            llm_service=llm_service,
-            memory_store=database_manager.memory_store,
-            vector_store=resources.vector_store,
-            characters=characters,
             memory=resources.chat_memory,
             dynamic_store=getattr(database_manager, "dynamic_store", None),
         )
@@ -124,10 +99,6 @@ class SharedSkills:
         self.prepared_speech = prepared_speech
         self.touch_reaction = TouchReactionSkill(touch_configs, prepared_speech)
         self.speaking = SpeakingSkill(config.get("speaking"))
-
-    def ensure_dependencies(self) -> None:
-        for memory in self._memories.values():
-            memory.ensure_dependencies()
 
     async def stop(self) -> None:
         """关闭由共享 Skill 拥有的长生命周期资源。"""

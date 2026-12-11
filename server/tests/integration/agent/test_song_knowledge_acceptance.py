@@ -82,14 +82,7 @@ def discovered(song_name=SONG_NAME):
 
 
 def writer(memory):
-    return MemoryWriteSkill(
-        {"llm_module": {}},
-        llm_service=SimpleNamespace(register_llm_module=lambda *args: None),
-        memory_store=SimpleNamespace(sql_session_factory=None),
-        vector_store=None,
-        characters=("luotianyi",),
-        memory=memory,
-    )
+    return MemoryWriteSkill(memory=memory)
 
 
 async def test_handler_commits_once_for_repeated_collection(songs_backend, tmp_path):

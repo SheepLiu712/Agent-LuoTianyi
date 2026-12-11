@@ -7,14 +7,14 @@
       "sha256": "4a937e9032adeaf837318edf930465786790277a5491c1521237a2e35385b306"
     },
     {
-      "path": "res/admin_ui/admin_static/assets/index-e-Zp21Kq.js",
-      "size": 248807,
-      "sha256": "087f18d400260734fb9c49b5d38c05325e568a303b9a57b45b9137cf244c3183"
+      "path": "res/admin_ui/admin_static/assets/index-ixgwUJGr.js",
+      "size": 248774,
+      "sha256": "659c90332b7226e344e1831a5a6d4f46b0295cb8c6dd2806a850d3b909bffffa"
     },
     {
       "path": "res/admin_ui/admin_static/index.html",
       "size": 435,
-      "sha256": "662382d23b791b9d4cbaab2103f5654ee5421d6ac42f8998f5d9797f1083a2d8"
+      "sha256": "dd9a1a4067cfe8219a55ce7bff8e243de78831836f1e9689165299375518dc65"
     },
     {
       "path": "res/agent/persona/llm_tones_mapping.json",
@@ -200,16 +200,6 @@
       "path": "res/agent/prompts/event_store_prompt.json",
       "size": 872,
       "sha256": "8d191145ce645194a0071921f915669ee2f6c228b03a2a2cfbae73d234339410"
-    },
-    {
-      "path": "res/agent/prompts/memory_store_prompt.json",
-      "size": 76,
-      "sha256": "c7961961888013650c08e45375f7d5bf5f0f0870189608478142162a2b5b3145"
-    },
-    {
-      "path": "res/agent/prompts/memory_write_prompt.json",
-      "size": 2108,
-      "sha256": "977b0d0a5b223afc0e66357db829122ebdcf9829a06ab615e12d038675d87433"
     },
     {
       "path": "res/agent/prompts/realtime_call_prompt.json",

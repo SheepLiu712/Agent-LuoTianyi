@@ -8,6 +8,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from src.infrastructure.config.memory_cutover import retired_memory_options
 from src.infrastructure.persistence.memory._projection import TOKENIZER_VERSION
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 
@@ -54,25 +55,10 @@ BUSINESS_TABLES = (
     "dynamic_posts",
     "dynamic_comments",
 )
-OLD_CONFIG_KEYS = {
-    "explicit_memory_intent": "移除显式记忆意图配置",
-    "topic_extractor": "核对旧普通提取器的调用方",
-    "embedding_model": "将旧向量库参数映射为显式嵌入模型配置",
-    "memory_extractor": "核对旧事实提取配置",
-}
 
 
-def inventory(config, path=()):
-    result = []
-    if isinstance(config, dict):
-        for key, value in sorted(config.items()):
-            if key in OLD_CONFIG_KEYS:
-                result.append({"path": ".".join((*path, key)), "disposition": OLD_CONFIG_KEYS[key]})
-            result.extend(inventory(value, (*path, key)))
-    elif isinstance(config, list):
-        for position, item in enumerate(config):
-            result.extend(inventory(item, (*path, str(position))))
-    return result
+def inventory(config):
+    return [{"path": path, "disposition": advice} for path, advice in retired_memory_options(config, historical=True)]
 
 
 def load_tables(sources):

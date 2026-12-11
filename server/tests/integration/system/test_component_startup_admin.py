@@ -79,14 +79,14 @@ def test_admin_get_projects_default_component_startup_with_auth(admin_client):
     response = state.client.get("/admin/api/llm/config", headers=state.headers)
 
     assert response.status_code == 200
-    assert response.json()["component_startup"] == {"speaking_enabled": True, "vector_store_enabled": True}
+    assert response.json()["component_startup"] == {"speaking_enabled": True}
 
 
 @pytest.mark.parametrize(
     "payload,path",
     [
         ({"component_startup": {"speaking_enabled": "false"}}, "component_startup.speaking_enabled"),
-        ({"component_startup": {"vector_store_enabled": 0}}, "component_startup.vector_store_enabled"),
+        ({"component_startup": {"vector_store_enabled": False}}, "component_startup.vector_store_enabled"),
         ({"component_startup": {"unknown": False}}, "component_startup.unknown"),
         ({"component_startup": None}, "component_startup"),
     ],
@@ -122,7 +122,7 @@ def test_valid_component_save_preserves_other_fields_and_restarts_only_running_o
     result = response.json()
     assert result["ok"] is True and result["written"] is True
     assert result["restarted"] is running
-    assert result["config"]["component_startup"] == {"speaking_enabled": False, "vector_store_enabled": True}
+    assert result["config"]["component_startup"] == {"speaking_enabled": False}
     current = state.shell.config_store.read_raw()
     assert current["agent_runtime"]["skills"]["speaking"].pop("enabled") is False
     assert current == before

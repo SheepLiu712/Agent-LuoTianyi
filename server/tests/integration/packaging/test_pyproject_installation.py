@@ -47,7 +47,7 @@ def test_wheel_contains_regular_and_namespace_packages(tmp_path: Path) -> None:
         "res/user_agreements/__init__.py",
         "res/user_agreements/manifest.json",
         "src/agent/facade.py",
-        "src/agent/skills/adapters/memory/facade.py",
+        "src/agent/memory/service.py",
         "src/agent/skills/cognitive/reply.py",
         "src/infrastructure/persistence/song_knowledge.py",
         "src/world/get_new_songs/task.py",

@@ -28,8 +28,11 @@ from src.infrastructure.persistence.conversation_order import conversation_order
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, WatchError
 from src.infrastructure.persistence.database.sql_database import (
     ChatHistoryMessage,
+    ChatRound,
     Conversation,
     ConversationContext,
+    DynamicComment,
+    DynamicPost,
     User,
 )
 from src.infrastructure.persistence.database.sql_database import (
@@ -346,11 +349,6 @@ class ConversationService:
             if "all" in types or "preferences" in types:
                 preferences = self._normalize_preferences(user.preferences)
                 redis.setex(f"user_preferences:{user_id}", 3600, preferences)
-
-            # 3.1 加载用户画像描述
-            if "all" in types or "description" in types:
-                description = user.description or ""
-                redis.setex(f"user_description:{user_id}", 3600, description)
 
             logger.info(f"Prefilled buffer for user {user_id} in Redis.")
             return True
@@ -1092,7 +1090,7 @@ class ConversationService:
             db.close()
 
     def reset_user_conversations(self, user_id: str) -> int:
-        """Idempotently delete conversation rows and reset their SQL/cache state."""
+        """清理用户会话与冻结轮次，同时撤销该用户的私有动态待写标记。"""
         redis = self._ensure_redis()
         db = self._new_session()
         try:
@@ -1108,6 +1106,17 @@ class ConversationService:
             ]
             reset_history(db, user_id)
             deleted = db.query(Conversation).filter(Conversation.user_id == user_id).delete(synchronize_session=False)
+            db.query(ChatRound).filter(ChatRound.user_id == user_id).delete(synchronize_session=False)
+            private_posts = DynamicPost.owner_user_id == user_id, DynamicPost.visibility == "private"
+            for model, filters in (
+                (DynamicPost, private_posts),
+                (DynamicComment, (DynamicComment.owner_user_id == user_id,)),
+            ):
+                db.execute(
+                    update(model)
+                    .where(*filters, model.memory_status == "pending")
+                    .values(memory_policy="disabled", memory_status="disabled", memory_error=None)
+                )
             db.query(CognitiveMaintenanceBatchRecord).filter(CognitiveMaintenanceBatchRecord.user_id == user_id).delete(
                 synchronize_session=False
             )

@@ -6,7 +6,8 @@ import pytest
 from src.infrastructure.models.service import LLMService
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 
-pytest_plugins = ("tests.integration.system.test_component_startup_admin",)
+from tests.integration.system.test_component_startup_admin import admin_client  # noqa: F401
+
 ENDPOINT = "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone"
 
 

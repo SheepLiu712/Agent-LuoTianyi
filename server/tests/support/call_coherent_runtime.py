@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.rerank import RerankModule
-from src.infrastructure.persistence.database.vector_store import Document
 from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 from support.reply_capabilities import offline_selection_config
 
@@ -69,45 +68,6 @@ class DeterministicLLMService:
 
     def register_rerank_module(self, name, config):
         return RerankModule(name, self.rerank_interfaces[config["rerank"]["name"]])
-
-
-class DeterministicVectorStore:
-    enabled = True
-
-    async def embed_query(self, query):
-        return [1.0]
-
-    def __init__(self) -> None:
-        self.searches: list[tuple[str, str, int]] = []
-        self.closed = False
-
-    async def search(self, user_id: str, query: str, k: int = 5, **_kwargs):
-        self.searches.append((user_id, query, k))
-        return [(Document("用户喜欢音乐", {"user_id": user_id}, id="memory-vector-1"), 0.95)]
-
-    def add_documents(self, _documents):
-        return []
-
-    def upsert_documents(self, _documents, ids):
-        return list(ids)
-
-    def delete_documents(self, _doc_ids):
-        return True
-
-    def update_document(self, _doc_id, _document):
-        return True
-
-    def get_document_by_id(self, _doc_ids):
-        return []
-
-    def delete_user_records(self, _user_id):
-        return 0
-
-    def delete_user_records_strict(self, _user_id):
-        return 0
-
-    def close(self):
-        self.closed = True
 
 
 class DeterministicCallTTSModule:
@@ -188,7 +148,6 @@ def runtime_config(tmp_path) -> dict[str, object]:
             "prepared_speech": {"characters": {"luotianyi": {"manifest": str(manifest)}}},
             "singing_selection": offline_selection_config(),
             "reply": {"llm_module": {"llm": {"name": "test"}}},
-            "memory_write": {"llm_module": {"llm": {"name": "test"}}},
             "cognitive_maintenance": {"user_profile": {"llm_module": {"llm": {"name": "test"}}}},
             "call_summary": {"llm_module": {"llm": {"name": "test"}}},
             "speaking": {"characters": {"luotianyi": {}}},
