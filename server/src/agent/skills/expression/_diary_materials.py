@@ -5,16 +5,23 @@ from __future__ import annotations
 import json
 import re
 from datetime import date
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
+from src.agent.memory.contracts import MemoryAccess
 from src.utils.asyncio_helpers import run_sync_owned
 from src.utils.logger import get_logger
 
+if TYPE_CHECKING:
+    from src.agent.memory import Memory
+
 
 class DiaryMaterials:
-    def __init__(self, config: dict, *, database):
+    def __init__(self, config: dict, *, database, memory: Memory | None = None):
+        if database is not None and memory is None:
+            raise ValueError("收集日记材料需要 Memory")
         self.config = config
         self.database_manager = database
+        self._memory = memory
         self.logger = get_logger(__name__)
 
     async def _collect_materials(
@@ -187,12 +194,12 @@ class DiaryMaterials:
             return prefs.get("nickname", prefs.get("name", "你"))
         return "你"
 
-    def _get_user_description(self, user_id: str) -> str:
-        """获取用户画像描述，用于 prompt 背景信息。"""
-        if self.database_manager is None:
+    async def _get_user_description(self, character_id: str, user_id: str) -> str:
+        """读取日记所属用户的画像。"""
+        if self._memory is None:
             return ""
-        desc = self.database_manager.conversation_service.get_user_description(user_id)
-        return desc or ""
+        profile = await self._memory.get_user_profile(MemoryAccess(character_id, user_id))
+        return profile.description
 
     def _get_user_preferences(self, user_id: str) -> str:
         """

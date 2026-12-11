@@ -25,9 +25,9 @@ class InteractionContext:
         identity: ContextIdentity,
         database: "ConversationService",
         _conversation_store: ConversationStore | None = None,
-        _profile: "UserProfileSnapshot | None" = None,
+        _profile: "UserProfileSnapshot | None",
     ) -> None:
-        """从 database 同步加载 identity 的资料及对话，并建立空召回缓存。
+        """使用画像快照及 database 中的偏好和对话初始化交互。
 
         异步代码应通过 ContextFactory.create 创建。
         """

@@ -237,7 +237,14 @@ def create_vectors(path):
 async def source_snapshot(tmp_path):
     business, songs, legacy = (tmp_path / name for name in ("source.sqlite", "song-source.sqlite", "legacy"))
     config, mapping, existing = (tmp_path / name for name in ("config.json", "mapping.json", "existing.sqlite"))
-    config.write_text(json.dumps({"skills": {"explicit_memory_intent": {"phrases": ["请记住"]}}}), encoding="utf-8")
+    legacy_config = {
+        "agent_runtime": {
+            "skills": {"explicit_memory_intent": {"phrases": ["请记住"]}, "memory_write": {}},
+            "vector_store": {"embedding_model": {}},
+        },
+        "database": {"memory_store": {}},
+    }
+    config.write_text(json.dumps(legacy_config, ensure_ascii=False), encoding="utf-8")
     create_business(business)
     create_songs(songs)
     collection = create_vectors(legacy)
@@ -313,7 +320,15 @@ async def test_preflight_build_repeat_and_verify(source_snapshot, tmp_path):
         if issue["code"] == "ambiguous_song"
     )
     plan = json.loads((work / "plan.json").read_text(encoding="utf-8"))
-    assert plan["legacy_configuration"][0]["path"] == "skills.explicit_memory_intent"
+    dispositions = {item["path"]: item["disposition"] for item in plan["legacy_configuration"]}
+    assert dispositions.keys() == {
+        "agent_runtime.skills.explicit_memory_intent",
+        "agent_runtime.skills.memory_write",
+        "agent_runtime.vector_store",
+        "agent_runtime.vector_store.embedding_model",
+        "database.memory_store",
+    }
+    assert all(dispositions.values())
     assert [file_hash(path) for path in originals] == before
     with pytest.raises(ValueError, match="issues.jsonl"):
         await build(sources, CONFIG, work, target, Embeddings(), offline=True, **options)

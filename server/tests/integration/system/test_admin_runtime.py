@@ -21,6 +21,7 @@ from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import DynamicComment
+from src.server_runtime import ServerRuntime
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 
@@ -65,6 +66,22 @@ def minimal_config(tmp_path: Path) -> dict:
                     "base_url": "http://example.invalid",
                 }
             },
+            "available_embeddings": {
+                "memory": {
+                    "api_type": "siliconflow",
+                    "model": "embed",
+                    "api_key": "key",
+                    "base_url": "https://example.invalid/v1",
+                },
+            },
+            "available_rerankers": {
+                "memory": {
+                    "model": "rank",
+                    "api_key": "key",
+                    "timeout_seconds": 30,
+                    "endpoint": "https://example.invalid/rerank",
+                },
+            },
             "available_decision_models": {
                 "singing_request": {
                     "api_type": "bailian-systemone",
@@ -85,11 +102,12 @@ def minimal_config(tmp_path: Path) -> dict:
         "database": {
             "message_token_ttl_seconds": 3600,
             "event_store": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
-            "memory_store": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
         },
         "infrastructure": {},
         "agent_runtime": {
             "chat_memory": {
+                "embedding": {"name": "memory"},
+                "rerank": {"name": "memory"},
                 "public_aliases_file": str(aliases_file),
                 "song_database": {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"},
             },
@@ -100,7 +118,6 @@ def minimal_config(tmp_path: Path) -> dict:
                         "lyric_file": str(tmp_path / "song_lyric_keywords.txt"),
                     }
                 },
-                "memory_write": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 "cognitive_maintenance": {
                     "user_profile": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                     "conversation_compaction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
@@ -758,32 +775,40 @@ def test_validator_enabled_or_omitted_speaking_still_requires_tts_resources(tmp_
     assert any(item["name"] == "resource.tts" and item["status"] == "error" for item in result["items"])
 
 
-@pytest.mark.parametrize("value", [0, 1, None, "false", [], {}])
-def test_validator_rejects_non_boolean_vector_enabled(tmp_path, monkeypatch, value):
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("agent_runtime", "vector_store"),
+        ("skills", "explicit_memory_intent"),
+        ("skills", "memory_write"),
+        ("skills", "memory_retrieval"),
+        ("agent_runtime", "skills", "explicit_memory_intent"),
+        ("agent_runtime", "skills", "memory_write"),
+        ("database", "memory_store"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_startup_and_validator_reject_retired_memory_options(tmp_path, monkeypatch, path):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
     config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": value}
+    parent = config
+    for key in path[:-1]:
+        parent = parent.setdefault(key, {})
+    parent[path[-1]] = {}
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
 
     result = validator.validate(config)
 
     assert result["core_ok"] is False
-    assert any(
-        item["name"] == "agent_runtime.vector_store.enabled" and item["status"] == "error" for item in result["items"]
-    )
-
-
-def test_validator_reports_disabled_vectors_without_embedding_configuration(tmp_path, monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "jwt")
-    monkeypatch.setenv("AMAP_KEY", "amap")
-    config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": False}
-    validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
-    result = validator.validate(config)
-
-    assert result["core_ok"] is True
-    assert any(item["name"] == "resource.vector_store" and item["status"] == "disabled" for item in result["items"])
+    item = next(item for item in result["items"] if item["name"] == ".".join(path))
+    assert item["status"] == "error"
+    assert ".".join(path) in item["message"]
+    assert "migrate_memory_v1.py preflight" in item["message"]
+    with pytest.raises(ValueError) as error:
+        await ServerRuntime.initialize(config)
+    assert ".".join(path) in str(error.value)
+    assert "migrate_memory_v1.py preflight" in str(error.value)
 
 
 def test_citywalk_disabled_does_not_require_amap_but_jwt_stays_required(tmp_path, monkeypatch):
@@ -850,11 +875,10 @@ def test_validator_rejects_non_boolean_world_task_enabled(tmp_path, monkeypatch,
     assert any(item["name"] == f"world.{task}.enabled" and item["status"] == "error" for item in result["items"])
 
 
-def test_citywalk_with_legacy_vectors_disabled_still_requires_amap(tmp_path, monkeypatch):
+def test_citywalk_with_chat_memory_still_requires_amap(tmp_path, monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
     config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": False}
     config["world"]["citywalk"] = {"enabled": True, "amap": {"api_key": "test"}}
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
     result = validator.validate(config)

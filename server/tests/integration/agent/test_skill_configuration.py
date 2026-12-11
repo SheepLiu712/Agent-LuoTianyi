@@ -70,15 +70,14 @@ def test_old_runtime_nodes_report_migration(old_node):
 
 
 def test_missing_reply_model_fails_before_serving_chat(runtime_dependencies):
-    kwargs, store = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["skills"]["reply"] = {}
     with pytest.raises(ValueError, match=r"agent_runtime.skills.reply.llm_module.llm.name"):
         AgentRuntime(**kwargs)
-    assert store.close_calls == 1
 
 
 def test_old_character_touch_policy_cannot_be_silently_ignored(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["character_registry"]["characters"]["luotianyi"]["reflex"] = {
         "touch": {"fast_reply": {"resource_names": ["touch_1"]}}
     }
@@ -87,7 +86,7 @@ def test_old_character_touch_policy_cannot_be_silently_ignored(runtime_dependenc
 
 
 def test_removed_call_decision_configuration_is_not_silently_ignored(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["skills"]["call_recall"] = {}
     with pytest.raises(ValueError, match=r"skills.call_recall.*已删除"):
         AgentRuntime(**kwargs)
@@ -98,7 +97,7 @@ def test_admin_model_edit_preserves_other_skill_configuration():
         "agent_runtime": {
             "skills": {
                 "reply": {"llm_module": {"llm": {"name": "旧模型"}}},
-                "memory_write": {"llm_module": {"llm": {"name": "记忆模型"}}, "dedup_threshold": 0.8},
+                "cognitive_maintenance": {"user_profile": {"llm_module": {"llm": {"name": "画像模型"}}}},
             }
         }
     }
@@ -106,15 +105,17 @@ def test_admin_model_edit_preserves_other_skill_configuration():
     for binding in view["module_bindings"]:
         if binding["path"] == "agent_runtime.skills.reply.llm_module":
             binding["interface_name"] = "新模型"
-    updated = apply_llm_config_draft(config, view)
+    reply_bindings = [
+        item for item in view["module_bindings"] if item["path"] == "agent_runtime.skills.reply.llm_module"
+    ]
+    updated = apply_llm_config_draft(config, {"module_bindings": reply_bindings})
     skills = updated["agent_runtime"]["skills"]
     assert skills["reply"]["llm_module"]["llm"]["name"] == "新模型"
-    assert skills["memory_write"]["llm_module"]["llm"]["name"] == "记忆模型"
-    assert skills["memory_write"]["dedup_threshold"] == 0.8
+    assert skills["cognitive_maintenance"] == config["agent_runtime"]["skills"]["cognitive_maintenance"]
 
 
 def test_old_terminology_configuration_reports_migration(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["skills"]["text_preprocessing"] = {}
     with pytest.raises(ValueError, match=r"skills.text_preprocessing.*jargon_recognition"):
         AgentRuntime(**kwargs)
@@ -124,7 +125,7 @@ def test_old_terminology_configuration_reports_migration(runtime_dependencies):
     "obsolete", ["response_composition", "memory", "main_chat", "preprocessing", "diary_writing", "date_detector"]
 )
 def test_removed_skill_nodes_cannot_silently_start(runtime_dependencies, obsolete):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["skills"][obsolete] = {}
     with pytest.raises(ValueError, match=rf"agent_runtime.skills.{obsolete}.*(删除|迁移)"):
         AgentRuntime(**kwargs)

@@ -1,4 +1,4 @@
-"""个人记忆正本的 SQL 快照及归档恢复事务。"""
+"""个人记忆正本的快照、归档恢复及删除事务。"""
 
 from itertools import islice
 
@@ -59,6 +59,34 @@ def replacement(engine, user_id, incoming):
             for key in db.execute(select(chunks.c.id).where(chunks.c.content_id.in_(batch))).scalars()
         ]
         return result
+
+
+def delete_personal(engine, user_id, delete_vectors):
+    with engine.begin() as db:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+        subject = owned(contents, user_id)
+        personal = select(contents.c.id).where(subject)
+        fragments = chunks.c.content_id.in_(personal)
+        acceptance_ids = list(db.execute(select(contents.c.acceptance_id).where(subject).distinct()).scalars())
+        delete_vectors(user_id, list(db.execute(select(chunks.c.id).where(fragments)).scalars()))
+
+        db.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
+        db.execute(delete(chunks).where(fragments))
+        deleted = db.execute(delete(contents).where(subject)).rowcount
+        for batch in batches(acceptance_ids):
+            db.execute(
+                delete(acceptances).where(
+                    acceptances.c.id.in_(batch),
+                    ~select(contents.c.id).where(contents.c.acceptance_id == acceptances.c.id).exists(),
+                )
+            )
+        db.execute(
+            delete(objects).where(
+                owned(objects, user_id),
+                ~select(acceptances.c.id).where(acceptances.c.object_id == objects.c.id).exists(),
+            )
+        )
+        return deleted
 
 
 def owned_contents(user_id):

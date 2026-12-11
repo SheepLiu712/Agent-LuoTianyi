@@ -12,7 +12,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory
 from src.agent.facade import Agent
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
 from src.agent.handlers.action.call_settlement import FinalizeCallHandler
@@ -44,13 +43,14 @@ from src.infrastructure.persistence.database.sql_database import Base
 from src.stage.call.call_stage import CallIngressReceipt, CallStage, CallStageOwnership
 from support.aliyun_realtime_speech import FakeAliyunConnector, FakeAliyunWebSocket
 from support.call_output import output_sink
+from support.context_support import make_context_factory
 from support.stage_lifecycle import observe_release
 
 from .call_memory import candidate
 
 
 class _ContextDatabase:
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -302,7 +302,7 @@ async def create_stage(setup, *, retrieval=None, config=None, accept=True):
         ownership=ownership,
         record=record,
         agent=agent,
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=omni,
         output_sink=output_sink(transport),

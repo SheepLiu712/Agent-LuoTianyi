@@ -6,12 +6,12 @@ import threading
 import pytest
 from support.call_output import output_sink
 from support.call_session_repository import InMemoryCallSessionRepository
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_lifecycle import finish_call
 from support.stage_manager import make_stage_manager
 
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallState
 from src.domain.stage.lifecycle import StageEndReason
@@ -111,7 +111,7 @@ async def test_public_admission_remains_closed_through_settlement_and_context_cl
     stages = make_stage_manager(
         adapter=WebSocketAdapter(),
         get_agent=lambda _: _agent(_TurnHandler()),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_output_sink=output_sink(_Transport()),
         call_sessions=InMemoryCallSessionRepository(),
         realtime_speech_factory=FakeRealtimeSpeechSessionFactory(),

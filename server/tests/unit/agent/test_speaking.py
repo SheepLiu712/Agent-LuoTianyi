@@ -51,7 +51,7 @@ def say_plan():
 
 @pytest.mark.asyncio
 async def test_production_say_route_outputs_expression_audio_and_end_without_restore(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     module = Module()
     runtime = AgentRuntime(**kwargs)
     runtime.skills.speaking._tts._speech.tts_module["luotianyi"] = module
@@ -98,7 +98,7 @@ async def test_production_say_route_outputs_expression_audio_and_end_without_res
 async def test_say_generation_failure_ends_message_and_stops_plan(
     runtime_dependencies, chunks, error, code, audio_code
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     module = Module(chunks, error)
     runtime = AgentRuntime(**kwargs)
     runtime.skills.speaking._tts._speech.tts_module["luotianyi"] = module
@@ -118,7 +118,7 @@ async def test_say_generation_failure_ends_message_and_stops_plan(
 
 @pytest.mark.asyncio
 async def test_sink_failure_closes_stream_without_more_output(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     module = Module()
     runtime = AgentRuntime(**kwargs)
     runtime.skills.speaking._tts._speech.tts_module["luotianyi"] = module
@@ -333,7 +333,7 @@ def prepared_manifest(tmp_path):
 async def test_prepared_say_delivery_and_complete_file(
     runtime_dependencies, prepared_manifest, delivery, text, expression
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     manifest, audio = prepared_manifest
     kwargs["config"]["skills"]["prepared_speech"] = {"characters": {"luotianyi": {"manifest": str(manifest)}}}
     module = Module()
@@ -376,7 +376,7 @@ async def test_prepared_say_delivery_and_complete_file(
 async def test_prepared_audio_is_read_at_execution_and_fails_before_output(
     runtime_dependencies, prepared_manifest, failure
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     manifest, audio = prepared_manifest
     kwargs["config"]["skills"]["prepared_speech"] = {"characters": {"luotianyi": {"manifest": str(manifest)}}}
     runtime = AgentRuntime(**kwargs)
@@ -405,7 +405,7 @@ async def test_prepared_audio_is_read_at_execution_and_fails_before_output(
 
 @pytest.mark.asyncio
 async def test_tts_ephemeral_delivery_suppresses_text_and_preserves_terminal_flag(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     runtime = AgentRuntime(**kwargs)
     runtime.skills.speaking._tts._speech.tts_module["luotianyi"] = Module()
     try:
@@ -423,7 +423,7 @@ async def test_tts_ephemeral_delivery_suppresses_text_and_preserves_terminal_fla
 
 @pytest.mark.asyncio
 async def test_prepared_read_cancellation_stops_all_delivery(runtime_dependencies, prepared_manifest, monkeypatch):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     manifest, _ = prepared_manifest
     kwargs["config"]["skills"]["prepared_speech"] = {"characters": {"luotianyi": {"manifest": str(manifest)}}}
     runtime = AgentRuntime(**kwargs)

@@ -16,6 +16,7 @@ from src.application.user.agreement_service import AgreementService, prepare_agr
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
 from src.application.user.registration_service import RegistrationService
 from src.domain.stage import StageState
+from src.infrastructure.config.memory_cutover import require_chat_memory
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver, PermanentMediaStore, create_media_resolver
 from src.infrastructure.media.legacy_image import LegacyImageReader
@@ -86,9 +87,8 @@ class ServerRuntime:
         observability: ObservabilityService | None = None,
         host_context: ServerHostContext | None = None,
     ) -> ServerRuntime:
-        agent_config = config.get("agent_runtime", {})
-        if not isinstance(agent_config, dict) or not isinstance(agent_config.get("chat_memory"), dict):
-            raise ValueError("服务端启动必须配置 agent_runtime.chat_memory")
+        agent_config = require_chat_memory(config)
+        SkillsConfig.reject_legacy_summary(config)
         owns_observability = observability is None
         database_manager: DatabaseManager | None = None
         media_resolver: MediaResolver | None = None
@@ -162,7 +162,6 @@ class ServerRuntime:
                 else QwenOmniSessionFactory(None)
             )
             # 5. 初始化 Agent 运行时
-            SkillsConfig.reject_legacy_summary(config)
             agent_runtime = AgentRuntime(
                 agent_config,
                 llm_service,
@@ -214,7 +213,6 @@ class ServerRuntime:
                 database_manager.call_sessions is None
                 or database_manager.call_maintenance_batches is None
                 or database_manager.conversation_service is None
-                or database_manager.memory_store is None
                 or database_manager.user_store is None
             ):
                 raise RuntimeError("Call runtime persistence dependencies are required")
@@ -258,9 +256,8 @@ class ServerRuntime:
             runtime.user_reset_service = UserResetService(
                 interactions=runtime.stage_manager,
                 conversation_service=database_manager.conversation_service,
-                memory_store=database_manager.memory_store,
+                memory_store=agent_runtime.memory_store,
                 user_store=database_manager.user_store,
-                vector_store=agent_runtime.vector_store,
                 redis_buffer=database_manager.redis,
                 media_store=media_store,
                 call_sessions=database_manager.call_sessions,

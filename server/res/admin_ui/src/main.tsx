@@ -119,11 +119,10 @@ type ClientModelType = {
 
 type ComponentStartup = {
   speaking_enabled: boolean;
-  vector_store_enabled: boolean;
 };
 
 function componentStartupValues(values?: Partial<ComponentStartup>): ComponentStartup {
-  return { speaking_enabled: values?.speaking_enabled ?? true, vector_store_enabled: values?.vector_store_enabled ?? true };
+  return { speaking_enabled: values?.speaking_enabled ?? true };
 }
 
 type LlmConfigInfo = {
@@ -131,6 +130,7 @@ type LlmConfigInfo = {
   available_vlms: Record<string, LlmInterfaceConfig>;
   available_audio_models: Record<string, LlmInterfaceConfig>;
   available_embeddings: Record<string, LlmInterfaceConfig>;
+  available_rerankers: Record<string, LlmInterfaceConfig>;
   available_decision_models: Record<string, LlmInterfaceConfig>;
   call_transport: { enabled?: boolean; realtime_speech?: Record<string, unknown>; [key: string]: unknown };
   call_setup_timeout: number | string;
@@ -148,8 +148,8 @@ const modelPanels = [
   {
     title: '模型 Interface（供应商接口）',
     Editor: LlmInterfacesDraftEditor,
-    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_decision_models }: LlmConfigInfo) =>
-      ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_decision_models }),
+    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_rerankers, available_decision_models }: LlmConfigInfo) =>
+      ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_rerankers, available_decision_models }),
   },
   {
     title: '用户自填写 Interface',
@@ -1554,7 +1554,7 @@ function ConfigPage() {
       const saved = componentStartupValues(savedConfig.component_startup);
       const current = { ...saved, ...patch.component_startup };
       const changed = Object.fromEntries(
-        (['speaking_enabled', 'vector_store_enabled'] as const)
+        (['speaking_enabled'] as const)
           .filter(key => current[key] !== saved[key])
           .map(key => [key, current[key]]),
       );
@@ -1730,6 +1730,7 @@ function LlmInterfacesDraftEditor({
       <InterfaceEditor title="音频模型 Interface" kind="available_audio_models" rows={currentDraft.available_audio_models} onChange={updateInterfaces} />
       <InterfaceEditor title="决策模型 Interface" kind="available_decision_models" rows={currentDraft.available_decision_models ?? {}} onChange={updateInterfaces} />
       <InterfaceEditor title="嵌入模型 Interface" kind="available_embeddings" rows={currentDraft.available_embeddings ?? {}} onChange={updateInterfaces} />
+      <InterfaceEditor title="重排模型 Interface" kind="available_rerankers" rows={currentDraft.available_rerankers ?? {}} onChange={updateInterfaces} />
     </div>
   );
 }
@@ -1747,10 +1748,8 @@ function ComponentStartupDraftEditor({ draft, onChange }: {
     <div className="interface-flags">
       <label><input type="checkbox" checked={values.speaking_enabled}
         onChange={event => update('speaking_enabled', event.target.checked)} />启用语音合成（TTS）</label>
-      <label><input type="checkbox" checked={values.vector_store_enabled}
-        onChange={event => update('vector_store_enabled', event.target.checked)} />启用长期记忆向量库</label>
     </div>
-    <p>默认均开启。关闭语音合成仍保留文字和表情，不代表演唱静音；关闭向量库仍保存 SQL 正本，重新启用不会自动回填。</p>
+    <p>语音合成默认开启。关闭语音合成后，文字、表情和演唱仍可使用。</p>
     <p>点击“修改”只保存本面板有变化的开关；运行中的服务将请求重启，请以实际运行时状态确认是否就绪。</p>
   </div>;
 }
@@ -1953,7 +1952,11 @@ function LlmModuleBindingDraftEditor({
         llmNames={llmNames}
         vlmNames={vlmNames}
         audioNames={audioNames}
-        serverNames={{ embedding: Object.keys(currentDraft.available_embeddings ?? {}), decision: Object.keys(currentDraft.available_decision_models ?? {}) }}
+        serverNames={{
+          embedding: Object.keys(currentDraft.available_embeddings ?? {}),
+          rerank: Object.keys(currentDraft.available_rerankers ?? {}),
+          decision: Object.keys(currentDraft.available_decision_models ?? {}),
+        }}
         clientTypes={currentDraft.client_model_types}
         clientEnabled={currentDraft.client_interfaces_enabled ?? true}
         onChange={updateBindings}

@@ -6,13 +6,13 @@ import pytest
 from support.call_output import output_sink
 from support.call_session_repository import InMemoryCallSessionRepository
 from support.chat_connection import StubChatConnection
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_lifecycle import finish_call, wait_interaction_end
 from support.stage_manager import make_stage_manager
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallAnswerDecision, CallEndReason, CallState
 
@@ -170,7 +170,7 @@ async def test_call_retention_timer_is_manager_owned_and_old_deadline_cannot_end
     manager = make_stage_manager(
         adapter=WebSocketAdapter(),
         get_agent=lambda _: _agent(_TurnHandler()),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=InMemoryCallSessionRepository(),
         realtime_speech_factory=FakeRealtimeSpeechSessionFactory(),
         call_output_sink=output_sink(_Transport()),
@@ -224,7 +224,7 @@ async def test_resource_close_failure_keeps_scope_and_fails_repeated_shutdown(ki
         stages = make_stage_manager(
             adapter=WebSocketAdapter(),
             get_agent=lambda _: RecordingAgent(),
-            get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+            get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
             call_sessions=InMemoryCallSessionRepository(),
             call_output_sink=output_sink(_Transport()),
             realtime_speech_factory=FakeRealtimeSpeechSessionFactory(),

@@ -1,68 +1,105 @@
-"""真实 AgentRuntime 使用禁用向量选择，不替换向量工厂或 AgentMemory。"""
+"""启动时区分新记忆实例和已有但不匹配的索引。"""
 
+import json
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import text
 
-from src.agent_runtime.agent_runtime import AgentRuntime
-from src.infrastructure.persistence.database import vector_store as stores
-from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
-from src.infrastructure.persistence.database.services.event_store import EventStore
-from src.infrastructure.persistence.database.services.memory_store import MemoryStore
-from src.infrastructure.persistence.database.sql_database import Base
-from tests.integration.runtime.test_component_speaking_startup import runtime_config
+from src.agent_runtime.chat_memory import build_chat_memory, open_chat_memory_store
+from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import Conversation, User
+from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
+from tests.integration.persistence.test_memory_v1_write import Embeddings
 
 
-@pytest.mark.asyncio
-async def test_agent_runtime_disabled_vector_store_constructs_no_vector_resources(tmp_path, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("disabled production vector factory must not construct resources")
+@pytest.mark.parametrize("history", ["conversation", "citywalk_report"])
+def test_runtime_memory_refuses_empty_directories_for_the_same_existing_business_db(tmp_path, history):
+    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "business.sqlite"})
+    aliases = tmp_path / "aliases.json"
+    aliases.write_text("[]", encoding="utf-8")
+    llm_service = SimpleNamespace(
+        register_embedding_module=lambda *_: Embeddings(), register_rerank_module=lambda *_: None
+    )
 
-    monkeypatch.setattr(stores.chromadb, "PersistentClient", forbidden)
-    monkeypatch.setattr(stores, "SiliconFlowEmbeddings", forbidden)
-    monkeypatch.setattr(stores, "ThreadPoolExecutor", forbidden)
-    monkeypatch.setattr(stores, "vector_store", None)
-    config, profile = runtime_config(tmp_path)
-    vector_path = tmp_path / "uncreated-vectors"
-    config["vector_store"] = {"enabled": False, "vector_store_path": str(vector_path)}
-    config["character_registry"] = {
-        "characters": {
-            "luotianyi": {
-                "static_variables_file": profile.static_variables_file,
-                "llm_tone_mapping_file": profile.llm_tone_mapping_file,
-                "default_target": True,
-            }
-        }
+    def start_memory(directory):
+        return build_chat_memory(
+            {
+                "index_directory": str(directory),
+                "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+                "public_aliases_file": str(aliases),
+                "song_database": {"db_folder": str(tmp_path), "db_file": "songs.sqlite"},
+                "search": {},
+                "max_candidates": 10,
+            },
+            llm_service=llm_service,
+            database=database,
+            character_ids=frozenset({"luotianyi"}),
+        )
+
+    original = tmp_path / "original"
+    start_memory(original)
+    assert (original / "memory.sqlite").is_file()
+    with database.open_sql_session() as session:
+        if history == "citywalk_report":
+            session.execute(
+                text(
+                    "CREATE TABLE citywalk_reports (report_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, "
+                    "character_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)"
+                )
+            )
+            session.execute(
+                text(
+                    "INSERT INTO citywalk_reports VALUES "
+                    "('report-1', 'walk-1', 'luotianyi', :summary, '2026-12-11T00:00:00Z')"
+                ),
+                {"summary": "在河边看见白鹭"},
+            )
+        else:
+            session.add(User(uuid="owner", username="owner", password="hash"))
+            session.add(
+                Conversation(user_id="owner", character_id="luotianyi", source="user", type="text", content="历史")
+            )
+        session.commit()
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    missing = tmp_path / "missing"
+    message = r"业务库已有历史数据.*index_directory.*migrate_memory_v1\.py"
+    for directory in (empty, missing):
+        with pytest.raises(IndexConfigurationConflict, match=message):
+            start_memory(directory)
+    assert list(empty.iterdir()) == []
+    assert not missing.exists()
+    start_memory(original)
+
+
+def test_new_memory_directory_initializes_and_reopens_without_legacy_vectors(tmp_path):
+    config = {
+        "index_directory": str(tmp_path / "chat-memory"),
+        "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
     }
-    engine = create_engine(f"sqlite:///{tmp_path / 'runtime.sqlite'}")
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(bind=engine)
-    database = SimpleNamespace(
-        memory_store=MemoryStore({}, sessions, RedisBuffer()),
-        event_store=EventStore({}, sessions, RedisBuffer()),
-        conversation_service=object(),
-        open_sql_session=sessions,
-    )
-    models = SimpleNamespace(
-        register_decision_module=lambda *args: object(),
-        register_llm_module=lambda *args, **kwargs: SimpleNamespace(
-            params={}, prompt_template=SimpleNamespace(get_variables=list)
-        ),
-        register_vlm_module=lambda *args, **kwargs: object(),
-        register_audio_model_module=lambda *args, **kwargs: object(),
-    )
-    runtime = None
-    try:
-        runtime = AgentRuntime(config, models, database, media_resolver=SimpleNamespace())
-        runtime.ensure_dependencies()
-        assert runtime.vector_store.enabled is False
-        assert runtime.get_agent() is runtime.get_agent("luotianyi")
-        assert not vector_path.exists()
-        assert stores.get_vector_store() is runtime.vector_store
-    finally:
-        if runtime is not None:
-            await runtime.shutdown()
-        engine.dispose()
-    assert stores.vector_store is None
+    embeddings = Embeddings()
+    open_chat_memory_store(config, embeddings, create=True)
+    open_chat_memory_store(config, embeddings, create=True)
+    assert (tmp_path / "chat-memory/index.json").is_file()
+    assert not (tmp_path / "vector_store").exists()
+    assert embeddings.calls == []
+
+
+@pytest.mark.parametrize("damage", ["missing_manifest", "mismatched_manifest"])
+def test_existing_index_rejects_invalid_manifest(tmp_path, damage):
+    config = {
+        "index_directory": str(tmp_path / "chat-memory"),
+        "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+    }
+    open_chat_memory_store(config, Embeddings(), create=True)
+    manifest = tmp_path / "chat-memory/index.json"
+    if damage == "missing_manifest":
+        manifest.unlink()
+    else:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        manifest.write_text(json.dumps({**data, "dimensions": 20}), encoding="utf-8")
+    with pytest.raises(IndexConfigurationConflict, match=r"索引清单缺失|index manifest mismatch"):
+        open_chat_memory_store(config, Embeddings(), create=True)
+    assert manifest.exists() is (damage != "missing_manifest")

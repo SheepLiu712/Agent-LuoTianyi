@@ -6,7 +6,6 @@ import pytest
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
@@ -40,9 +39,6 @@ from src.stage.call._call_history import CallHistory
 
 @pytest.mark.asyncio
 async def test_history_persists_one_private_call_record_and_progress(monkeypatch, tmp_path):
-    vector = DeterministicVectorStore()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",
@@ -201,9 +197,6 @@ async def test_preanswer_call_records_without_agent_model_or_turn_progress(tmp_p
 
 @pytest.mark.asyncio
 async def test_history_preserves_committed_winner_and_repairs_pending_cas(monkeypatch, tmp_path):
-    vector = DeterministicVectorStore()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",

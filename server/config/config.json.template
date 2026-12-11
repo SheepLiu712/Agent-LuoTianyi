@@ -151,17 +151,6 @@
                 },
                 "prompt_name": "event_store_prompt"
             }
-        },
-        "memory_store": {
-            "llm_module": {
-                "label": "记忆存储",
-                "llm": {
-                    "name": "qwen3.5-plus",
-                    "enable_thinking": false,
-                    "use_json": true
-                },
-                "prompt_name": "memory_store_prompt"
-            }
         }
     },
     "user_agreements": {
@@ -360,22 +349,6 @@
                 }
             },
             "diary": {},
-            "memory_write": {
-                "recent_update_path": "data/memory/context/recent_update.json",
-                "llm_module": {
-                    "label": "记忆写入",
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": true,
-                        "params": {
-                            "max_tokens": 800
-                        }
-                    },
-                    "prompt_name": "memory_write_prompt"
-                }
-            },
-            "explicit_memory_intent": {},
             "cognitive_maintenance": {
                 "user_profile": {
                     "llm_module": {
@@ -404,12 +377,6 @@
                     "recent_history_limit": 100,
                     "context_file": "data/memory/context/context.json"
                 }
-            },
-            "memory_retrieval": {
-                "graph_retriever": {
-                    "retriever_type": "memory"
-                },
-                "legacy_character_memory_ids": {}
             },
             "reply": {
                 "llm_module": {
@@ -470,18 +437,6 @@
                     "default_target": true
                 }
             }
-        },
-        "vector_store": {
-            "enabled": true,
-            "store_type": "chroma",
-            "embedding_model": {
-                "api_type": "openai",
-                "model": "BAAI/bge-large-zh-v1.5",
-                "api_key": "$SILICONFLOW_API_KEY",
-                "base_url": "https://api.siliconflow.cn/v1"
-            },
-            "vector_store_path": "data/database/vector_store",
-            "collection_name": "luotianyi_memory"
         }
     },
     "world": {

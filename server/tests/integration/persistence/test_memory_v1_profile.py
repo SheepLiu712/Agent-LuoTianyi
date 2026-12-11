@@ -76,8 +76,6 @@ async def test_a24_profile_commit_compares_sqlite_and_context_refresh_is_memory_
             committed = await memory.commit_user_profile(OWNER, ProfileProposal("u", f" {value} "))
             assert committed == ProfileCommitResult(status, UserProfileSnapshot("u", value))
             assert await memory.get_user_profile(OTHER_ROLE) == committed.profile
-            if status == "updated":
-                assert store.redis.get(CACHE_KEY) is None
         assert context.user.read().profile.description == "交互旧值"
         await context.user.refresh_profile(committed.profile)
         assert context.user.read().profile.description == "P1"

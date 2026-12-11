@@ -41,10 +41,9 @@ from src.infrastructure.models.realtime_speech import RealtimeSpeechConfig  # no
 from support.call_coherent_runtime import (  # noqa: E402
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
 )
 from support.dynamic_memory import PENDING_POST_ID, seed_pending_dynamic  # noqa: E402
-from support.offline_memory_models import EMBEDDING_DIMENSIONS  # noqa: E402
+from support.offline_memory_models import EMBEDDING_DIMENSIONS, initialize_memory_before_seeding_history  # noqa: E402
 from support.realtime_speech import FakeRealtimeSpeechSession, FakeRealtimeSpeechSessionFactory  # noqa: E402
 
 _startup_phase("imports-complete")
@@ -134,7 +133,6 @@ def _runtime_config(root: Path) -> Path:
     }
     config["database"]["sql_db_folder"] = str(root / "db")
     config["database"]["sql_db_file"] = "calls.sqlite"
-    seed_pending_dynamic(root / "db/calls.sqlite")
     config["infrastructure"]["media_resolution"]["root"] = str(root / "media")
     resources = root / "resources"
     resources.mkdir(exist_ok=True)
@@ -155,6 +153,8 @@ def _runtime_config(root: Path) -> Path:
     agent = config["agent_runtime"]
     agent["chat_memory"]["index_directory"] = str(root / "chat-memory")
     agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
+    initialize_memory_before_seeding_history(config)
+    seed_pending_dynamic(root / "db/calls.sqlite")
     agent["chat_memory"]["song_database"] = {
         "db_folder": str(resources),
         "db_file": "knowledge.db",
@@ -217,10 +217,6 @@ def _resolve_test_environment(value: object) -> None:
 
 
 def _install_external_seams() -> None:
-    vector = DeterministicVectorStore()
-    agent_runtime_module.init_vector_store = lambda _config: vector
-    agent_runtime_module.get_vector_store = lambda: vector
-    agent_runtime_module.clear_vector_store = lambda expected: expected is vector
     speaking_backend.init_tts_module = lambda _config: DeterministicCallTTSModule()
     server_runtime_module.LLMService = DeterministicLLMService
     server_runtime_module.QwenOmniSessionFactory = _DeterministicSpeechFactory

@@ -8,9 +8,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from support.call_memory import pooled
+from support.context_support import make_context_factory
 
 from src.agent.context import (
-    ContextFactory,
     ConversationCompaction,
     ConversationEntry,
     ConversationMode,
@@ -47,8 +47,8 @@ def database(tmp_path):
     engine.dispose()
 
 
-def factory(database, **kwargs):
-    return ContextFactory(character_id="luotianyi", database=database, **kwargs)
+def factory(database):
+    return make_context_factory(character_id="luotianyi", database=database)
 
 
 def entry(number, content=None):
@@ -98,6 +98,7 @@ async def test_userless_context_never_accesses_database(database, monkeypatch):
         pytest.fail("world interaction accessed user database")
 
     monkeypatch.setattr(database, "get_user_description", forbidden)
+    monkeypatch.setattr(database.user_store, "read_profile_description", forbidden)
     monkeypatch.setattr(database, "get_conversation_context_state", forbidden)
     context = await factory(database).create("world", mode=ConversationMode.CHAT, user_id=None)
     assert context.conversation.read().entries == ()
@@ -153,7 +154,7 @@ async def test_history_round_trip_and_character_isolation(database):
     database._redis.delete("user_context:u:luotianyi")
     restored = await contexts.create("i", mode=ConversationMode.CHAT, user_id="u")
     assert restored.conversation.read().entries == entries
-    other = await ContextFactory(character_id="miku", database=database).create(
+    other = await make_context_factory(character_id="miku", database=database).create(
         "i", mode=ConversationMode.CHAT, user_id="u"
     )
     assert other.conversation.read().entries == ()
@@ -381,7 +382,7 @@ async def test_cancelled_creation_waits_and_closes_unclaimed_context(database, m
     from src.agent.context import InteractionContext
 
     started, proceed = threading.Event(), threading.Event()
-    original = database.get_user_description
+    original = database.user_store.read_profile_description
     closed = []
     close = InteractionContext.close
 
@@ -394,7 +395,7 @@ async def test_cancelled_creation_waits_and_closes_unclaimed_context(database, m
         assert proceed.wait(5)
         return original(*args)
 
-    monkeypatch.setattr(database, "get_user_description", load)
+    monkeypatch.setattr(database.user_store, "read_profile_description", load)
     monkeypatch.setattr(InteractionContext, "close", record_close)
     task = asyncio.create_task(factory(database).create("i", mode=ConversationMode.CHAT, user_id="u"))
     assert await asyncio.to_thread(started.wait, 5)

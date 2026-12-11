@@ -112,11 +112,15 @@ async def test_call_store_compacts_prefix_and_rejects_wrong_basis_without_mutati
 @pytest.mark.asyncio
 async def test_interaction_close_clears_ephemeral_store_even_through_external_reference():
     from src.agent.context import InteractionContext
+    from src.agent.memory.contracts import UserProfileSnapshot
 
     database = Database()
     store = EphemeralCallConversationStore()
     context = InteractionContext(
-        identity=ContextIdentity("luotianyi", "call", "u"), database=database, _conversation_store=store
+        identity=ContextIdentity("luotianyi", "call", "u"),
+        database=database,
+        _conversation_store=store,
+        _profile=UserProfileSnapshot("u", ""),
     )
     await context.conversation.append((entry(1),))
 

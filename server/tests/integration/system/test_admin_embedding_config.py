@@ -62,7 +62,7 @@ def configure(state, monkeypatch):
     monkeypatch.setenv("ADMIN_EMBED_KEY", "test-only")
     config = state.shell.config_store.read_raw()
     config["llm_service"]["available_embeddings"] = {"embed": embedding_config()}
-    config["memory_test_module"] = {"embedding": {"name": "embed"}, "other": "preserved"}
+    config["agent_runtime"]["chat_memory"]["embedding"] = {"name": "embed"}
     state.shell.config_store.write_raw(config)
     return config
 
@@ -73,7 +73,7 @@ def test_embedding_admin_save_reload_bind_and_register(admin_client, monkeypatch
     view = state.client.get("/admin/api/llm/config", headers=state.headers).json()
     assert view["available_embeddings"] == {"embed": embedding_config()}
     binding = next(b for b in view["module_bindings"] if b["kind"] == "embedding")
-    assert binding == {"path": "memory_test_module", "kind": "embedding", "interface_name": "embed"}
+    assert binding == {"path": "agent_runtime.chat_memory", "kind": "embedding", "interface_name": "embed"}
     interfaces = {"replacement": {**embedding_config(), "model": "new-model"}}
     response = state.client.post(
         "/admin/api/llm/config/apply",
@@ -87,7 +87,10 @@ def test_embedding_admin_save_reload_bind_and_register(admin_client, monkeypatch
     assert response.json()["written"], response.json()
     persisted = state.shell.config_store.read_raw()
     assert persisted["llm_service"]["available_embeddings"] == interfaces
-    assert persisted["memory_test_module"] == {"embedding": {"name": "replacement"}, "other": "preserved"}
+    assert persisted["agent_runtime"]["chat_memory"] == {
+        **original["agent_runtime"]["chat_memory"],
+        "embedding": {"name": "replacement"},
+    }
     for key in ("available_llms", "available_vlms", "available_audio_models", "client_model_types"):
         assert persisted["llm_service"].get(key) == original["llm_service"].get(key)
     reloaded = state.client.get("/admin/api/llm/config", headers=state.headers).json()
@@ -99,7 +102,7 @@ def test_embedding_admin_save_reload_bind_and_register(admin_client, monkeypatch
     service.config = resolved["llm_service"]
     service.embedding_interfaces = service._create_embedding_interfaces()
     service.embedding_modules = {}
-    module = service.register_embedding_module("admin-test", resolved["memory_test_module"])
+    module = service.register_embedding_module("admin-test", resolved["agent_runtime"]["chat_memory"])
     assert module.model == "new-model"
 
 
@@ -131,7 +134,7 @@ def test_invalid_embedding_config_does_not_write(admin_client, monkeypatch, patc
     "payload",
     [
         {"available_embeddings": {}},
-        {"module_bindings": [{"path": "memory_test_module", "kind": "embedding", "interface_name": "missing"}]},
+        {"module_bindings": [{"path": "agent_runtime.chat_memory", "kind": "embedding", "interface_name": "missing"}]},
     ],
 )
 def test_dangling_embedding_binding_blocks_save(admin_client, monkeypatch, payload):
@@ -162,7 +165,7 @@ def test_legacy_draft_preserves_new_model_configuration(admin_client, monkeypatc
     assert updated == original
     legacy = copy.deepcopy(original)
     del legacy["llm_service"]["available_embeddings"]
-    del legacy["memory_test_module"]
+    del legacy["agent_runtime"]["chat_memory"]["embedding"]
     assert build_llm_config_view(legacy)["available_embeddings"] == {}
     assert not any(
         item["name"].startswith("embedding.") for item in admin_client.shell.validator.validate(legacy)["items"]

@@ -62,16 +62,9 @@ from src.domain.agent import ActionKind, StimulusKind
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
-from src.infrastructure.persistence.database.vector_store import (
-    clear_vector_store,
-    get_vector_store,
-    init_vector_store,
-)
 from src.infrastructure.persistence.due_events import EventStoreDueEventProvider
 from src.utils.asyncio_helpers import (
     DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-    run_sync_owned,
-    wait_for_owned_tasks,
 )
 from src.utils.logger import get_logger
 
@@ -133,9 +126,7 @@ class AgentRuntime:
         self._topic_events = EventStoreDueEventProvider(database_manager.event_store)
         self._shutdown_lock = asyncio.Lock()
         self._shutdown_complete = False
-        self._shutdown_task: asyncio.Task | None = None
         self.shutdown_timeout_seconds = DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS
-        self.vector_store = self._initialize_vector_store(self.config.get("vector_store", {}))
         try:
             first_login_names = self._first_login_prepared_names(self.config.get("proactive", {}))
             self.character_registry = CharacterRegistry(config.get("character_registry", {}))
@@ -160,7 +151,6 @@ class AgentRuntime:
                 resources=SkillResources(
                     llm_service=llm_service,
                     database=database_manager,
-                    vector_store=self.vector_store,
                     media_resolver=media_resolver,
                     characters=characters,
                     chat_memory=memory,
@@ -383,15 +373,7 @@ class AgentRuntime:
         skills = getattr(self, "skills", None)
         if skills is not None:
             skills.abort_initialization()
-        vector_store = getattr(self, "vector_store", None)
-        try:
-            close = getattr(vector_store, "close", None)
-            if close is not None:
-                close()
-        finally:
-            if vector_store is not None:
-                clear_vector_store(vector_store)
-            clear_agent_runtime(self)
+        clear_agent_runtime(self)
 
     async def shutdown(self) -> None:
         """停止接受并等待门面调用退出后关闭资源，成功后幂等。
@@ -407,7 +389,6 @@ class AgentRuntime:
             skills = getattr(self, "skills", None)
             if skills is not None:
                 await skills.stop()
-            await self._close_owned_vector_store()
             self._finalize_shutdown()
 
     def _stop_accepting_agents(self) -> None:
@@ -426,58 +407,8 @@ class AgentRuntime:
         if pending:
             raise RuntimeError("Agent calls are still running")
 
-    async def _close_owned_vector_store(self) -> None:
-        """关闭运行时拥有的向量库；关闭任务可跨超时或调用方取消继续完成。"""
-        close = getattr(self.vector_store, "close", None)
-        if close is None:
-            return
-        shutdown_task = getattr(self, "_shutdown_task", None)
-        if shutdown_task is None:
-            shutdown_task = asyncio.create_task(run_sync_owned(close))
-            self._shutdown_task = shutdown_task
-        cancellation = await self._wait_for_vector_store_close(shutdown_task)
-        try:
-            shutdown_task.result()
-        except BaseException:
-            self._shutdown_task = None
-            raise
-        if cancellation is not None:
-            raise cancellation
-
-    async def _wait_for_vector_store_close(
-        self,
-        shutdown_task: asyncio.Task,
-    ) -> asyncio.CancelledError | None:
-        """等待关闭任务；调用方取消时先替运行时收回任务结果。"""
-        cancellation: asyncio.CancelledError | None = None
-        try:
-            _done, pending = await wait_for_owned_tasks(
-                (shutdown_task,),
-                timeout_seconds=getattr(
-                    self,
-                    "shutdown_timeout_seconds",
-                    DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-                ),
-            )
-        except asyncio.CancelledError as error:
-            cancellation = error
-            _done, pending = await asyncio.shield(
-                wait_for_owned_tasks(
-                    (shutdown_task,),
-                    timeout_seconds=getattr(
-                        self,
-                        "shutdown_timeout_seconds",
-                        DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-                    ),
-                )
-            )
-        if pending:
-            raise RuntimeError("Vector store close task is still running")
-        return cancellation
-
     def _finalize_shutdown(self) -> None:
         """仅在所有拥有资源成功关闭后清除全局引用。"""
-        clear_vector_store(self.vector_store)
         clear_agent_runtime(self)
         self._shutdown_complete = True
 
@@ -501,7 +432,6 @@ class AgentRuntime:
             "llm_service": self.llm_service,
             "database_manager": self.database_manager,
             "media_resolver": self.media_resolver,
-            "vector_store": self.vector_store,
             "character_registry": self.character_registry,
             "skills": self.skills,
             "default_character_id": self.default_character_id,
@@ -511,7 +441,6 @@ class AgentRuntime:
             raise RuntimeError(f"AgentRuntime dependencies are missing: {', '.join(missing)}")
         if not self.character_ids:
             raise RuntimeError("AgentRuntime dependency is missing: character_ids")
-        self.skills.ensure_dependencies()
 
     def get_agent(self, character_id: str | None = None) -> Agent:
         """返回角色的缓存门面；仅 None 选择默认角色。
@@ -547,13 +476,6 @@ class AgentRuntime:
         ):
             raise ValueError("proactive.first_login.prepared_names must contain two unique nonblank names")
         return tuple(names)
-
-    @staticmethod
-    def _initialize_vector_store(vector_config: dict[str, Any]) -> Any:
-        """根据连接配置初始化共享向量存储。"""
-        if vector_config:
-            init_vector_store(vector_config)
-        return get_vector_store()
 
 
 _agent_runtime: AgentRuntime | None = None

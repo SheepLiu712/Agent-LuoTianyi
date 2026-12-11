@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.infrastructure.config.memory_cutover import retired_memory_options
 from src.infrastructure.config.model_editor import collect_module_bindings
 from src.infrastructure.config.public_aliases import load_public_aliases
 from src.infrastructure.config.secrets import SecretStore
@@ -45,11 +46,9 @@ class RuntimeConfigValidator:
 
     CORE_LLM_MODULE_PATHS = {
         "database.event_store": "database.event_store.llm_module",
-        "database.memory_store": "database.memory_store.llm_module",
         "conversation.summary": "agent_runtime.skills.cognitive_maintenance.conversation_compaction.llm_module",
         "agent_runtime.skills.singing_selection": "agent_runtime.skills.singing_selection.llm_module",
         "agent.main_chat": "agent_runtime.skills.reply.llm_module",
-        "agent.memory_writer": "agent_runtime.skills.memory_write.llm_module",
         "agent.user_profile": "agent_runtime.skills.cognitive_maintenance.user_profile.llm_module",
         "skill.singing.song_emotion_tagger": "agent_runtime.skills.singing.song_emotion_tagger",
         "skill.diary": "agent_runtime.skills.dynamic.diary_composer.llm_module",
@@ -95,7 +94,7 @@ class RuntimeConfigValidator:
         items.extend(self._validate_client_model_types(config))
         items.extend(self._validate_core_modules(config))
         items.extend(self._validate_core_resources(config))
-        items.extend(self._validate_vector_store(config))
+        items.extend(self._validate_chat_memory(config))
         items.extend(self._validate_world_switches(config))
         items.extend(self._validate_world_optionals(config))
         has_core_error = any(item.scope != "world" and item.status == "error" for item in items)
@@ -107,6 +106,23 @@ class RuntimeConfigValidator:
                 item.to_dict() for item in items if item.scope == "world" and item.status in {"disabled", "warning"}
             ],
         }
+
+    def _validate_chat_memory(self, config):
+        retired = [
+            ValidationItem(
+                "core", path, "error", f"{path} 已停用：{advice}。请先运行 scripts/migrate_memory_v1.py preflight"
+            )
+            for path, advice in retired_memory_options(config)
+        ]
+        memory = self._get(config, "agent_runtime.chat_memory")
+        if not isinstance(memory, dict):
+            return [*retired, ValidationItem("core", "agent_runtime.chat_memory", "error", "必须配置对象")]
+        for kind in ("embedding", "rerank"):
+            path = f"agent_runtime.chat_memory.{kind}.name"
+            name = self._get(config, path)
+            if not isinstance(name, str) or not name.strip():
+                retired.append(ValidationItem("core", path, "error", "缺少有效的模型引用"))
+        return retired
 
     def _validate_singing_decision(self, config):
         if "agent_runtime" not in config:
@@ -506,26 +522,6 @@ class RuntimeConfigValidator:
                 )
         return result
 
-    def _validate_vector_store(self, config: dict[str, Any]) -> list[ValidationItem]:
-        vectors = self._get(config, "agent_runtime.vector_store")
-        if vectors is None:
-            return []
-        if not isinstance(vectors, dict):
-            return [ValidationItem("core", "agent_runtime.vector_store", "error", "vector_store 必须是对象")]
-        enabled = vectors.get("enabled", True)
-        if type(enabled) is not bool:
-            return [
-                ValidationItem(
-                    "core",
-                    "agent_runtime.vector_store.enabled",
-                    "error",
-                    "agent_runtime.vector_store.enabled 必须是布尔值",
-                )
-            ]
-        if not enabled:
-            return [ValidationItem("core", "resource.vector_store", "disabled", "长期记忆向量检索已关闭，正本仍保存")]
-        return []
-
     def _validate_tts_resources(self, config: dict[str, Any]) -> list[ValidationItem]:
         speaking = self._get(config, "agent_runtime.skills.speaking") or {}
         if not isinstance(speaking, dict):
@@ -685,7 +681,7 @@ class RuntimeConfigValidator:
         return result
 
     def _module_item(self, kind: str, name: str, interface_name: str, available: set[str]) -> ValidationItem:
-        if not interface_name:
+        if not isinstance(interface_name, str) or not interface_name.strip():
             return ValidationItem("core", f"{kind}_module.{name}", "error", "模块未绑定 interface")
         if interface_name not in available:
             return ValidationItem(

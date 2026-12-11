@@ -8,11 +8,16 @@ from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from support.dynamic_skill import make_dynamic
+from support.retrieval import song_material
+from support.users import seed_authenticated_user
+
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
 from src.agent.handlers.stimulus.citywalk import CitywalkObservationHandler
 from src.agent.handlers.stimulus.dynamic_observed import DynamicObservedHandler
 from src.agent.handlers.stimulus.song_learned import SongLearnedHandler
+from src.agent.memory import Memory
 from src.agent.memory.contracts import MemoryAccess, MemoryConflictError, MemoryQuery
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
@@ -27,9 +32,6 @@ from src.world.citywalk.types import POI, CitywalkEvent, CitywalkSessionResult, 
 from src.world.dynamic_interaction.task import DynamicInteractionTask
 from src.world.learn_sing_songs.task import LearnSingSongsTask
 from src.world.world_settlements import WorldSettlementRouter
-from support.dynamic_skill import make_dynamic
-from support.retrieval import song_material
-from support.users import seed_authenticated_user
 from tests.integration.agent.test_song_knowledge_acceptance import writer as song_writer
 from tests.integration.persistence.test_memory_v1_write import songs_backend  # noqa: F401
 
@@ -449,8 +451,9 @@ def test_learned_song_dynamic_is_idempotent_by_character_and_song(
     user = seed_authenticated_user(db_manager, "songuser2")
     dynamic_operations = DynamicOperations()
     dynamic_operations.wire_dependencies(database_manager=db_manager)
-    from src.agent.skills.expression.dynamic import DynamicDraft, DynamicPublication
     from support.skill_support import invocation
+
+    from src.agent.skills.expression.dynamic import DynamicDraft, DynamicPublication
 
     publishing = _publishing(dynamic_operations)
     publication = DynamicPublication(
@@ -846,7 +849,8 @@ def test_dynamic_reply_uses_current_thread_even_after_enqueue(db_manager, change
     assert later.data["reply_processed"] == later.data["memory_processed"] == 0
     assert len(sink.facts) == 1
 
-    skill = DynamicSkill({}, llm_service=None, database=db_manager, narratives={})
+    memory = Memory(character_ids=frozenset({"luotianyi"}), profile_store=db_manager.user_store)
+    skill = DynamicSkill({}, llm_service=None, database=db_manager, narratives={}, memory=memory)
     skill.generate_reply = AsyncMock()
     handler = DynamicObservedHandler("luotianyi", skill, None)
     request = _dynamic_observation_request(fact)

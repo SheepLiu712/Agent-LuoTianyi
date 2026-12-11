@@ -10,6 +10,7 @@ from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService, new_trace_id
+from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.utils.logger import get_logger
 
 
@@ -228,7 +229,7 @@ class RuntimeSupervisor:
                 self.state = "failed"
                 self._record_error(
                     "RUNTIME_START_FAILED",
-                    type(exc).__name__,
+                    str(exc) if isinstance(exc, IndexConfigurationConflict) else type(exc).__name__,
                 )
                 return self.status()
 

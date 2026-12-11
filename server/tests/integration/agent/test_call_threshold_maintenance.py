@@ -10,12 +10,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from support.context_support import make_context_factory
 from support.maintenance import ProfileMemory
 from support.model_service import make_call_summary
 
 import src.domain.agent as d
 from src.agent.context import (
-    ContextFactory,
     ContextIdentity,
     ConversationCompaction,
     ConversationContext,
@@ -470,7 +470,7 @@ async def test_factory_seed_is_answer_context_only_after_compaction_and_ending(s
     database = ConversationService(
         sql_session_factory=sessions, redis_buffer=cache, user_store=UserStore({}, sessions, cache)
     )
-    factory = ContextFactory(character_id="luotianyi", database=database)
+    factory = make_context_factory(character_id="luotianyi", database=database)
     chat = await factory.create("chat", mode=ConversationMode.CHAT, user_id="user")
     seeds = (entry("e1", 1, "old chat secret one"), entry("e2", 2, "old chat secret two"))
     await chat.conversation.append(seeds)

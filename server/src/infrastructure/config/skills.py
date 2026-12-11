@@ -7,14 +7,11 @@ from typing import Any
 _SKILL_NODES = frozenset(
     {
         "reply",
-        "memory_write",
-        "memory_retrieval",
         "cognitive_maintenance",
         "call_summary",
         "dynamic",
         "diary",
         "jargon_recognition",
-        "explicit_memory_intent",
         "speaking",
         "singing",
         "singing_decision",
@@ -51,8 +48,7 @@ class SkillsConfig:
         cls._validate_skill_nodes(values)
         if type(values.get("speaking", {}).get("enabled", True)) is not bool:
             raise TypeError("agent_runtime.skills.speaking.enabled 必须是布尔值")
-        for key in ("reply", "memory_write"):
-            cls.require_model(values.get(key, {}), f"agent_runtime.skills.{key}")
+        cls.require_model(values.get("reply", {}), "agent_runtime.skills.reply")
         cls.require_singing_selection(values.get("singing_selection", {}))
         maintenance = values.get("cognitive_maintenance", {})
         cls.require_model(

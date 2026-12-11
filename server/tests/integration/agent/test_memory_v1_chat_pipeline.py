@@ -21,9 +21,7 @@ import src.domain.agent as d
 from src.agent import Agent
 from src.agent.context import (
     ContextFactory,
-    ContextIdentity,
     ConversationMode,
-    InteractionContext,
     SongContent,
     UserContextSnapshot,
 )
@@ -162,16 +160,8 @@ class Pipeline:
             character_ids=frozenset({CHARACTER}),
             profile_config={"llm_module": {}},
         )
-        writer = MemoryWriteSkill(
-            {},
-            llm_service=None,
-            memory_store=database.memory_store,
-            vector_store=None,
-            characters=(),
-            memory=self.memory,
-            dynamic_store=database.dynamic_store,
-        )
-        self.retrieval = MemoryRetrievalSkill({}, memory=self.memory, memories={})
+        writer = MemoryWriteSkill(memory=self.memory, dynamic_store=database.dynamic_store)
+        self.retrieval = MemoryRetrievalSkill(memory=self.memory)
         self.select = AsyncMock(wraps=self.retrieval.select_memory)
         self.search = AsyncMock(wraps=self.retrieval.search_memory)
         self.write = AsyncMock(wraps=self.memory.write)
@@ -200,10 +190,11 @@ class Pipeline:
             events=SimpleNamespace(list_due=lambda **kwargs: ()),
         )
 
-    def context(self, user_id=USER):
-        return InteractionContext(
-            identity=ContextIdentity(CHARACTER, str(uuid4()), user_id), database=self.database.conversation_service
+    async def context(self, user_id=USER):
+        factory = ContextFactory(
+            character_id=CHARACTER, database=self.database.conversation_service, memory=self.memory
         )
+        return await factory.create(str(uuid4()), user_id=user_id, mode=ConversationMode.CHAT)
 
     async def batch(self, context, *messages):
         req = base_request(context)
@@ -300,7 +291,7 @@ def setup(tmp_path, monkeypatch):
 
 
 async def write_round(env, messages=QUESTION):
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, *messages)
     await env.deliver(req, ctx)
     return ctx, req
@@ -310,7 +301,7 @@ async def write_round(env, messages=QUESTION):
 async def test_followup_search_waits_for_inflight_round_indexing(setup, monkeypatch, write_fails):
     configure, embeddings = setup
     env, _ = configure()
-    ctx = env.context()
+    ctx = await env.context()
     request = await env.batch(ctx, *QUESTION)
     indexing, release, searching = asyncio.Event(), asyncio.Event(), asyncio.Event()
     embed = embeddings.aembed_documents
@@ -368,7 +359,7 @@ async def open_stage(env):
         stimulus_router=router,
         action_router=ActionRouter([(d.ActionKind.SAY, _Execute()), (d.ActionKind.COGNITIVE_MAINTENANCE, _Execute())]),
     )
-    factory = ContextFactory(character_id=CHARACTER, database=env.database.conversation_service)
+    factory = ContextFactory(character_id=CHARACTER, database=env.database.conversation_service, memory=env.memory)
     stage, _, adapter, _, _ = await setup_stage(agent, user_id=USER, context_factory=factory)
     return stage, adapter
 
@@ -513,7 +504,7 @@ async def search(env, ctx, text, maximum, association="context"):
 async def test_configured_agent_runtime_recovers_formal_round_before_handling_input(setup, runtime_dependencies):
     configure, embeddings = setup
     original, engine = configure()
-    ctx = original.context()
+    ctx = await original.context()
     req = await original.batch(ctx, "周五答辩")
     embeddings.failure = RuntimeError("embedding unavailable")
     with pytest.raises(RuntimeError, match="embedding unavailable"):
@@ -540,7 +531,7 @@ async def test_configured_agent_runtime_recovers_formal_round_before_handling_in
     assert created
     published_count = _published_dynamic_count(original.database)
 
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["database_manager"] = original.database
     kwargs["config"]["chat_memory"] = {
         "index_directory": str(original.memory._store._vector_index.directory),
@@ -698,7 +689,7 @@ async def test_a01_a23_multi_input_round_and_cross_session_select_once(setup):
     original.write.assert_awaited_once()
 
     reopened, _ = configure(maximum=1)
-    ctx = reopened.context()
+    ctx = await reopened.context()
     for text, side in (("周五答辩", "user_turn"), ("到时候一起检查", "character_turn")):
         direct = await search(reopened, ctx, text, 1, "none")
         assert [item.content_kind for item in direct.items] == [side]
@@ -801,7 +792,7 @@ async def test_a03_remember_phrase_is_plain_chat_and_frozen_retry_is_idempotent(
 async def test_a04_cancel_writes_only_formal_materials_after_delivery(setup, formal_replies):
     configure, _ = setup
     env, engine = configure(model_text=ANSWER + "\n[开心]未保存草稿")
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, *QUESTION)
     env.write.assert_not_awaited()
     delivered = []
@@ -828,7 +819,7 @@ async def test_a04_cancel_writes_only_formal_materials_after_delivery(setup, for
 async def test_a04_write_failure_and_restart_replay_frozen_and_close_open_round(setup):
     configure, embeddings = setup
     env, _ = configure()
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, *QUESTION)
     embeddings.failure = RuntimeError("embedding unavailable")
     with pytest.raises(RuntimeError, match="embedding unavailable"):
@@ -864,7 +855,7 @@ async def test_a04_write_failure_and_restart_replay_frozen_and_close_open_round(
 async def test_a04_round_registration_failure_rolls_back_the_formal_reply(setup, monkeypatch):
     configure, _ = setup
     env, _ = configure()
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, *QUESTION)
 
     def fail(*_args, **_kwargs):
@@ -873,7 +864,7 @@ async def test_a04_round_registration_failure_rolls_back_the_formal_reply(setup,
     monkeypatch.setattr(ChatRoundStore, "append_formal_reply_in_transaction", staticmethod(fail))
     with pytest.raises(RuntimeError, match="round registration failed"):
         await env.deliver(req, ctx)
-    saved = env.context().conversation.read().entries
+    saved = (await env.context()).conversation.read().entries
     state = env.rounds.get_round(req.request_id)
     assert [entry.content.text for entry in saved] == list(QUESTION)
     assert [message.text for message in state.materials] == list(QUESTION)
@@ -885,7 +876,7 @@ async def test_a04_task_cancel_during_selection_closes_rerank_before_writing_use
     original, _ = configure(maximum=1)
     await write_round(original)
     env, _ = configure(maximum=1)
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, "再聊周五答辩")
     snapshot = ctx.conversation.read()
     ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
@@ -916,7 +907,7 @@ async def test_a04_task_cancel_during_selection_closes_rerank_before_writing_use
 async def test_a02_proactive_uses_own_event_and_only_formal_messages(setup, scenario):
     configure, embeddings = setup
     env, engine = configure(model_text="[开心]" if scenario == "empty" else "[开心]今天路过一家花店")
-    ctx = env.context()
+    ctx = await env.context()
     await env.batch(ctx, "论文的数据正在整理")
     event = SimpleNamespace(
         reason="travel",
@@ -999,7 +990,7 @@ async def test_a09_search_and_selection_preserve_truncation_in_reply_prompt(setu
     }
     budget = MemoryBudget(10, 1) if limit == "tiny_selection" else None
     env, _ = configure(maximum=1, limits=limits[limit], budget=budget)
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, prefix)
     snapshot = ctx.conversation.read()
     ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
@@ -1028,7 +1019,7 @@ async def test_budget_only_empty_selection_reaches_the_model_as_a_scope_notice(s
     original, _ = configure(maximum=1)
     await write_round(original)
     env, _ = configure(maximum=1, budget=MemoryBudget(10, 1))
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, "再聊周五答辩")
     snapshot = ctx.conversation.read()
     ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
@@ -1044,16 +1035,16 @@ async def test_default_counter_applies_chinese_character_limit(setup):
     original, _ = configure(maximum=1)
     chinese = "周五答辩需要带讲稿和学生证。" * 15
     await original.memory.write(MemoryAccess(CHARACTER, USER), fact("chinese", chinese))
-    result = await search(original, original.context(), chinese, 1)
+    result = await search(original, await original.context(), chinese, 1)
     encoded = serialize_candidates(result)
     counter = _reply_counter({})
     count = len(encoded)
     assert counter(chinese) == len(chinese) < len(chinese.encode("utf-8"))
     assert counter(encoded) == count
     fitting, _ = configure(maximum=1, limits={"max_returned_tokens": count})
-    assert texts(await search(fitting, fitting.context(), chinese, 1)) == [chinese]
+    assert texts(await search(fitting, await fitting.context(), chinese, 1)) == [chinese]
     narrow, _ = configure(maximum=1, limits={"max_returned_tokens": count - 1})
-    assert (await search(narrow, narrow.context(), chinese, 1)).truncated
+    assert (await search(narrow, await narrow.context(), chinese, 1)).truncated
 
 
 def test_reply_counter_loads_configured_local_tokenizer(tmp_path):
@@ -1085,7 +1076,7 @@ async def test_production_reply_and_planner_capacity_use_runtime_tokenizer(
     configure, embeddings = setup
     env, _ = configure()
     directory = env.memory._store._vector_index.directory
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["database_manager"] = env.database
     kwargs["config"]["chat_memory"] = {
         "index_directory": str(directory),
@@ -1183,7 +1174,7 @@ async def test_production_reply_and_planner_capacity_use_runtime_tokenizer(
 async def test_chat_followup_query_preserves_current_input_with_bounded_recent_dialogue(setup):
     configure, _ = setup
     env, _ = configure()
-    ctx = env.context()
+    ctx = await env.context()
     followup = "那天要带什么"
     await env.batch(ctx, "过早的其他话题", *("填充文本",) * 3, "很早的详情" * 110 + "周五答辩", followup)
     current, recent = env.search.call_args.kwargs["query"].text.split("\n", 1)
@@ -1232,7 +1223,7 @@ async def test_a33_invalidated_direct_hit_keeps_associated_character_side(setup,
     configure, _ = setup
     env, engine = configure(maximum=1)
     await write_round(env)
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, "周五答辩")
     snapshot = ctx.conversation.read()
     ctx.conversation._snapshot = replace(snapshot, entries=snapshot.entries[-1:])
@@ -1256,7 +1247,7 @@ async def test_a33_omitted_association_marks_result_but_keeps_intact_item(setup)
     original, _ = configure(maximum=1)
     await write_round(original)
     limited, _ = configure(maximum=1, limits={"max_returned_nodes": 1})
-    batch = await search(limited, limited.context(), "周五答辩", 1)
+    batch = await search(limited, await limited.context(), "周五答辩", 1)
     assert batch.truncated
     [item] = batch.items
     assert not item.truncated
@@ -1364,7 +1355,7 @@ async def test_a12_a17_call_only_reads_rounds_and_maintenance_progress_does_not_
     await reopened.workflow.recover_pending_memory_writes(CHARACTER)
     assert reopened.rounds.get_round(request.request_id).memory_write_state == "written"
     assert len(records(engine, contents)) == 4
-    check = reopened.context()
+    check = await reopened.context()
     try:
         for value in (transcript, summary):
             assert value not in repr(records(engine, contents))
@@ -1416,7 +1407,7 @@ async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_ba
             when=now,
         ),
     )
-    ctx = env.context()
+    ctx = await env.context()
     question = await env.batch(ctx, "昨天花店买了什么")
     await env.deliver(question, ctx)
     reply_materials = env.model.prompts[-1]["extra_knowledge"]
@@ -1463,7 +1454,7 @@ async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_ba
 async def test_complete_citywalk_matches_place_or_asks_for_clarification(setup, question, places, expected, notice):
     configure, _ = setup
     env, _ = configure()
-    ctx = env.context()
+    ctx = await env.context()
     when = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
     refs = {}
     for place in places:
@@ -1500,7 +1491,7 @@ async def test_committed_dynamic_reply_survives_embedding_failure_and_recovers_o
         dynamic_id=post["id"], owner_user_id=USER, author_type="user", author_id=USER, content="一起去南京博物院"
     )
     assert ok
-    before = env.context()
+    before = await env.context()
     invocation = handling_invocation(base_request(before), before)
     await env.workflow.writer.write_dynamic(invocation, "comment", parent["id"])
     await before.close()
@@ -1509,6 +1500,7 @@ async def test_committed_dynamic_reply_survives_embedding_failure_and_recovers_o
         llm_service=None,
         database=env.database,
         narratives={},
+        memory=env.memory,
         index_publication=env.workflow.writer.index_published_dynamic,
     )
     action = d.ReplyDynamic(
@@ -1557,7 +1549,7 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
         dynamic_id=post["id"], owner_user_id=USER, author_type="user", author_id=USER, content="南京博物院"
     )
     assert ok
-    ctx = env.context()
+    ctx = await env.context()
     try:
         invocation = handling_invocation(base_request(ctx), ctx)
         await env.workflow.writer.write_dynamic(invocation, "comment", comment["id"])
@@ -1605,7 +1597,7 @@ async def test_song_knowledge_and_playable_resources_are_independent(setup, tmp_
     songs = singing(tmp_path, EmotionModels())
     skills, _, prompts = pipeline(songs, "[开心]这句歌词让我想起清晨。", choice=1)
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, f"聊聊这句歌词：{lyric}")
     await env.deliver(req, ctx)
     assert (lyric in prompts[0]["extra_knowledge"]) is (memory_limit > 1)
@@ -1633,7 +1625,7 @@ async def test_singing_reply_freezes_formal_text_and_song_for_recovery(setup, tm
     songs = singing(tmp_path, EmotionModels())
     skills, _, _ = pipeline(songs, structured({"kind": "sing", "song_id": "歌曲甲"}))
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
-    ctx = env.context()
+    ctx = await env.context()
     req = await env.batch(ctx, "请唱歌曲甲副歌")
     delivered = []
 

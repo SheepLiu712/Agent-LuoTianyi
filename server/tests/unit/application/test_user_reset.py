@@ -26,14 +26,18 @@ class _MediaStore:
 def test_reset_reports_partial_failure_and_is_retry_safe():
     calls = []
     media_store = _MediaStore()
+
+    async def delete_memory(user_id):
+        calls.append(("memory", user_id))
+        return 1
+
     service = UserResetService(
         interactions=_Interactions(),
         conversation_service=SimpleNamespace(
             reset_user_conversations=lambda user_id: calls.append(("sql", user_id)) or 2
         ),
-        memory_store=SimpleNamespace(delete_user_memory_records=lambda user_id: 0),
+        memory_store=SimpleNamespace(delete_personal_memory=delete_memory),
         user_store=SimpleNamespace(reset_user_profile=lambda user_id: 1),
-        vector_store=SimpleNamespace(delete_user_records_strict=lambda user_id: calls.append(("vector", user_id)) or 1),
         redis_buffer=SimpleNamespace(clear_user=lambda user_id: calls.append(("cache", user_id))),
         media_store=media_store,
         call_sessions=SimpleNamespace(delete_by_user=lambda user_id: 0),
@@ -48,10 +52,10 @@ def test_reset_reports_partial_failure_and_is_retry_safe():
     second = asyncio.run(service.reset("user"))
     assert second.success is True
     assert calls == [
-        ("vector", "user"),
         ("sql", "user"),
+        ("memory", "user"),
         ("cache", "user"),
-        ("vector", "user"),
         ("sql", "user"),
+        ("memory", "user"),
         ("cache", "user"),
     ]

@@ -5,9 +5,9 @@ import threading
 from datetime import datetime, timezone
 
 import pytest
+from support.context_support import make_context_factory
 
 from src.agent.context import (
-    ContextFactory,
     ConversationEntry,
     ConversationMode,
     ConversationSnapshot,
@@ -26,7 +26,7 @@ class Database:
         self.proceed = threading.Event()
         self.block_seed = False
 
-    def get_user_description(self, user_id):
+    def read_profile_description(self, user_id):
         return "画像"
 
     def get_user_preferences(self, user_id):
@@ -73,7 +73,7 @@ class Database:
 
 
 def factory(database):
-    return ContextFactory(character_id="luotianyi", database=database)
+    return make_context_factory(character_id="luotianyi", database=database)
 
 
 @pytest.mark.asyncio
@@ -230,14 +230,14 @@ async def test_unknown_or_future_seed_state_becomes_whole_empty_snapshot():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failing_read", ["profile", "preferences"])
-async def test_create_call_closes_unclaimed_ephemeral_store_when_user_loading_fails(monkeypatch, failing_read):
+async def test_failed_call_creation_releases_any_ephemeral_store(monkeypatch, failing_read):
     import src.agent.context.context_factory as context_factory_module
 
     class FailingDatabase(Database):
-        def get_user_description(self, user_id):
+        def read_profile_description(self, user_id):
             if failing_read == "profile":
                 raise RuntimeError("profile failed")
-            return super().get_user_description(user_id)
+            return super().read_profile_description(user_id)
 
         def get_user_preferences(self, user_id):
             if failing_read == "preferences":
@@ -258,8 +258,11 @@ async def test_create_call_closes_unclaimed_ephemeral_store_when_user_loading_fa
             "call", mode=ConversationMode.CALL, user_id="u", requested_at=datetime(2026, 10, 10, 12, 3)
         )
 
-    assert len(stores) == 1
-    assert stores[0].load()[0] == ConversationSnapshot()
+    if failing_read == "profile":
+        assert stores == []
+    else:
+        assert len(stores) == 1
+        assert stores[0].load()[0] == ConversationSnapshot()
 
 
 @pytest.mark.asyncio

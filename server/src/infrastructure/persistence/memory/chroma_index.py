@@ -7,6 +7,7 @@ from pathlib import Path
 
 import chromadb
 from chromadb.config import Settings
+from chromadb.errors import NotFoundError
 
 from .errors import IndexConfigurationConflict
 from .records import ChunkRow, ContentRow, VectorHit
@@ -72,11 +73,17 @@ class ChromaMemoryIndex:
         self.config = config
         self._check_manifest()
         self.client = _client(directory)
-        self.collection = self.client.get_collection(name=config.vector_collection, embedding_function=None)
+        try:
+            self.collection = self.client.get_collection(name=config.vector_collection, embedding_function=None)
+        except NotFoundError as error:
+            raise IndexConfigurationConflict("记忆向量集合缺失，请离线重建索引") from error
         self._check_collection()
 
     def _check_manifest(self) -> None:
-        manifest = json.loads((self.directory / "index.json").read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads((self.directory / "index.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise IndexConfigurationConflict("记忆索引清单无法读取，请检查清单并离线重建索引") from error
         if manifest != self.config.manifest():
             raise IndexConfigurationConflict("index manifest mismatch; explicit rebuild required")
 

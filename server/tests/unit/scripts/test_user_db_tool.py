@@ -19,10 +19,7 @@ def load_tool():
 
 
 class _FailingStore:
-    def delete_user_records(self, user_id):
-        raise RuntimeError("probe failure")
-
-    def delete_user_records_strict(self, user_id):
+    async def delete_personal_memory(self, user_id):
         raise RuntimeError("probe failure")
 
 
@@ -30,12 +27,9 @@ class _WorkingStore:
     def __init__(self):
         self.deleted = []
 
-    def delete_user_records(self, user_id):
+    async def delete_personal_memory(self, user_id):
         self.deleted.append(user_id)
         return 3
-
-    def delete_user_records_strict(self, user_id):
-        return self.delete_user_records(user_id)
 
 
 class _Session:
@@ -61,13 +55,6 @@ class _Session:
         self.closed = True
 
 
-def _real_reset_service_with_failing_vectors(**kwargs):
-    """用真实 UserResetService：向量步骤失败应被映射成 vectors 失败步骤，而不是抛到调用方。"""
-    from src.application.user.user_reset import UserResetService
-
-    return UserResetService(**{**kwargs, "vector_store": _FailingStore()})
-
-
 def _drive(monkeypatch, module, *, store, choices, capsys, session=None):
     """按给定菜单选择驱动 main()，返回执行后的状态。"""
     session = session if session is not None else _Session()
@@ -75,8 +62,12 @@ def _drive(monkeypatch, module, *, store, choices, capsys, session=None):
     monkeypatch.setattr(module, "_init_databases", lambda: None)
     monkeypatch.setattr(module, "get_sql_session", lambda: session)
     monkeypatch.setattr(module, "get_redis_buffer", lambda: SimpleNamespace(clear_user=lambda user_id: None))
-    monkeypatch.setattr(module, "get_vector_store", lambda: store)
-    monkeypatch.setattr(module, "load_config", lambda *args, **kwargs: {})
+    monkeypatch.setattr(module, "open_chat_memory_store", lambda *args: store)
+    monkeypatch.setattr(
+        module, "LLMService", lambda config: SimpleNamespace(register_embedding_module=lambda *args: None)
+    )
+    config = {"llm_service": {}, "agent_runtime": {"chat_memory": {}}}
+    monkeypatch.setattr(module, "load_config", lambda *args, **kwargs: config)
     monkeypatch.setattr(
         module,
         "PermanentMediaStore",
@@ -91,7 +82,6 @@ def _drive(monkeypatch, module, *, store, choices, capsys, session=None):
         SimpleNamespace(
             get_database_manager=lambda: SimpleNamespace(
                 conversation_service=SimpleNamespace(reset_user_conversations=lambda user_id: 0),
-                memory_store=SimpleNamespace(delete_user_memory_records=lambda user_id: 0),
                 user_store=SimpleNamespace(reset_user_profile=lambda user_id: 0),
                 call_sessions=SimpleNamespace(delete_by_user=lambda user_id: 0),
                 call_maintenance_batches=SimpleNamespace(delete_by_user=lambda user_id: 0),
@@ -107,23 +97,23 @@ def _drive(monkeypatch, module, *, store, choices, capsys, session=None):
     return session, capsys.readouterr()
 
 
-def test_delete_all_vector_records_reports_failure_with_traceback(monkeypatch, capsys):
+def test_delete_personal_memory_reports_failure_with_traceback(monkeypatch, capsys):
     module = load_tool()
     monkeypatch.setattr("builtins.input", lambda *args, **kwargs: "YES")
 
-    assert module._delete_all_vector_records(_FailingStore(), SimpleNamespace(uuid="user-1")) is False
+    assert module._delete_personal_memory(_FailingStore(), SimpleNamespace(uuid="user-1")) is False
 
     captured = capsys.readouterr()
-    assert "删除向量数据库记录失败：RuntimeError: probe failure" in captured.out
+    assert "删除个人记忆失败：RuntimeError: probe failure" in captured.out
     # 保留调用栈，便于定位是 ChromaDB 的哪一层失败。
     assert "Traceback (most recent call last)" in captured.err + captured.out
 
 
-def test_delete_all_vector_records_treats_cancellation_as_not_failed(monkeypatch, capsys):
+def test_delete_personal_memory_treats_cancellation_as_not_failed(monkeypatch, capsys):
     module = load_tool()
     monkeypatch.setattr("builtins.input", lambda *args, **kwargs: "no")
 
-    assert module._delete_all_vector_records(_FailingStore(), SimpleNamespace(uuid="user-1")) is True
+    assert module._delete_personal_memory(_FailingStore(), SimpleNamespace(uuid="user-1")) is True
 
     assert "已取消删除。" in capsys.readouterr().out
 
@@ -146,7 +136,7 @@ def test_main_exits_zero_after_a_successful_delete(monkeypatch, capsys):
     )
 
     assert store.deleted == ["user-1"]
-    assert "已删除 3 条向量数据库记录。" in captured.out
+    assert "已删除 3 条个人记忆。" in captured.out
     assert "已退出。" in captured.out
     assert session.closed is True
 
@@ -154,13 +144,12 @@ def test_main_exits_zero_after_a_successful_delete(monkeypatch, capsys):
 def test_main_exits_nonzero_when_full_reset_fails_and_skips_profile_update(monkeypatch, capsys):
     module = load_tool()
     session = _Session()
-    monkeypatch.setattr(module, "UserResetService", _real_reset_service_with_failing_vectors)
 
     with pytest.raises(SystemExit) as caught:
         _drive(
             monkeypatch,
             module,
-            store=_WorkingStore(),
+            store=_FailingStore(),
             choices=["probe", "secret", "6", "YES", "0"],
             capsys=capsys,
             session=session,
@@ -173,7 +162,7 @@ def test_main_exits_nonzero_when_full_reset_fails_and_skips_profile_update(monke
     assert session.commits == 0
     captured = capsys.readouterr()
     assert "完全重置失败" in captured.out
-    assert "vectors" in captured.out
+    assert "canonical_memory" in captured.out
 
 
 def test_full_reset_executes_all_user_data_deletions_before_reporting_success(monkeypatch, capsys):
@@ -189,7 +178,6 @@ def test_full_reset_executes_all_user_data_deletions_before_reporting_success(mo
 
     database = SimpleNamespace(
         conversation_service=SimpleNamespace(reset_user_conversations=delete("conversations")),
-        memory_store=SimpleNamespace(delete_user_memory_records=delete("memory")),
         user_store=SimpleNamespace(reset_user_profile=delete("profile")),
         call_sessions=SimpleNamespace(delete_by_user=delete("calls")),
         call_maintenance_batches=SimpleNamespace(delete_by_user=delete("maintenance")),
@@ -199,14 +187,14 @@ def test_full_reset_executes_all_user_data_deletions_before_reporting_success(mo
     user = SimpleNamespace(uuid="user-1", description="旧画像", last_login="旧时间")
     session = _Session()
     session.first = lambda: user
-    vectors = _WorkingStore()
+    memory = _WorkingStore()
     cache = SimpleNamespace(clear_user=delete("cache"))
     media = SimpleNamespace(delete_owned_by=lambda **_: SimpleNamespace(deleted_count=1, failures=()))
 
-    assert module._reset_user(session, cache, vectors, media, user) is True
+    assert module._reset_user(session, cache, memory, media, user) is True
 
-    assert vectors.deleted == ["user-1"]
-    assert {name for name, _ in deleted} == {"conversations", "memory", "profile", "calls", "maintenance", "cache"}
+    assert memory.deleted == ["user-1"]
+    assert {name for name, _ in deleted} == {"conversations", "profile", "calls", "maintenance", "cache"}
     assert all(user_id == "user-1" for _, user_id in deleted)
     assert user.description == "新认识的朋友，还需要了解。"
     assert user.last_login is None

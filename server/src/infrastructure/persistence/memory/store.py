@@ -184,6 +184,12 @@ class MemoryStore:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
         return await asyncio.to_thread(self._sql.snapshot)
 
+    async def delete_personal_memory(self, user_id: str) -> int:
+        """在删除正本前清除投影，失败保留正本供重试定位片段。"""
+        return await complete_owned(
+            asyncio.to_thread(_transfer.delete_personal, self._sql.engine, user_id, self._vector_index.delete_personal)
+        )
+
     async def export_personal_archive(self, user_id: str) -> dict:
         """读取归档所需的个人正本，不读取可重建索引。"""
         return await asyncio.to_thread(_transfer.snapshot, self._sql.engine, user_id)

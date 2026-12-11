@@ -11,11 +11,12 @@ from sqlalchemy.orm import sessionmaker
 from support.call_output import output_sink
 from support.call_session_repository import InMemoryCallSessionRepository
 from support.chat_connection import StubChatConnection
+from support.context_support import make_context_factory
 from support.stage_manager import create_call_stage, make_stage_manager
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory, ConversationMode
+from src.agent.context import ConversationMode
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallEndReason, CallState
 from src.domain.stage.lifecycle import StageEndReason, StageStartAborted
@@ -42,7 +43,7 @@ def manager(
     class Factory(StageContextFactory):
         async def create(self, interaction_id, *, mode, user_id, **kwargs):
             if mode is ConversationMode.CALL:
-                return await ContextFactory(character_id=self.character_id, database=_ContextDatabase()).create(
+                return await make_context_factory(character_id=self.character_id, database=_ContextDatabase()).create(
                     interaction_id, mode=mode, user_id=user_id, **kwargs
                 )
             context = await super().create(interaction_id, mode=mode, user_id=user_id)

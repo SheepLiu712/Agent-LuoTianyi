@@ -43,11 +43,11 @@ class DynamicReplier:
 
     # ── 回复生成 ───────────────────────────────────────────
 
-    async def generate_reply_for_post(self, item: dict[str, Any], *, character_name: str) -> str:
+    async def generate_reply_for_post(self, item: dict[str, Any], *, character_name: str, user_description: str) -> str:
         """为动态帖子生成回复文本。
 
         Args:
-            item: 动态条目字典，包含 username, user_description, preferences, content 等字段
+            item: 动态条目字典，包含 username, preferences, content 等字段
 
         Returns:
             回复文本；模型不可用或返回无效正文时抛出错误
@@ -64,7 +64,7 @@ class DynamicReplier:
             must_reply=True,
             character_name=character_name,
             user_name=item.get("username") or "用户",
-            user_description=item.get("user_description") or "",
+            user_description=user_description,
             preference_context=self._build_preference_context(item.get("preferences") or {}),
             message_list=message_list,
             target_message=target_message,
@@ -74,11 +74,13 @@ class DynamicReplier:
             return reply
         raise ValueError("动态原帖回复缺少正文")
 
-    async def generate_reply_for_comment(self, item: dict[str, Any], *, character_name: str) -> dict[str, Any]:
+    async def generate_reply_for_comment(
+        self, item: dict[str, Any], *, character_name: str, user_description: str
+    ) -> dict[str, Any]:
         """为动态评论生成是否回复的判断及回复文本。
 
         Args:
-            item: 动态评论条目字典，包含 username, user_description, preferences, content, dynamic 等字段
+            item: 动态评论条目字典，包含 username, preferences, content, dynamic 等字段
 
         Returns:
             {"should_reply": bool, "reply": str}
@@ -95,7 +97,7 @@ class DynamicReplier:
             must_reply=False,
             character_name=character_name,
             user_name=item.get("username") or "用户",
-            user_description=item.get("user_description") or "",
+            user_description=user_description,
             preference_context=self._build_preference_context(item.get("preferences") or {}),
             message_list=message_list,
             target_message=target_message,
@@ -238,4 +240,4 @@ class DynamicReplier:
         if not author_name:
             author_name = character_name if author_type == "agent" else author_role
         content = str(message.get("content") or "").strip()
-        return f"消息 {index}：\n" f"发布者类型：{author_role}\n" f"发布者：{author_name}\n" f"内容：{content}"
+        return f"消息 {index}：\n发布者类型：{author_role}\n发布者：{author_name}\n内容：{content}"

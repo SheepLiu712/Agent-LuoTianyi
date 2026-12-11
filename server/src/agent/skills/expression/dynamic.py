@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
 import src.domain.agent as d
+from src.agent.memory.contracts import MemoryAccess
 from src.agent.skills.contracts import SkillInvocation
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.utils.asyncio_helpers import run_sync_owned
 from src.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from src.agent.memory import Memory
 
 
 class DynamicGenerationError(RuntimeError):
@@ -101,9 +106,11 @@ class DynamicSkill:
         llm_service,
         database,
         narratives,
+        memory: Memory,
         index_publication: Callable[[SkillInvocation, str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._database = database
+        self._memory = memory
         self._index_publication = index_publication
         self._narratives = dict(narratives)
         self._operations = DynamicOperations(config)
@@ -184,19 +191,26 @@ class DynamicSkill:
             raise RuntimeError("agent_runtime.skills.dynamic.dynamic_replier 未配置")
         post = thread.messages[0]
         item = self._item(invocation, target)
+        user_description = ""
+        if invocation.user_id is not None and invocation.user_id == target.author_ref.actor_id:
+            access = MemoryAccess(invocation.character_id, invocation.user_id)
+            user_description = (await self._memory.get_user_profile(access)).description
         item.update(
             username=item["author_name"],
-            user_description="",
             preferences={},
             thread_comments=[self._item(invocation, value) for value in thread.messages[1:]],
             dynamic=self._item(invocation, post),
         )
         name = self._narratives[invocation.character_id].name
         if target_id == post.message_id:
-            body = await self._operations.replier.generate_reply_for_post(item, character_name=name)
+            body = await self._operations.replier.generate_reply_for_post(
+                item, character_name=name, user_description=user_description
+            )
             should_reply = True
         else:
-            decision = await self._operations.replier.generate_reply_for_comment(item, character_name=name)
+            decision = await self._operations.replier.generate_reply_for_comment(
+                item, character_name=name, user_description=user_description
+            )
             should_reply, body = decision["should_reply"], decision["reply"]
         if not should_reply:
             return DynamicReplyDecision(None, "no_reply_intent")

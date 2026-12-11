@@ -25,7 +25,7 @@ async def test_interleaved_chat_handlers_only_inject_each_users_private_memory(c
     second_private = "答辩地点是乙楼 902"
     for user, text in ((USER, first_private), (second_user, second_private)):
         await env.memory.write(MemoryAccess(CHARACTER, user), fact(user, text, user=user, character=CHARACTER))
-    contexts = {user: env.context(user) for user in (USER, second_user)}
+    contexts = {user: await env.context(user) for user in (USER, second_user)}
     req_a, req_b = await asyncio.gather(
         env.batch(contexts[USER], "请核对答辩地点，用户甲"),
         env.batch(contexts[second_user], "请核对答辩地点，用户乙"),
@@ -38,7 +38,7 @@ async def test_interleaved_chat_handlers_only_inject_each_users_private_memory(c
 
 
 def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     runtime = AgentRuntime(**kwargs)
     try:
         first = runtime.get_agent("luotianyi")
@@ -59,7 +59,7 @@ def test_runtime_agents_reference_the_same_skill_instances(runtime_dependencies)
 
 @pytest.mark.asyncio
 async def test_audio_registration_failure_does_not_silently_disable_skill(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
 
     def reject_registration(*_args):
         raise ValueError("audio model configuration missing")
@@ -71,7 +71,7 @@ async def test_audio_registration_failure_does_not_silently_disable_skill(runtim
 
 @pytest.mark.asyncio
 async def test_missing_audio_registration_capability_is_not_silently_ignored(runtime_dependencies):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     del kwargs["llm_service"].register_audio_model_module
     with pytest.raises(AttributeError, match="register_audio_model_module"):
         AgentRuntime(**kwargs)

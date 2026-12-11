@@ -16,7 +16,6 @@ def build_llm_config_view(config: dict[str, Any]) -> dict[str, Any]:
         "call_transport": copy.deepcopy(config.get("call_transport", {})),
         "component_startup": {
             "speaking_enabled": _get_by_path(config, "agent_runtime.skills.speaking.enabled") is not False,
-            "vector_store_enabled": _get_by_path(config, "agent_runtime.vector_store.enabled") is not False,
         },
         "call_setup_timeout": config.get("stage_manager", {}).get("call_setup_timeout", 10.0),
         "client_model_types": llm_service.get("client_model_types", []),
@@ -129,7 +128,6 @@ def _apply_component_startup(config: dict[str, Any], payload: dict[str, Any]) ->
         raise ComponentStartupDraftError("component_startup 必须是对象")
     paths = {
         "speaking_enabled": ("agent_runtime", "skills", "speaking", "enabled"),
-        "vector_store_enabled": ("agent_runtime", "vector_store", "enabled"),
     }
     for key, value in draft.items():
         path = f"component_startup.{key}"

@@ -11,11 +11,25 @@ import src.domain.agent as d
 from src.agent import Agent
 from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
+from src.infrastructure.persistence.database.services.event_store import EventStore
+from src.infrastructure.persistence.database.sql_database import Base
 from src.infrastructure.persistence.due_events import EventStoreDueEventProvider
 from tests.integration.agent.test_topic_reply_pipeline import context, pipeline
-from tests.integration.persistence import test_memory_write_skill as memory_write_tests
 
-setup = memory_write_tests.setup
+
+@pytest.fixture
+def store(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'events.sqlite'}")
+    Base.metadata.create_all(engine)
+    try:
+        yield EventStore({}, sessionmaker(bind=engine), RedisBuffer())
+    finally:
+        engine.dispose()
+
 
 CASES = [
     ("travel", "武康路", "在梧桐树下买了桂花糕，香甜柔软。", "你昨天去了武康路"),
@@ -72,8 +86,7 @@ async def generate(store):
 
 
 @pytest.mark.parametrize("case", CASES)
-async def test_event_details_reach_real_reply_prompt_without_memory_guessing(setup, case):
-    store = setup.database.event_store
+async def test_event_details_reach_real_reply_prompt_without_memory_guessing(store, case):
     event_id = await add_reminder(store, case)
     prompt, plans = await generate(store)
     assert case[3] in prompt["reply_topic"]
@@ -81,8 +94,7 @@ async def test_event_details_reach_real_reply_prompt_without_memory_guessing(set
     assert plans[0].actions[-1].event_id == event_id
 
 
-async def test_other_users_event_is_not_used_as_topic(setup):
-    store = setup.database.event_store
+async def test_other_users_event_is_not_used_as_topic(store):
     await store.add_event(
         {
             "character": "luotianyi",
@@ -101,8 +113,7 @@ async def test_other_users_event_is_not_used_as_topic(setup):
     assert not any(isinstance(a, d.MarkTopicShared) for p in plans for a in p.actions)
 
 
-async def test_due_events_use_beijing_calendar_day_at_utc_date_boundary(setup):
-    store = setup.database.event_store
+async def test_due_events_use_beijing_calendar_day_at_utc_date_boundary(store):
     await store.add_event(
         {
             "character": "luotianyi",
