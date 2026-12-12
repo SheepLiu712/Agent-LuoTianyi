@@ -19,7 +19,8 @@ from .event_types import (
 from ..utils.logger import get_logger
 from ..utils.tls import create_default_ssl_context
 
-WS_CLIENT_CAPABILITIES = ("negative_ack_v1",)
+PLAYBACK_CAPABILITY = "chat_playback_v1"
+WS_CLIENT_CAPABILITIES = ("negative_ack_v1", PLAYBACK_CAPABILITY)
 
 
 def normalize_server_ack(payload: dict) -> dict:
@@ -73,6 +74,7 @@ class WsTransport:
         self.logger = get_logger(self.__class__.__name__)
 
         self._ws = None
+        self._playback_ws = None
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
         self._chat_ready_event = threading.Event()
@@ -408,9 +410,17 @@ class WsTransport:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 self._llm_tasks.clear()
                 self._ws = None
+                self._playback_ws = None
                 self._connected_event.clear()
                 self._ready_event.clear()
                 self._chat_ready_event.clear()
+
+    def _accept_auth(self, ws, payload: dict) -> None:
+        offered = payload.get("capabilities")
+        enabled = isinstance(offered, list) and PLAYBACK_CAPABILITY in offered
+        self._playback_ws = ws if enabled else None
+        self._auth_rejected_credentials = None
+        self._ready_event.set()
 
     async def _authenticate(self, ws) -> None:
         # 服务端首次会发 system_ready；如未发也继续鉴权流程
@@ -419,8 +429,7 @@ class WsTransport:
             raw = await asyncio.wait_for(ws.recv(), timeout=5)
             msg = parse_server_message(raw)
             if msg and msg.event_type == WSEventType.AUTH_OK:
-                self._auth_rejected_credentials = None
-                self._ready_event.set()
+                self._accept_auth(ws, msg.payload)
                 return
             if msg and msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
@@ -456,8 +465,7 @@ class WsTransport:
                 continue
             if msg.event_type == WSEventType.AUTH_OK:
                 self.logger.debug("WebSocket auth successful")
-                self._auth_rejected_credentials = None
-                self._ready_event.set()
+                self._accept_auth(ws, msg.payload)
                 return
             if msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
@@ -504,6 +512,14 @@ class WsTransport:
 
             if event_type == WSEventType.AGENT_MESSAGE:
                 agent_msg = normalize_agent_message(msg)
+                if (
+                    ws is self._playback_ws
+                    and msg.payload.get("is_final_package") is True
+                    and msg.payload.get("playback_required") is True
+                    and not agent_msg.audio_error
+                    and agent_msg.uuid
+                ):
+                    agent_msg.report_playback = self._playback_reporter(ws, agent_msg.uuid)
                 self._emit_agent_message(agent_msg)
                 continue
 
@@ -547,6 +563,25 @@ class WsTransport:
                 if not consumed:
                     self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
         self.logger.debug("WebSocket receive loop exited")
+
+    def _playback_reporter(self, ws, message_id: str) -> Callable[[bool], None]:
+        """从播放线程投回原连接，不占用用户消息的 ACK 等待槽。"""
+        loop = asyncio.get_running_loop()
+
+        async def send(completed: bool) -> None:
+            if ws is not self._playback_ws or ws is not self._ws or not self.is_ready() or self._stop_event.is_set():
+                return
+            event = "playback.completed" if completed else "playback.stopped"
+            try:
+                await ws.send(json.dumps({"type": event, "payload": {"message_id": message_id}}))
+            except Exception:
+                self.logger.exception(f"发送播放回执失败 {message_id}")
+
+        def report(completed: bool) -> None:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(send(completed)))
+
+        return report
 
     async def _handle_llm_request(self, ws, payload: dict) -> None:
         if self._llm_request_listener is None:

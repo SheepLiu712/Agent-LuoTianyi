@@ -132,7 +132,7 @@ def test_auth_payload_advertises_negative_ack_support():
     assert websocket.sent[0]["payload"] == {
         "username": "alice",
         "token": "token",
-        "capabilities": ["negative_ack_v1"],
+        "capabilities": ["negative_ack_v1", "chat_playback_v1"],
     }
 
 
