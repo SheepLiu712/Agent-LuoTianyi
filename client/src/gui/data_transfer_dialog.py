@@ -428,6 +428,9 @@ class DataTransferDialog(QDialog):
             return
         if request.action == "export":
             self._refresh_available = True
+            # 导出会结束服务端聊天会话，旧连接却可能仍显示已就绪。只重连，不清空历史列表。
+            if success and self.network_client.ws_transport.is_ready():
+                self.network_client.ws_transport.request_reconnect()
         if not success:
             self.status_label.setText(f"操作失败：{message}。可检查后重新预览或重试。")
             if request.action == "export":

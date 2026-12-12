@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import zipfile
+from unittest.mock import Mock
 from urllib.parse import urlparse
 
 import pytest
@@ -12,6 +13,8 @@ import requests
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from websockets.sync.server import serve
+
 from src.gui import data_transfer_dialog as dialog_module
 from src.gui.data_transfer_dialog import DataTransferDialog
 from src.network.network_client import NetworkClient
@@ -92,6 +95,53 @@ def export_dialog(qapp, network, tmp_path, monkeypatch):
     dialog.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qapp.processEvents()
+
+
+def test_chat_after_saved_export_needs_no_manual_refresh(export_dialog, monkeypatch, tmp_path):
+    dialog, state = export_dialog
+    target = tmp_path / "export.zip"
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.setattr(dialog_module.QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    delivered = []
+
+    def handler(ws):
+        ws.send(json.dumps({"type": "system_ready", "payload": {}}))
+        assert json.loads(ws.recv())["type"] == "user_auth"
+        # 导出前绑定的聊天会话已经结束，但原连接仍能收到消息并返回拒绝回执。
+        bound_after_export = bool(state["calls"])
+        ws.send(json.dumps({"type": "auth_ok", "payload": {}}))
+        ws.send(json.dumps({"type": "chat.ready", "payload": {}}))
+        for raw in ws:
+            event = json.loads(raw)
+            if event["type"] != "user_text":
+                continue
+            payload = {"ok": False, "code": "BAD_MESSAGE"}
+            if bound_after_export:
+                delivered.append(event["payload"]["message"])
+                payload = {"ok": True}
+            ws.send(json.dumps({"type": "server_ack", "reply_to": event["client_msg_id"], "payload": payload}))
+
+    network = dialog.network_client
+    network._cache = Mock()
+    network._cache.local.epoch = 1
+    transport = network.ws_transport
+    with serve(handler, "127.0.0.1", 0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        transport.set_base_url(f"http://127.0.0.1:{server.socket.getsockname()[1]}", verify_ssl=True)
+        transport.start()
+        try:
+            assert transport.wait_until_ready(5)
+            dialog.export_button.click()
+            wait_for(lambda: not dialog.operation.busy)
+            assert target.is_file()
+            dialog.close_button.click()
+            result = transport.submit_user_text("今天心情好吗？", ack_timeout=3)
+            assert result["ok"], result
+            assert delivered == ["今天心情好吗？"]
+        finally:
+            transport.stop()
+            transport._thread.join(5)
 
 
 def test_export_failure_enables_refresh_reconnect(export_dialog, monkeypatch, tmp_path):
