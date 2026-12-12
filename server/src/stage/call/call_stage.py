@@ -726,12 +726,7 @@ class CallStage:
                 await self._transition_or_close(CallState.ACTIVE)
                 self._time_limit_changed.set()
                 self._schedule_output()
-                # Product policy: a successful resume always starts a fresh full silence period.
-                if self._playback.silence_started_at is None:
-                    try:
-                        self._playback.restore_silence_after_reconnect(started_at=self._monotonic())
-                    except ValueError:
-                        pass
+                self._playback.restore_silence_after_reconnect(started_at=self._monotonic())
                 self._refresh_proactive_timer()
                 self._record_metric(
                     CallMetricName.RECONNECT,
@@ -1359,6 +1354,7 @@ class CallStage:
             else self._playback.set_generation_count
         )
         set_busy_count(1)
+        self._refresh_proactive_timer()
         response_ids = frozenset(
             action.call_delivery.response_id
             for action in plan.actions
@@ -1645,7 +1641,12 @@ class CallStage:
             self._request_call_end(CallEndReason.RECOVERY_TIMEOUT)
 
     def _refresh_proactive_timer(self) -> None:
-        if self.state is not CallState.ACTIVE or not self._connection_available:
+        if (
+            self.state is not CallState.ACTIVE
+            or not self._connection_available
+            or self._playback.silence_started_at is None
+        ):
+            self._proactive_reply_ready |= self._proactive_timer.running
             self._proactive_timer.stop_timer()
             return
         if (
@@ -1670,6 +1671,7 @@ class CallStage:
     async def _submit_proactive(self, stimulus: d.ProactiveSpeechDue) -> None:
         if (
             self._proactive_timer.is_current(stimulus)
+            and self._playback.silence_started_at is not None
             and self.state is CallState.ACTIVE
             and self._connection_available
             and not self._generating
@@ -1984,6 +1986,8 @@ class CallStage:
             self._tombstones.add(affected_response)
             response = self._responses.get(affected_response)
             turn_seq = response.turn_seq if response is not None else None
+            # 只播完前几句的轮次被打断，即使本次插话被判为空，也不能恢复该轮的主动发言。
+            self._proactive_realized_turns.discard(turn_seq if turn_seq is not None else 0)
             if (
                 turn_seq is not None
                 and turn_seq in self._turns
@@ -2001,6 +2005,7 @@ class CallStage:
                     response.settled.set()
             stops.append((affected_response, stream_ids))
         if stops:
+            self._proactive_reply_ready = False
             task = self._track(asyncio.create_task(self._stop_responses(stops), name="call-playback-stop"))
             task.add_done_callback(self._observe_task)
         self._plans.clear()

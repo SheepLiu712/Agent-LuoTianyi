@@ -463,20 +463,68 @@ async def test_late_transcripts_follow_input_order_and_do_not_trigger_extra_repl
         await finish_call(stage)
 
 
+async def _sent_segment(transport, response_id, index=0):
+    def finals():
+        return [
+            packet[1:3]
+            for packet in transport.items
+            if isinstance(packet, tuple) and packet[:2] == ("pcm", f"{response_id}-segment-{index}") and packet[-1]
+        ]
+
+    await _eventually(finals)
+    return finals()[0]
+
+
 @pytest.mark.asyncio
-async def test_silence_emits_once_after_realization_without_waiting_for_playback(call_setup, monkeypatch):
+async def test_resume_before_last_playback_keeps_waiting_for_the_client(call_setup):  # noqa: F811
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.1})
+    try:
+        await send_reply(socket, response_id="resume", text="等我说完。")
+        stream = await _sent_segment(transport, "resume")
+        await stage._on_omni_event(TranscriptFinal("u1", "你在说什么？"))
+        await stage.disconnect()
+        assert await stage.resume()
+        await asyncio.sleep(0.2)
+        assert sum(e["type"] == "response.create" for e in socket.sent) == 1
+        stage.playback_completed(*stream)
+        await _eventually(lambda: sum(e["type"] == "response.create" for e in socket.sent) == 2)
+    finally:
+        await finish_call(stage)
+
+
+@pytest.mark.asyncio
+async def test_stopped_last_segment_and_late_completion_cannot_arm_silence(call_setup):  # noqa: F811
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.1})
+    try:
+        await send_reply(socket, response_id="interrupted")
+        last = await _sent_segment(transport, "interrupted", 1)
+        stage.playback_completed(*await _sent_segment(transport, "interrupted"))
+        await stage._on_omni_event(TranscriptFinal("u1", "再讲讲。"))
+        await stage._on_omni_event(SpeechStarted("noise"))
+        await stage._on_omni_event(SpeechStopped("noise"))
+        await stage._on_omni_event(TranscriptFinal("noise", ""))
+        assert stage.playback_stopped(*last)
+        assert stage.playback_completed(*last).duplicate
+        await asyncio.sleep(0.2)
+        assert sum(e["type"] == "response.create" for e in socket.sent) == 1
+    finally:
+        await finish_call(stage)
+
+
+@pytest.mark.asyncio
+async def test_silence_emits_once_after_generation_and_playback(call_setup, monkeypatch):  # noqa: F811
     received = []
     monkeypatch.setattr(CallStage, "_on_speech_due", lambda self, stimulus: received.append(stimulus))
-    stage, socket, _, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.03})
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.03})
     try:
         await _eventually(lambda: len(received) == 1)
         await stage._on_omni_event(TranscriptFinal("new-user", "你好"))
         await send_reply(socket, response_id="next", text="继续说。", item_id=None, done=False)
+        stage.playback_completed(*await _sent_segment(transport, "next"))
         await asyncio.sleep(0.05)
         assert len(received) == 1
         await socket.server_event({"type": "response.done", "response": {"id": "next", "status": "completed"}})
         await _eventually(lambda: len(received) == 2)
-        assert stage._playback.pending_streams  # 未发送播放完成确认也会到期。
         await asyncio.sleep(0.08)
         assert len(received) == 2
     finally:
@@ -510,12 +558,14 @@ async def test_empty_transcript_resumes_only_an_unused_proactive_opportunity(cal
 async def test_final_transcript_order_preserves_latest_completed_reply_timer(call_setup, monkeypatch, order):
     received = []
     monkeypatch.setattr(CallStage, "_on_speech_due", lambda self, stimulus: received.append(stimulus))
-    stage, socket, _, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.05})
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.05})
     try:
         await send_reply(socket, response_id="first", text="第一轮。", item_id="one")
         await _eventually(lambda: 1 in stage._proactive_realized_turns)
+        stage.playback_completed(*await _sent_segment(transport, "first"))
         await send_reply(socket, response_id="second", text="第二轮。", item_id="two")
         await _eventually(lambda: 2 in stage._proactive_realized_turns)
+        stage.playback_completed(*await _sent_segment(transport, "second"))
         await stage._on_omni_event(TranscriptFinal(order[0], "有效话语"))
         await asyncio.sleep(0.08)
         assert not received
@@ -532,10 +582,11 @@ async def test_final_transcript_order_preserves_latest_completed_reply_timer(cal
 async def test_late_valid_transcript_with_later_empty_activity(call_setup, monkeypatch, noise_final_first):
     received = []
     monkeypatch.setattr(CallStage, "_on_speech_due", lambda self, stimulus: received.append(stimulus))
-    stage, socket, _, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.05})
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.05})
     try:
         await send_reply(socket, response_id="first", text="第一轮。", item_id="one")
         await _eventually(lambda: 1 in stage._proactive_realized_turns)
+        stage.playback_completed(*await _sent_segment(transport, "first"))
         await stage._on_omni_event(SpeechStarted("noise"))
         await stage._on_omni_event(SpeechStopped("noise"))
         events = [TranscriptFinal("one", "有效话语"), TranscriptFinal("noise", "")]
@@ -557,7 +608,9 @@ async def test_proactive_waits_for_pending_tool_result(call_setup, monkeypatch):
     received = []
     monkeypatch.setattr(CallStage, "_on_speech_due", lambda self, stimulus: received.append(stimulus))
     retrieval = Retrieval(block=True)
-    stage, socket, _, _ = await create_stage(call_setup, retrieval=retrieval, config={"proactive_idle_seconds": 0.05})
+    stage, socket, transport, _ = await create_stage(
+        call_setup, retrieval=retrieval, config={"proactive_idle_seconds": 0.05}
+    )
     try:
         await send_reply(socket, response_id="lookup", text="我想想。", item_id=None, done=False)
         await socket.server_event(
@@ -570,6 +623,7 @@ async def test_proactive_waits_for_pending_tool_result(call_setup, monkeypatch):
             }
         )
         await asyncio.wait_for(retrieval.started.wait(), 1)
+        stage.playback_completed(*await _sent_segment(transport, "lookup"))
         await socket.server_event({"type": "response.done", "response": {"id": "lookup", "status": "completed"}})
         await asyncio.sleep(0.12)
         assert not received
@@ -762,10 +816,11 @@ async def test_agent_proactive_call_requests_model_once_without_user_response(ca
 
 @pytest.mark.asyncio
 async def test_late_final_transcript_still_arms_proactive_after_reply_realized(call_setup):
-    stage, socket, _, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.04})
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.04})
     try:
         await send_reply(socket, response_id="late", text="听到了。", item_id="late-user")
         await _eventually(lambda: not stage._generating and bool(stage._proactive_realized_turns))
+        stage.playback_completed(*await _sent_segment(transport, "late"))
         await stage._on_omni_event(TranscriptFinal("late-user", "你好"))
         await _eventually(lambda: len([e for e in socket.sent if e["type"] == "response.create"]) == 2)
     finally:
