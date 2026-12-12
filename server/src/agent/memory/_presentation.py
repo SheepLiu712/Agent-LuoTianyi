@@ -39,6 +39,10 @@ class MemorySearchConfig:
 
 def serialize_candidates(result: MemoryCandidates) -> str:
     """回复编排可复用的 JSON 文本；计数包含身份标签、作者与截断标记。"""
+    return _serialize(result)
+
+
+def _serialize(result: MemoryCandidates | MemoryCandidate) -> str:
     return json.dumps(asdict(result), ensure_ascii=False, separators=(",", ":"), default=lambda d: d.isoformat())
 
 
@@ -89,7 +93,11 @@ def citywalk_order(node: dict) -> tuple:
 
 def token_count(result: MemoryCandidates, config: MemorySearchConfig) -> int:
     """使用回复链提供的分词器计量实际返回信封。"""
-    size = config.count_tokens(serialize_candidates(result))
+    return _count(serialize_candidates(result), config)
+
+
+def _count(text: str, config: MemorySearchConfig) -> int:
+    size = config.count_tokens(text)
     if type(size) is not int or size < 0:
         raise ValueError("token counter must return a nonnegative integer")
     return size
@@ -119,18 +127,42 @@ def limit_candidates(items: list[MemoryCandidate], config: MemorySearchConfig, a
     if association == "none":
         raise ValueError("search return token capacity exceeded")
     reasons = ("token_limit", "node_limit") if node_limited else ("token_limit",)
-    kept: list[MemoryCandidate] = []
+    # 复用已接受的 JSON 前缀，仍对完整信封计数，避免跨字段分词误差。
+    head, tail = serialize_candidates(MemoryCandidates((), True, reasons)).split("[]", 1)
+    head += "["
+    tail = "]" + tail
+    kept = []
     for item in capped:
-        if token_count(MemoryCandidates(tuple(kept + [item]), True, reasons), config) <= config.max_returned_tokens:
+        encoded = _serialize(item)
+        if _count(head + encoded + tail, config) <= config.max_returned_tokens:
             kept.append(item)
+            head += encoded + ","
             continue
-        # 分词计数不保证随前缀长度单调；倒序检查确保最长可容纳原文。
-        for length in range(sum(len(m.text) for m in item.materials) - 1, 0, -1):
-            cut = prefix(item, length)
-            result = MemoryCandidates(tuple(kept + [cut]), True, reasons)
-            if token_count(result, config) <= config.max_returned_tokens:
-                kept.append(cut)
-                break
+        cut = _longest_prefix(item, head, tail, config)
+        if cut is not None:
+            kept.append(cut)
         break
-    # 配置初始化已保证空结果及截断原因可以容纳在预算内。
     return MemoryCandidates(tuple(kept), True, reasons)
+
+
+def _longest_prefix(item: MemoryCandidate, head: str, tail: str, config: MemorySearchConfig) -> MemoryCandidate | None:
+    def fits(part):
+        return _count(head + _serialize(part) + tail, config) <= config.max_returned_tokens
+
+    end = sum(len(m.text) for m in item.materials) - 1
+    if config.count_tokens is len:
+        # 仅字符计数保证 JSON 前缀长度单调，包含转义字符也成立。
+        low, high = 0, end
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(prefix(item, mid)):
+                low = mid
+            else:
+                high = mid - 1
+        return prefix(item, low) if low else None
+    # 真实分词器可能把更长前缀编码得更短，不能二分。
+    for length in range(end, 0, -1):
+        part = prefix(item, length)
+        if fits(part):
+            return part
+    return None

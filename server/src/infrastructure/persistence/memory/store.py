@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
+from threading import Lock
 from weakref import WeakValueDictionary
 
 from sqlalchemy import Engine
@@ -24,9 +25,11 @@ from .records import (
     ChunkRow,
     ContentRow,
     KeywordHit,
+    LexicalProjection,
     MemorySnapshot,
     MemoryWriteBatch,
     ObjectRow,
+    SearchSnapshot,
     SongRecord,
     StoredWriteResult,
     VectorHit,
@@ -42,7 +45,7 @@ class MemoryStore:
     业务结构、权限及分片策略由 Memory 决定。本类管理正本事务、嵌入、向量
     写入、关键词投影及就绪状态，不决定关联范围、排名融合或回复预算。
     SQL 与 Chroma 不构成原子事务；失败保留已提交正本，由相同批次显式重试。
-    连接和客户端由装配方管理，构造时只核对现有 SQL 表。个人归档应用事务登记续跑身份。
+    连接和客户端由装配方管理，构造时从就绪片段初始化关键词索引。个人归档应用事务登记续跑身份。
     """
 
     def __init__(
@@ -73,6 +76,8 @@ class MemoryStore:
         if embeddings.model != config.embedding_model:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
         self._sql = SqlMemoryStore(engine, config.config_hash)
+        self._keyword_lock = Lock()
+        self._keywords = BM25Index(self._sql.ready_chunks())
         self._embeddings = embeddings
         self._vector_index = vector_index
         self._config = config
@@ -179,7 +184,20 @@ class MemoryStore:
                 response = await self._embeddings.aembed_documents([row["chunk_text"] for row in request])
                 vectors.extend(normalized_vectors(request, response, self._config.dimensions))
             await asyncio.to_thread(self._vector_index.upsert, batch, vectors, [by_id[key] for key in ids])
-            await asyncio.to_thread(self._sql.finish_index, ids, lexical_rows(batch))
+            await asyncio.to_thread(self._finish_index, ids, lexical_rows(batch))
+
+    def _finish_index(self, ids: set[str], projections: list[LexicalProjection]) -> None:
+        with self._keyword_lock:
+            committed = self._sql.finish_index(ids, projections)
+            self._keywords.update(committed)
+
+    def _refresh_keywords(self) -> None:
+        with self._keyword_lock:
+            self._keywords.replace_snapshot(self._sql.ready_chunks())
+
+    async def search_snapshot(self) -> SearchSnapshot:
+        """初筛不读取聊天正文、消息映射和关键词投影；命中后另开事务复核。"""
+        return await asyncio.to_thread(self._sql.search_snapshot)
 
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
@@ -199,9 +217,13 @@ class MemoryStore:
 
     async def delete_personal_memory(self, user_id: str) -> int:
         """在删除正本前清除投影，失败保留正本供重试定位片段。"""
-        return await complete_owned(
-            asyncio.to_thread(_transfer.delete_personal, self._sql.engine, user_id, self._vector_index.delete_personal)
-        )
+
+        def delete():
+            count = _transfer.delete_personal(self._sql.engine, user_id, self._vector_index.delete_personal)
+            self._refresh_keywords()
+            return count
+
+        return await complete_owned(asyncio.to_thread(delete))
 
     async def export_personal_archive(self, user_id: str) -> dict:
         """读取归档所需的个人正本，不读取可重建索引。"""
@@ -224,6 +246,7 @@ class MemoryStore:
         nodes, stored, imported = await asyncio.to_thread(
             _transfer.apply, self._sql.engine, user_id, preview_id, {**payload, "memories": rows}, removed, fragments
         )
+        await asyncio.to_thread(self._refresh_keywords)
         if {row["id"] for row in fragments} != {row["id"] for row in stored}:
             raise IndexConfigurationConflict("archive projection does not cover the restored contents")
         obsolete = await asyncio.to_thread(_transfer.obsolete_chunks, self._sql.engine, removed.get("chunks", []))
@@ -244,6 +267,13 @@ class MemoryStore:
         if expected:
             raise IndexConfigurationConflict("archive keyword projection is incomplete")
 
+    def _read_and_rank(self, query: str, allowed: set[str], limit: int):
+        # 锁内同步全库关键词统计并评分，向量查询和网络请求在锁外执行。
+        with self._keyword_lock:
+            corpus = self._sql.read_recall(allowed)
+            self._keywords.replace_snapshot(corpus)
+            return self._keywords.search(query, allowed, limit)
+
     async def recall(
         self,
         query: str,
@@ -251,26 +281,24 @@ class MemoryStore:
         vector_limit: int,
         keyword_limit: int,
     ) -> tuple[list[VectorHit], list[KeywordHit]]:
-        """核验所需索引后执行双路召回；不在存储层融合名次。"""
-        rows, nodes, corpus = await asyncio.to_thread(self._sql.read_recall, allowed_chunk_ids)
-        if {r["id"] for r in rows} != allowed_chunk_ids or any(r["index_state"] != "ready" for r in rows):
-            raise IndexConfigurationConflict("requested projection is not ready")
-        if any(n["index_state"] != "ready" for n in nodes):
-            raise IndexConfigurationConflict("requested content is not ready")
-        if not rows:
+        """仅在 SQL 授权集合内执行双路召回，向量逐条核对留在写入和离线检查。"""
+        if not allowed_chunk_ids:
             return [], []
-        await asyncio.to_thread(self._vector_index.verify, rows, nodes)
+        lexical = await asyncio.to_thread(self._read_and_rank, query, allowed_chunk_ids, keyword_limit)
         response = await self._embeddings.aembed_documents([query])
         if len(response) != 1:
             raise ValueError("query embedding response must contain exactly one vector")
         vector = normalize(response[0], self._config.dimensions)
         hits = await asyncio.to_thread(self._vector_index.query, vector, allowed_chunk_ids, vector_limit)
-        ready = [r for r in corpus if r["index_state"] == "ready"]
-        lexical = BM25Index(ready).search(query, allowed_chunk_ids, keyword_limit)
         return hits, lexical
 
+    async def verify_ready(self, content_ids: set[str]) -> None:
+        """从新读事务确认将要交付的内容仍然就绪。"""
+        if content_ids:
+            await asyncio.to_thread(self._sql.verify_ready, content_ids)
+
     async def verify_contents(self, content_ids: set[str]) -> None:
-        """核验将交付正文的向量存在性；关联读取也不掩盖投影损坏。"""
+        """归档恢复完成前逐条核对正本状态与向量投影。"""
         if not content_ids:
             return
         nodes, rows = await asyncio.to_thread(self._sql.read_content_projections, content_ids)

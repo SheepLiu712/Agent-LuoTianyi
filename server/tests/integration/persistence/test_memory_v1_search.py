@@ -17,7 +17,8 @@ from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
-from src.infrastructure.persistence.memory.rebuild import rebuild_index
+from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
+from src.infrastructure.persistence.memory.rebuild import rebuild_index, verify_index
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from src.infrastructure.persistence.memory.store import MemoryStore
 from support.users import seed_authenticated_user
@@ -153,6 +154,19 @@ async def test_capacity_marks_only_truncated_content_and_keeps_prefix(setup):
 
 
 @pytest.mark.asyncio
+async def test_clipped_json_preserves_longest_escaped_prefix(setup):
+    memory, _, _ = setup
+    await memory.write(ACCESS, fact("escaped", '答辩"\n\\' + "安排" * 30))
+    full = await reader(memory).search(ACCESS, query(), max_candidates=1)
+    item = full.items[0]
+    clipped = replace(item, materials=(replace(item.materials[0], text='答辩"\n\\'),), truncated=True)
+    expected = replace(full, items=(clipped,), truncated=True, truncation_reasons=("token_limit",))
+    budget = len(serialize_candidates(expected))
+
+    assert await reader(memory, max_returned_tokens=budget).search(ACCESS, query(), max_candidates=1) == expected
+
+
+@pytest.mark.asyncio
 async def test_max_candidates_five_and_forty(setup):
     memory, _, _ = setup
     for i in range(42):
@@ -165,13 +179,16 @@ async def test_max_candidates_five_and_forty(setup):
 
 
 @pytest.mark.asyncio
-async def test_pending_or_missing_vector_fails_and_offline_rebuild_restores(setup):
+async def test_missing_vector_detected_offline_and_pending_blocks_search_until_rebuilt(setup):
     memory, engine, embedder = setup
     expected = await memory.write(ACCESS, round_input())
     index = memory._store._vector_index
+    assert verify_index(engine=engine, directory=index.directory, config=CONFIG, offline=True) == 2
     index.collection.delete(ids=index.collection.get()["ids"][:1])
-    with pytest.raises(MemoryIndexNotReadyError):
-        await reader(memory).search(ACCESS, query(), max_candidates=1)
+    exact = query("", object_ref=expected.object_ref)
+    assert (await reader(memory).search(ACCESS, exact, max_candidates=1)).items
+    with pytest.raises(IndexConfigurationConflict, match="Chroma projection missing"):
+        verify_index(engine=engine, directory=index.directory, config=CONFIG, offline=True)
     module = EmbeddingModule("Rebuild", embedder)
     with pytest.raises(ValueError, match="stop"):
         await rebuild_index(engine=engine, directory=index.directory, config=CONFIG, embeddings=module, offline=False)
@@ -196,6 +213,49 @@ async def test_pending_or_missing_vector_fails_and_offline_rebuild_restores(setu
 
 
 @pytest.mark.asyncio
+async def test_search_uses_sql_text_and_offline_check_reports_document_drift(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, fact("drift", "答辩"))
+    index = memory._store._vector_index
+    key = index.collection.get()["ids"][0]
+    index.collection.update(ids=[key], embeddings=[[1.0] + [0.0] * (CONFIG.dimensions - 1)], documents=["错误副本"])
+    assert texts(await reader(memory).search(ACCESS, query(), max_candidates=1)) == ["答辩"]
+    with pytest.raises(IndexConfigurationConflict, match="Chroma projection missing or inconsistent"):
+        verify_index(engine=engine, directory=index.directory, config=CONFIG, offline=True)
+
+
+@pytest.mark.asyncio
+async def test_offline_check_detects_extra_vector_without_changing_index(setup):
+    memory, engine, _ = setup
+    index = memory._store._vector_index
+    index.collection.add(ids=["unknown"], embeddings=[[1.0] + [0.0] * (CONFIG.dimensions - 1)])
+    with pytest.raises(IndexConfigurationConflict, match="unexpected Chroma projection"):
+        verify_index(engine=engine, directory=index.directory, config=CONFIG, offline=True)
+    assert index.collection.get(include=[])["ids"] == ["unknown"]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_delete_blocks_delivery_until_retry(setup, monkeypatch):
+    memory, _, _ = setup
+    await memory.write(ACCESS, round_input())
+    index = memory._store._vector_index
+    remove = index.delete_personal
+
+    def interrupt(user_id, ids):
+        remove(user_id, ids)
+        raise RuntimeError("delete interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "delete_personal", interrupt)
+        with pytest.raises(RuntimeError, match="delete interrupted"):
+            await memory._store.delete_personal_memory("user-1")
+    with pytest.raises(MemoryIndexNotReadyError):
+        await reader(memory).search(ACCESS, query(), max_candidates=1)
+    assert await memory._store.delete_personal_memory("user-1") == 2
+    assert not (await reader(memory).search(ACCESS, query(), max_candidates=1)).items
+
+
+@pytest.mark.asyncio
 async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup):
     memory, _, _ = setup
     user_only = replace(round_input(), materials=round_input().materials[:2])
@@ -213,7 +273,6 @@ async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup)
     [
         ("missing", "content or projection missing"),
         ("pending", "content or projection pending"),
-        ("corrupt", "Chroma projection missing or inconsistent"),
     ],
 )
 async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatch, damage, error):
@@ -221,7 +280,7 @@ async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatc
     written = await memory.write(ACCESS, round_input())
     memory = reader(memory)
     related_id = written.memory_ids[1]
-    verify = memory._store.verify_contents
+    verify = memory._store.verify_ready
 
     async def damage_then_verify(content_ids):
         assert content_ids == set(written.memory_ids)
@@ -229,12 +288,11 @@ async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatc
             statement = {
                 "missing": delete(chunks),
                 "pending": update(chunks).values(index_state="pending"),
-                "corrupt": update(chunks).values(chunk_text="与已存向量文档不一致"),
             }[damage]
             db.execute(statement.where(chunks.c.content_id == related_id))
         await verify(content_ids)
 
-    monkeypatch.setattr(memory._store, "verify_contents", damage_then_verify)
+    monkeypatch.setattr(memory._store, "verify_ready", damage_then_verify)
     with pytest.raises(MemoryIndexNotReadyError, match=error):
         await memory.search(ACCESS, query(), max_candidates=1, association="context")
 
@@ -308,6 +366,34 @@ async def test_deleted_projection_no_longer_contributes_candidates(setup):
         db.execute(delete(objects).where(objects.c.id == original.object_ref.node_id))
     result = await reader(memory).search(ACCESS, query("ZXQ904"), max_candidates=5)
     assert texts(result) == ["保留事实"]
+
+
+@pytest.mark.asyncio
+async def test_keyword_ranking_follows_other_writer_and_user_deletion(setup):
+    memory, engine, embedder = setup
+    await memory.write(ACCESS, fact("alpha", "alpha"))
+    await memory.write(ACCESS, fact("beta", "beta"))
+    store = memory._store
+    other = MemoryStore(engine=engine, embeddings=EmbeddingModule("Other", embedder), vector_index=store._vector_index)
+    writer = Memory(store=other, character_ids=frozenset({"luotianyi"}))
+    with engine.connect() as db:
+        ids = dict(db.execute(select(chunks.c.chunk_text, chunks.c.id)).all())
+
+    async def ranking():
+        _, hits = await store.recall("alpha beta", set(ids.values()), 2, 2)
+        return [(hit.chunk_id, hit.score) for hit in hits]
+
+    original = await ranking()
+    assert original[0][1] == original[1][1]
+    common = next(word for word, key in ids.items() if key == original[0][0])
+    foreign = fact("other", common, user="user-2")
+    for _ in range(2):
+        await writer.write(MemoryAccess("luotianyi", "user-2"), foreign)
+        updated = await ranking()
+        assert updated[0][0] == original[1][0]
+        assert updated[1][0] == original[0][0]
+    await other.delete_personal_memory("user-2")
+    assert await ranking() == original
 
 
 @pytest.mark.asyncio
@@ -599,7 +685,7 @@ async def test_dynamic_permission_precedes_recall_readiness_and_is_refreshed_aft
     memory = reader(memory, dynamic_permissions=db_manager.dynamic_store, pool_size=1)
     request = replace(query("南京博物院", kinds=("dynamic_thread",)), scopes=("user",))
     assert texts(await memory.search(access, request, max_candidates=1)) == ["看展"]
-    original_verify = memory._store.verify_contents
+    original_verify = memory._store.verify_ready
 
     async def revoke_during_index_verification(*args):
         result = await original_verify(*args)
@@ -608,7 +694,7 @@ async def test_dynamic_permission_precedes_recall_readiness_and_is_refreshed_aft
             db.commit()
         return result
 
-    monkeypatch.setattr(memory._store, "verify_contents", revoke_during_index_verification)
+    monkeypatch.setattr(memory._store, "verify_ready", revoke_during_index_verification)
     assert not (await memory.search(access, request, max_candidates=1)).items
     assert db_manager.dynamic_store.read_memory_permissions(
         access.user_id, access.character_id, post_id, {surviving}

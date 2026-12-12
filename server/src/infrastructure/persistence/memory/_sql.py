@@ -4,11 +4,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import cast
 
-from sqlalchemy import Connection, Engine, select, update
+from sqlalchemy import Connection, Engine, LargeBinary, case, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from .errors import AcceptanceConflict, IndexConfigurationConflict
-from .records import AcceptanceRow, ChunkRow, ContentRow, LexicalProjection, MemorySnapshot, ObjectRow
+from .records import (
+    AcceptanceRow,
+    ChunkRow,
+    ContentRow,
+    LexicalProjection,
+    MemorySnapshot,
+    ObjectRow,
+    ReadyChunk,
+    SearchSnapshot,
+)
 from .schema import acceptances, check_schema, chunks, contents, enable_foreign_keys, objects
 
 SQLITE_IN_LIMIT = 999
@@ -21,6 +30,17 @@ def _rows_by_ids(db: Connection, column, ids: set[str]) -> list[dict]:
         batch = ordered_ids[offset : offset + SQLITE_IN_LIMIT]
         rows.extend(dict(row) for row in db.execute(select(column.table).where(column.in_(batch))).mappings())
     return sorted(rows, key=lambda row: row["id"])
+
+
+def _ready_chunks(db: Connection, ids: set[str] | None = None) -> list[ReadyChunk]:
+    f = chunks.c
+    statement = select(f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count).where(
+        f.index_state == "ready"
+    )
+    if ids is not None:
+        statement = statement.where(f.id.in_(ids))
+    # 关键词统计按片段标识更新，最终同分由评分器按标识排序。
+    return [ReadyChunk(*row) for row in db.execute(statement)]
 
 
 class SqlMemoryStore:
@@ -113,7 +133,7 @@ class SqlMemoryStore:
                     db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
             return (created, *saved_projection(db, acceptance, nodes, fragments))
 
-    def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> None:
+    def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> list[ReadyChunk]:
         """原子提交本批片段的关键词投影；内容的所有片段就绪后才标为 ready。
 
         Args:
@@ -152,6 +172,8 @@ class SqlMemoryStore:
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
+            return _ready_chunks(db, ids)
+
     @contextmanager
     def _read(self) -> Iterator[Connection]:
         """显式开启 SQLite 读事务，避免多张表读取跨越写入提交。"""
@@ -159,6 +181,34 @@ class SqlMemoryStore:
             db.exec_driver_sql("BEGIN")
             self._check_config(db)
             yield db
+
+    def search_snapshot(self) -> SearchSnapshot:
+        """只在歌名、歌词匹配时取正文，动态授权和漫步排序保留材料映射。"""
+        o, c, f = objects.c, contents.c, chunks.c
+        owners = select(o.id, o.kind, o.source_record_id, o.owner_character_id, o.subject_user_id, o.visibility)
+        nodes = select(
+            c.id,
+            c.object_id,
+            c.owner_character_id,
+            c.subject_user_id,
+            c.visibility,
+            c.content_kind,
+            c.index_state,
+            c.occurred_at,
+            c.position,
+            case((c.content_kind.in_(("song_identity", "lyrics")), c.content)).label("content"),
+            case((c.content_kind.in_(("comment", "summary", "observation")), c.material_map)).label("material_map"),
+        )
+        fragments = select(f.id, f.content_id, f.index_state)
+        with self._read() as db:
+
+            def read(statement):
+                result = db.execute(statement)
+                keys = tuple(result.keys())
+                return [dict(zip(keys, row)) for row in result]
+
+            # 初筛按标识关联，精确匹配、双路融合及关联扩展各自确定交付顺序。
+            return SearchSnapshot(read(owners), read(nodes), read(fragments))
 
     def snapshot(self) -> MemorySnapshot:
         with self._read() as db:
@@ -168,14 +218,33 @@ class SqlMemoryStore:
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
 
-    def read_recall(self, allowed_chunk_ids: set[str]) -> tuple[list[ChunkRow], list[ContentRow], list[ChunkRow]]:
-        """读取全库片段供关键词统计，仅读取授权召回片段对应的正文。"""
+    def ready_chunks(self) -> list[ReadyChunk]:
         with self._read() as db:
-            corpus = [cast(ChunkRow, dict(row)) for row in db.execute(select(chunks).order_by(chunks.c.id)).mappings()]
-            rows = [row for row in corpus if row["id"] in allowed_chunk_ids]
-            content_ids = {row["content_id"] for row in rows}
-            nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
-            return rows, nodes, corpus
+            return _ready_chunks(db)
+
+    def read_recall(self, allowed_chunk_ids: set[str]) -> list[ReadyChunk]:
+        """在同一事务读取关键词统计，并确认授权片段及所属内容仍就绪。"""
+        with self._read() as db:
+            corpus = _ready_chunks(db)
+            pending = set(db.execute(select(contents.c.id).where(contents.c.index_state != "ready")).scalars())
+            available = {row.id for row in corpus if row.content_id not in pending}
+            if not allowed_chunk_ids <= available:
+                raise IndexConfigurationConflict("requested projection is not ready")
+            return corpus
+
+    def verify_ready(self, content_ids: set[str]) -> None:
+        """交付前只读正本及片段状态，缺失或未完成均拒绝交付。"""
+        c, f = contents.c, chunks.c
+        statement = select(c.id, c.index_state, f.index_state).join(chunks, f.content_id == c.id)
+        ids = sorted(content_ids)
+        with self._read() as db:
+            for offset in range(0, len(ids), SQLITE_IN_LIMIT):
+                batch = ids[offset : offset + SQLITE_IN_LIMIT]
+                rows = db.execute(statement.where(c.id.in_(batch))).all()
+                if {row[0] for row in rows} != set(batch):
+                    raise IndexConfigurationConflict("content or projection missing")
+                if any(node != "ready" or fragment != "ready" for _, node, fragment in rows):
+                    raise IndexConfigurationConflict("content or projection pending")
 
     def read_contents_and_objects(self, content_ids: set[str]) -> tuple[list[ObjectRow], list[ContentRow]]:
         """在选择复核的同一读事务内读取候选及其实际所属对象。"""
@@ -202,7 +271,7 @@ class SqlMemoryStore:
             return MemorySnapshot(owners, nodes, fragments)
 
     def read_content_projections(self, content_ids: set[str]) -> tuple[list[ContentRow], list[ChunkRow]]:
-        """读取交付内容及全部对应片段，供索引核验。"""
+        """读取归档恢复内容及全部对应片段，供索引核验。"""
         with self._read() as db:
             nodes = cast(list[ContentRow], _rows_by_ids(db, contents.c.id, content_ids))
             fragments = cast(list[ChunkRow], _rows_by_ids(db, chunks.c.content_id, content_ids))

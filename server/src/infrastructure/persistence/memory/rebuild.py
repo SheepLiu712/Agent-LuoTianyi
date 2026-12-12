@@ -9,11 +9,40 @@ from sqlalchemy import Engine, delete, select, update
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.song_knowledge import SongRows
 
+from ._projection import TOKENIZER_VERSION, lexical_rows
+from ._sql import SqlMemoryStore
 from .batches import song_batch
-from .chroma_index import IndexConfig, _client, initialize_index
+from .chroma_index import ChromaMemoryIndex, IndexConfig, _client, initialize_index
 from .chunking import CHUNKER_VERSIONS, fragment_row, split_content
+from .errors import IndexConfigurationConflict
 from .schema import check_schema, chunks, contents, enable_foreign_keys
 from .store import MemoryStore
+
+
+def verify_index(*, engine: Engine, directory: Path, config: IndexConfig, offline: bool) -> int:
+    """停机后从正本重算片段与词频，核对向量记录覆盖和元数据，不调用模型。"""
+    if offline is not True:
+        raise ValueError("stop all memory readers and writers before verification")
+    if config.tokenizer_version != TOKENIZER_VERSION or config.chunker_version not in CHUNKER_VERSIONS:
+        raise IndexConfigurationConflict("unsupported tokenizer or chunker")
+    snapshot = SqlMemoryStore(engine, config.config_hash).snapshot()
+    saved = {row["id"]: row for row in snapshot.chunks}
+    for node in snapshot.contents:
+        if node["index_state"] != "ready" or node["index_config_hash"] != config.config_hash:
+            raise IndexConfigurationConflict("content index pending or inconsistent")
+        for fragment in split_content(node, config.chunker_version):
+            expected = fragment_row(fragment, config.config_hash)
+            expected.update(lexical_rows([expected])[0])
+            expected["index_state"] = "ready"
+            if saved.pop(expected["id"], None) != expected:
+                raise IndexConfigurationConflict("SQL projection missing or inconsistent")
+    if saved:
+        raise IndexConfigurationConflict("unexpected SQL projection")
+    index = ChromaMemoryIndex(directory, config)
+    index.verify(snapshot.chunks, snapshot.contents)
+    if index.collection.count() != len(snapshot.chunks):
+        raise IndexConfigurationConflict("unexpected Chroma projection")
+    return len(snapshot.contents)
 
 
 def reset_sql(engine: Engine, config: IndexConfig) -> list[dict]:

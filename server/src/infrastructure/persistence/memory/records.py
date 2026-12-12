@@ -1,7 +1,7 @@
 """Memory 与统一存储之间的写入数据契约，不暴露数据库连接或模型客户端。"""
 
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 
 from typing_extensions import NotRequired
 
@@ -82,6 +82,16 @@ class ChunkRow(TypedDict):
     index_state: Literal["pending", "ready"]
 
 
+class ReadyChunk(NamedTuple):
+    """就绪片段的同步投影，保留词频 JSON 原始字节，仅变更时解码。"""
+
+    id: str
+    content_id: str
+    chunk_text: str
+    raw_terms: bytes
+    token_count: int
+
+
 class LexicalProjection(TypedDict):
     """单个片段的关键词投影；由存储层分词后提交至 SQL。"""
 
@@ -138,6 +148,15 @@ class StoredWriteResult:
     object_id: str
     content_ids: tuple[str, ...]
     created: bool
+
+
+@dataclass(frozen=True)
+class SearchSnapshot:
+    """初筛专用，只包含权限、定位、就绪检查和曲目匹配所需字段。"""
+
+    objects: list[dict]
+    contents: list[dict]
+    chunks: list[dict]
 
 
 @dataclass(frozen=True)

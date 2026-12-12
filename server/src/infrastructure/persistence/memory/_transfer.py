@@ -2,7 +2,7 @@
 
 from itertools import islice
 
-from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select
+from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from src.infrastructure.persistence.transfer_business import ordered_parents
@@ -67,6 +67,15 @@ def delete_personal(engine, user_id, delete_vectors):
         subject = owned(contents, user_id)
         personal = select(contents.c.id).where(subject)
         fragments = chunks.c.content_id.in_(personal)
+        # 先提交未就绪状态。即使删除向量后进程中断，也不能再交付这些内容。
+        targets = set(db.execute(personal).scalars())
+        db.execute(update(contents).where(subject).values(index_state="pending"))
+        db.execute(update(chunks).where(fragments).values(index_state="pending"))
+    with engine.begin() as db:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+        current = db.execute(select(contents.c.id, contents.c.index_state).where(subject)).all()
+        if {key for key, _ in current} != targets or any(state != "pending" for _, state in current):
+            raise RuntimeError("personal memory changed during deletion; retry deletion")
         acceptance_ids = list(db.execute(select(contents.c.acceptance_id).where(subject).distinct()).scalars())
         delete_vectors(user_id, list(db.execute(select(chunks.c.id).where(fragments)).scalars()))
 

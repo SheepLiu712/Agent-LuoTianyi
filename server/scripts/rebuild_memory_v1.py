@@ -1,4 +1,4 @@
-"""停用记忆读写后，从 SQL 正本显式重建第一版索引。"""
+"""停用记忆读写后，从 SQL 正本显式检查或重建第一版索引。"""
 
 import argparse
 import asyncio
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.models.service import LLMService
 from src.infrastructure.persistence.memory.chroma_index import IndexConfig
-from src.infrastructure.persistence.memory.rebuild import rebuild_index
+from src.infrastructure.persistence.memory.rebuild import rebuild_index, verify_index
 from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database, song_database_path
 from src.utils.server_paths import ServerPaths
 
@@ -35,18 +35,30 @@ def main() -> None:
     parser.add_argument("--song-database", type=Path, help="歌曲正本库，默认使用实例配置的路径")
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True, help="目标索引 JSON 清单")
-    parser.add_argument("--base-url", required=True)
+    parser.add_argument("--verify-only", action="store_true", help="仅核对现有索引，不重建、不调用模型")
+    parser.add_argument("--base-url", help="重建时必填的嵌入服务地址")
     parser.add_argument("--key-env", default="QWEN_API_KEY")
     parser.add_argument("--offline", action="store_true", help="确认所有记忆读写进程已停止")
     args = parser.parse_args()
     if not args.offline or not args.database.is_file():
         parser.error("必须先停止记忆读写，并指定已存在的 SQL 文件")
+    data = json.loads(args.manifest.read_text(encoding="utf-8"))
+    config = IndexConfig(**{key: value for key, value in data.items() if key != "config_hash"})
+    if args.verify_only:
+        if "config_hash" in data and data["config_hash"] != config.config_hash:
+            parser.error("清单配置摘要不一致")
+        engine = create_engine(f"sqlite:///{args.database.resolve().as_posix()}")
+        try:
+            count = verify_index(engine=engine, directory=args.index, config=config, offline=True)
+            print(json.dumps({"verified_contents": count}))
+        finally:
+            engine.dispose()
+        return
+    if not args.base_url:
+        parser.error("重建时必须指定 --base-url")
     song_config = resolve_song_config(args.song_database)
     if not song_database_path(song_config).is_file():
         parser.error("必须指定已存在的歌曲正本库")
-    data = json.loads(args.manifest.read_text(encoding="utf-8"))
-    data.pop("config_hash", None)
-    config = IndexConfig(**data)
     service = LLMService(
         {
             "available_embeddings": {

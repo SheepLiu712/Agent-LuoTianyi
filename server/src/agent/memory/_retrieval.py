@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
-from src.infrastructure.persistence.memory.records import MemorySnapshot
+from src.infrastructure.persistence.memory.records import MemorySnapshot, SearchSnapshot
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
@@ -17,7 +17,7 @@ from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, 
 logger = get_logger(__name__)
 
 
-def permitted(snapshot: MemorySnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
+def permitted(snapshot: MemorySnapshot | SearchSnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
     """对象与内容均需可见，返回内部字典供本次召回和扩展使用。"""
     objects = {o["id"]: o for o in snapshot.objects if object_visible(o, access, query.scopes)}
     nodes = {
@@ -28,7 +28,7 @@ def permitted(snapshot: MemorySnapshot, access: MemoryAccess, query: MemoryQuery
     return objects, nodes
 
 
-def require_ready(snapshot: MemorySnapshot, nodes: dict) -> dict:
+def require_ready(snapshot: MemorySnapshot | SearchSnapshot, nodes: dict) -> dict:
     """相关范围只要有缺失或未就绪片段就失败，不能返回伪造空结果。"""
     chunks = {r["id"]: r for r in snapshot.chunks if r["content_id"] in nodes}
     if any(n["index_state"] != "ready" for n in nodes.values()):
@@ -186,7 +186,7 @@ async def retrieve(
     if association == "complete_object":
         return await complete_object(store, access, query, config, dynamic_permissions)
     await require_song_scope_ready(store, query)
-    snapshot = await store.snapshot()
+    snapshot = await store.search_snapshot()
     objects, allowed = permitted(snapshot, access, query)
     seeds = {key: node for key, node in allowed.items() if matches(node, objects[node["object_id"]], query)}
     permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
@@ -194,7 +194,7 @@ async def retrieve(
     validate_exact_target(query, objects, seeds)
     chunks = require_ready(snapshot, seeds)
     if not query.text.strip():
-        await store.verify_contents(set(seeds))
+        await store.verify_ready(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
     latest = await store.read_recalled(set(direct), include_related=association == "context", event_id=query.event_id)
     objects, allowed = permitted(latest, access, query)
@@ -209,7 +209,7 @@ async def retrieve(
     direct, result_ids = authorized_context(direct, related, permitted_ids)
     verified = {key: allowed[key] for key in result_ids}
     require_ready(latest, verified)
-    await store.verify_contents(set(verified))
+    await store.verify_ready(set(verified))
     await require_song_scope_ready(store, query)
 
     # 索引核对可能等待磁盘读写。呈现前只复核已核对的内容及其业务权限。
@@ -256,7 +256,7 @@ async def complete_object(store, access, query, config, dynamic_permissions) -> 
     if obj["kind"] != "citywalk":
         raise ValueError("complete_object requires a citywalk object")
     require_ready(snapshot, nodes)
-    await store.verify_contents(set(nodes))
+    await store.verify_ready(set(nodes))
     ordered = sorted(nodes.values(), key=citywalk_order)
     logger.debug("memory complete citywalk object=%s content_ids=%s", obj["id"], [node["id"] for node in ordered])
     return limit_candidates([candidate(node, obj) for node in ordered], config, "complete_object")

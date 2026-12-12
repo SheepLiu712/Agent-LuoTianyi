@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import asdict, dataclass
+from functools import cached_property
 from pathlib import Path
 
 import chromadb
@@ -32,7 +33,7 @@ class IndexConfig:
         if self.schema_version != 1:
             raise ValueError("unsupported index schema")
 
-    @property
+    @cached_property
     def config_hash(self) -> str:
         return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
 
@@ -161,5 +162,5 @@ class ChromaMemoryIndex:
             selected = ids[offset : offset + 300]
             where = {"subject_user_id": user_id}
             self.collection.delete(ids=selected, where=where)
-            if self.collection.get(ids=selected, where=where, include=[])["ids"]:
+            if self.collection.get(ids=selected, include=[])["ids"]:
                 raise IndexConfigurationConflict("replaced archive vectors have not been removed")
