@@ -266,18 +266,29 @@ class ChatReplyHandler:
                     source_stimulus_ids=pending, actions=(d.StartThinking(action_id=f"{request.request_id}-thinking"),)
                 )
             )
-            await self._respond(invocation, request, plans, pending, round_id, reply_topic, snapshot, user, prepared)
+            refs = await self._respond(
+                invocation, request, plans, pending, round_id, reply_topic, snapshot, user, prepared
+            )
+        if memory is not None and not request.cancellation.is_cancelled:
+            plans.check_active()
+            plans.context.recalled_memory.replace_previous(refs)
 
     async def _respond(self, invocation, request, plans, pending, round_id, topic, snapshot, user, prepared):
         history = render_conversation_history(snapshot)
         with chat_phase("topic"):
             intent = await self._skills.singing_decision.decide(topic, conversation_history=history)
         plans.check_active()
-        memory_hits = []
+        memory_hits, refs = [], ()
         if self._skills.memory is not None:
             with chat_phase("retrieval"):
-                memory_hits = await self._skills.memory.select_chat(
-                    invocation, prepared, topic, snapshot, user, request.interaction
+                memory_hits, refs = await self._skills.memory.select_chat(
+                    invocation,
+                    prepared,
+                    topic,
+                    snapshot,
+                    user,
+                    request.interaction,
+                    plans.context.recalled_memory.previous,
                 )
         plans.check_active()
         singing_context = None
@@ -304,6 +315,7 @@ class ChatReplyHandler:
             singing_context=singing_context,
         )
         await self._deliver_reply(request, plans, pending, round_id, stream, resolution)
+        return refs
 
     async def _deliver_reply(self, request, plans, pending, round_id, stream, resolution):
         """引导语即时交付，演唱及其后文等生成完整且协议校验成功后再提交。"""

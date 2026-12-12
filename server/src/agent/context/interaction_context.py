@@ -80,9 +80,11 @@ class InteractionContext:
 
     async def _close(self) -> None:
         async with self._state.lock:
+            if self._state.closed:
+                return
+            self._recalled_memory.clear()
             self._state.closed = True
             self._conversation._close_store()
             self._user._snapshot = UserContextSnapshot()
             self._conversation._snapshot = ConversationSnapshot()
-            self._recalled_memory._entries.clear()
             self._call_memory._close()

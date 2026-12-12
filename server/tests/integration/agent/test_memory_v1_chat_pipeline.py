@@ -1551,6 +1551,46 @@ async def test_pure_continuation_keeps_two_natural_history_questions_without_inh
         await ctx.close()
 
 
+@pytest.mark.parametrize("switch", ["昨天书店买了什么？", "前天在那里停了多久？", "新华书店买了什么？"])
+async def test_followup_can_reselect_duration_until_topic_changes_but_not_after_reconnect(setup, recall_clock, switch):
+    configure, _ = setup
+    env, _ = configure()
+    when = recall_clock - timedelta(hours=1)
+    visit = walk_material("flower", "春晓花店\n停留54分钟，买了桂花", when)
+    await env.memory.write(MemoryAccess(CHARACTER, USER), citywalk_input("flower", "flower", visit, when=when))
+    ctx = await env.context()
+    try:
+        await env.deliver(await env.batch(ctx, "昨天花店买了什么？"), ctx)
+        assert "停留54分钟" in env.model.prompts[-1]["extra_knowledge"]
+        env.search.return_value = MemoryCandidates(())
+        # 切换地点的请求在交付前被打断，不能清掉已完成回复的记忆。
+        interrupted = await env.batch(ctx, "昨天书店买了什么？")
+
+        async def cancel_at_reply(plan):
+            if any(isinstance(action, d.Say) for action in plan.actions):
+                interrupted.cancellation.cancel(d.CancellationReason.SUPERSEDED)
+            return acknowledge(plan)
+
+        with pytest.raises(_DeliveryCancelled):
+            await env.deliver(interrupted, ctx, cancel_at_reply)
+        for followup in ("在那里停了多久？", "在那里买了什么？"):
+            await env.deliver(await env.batch(ctx, followup), ctx)
+            assert env.model.prompts[-1]["extra_knowledge"].count("停留54分钟") == 1
+
+        other = await env.context()
+        try:
+            await env.deliver(await env.batch(other, "在那里停了多久？"), other)
+            assert "停留54分钟" not in env.model.prompts[-1]["extra_knowledge"]
+        finally:
+            await other.close()
+        await env.deliver(await env.batch(ctx, switch), ctx)
+        assert "停留54分钟" not in env.model.prompts[-1]["extra_knowledge"]
+        await env.deliver(await env.batch(ctx, "在那里停了多久？"), ctx)
+        assert "停留54分钟" not in env.model.prompts[-1]["extra_knowledge"]
+    finally:
+        await ctx.close()
+
+
 @pytest.mark.parametrize("question", ("花店昨天买了什么？", "在花店，昨天买了什么？", "花店，昨天买了什么？"))
 async def test_citywalk_detail_with_place_before_date_isolates_the_matching_walk(setup, recall_clock, question):
     configure, _ = setup
@@ -1794,6 +1834,8 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
         selection = MemorySelectionContext("回复博物馆计划", (), (), "")
         selected = await env.memory.select(MemoryAccess(CHARACTER, USER), batches, selection, env.workflow.budget)
         ctx.call_memory.remember_selection(batches[0], selected)
+        await env.deliver(await env.batch(ctx, "聊聊南京博物院的动态"), ctx)
+        assert comment["content"] in env.model.prompts[-1]["extra_knowledge"]
         pending_reply = await env.batch(ctx, "周末去哪个博物院？")
         with env.database.open_sql_session() as db:
             db.get(DynamicComment, comment["id"]).status = "deleted"
@@ -1810,6 +1852,9 @@ async def test_chat_and_call_reuse_recheck_dynamic_permissions(setup):
             db.commit()
         assert await lookup.reverify(ctx) == []
         assert not ctx.call_memory.snapshot()
+        env.search.return_value = MemoryCandidates(())
+        await env.deliver(await env.batch(ctx, "那条动态还说了什么？"), ctx)
+        assert post["content"] not in env.model.prompts[-1]["extra_knowledge"]
     finally:
         await ctx.close()
 

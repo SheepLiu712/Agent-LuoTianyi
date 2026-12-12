@@ -85,7 +85,9 @@ def main():
         reranker = interfaces.locator("section.interface-editor").filter(
             has=page.get_by_role("heading", name="重排模型 Interface", exact=True)
         )
-        expect(reranker.get_by_label("模型名", exact=True)).to_have_value("gte-rerank-v2")
+        expect(reranker.get_by_label("模型名", exact=True)).to_have_value(
+            template_models["available_rerankers"]["chat-memory-rerank"]["model"]
+        )
         expect(reranker.get_by_label("请求地址（endpoint，完整端点）")).to_have_value(
             template_models["available_rerankers"]["chat-memory-rerank"]["endpoint"]
         )

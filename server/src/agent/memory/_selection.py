@@ -80,6 +80,10 @@ def _validate_context(context: MemorySelectionContext) -> None:
         raise TypeError("user_profile must be a string")
     if not isinstance(context.recent_materials, tuple) or not isinstance(context.present_source_refs, tuple):
         raise TypeError("recent_materials and present_source_refs must be tuples")
+    if not isinstance(context.previous_content_refs, tuple):
+        raise TypeError("previous_content_refs must be a tuple")
+    for ref in context.previous_content_refs:
+        _check_ref(ref, "content")
     for entry in context.recent_materials:
         material(entry)
     for ref in context.present_source_refs:
@@ -288,6 +292,28 @@ async def recheck_dynamic_groups(store, reader, access, groups, units, excluded)
     return tuple(updated)
 
 
+def _rerank_input(groups, query, config):
+    units = tuple(_merge(group) for group in groups)
+    texts = tuple(_json([{"speaker": entry.speaker, "text": entry.text} for entry in unit.materials]) for unit in units)
+    total = sum(_token_count(part, config) for part in (query, *texts))
+    return units, texts, total <= config.max_rerank_input_tokens
+
+
+def _previous_candidates(refs, fresh, objects, contents, denials):
+    # 只重建本轮未重复召回、仍可访问的正文。本轮的范围和截断优先。
+    carried, excluded = [], []
+    for ref in dict.fromkeys(refs):
+        key = ref.node_id
+        if key in fresh:
+            continue
+        if key in denials:
+            excluded.append(ExcludedMemory(ref, denials[key]))
+            continue
+        row = contents[key]
+        carried.append(candidate(row, objects[row["object_id"]]))
+    return tuple(carried), excluded
+
+
 async def select(
     store: MemoryStore,
     reranker: RerankModule | None,
@@ -300,20 +326,22 @@ async def select(
 ) -> SelectedMemories:
     items = tuple(item for batch in candidates for item in batch.items)
     source_truncated = any(batch.truncated for batch in candidates) or any(item.truncated for item in items)
-    if not items:
+    if not items and not context.previous_content_refs:
         return SelectedMemories((), (), 0, source_truncated)
     present = {(ref.namespace, ref.record_id) for ref in context.present_source_refs}
-    requested = {item.materials[0].content_ref.node_id for item in items}
+    fresh = {item.materials[0].content_ref.node_id for item in items}
+    requested = fresh.union(ref.node_id for ref in context.previous_content_refs)
     object_rows, content_rows = await store.read_contents_and_objects(requested)
     objects = {row["id"]: row for row in object_rows}
     contents = {row["id"]: row for row in content_rows}
     denials = await selection_denials(dynamic_permissions, access, requested, objects, contents)
-    groups, excluded = _group(items, objects, contents, present, denials)
+    carried, denied = _previous_candidates(context.previous_content_refs, fresh, objects, contents, denials)
+    groups, excluded = _group(items + carried, objects, contents, present, denials)
+    excluded.extend(denied)
     if not groups:
         return SelectedMemories((), tuple(excluded), 0, source_truncated)
     if reranker is None or config is None:
         raise RuntimeError("select requires a reranker and the reply token counter")
-    units = tuple(_merge(group) for group in groups)
     query = _json(
         {
             "reply_text": context.reply_text,
@@ -321,8 +349,16 @@ async def select(
             "user_profile": context.user_profile,
         }
     )
-    texts = tuple(_json([{"speaker": entry.speaker, "text": entry.text} for entry in unit.materials]) for unit in units)
-    if sum(_token_count(part, config) for part in (query, *texts)) > config.max_rerank_input_tokens:
+    units, texts, fits = _rerank_input(groups, query, config)
+    if not fits and carried:
+        # 预算不足时不挤占新召回的额度，也不拆分同一活动的关联材料。
+        groups, excluded = _group(items, objects, contents, present, denials)
+        excluded.extend(denied)
+        excluded.extend(ExcludedMemory(item.materials[0].content_ref, "budget") for item in carried)
+        if not groups:
+            return SelectedMemories((), tuple(excluded), 0, source_truncated)
+        units, texts, fits = _rerank_input(groups, query, config)
+    if not fits:
         raise ValueError("assembled rerank input exceeds max_rerank_input_tokens")
     hits = await reranker.rerank(query, texts)
     verified = await recheck_dynamic_groups(store, dynamic_permissions, access, groups, units, excluded)

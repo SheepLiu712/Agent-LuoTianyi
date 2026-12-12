@@ -29,7 +29,7 @@
         },
         "available_rerankers": {
             "chat-memory-rerank": {
-                "model": "gte-rerank-v2",
+                "model": "qwen3.7-text-rerank",
                 "api_key": "$QWEN_API_KEY",
                 "endpoint": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
                 "timeout_seconds": 30

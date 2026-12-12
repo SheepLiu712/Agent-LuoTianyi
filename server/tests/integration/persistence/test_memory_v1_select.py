@@ -158,6 +158,15 @@ async def test_merged_rerank_payload_is_bounded_before_calling_model(backend):
         await bounded.select(ACCESS, (left, right), CONTEXT, BUDGET)
     rerank.assert_not_awaited()
 
+    # 新候选自身可容纳时，上一轮的引用不能挤掉新内容或导致回复失败。
+    old = right.items[0].materials[0].content_ref
+    fresh = left.items[0].materials[0].content_ref
+    context = replace(CONTEXT, previous_content_refs=(fresh, old))
+    selected = await bounded.select(ACCESS, (left,), context, BUDGET)
+    assert texts(selected) == texts(left)
+    assert selected.excluded == (ExcludedMemory(old, "budget"),)
+    rerank.assert_awaited_once()
+
 
 @pytest.mark.asyncio
 async def test_search_truncation_is_not_restored_after_context_dedup(backend):

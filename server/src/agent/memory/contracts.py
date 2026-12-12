@@ -199,6 +199,7 @@ class MemorySelectionContext:
     recent_materials: tuple[TextMemoryMaterial, ...]
     present_source_refs: tuple[MemorySourceRef, ...]
     user_profile: str
+    previous_content_refs: tuple[MemoryNodeRef, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -14,9 +14,11 @@ from src.agent.context.models import ConversationEntry, ConversationSnapshot, Us
 from src.agent.memory.contracts import (
     MemoryBudget,
     MemoryCandidates,
+    MemoryNodeRef,
     MemoryQuery,
     MemorySelectionContext,
     MemorySourceRef,
+    SelectedMemories,
     TextMemoryMaterial,
 )
 from src.agent.skills.contracts import SkillInvocation
@@ -280,6 +282,28 @@ def round_message(
     return FormalRoundMessage(entry.entry_id, speaker, speaker_id, entry.content.text, entry.timestamp.astimezone())
 
 
+def allow_previous(text: str, now: datetime, timezone: tzinfo) -> bool:
+    # 受限查询只使用本次检索结果，避免旧引用绕过日期和活动定位。
+    if full_experience_requested(text) or history_filter_date(text, now, timezone) is not None:
+        return False
+    if any(_DATE_PATTERN.search(clause) and _HISTORY_QUESTION.search(clause) for clause in _clauses(text)):
+        return False
+    if names_citywalk_or_place(text, citywalk_place_clue(text)):
+        return False
+    place = _walk_detail_place(text)
+    places = [place, *(_walk_detail_place(tail, before) for before, tail, _ in _dated_clauses(text))]
+    return all(place in ("", "那里", "这里", "那儿", "这儿", "那边", "这边") for place in places)
+
+
+def selected_refs(selected: SelectedMemories) -> tuple[MemoryNodeRef, ...]:
+    # 截断的正文不能在下一轮凭引用扩展为完整原文。
+    return tuple(
+        dict.fromkeys(
+            material.content_ref for unit in selected.items if not unit.source_truncated for material in unit.materials
+        )
+    )
+
+
 def _selection_context(
     invocation: SkillInvocation, topic: str, snapshot: ConversationSnapshot, user: UserContextSnapshot
 ) -> MemorySelectionContext:
@@ -368,7 +392,8 @@ class ChatMemoryPipeline:
         snapshot: ConversationSnapshot,
         user: UserContextSnapshot,
         interaction: ChatInteractionSnapshot,
-    ) -> list[str]:
+        previous: tuple[MemoryNodeRef, ...],
+    ) -> tuple[list[str], tuple[MemoryNodeRef, ...]]:
         candidates = tuple(item.candidates for item in prepared)
         message = next(
             (item.message for item in reversed(prepared) if full_experience_requested(item.message.text)),
@@ -377,10 +402,16 @@ class ChatMemoryPipeline:
         if message is not None:
             complete = await self._complete_citywalk(invocation, message, snapshot, interaction)
             if isinstance(complete, str):
-                return [complete]
+                return [complete], ()
             if complete is not None:
                 candidates = (complete,)
-        return await self.select(invocation, candidates, topic, snapshot, user)
+        context = _selection_context(invocation, topic, snapshot, user)
+        if previous and all(
+            allow_previous(item.message.text, interaction.now, interaction.timezone) for item in prepared
+        ):
+            context = replace(context, previous_content_refs=previous)
+        selected = await self.retrieval.select_memory(invocation, candidates, context, self.budget)
+        return self.retrieval.render_selected(selected), selected_refs(selected)
 
     async def _complete_citywalk(
         self,
