@@ -42,7 +42,6 @@ from src.infrastructure.persistence.database.sql_database import (
     CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
 )
 from src.infrastructure.persistence.database.sql_writer import run_sql_write
-from src.infrastructure.persistence.user_data_transfer import UserDataRepository
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -1095,6 +1094,9 @@ class ConversationService:
 
     def reset_user_conversations(self, user_id: str) -> int:
         """清理用户会话与冻结轮次，同时撤销该用户的私有动态待写标记。"""
+        # 归档仓库加载 SQL 模型时会初始化本服务，重置时再引入事务检查。
+        from src.infrastructure.persistence.user_data_transfer import UserDataRepository
+
         redis = self._ensure_redis()
         db = self._new_session()
         try:
