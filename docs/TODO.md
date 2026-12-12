@@ -3,6 +3,7 @@
 - [x] v0.4.0 ai友好的，易拓展的架构重构
   - [x] 架构重构；
   - [x] 端到端测试CLI 客户端；
+- [ ] Godot Android 文字聊天 MVP（[Issue #519](https://github.com/SheepLiu712/Agent-LuoTianyi/issues/519)、[SPEC](开发进程文档/SPEC/godot-android-chat-mvp.md)）：独立 `client-godot-mobile/` 工程，实现已有账号登录、服务器地址、文字聊天与服务端历史；Android 安装与设备验收完成前不标为交付；后续再增加本地离线历史与媒体功能。
 - [ ] v0.5.0 实现发语音消息和电话功能
   - [ ] 语音消息功能；
     - [x] Android 手机端录音、发送、历史与回放（含服务端接收、理解与下载；2026-10 合入 `feat/voice`，待集成 `dev`）；
