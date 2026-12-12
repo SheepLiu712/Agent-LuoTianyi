@@ -15,6 +15,7 @@ const AudioCache = preload("res://src/storage/audio_cache.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const LogSchema = preload("res://src/logging/log_schema.gd")
 const MAX_METADATA := 256
+const SKIPPED := "SKIPPED"
 
 
 class StreamState:
@@ -303,15 +304,11 @@ func pause_active_audio() -> void:
 func stop_current() -> void:
 	if _streams.has(_active):
 		var item: StreamState = _streams[_active]
-		item.is_stopped = true
-		if item.code.is_empty():
+		if item.code.is_empty() and not item.is_stopped:
 			item.code = "STOPPED"
-		if item.decoder != null:
-			item.decoder.read_frames(item.decoder.get_status().get("queued_frames", 0))
-		var stopped_id := _active
-		_stop_player()
-		_active = ""
-		playback_finished.emit(stopped_id, "STOPPED")
+		if not item.is_final and _cache != null:
+			_cache.abort(_active)
+		_complete()
 
 
 func reset() -> void:
@@ -486,6 +483,8 @@ func _stop_player() -> void:
 func _complete() -> void:
 	var id := _active
 	var code: String = _streams[id].code
+	if code.is_empty() and _streams[id].is_stopped:
+		code = SKIPPED
 	_completed[id] = true
 	_streams.erase(id)
 	_active = ""

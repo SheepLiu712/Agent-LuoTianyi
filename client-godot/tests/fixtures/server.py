@@ -7,7 +7,7 @@ key_id identifies the PEM returned by /auth/public_key; clients need not send ke
 Set rotate_once=true to reject the first encrypted request and publish fixture-key-2.
 Set accept_key_id=fixture-key-2 to accept only ciphertext for that certificate key.
 SSE scenarios: normal/error/json_error/truncated/invalid_json/slow/runtime_not_ready.
-WS scenarios: normal/nack/processing_failed/changed/close_1013/close_1008/runtime_not_ready.
+WS scenarios: normal/playback/legacy_playback/nack/processing_failed/changed/close_1013/close_1008/runtime_not_ready.
 All files, including certificates, are generated under --state-dir (OS temp only).
 """
 
@@ -186,10 +186,25 @@ class FixtureState:
                 if (payload.get("username") != self.config["username"]
                         or payload.get("token") != self.config["message_token"]):
                     return [{"type": "auth_error", "payload": {"code": "AUTH_REJECTED"}}]
-                return [{"type": "auth_ok", "payload": {}}, {"type": "chat.ready", "payload": {
+                scenario = self.config["ws_scenario"]
+                auth = {}
+                if scenario == "playback" and "chat_playback_v1" in payload.get("capabilities", []):
+                    auth["capabilities"] = ["chat_playback_v1"]
+                events = [{"type": "auth_ok", "payload": auth}, {"type": "chat.ready", "payload": {
                     "schema_version": 1, "character_id": self.config["character_id"],
                     "interaction_id": "fixture-interaction", "history_epoch": self.config["history_epoch"],
                 }}]
+                if scenario in ("playback", "legacy_playback"):
+                    events.extend([
+                        {"type": "agent_message", "payload": {
+                            "uuid": "spoken", "text": "hello", "is_final_package": False,
+                            "audio": base64.b64encode(MEDIA_BYTES).decode("ascii")}},
+                        {"type": "agent_message", "payload": {
+                            "uuid": "spoken", "is_final_package": True, "playback_required": True}},
+                    ])
+                return events
+            if kind.startswith("playback."):
+                return [{"type": "fixture.received", "payload": packet}]
             if kind == "hb_ping":
                 return [{"type": "hb_pong", "payload": {"ping_id": payload.get("ping_id")}}]
             message_id = packet.get("client_msg_id", "")

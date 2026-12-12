@@ -26,6 +26,7 @@ enum Phase {
 	AUTH_CONFIG_ERROR,
 }
 
+const PLAYBACK_CAPABILITY := "chat_playback_v1"
 const MAX_PACKET := Defaults.MAX_PACKET_BYTES
 const MAX_QUEUED_PACKETS := 64
 const MAX_PACKETS_PER_TICK := 64
@@ -60,6 +61,7 @@ var _audio_frames := 0
 var _audio_bytes := 0
 var _audio_started := -1
 var _connection_generation := 0
+var _playback_enabled := false
 var _interaction_id := ""
 
 
@@ -227,6 +229,12 @@ func send_direct(type: String, payload: Dictionary) -> bool:
 	return true
 
 
+## 回执只对当前连接生效，不进入可靠发件箱，也不占用用户消息的确认槽。
+func report_playback(id: String, outcome: String) -> void:
+	if _playback_enabled:
+		send_direct("playback." + outcome, {"message_id": id})
+
+
 func get_state() -> Dictionary:
 	return _state.duplicate()
 
@@ -362,7 +370,7 @@ func _handle_event(
 		_handle_chat_ready(payload, now)
 		return
 	if event_type == "auth_ok":
-		_handle_auth_ok(now)
+		_handle_auth_ok(payload, now)
 		return
 	_handle_control_event(event, now)
 
@@ -401,9 +409,11 @@ func _handle_control_event(event: Dictionary, now: int) -> void:
 	_dispatch_event(event, now)
 
 
-func _handle_auth_ok(now: int) -> void:
+func _handle_auth_ok(payload: Dictionary, now: int) -> void:
 	if _phase() != Phase.AUTHENTICATING:
 		return
+	var capabilities: Variant = payload.get("capabilities")
+	_playback_enabled = capabilities is Array and PLAYBACK_CAPABILITY in capabilities
 	_last_rx = now
 	_deadline = (
 		now + Defaults.effective_timeout_ms(Defaults.AUTH_READY_TIMEOUT_MS)
@@ -512,6 +522,7 @@ func _disconnect(now: int, code: String, detail: String = "") -> void:
 
 
 func _close_socket() -> void:
+	_playback_enabled = false
 	_connection_generation += 1
 	_interaction_id = ""
 	if _peer != null:
@@ -619,7 +630,7 @@ func _poll_socket(now: int) -> void:
 			_send_control("user_auth", {
 				"username": str(_session.get("username", "")),
 				"token": str(_session.get("message_token", "")),
-				"capabilities": ["negative_ack_v1"],
+				"capabilities": ["negative_ack_v1", PLAYBACK_CAPABILITY],
 			}, now)
 	# 关闭帧可能与 auth_error 或最终回复同批到达：先消费队列再决定是否重连。
 	_receive_packets(now, generation)

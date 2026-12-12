@@ -88,7 +88,8 @@ func set_phase(phase: String, code: String = "") -> void:
 	state_changed.emit(get_state())
 
 
-func accept_connection(auth_ok: bool = true, ready: bool = true) -> void:
+func accept_connection(auth_ok: bool = true, ready: bool = true, playback: bool = false) -> void:
+	_playback_enabled = playback and auth_ok
 	set_phase("authenticating")
 	if not auth_ok:
 		return
