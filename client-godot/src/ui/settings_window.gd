@@ -82,7 +82,7 @@ const NAV_KEYWORDS: Dictionary[String, String] = {
 	PAGE_AVATAR: "角色与 live2d 眼神 眼睛 头部 身体 鼠标 跟随 触摸 上报 未读 卡片 背景 称呼 标题 帧率 fps 省电 缩放 偏移",
 	PAGE_WINDOW: "窗口与布局 布局 左右 互换 专注 置顶 关闭 托盘 退出 缩放 dpi 窗口 分栏",
 	PAGE_STORAGE: "存储与缓存 缓存 容量 上限 目录 磁盘 清理 导入 python",
-	PAGE_ADVANCED: "高级 调试 日志 弱网 超时 分页 保留 恢复默认 实验 Q弹 聊天与记忆 迁移 导出 导入 ChatGPT SillyTavern 恢复包",
+	PAGE_ADVANCED: "高级 调试 日志 弱网 超时 分页 保留 恢复默认 实验 Q弹 聊天与记忆 迁移 导出 导入 ZIP 恢复包",
 }
 
 const NAV_ICON_NAMES: Dictionary[String, String] = {

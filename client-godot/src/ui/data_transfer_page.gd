@@ -8,7 +8,6 @@ enum ControlRule { IDLE, PREVIEW, IMPORT_PATH, EXPORT_CANCEL, IMPORT_CANCEL, EXP
 
 const UnifiedDropdown = preload("res://src/ui/unified_dropdown.gd")
 const DataTransferController = preload("res://src/session/data_transfer_controller.gd")
-const Character = preload("res://src/domain/character.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
 const TransferFiles = preload("res://src/storage/transfer_files.gd")
@@ -35,24 +34,9 @@ class ExportFormat:
 	const TEXT := "txt"
 
 
-class SourceFormat:
-	const AUTO := "auto"
-	const NATIVE := "native"
-	const CHATGPT := "chatgpt"
-	const SILLYTAVERN := "sillytavern"
-	const GENERIC := "generic"
-
-
 class ImportMode:
 	const MERGE := "merge"
 	const REPLACE := "replace"
-
-
-class ExtractionStatus:
-	const NOT_REQUESTED := "not_requested"
-	const SUCCEEDED := "succeeded"
-	const FAILED := "failed"
-	const UNAVAILABLE := "unavailable"
 
 
 class TransferError:
@@ -79,20 +63,7 @@ const FORMAT_LABELS := {
 	ExportFormat.MARKDOWN: "Markdown",
 	ExportFormat.TEXT: "纯文本 TXT",
 }
-const SOURCE_LABELS := {
-	SourceFormat.AUTO: "自动识别",
-	SourceFormat.NATIVE: "本项目恢复包",
-	SourceFormat.CHATGPT: "ChatGPT",
-	SourceFormat.SILLYTAVERN: "SillyTavern",
-	SourceFormat.GENERIC: "通用文字记录",
-}
 const MODE_LABELS := {ImportMode.MERGE: "合并（保留现有内容）", ImportMode.REPLACE: "替换（覆盖所选范围）"}
-const EXTRACTION_LABELS := {
-	ExtractionStatus.NOT_REQUESTED: "未请求",
-	ExtractionStatus.SUCCEEDED: "成功",
-	ExtractionStatus.FAILED: "失败（聊天保留）",
-	ExtractionStatus.UNAVAILABLE: "不可用（聊天保留）",
-}
 const ERROR_MESSAGES := {
 	"DESTINATION_EXISTS": "保存位置已存在，请选择新的文件名或目录。",
 	"PARENT_MISSING": "保存位置不存在，请重新选择。",
@@ -112,15 +83,12 @@ const CONTROL_RULES: Dictionary[StringName, int] = {
 	&"ExportScope": ControlRule.IDLE,
 	&"ExportFormat": ControlRule.IDLE,
 	&"ChooseImportFile": ControlRule.IDLE,
-	&"SourceFormat": ControlRule.IDLE,
 	&"ImportScope": ControlRule.IDLE,
 	&"ImportMode": ControlRule.IDLE,
-	&"ExtractMemories": ControlRule.PREVIEW,
 	&"PreviewImport": ControlRule.IMPORT_PATH,
 	&"CommitImport": ControlRule.PREVIEW,
 	&"RetryExport": ControlRule.IDLE,
 	&"RetryCommit": ControlRule.PREVIEW,
-	&"RetryExtraction": ControlRule.PREVIEW,
 	&"CancelExport": ControlRule.EXPORT_CANCEL,
 	&"CancelImport": ControlRule.IMPORT_CANCEL,
 	&"DownloadExportBackup": ControlRule.EXPORT_BACKUP,
@@ -140,7 +108,6 @@ var _import_backup_id := ""
 var _backup_target: BackupTarget = BackupTarget.EXPORT
 var _last_commit_mode := ImportMode.MERGE
 var _was_last_commit_confirmed := false
-var _should_last_commit_extract := false
 var _is_replace_pending := false
 var _buttons: Dictionary[StringName, BaseButton] = {}
 var _status_kinds: Dictionary[Label, String] = {}
@@ -151,11 +118,8 @@ var _status_kinds: Dictionary[Label, String] = {}
 @onready var _export_progress: ProgressBar = %ExportProgress
 @onready var _export_status: Label = %ExportStatus
 @onready var _import_path: Label = %ImportPath
-@onready var _source_format: UnifiedDropdown = %SourceFormat
 @onready var _import_scope: UnifiedDropdown = %ImportScope
 @onready var _import_mode: UnifiedDropdown = %ImportMode
-@onready var _character_id: LineEdit = %CharacterId
-@onready var _extract_memories: CheckBox = %ExtractMemories
 @onready var _import_progress: ProgressBar = %ImportProgress
 @onready var _preview_status: Label = %PreviewStatus
 @onready var _import_status: Label = %ImportStatus
@@ -259,7 +223,6 @@ func _after_build_ui() -> void:
 	_buttons[&"PreviewImport"].pressed.connect(_on_preview_import_pressed_async)
 	_buttons[&"CommitImport"].pressed.connect(_on_commit_import_pressed_async)
 	_buttons[&"RetryCommit"].pressed.connect(_on_retry_commit_pressed_async)
-	_buttons[&"RetryExtraction"].pressed.connect(_on_retry_extraction_pressed_async)
 	_buttons[&"CancelImport"].pressed.connect(_on_cancel_import_pressed)
 	_buttons[&"DownloadImportBackup"].pressed.connect(_open_backup_dialog.bind(BackupTarget.IMPORT))
 	_backup_file_dialog.file_selected.connect(_on_backup_file_selected_async)
@@ -273,10 +236,8 @@ func _after_build_ui() -> void:
 func _populate_options() -> void:
 	_configure_dropdown(_export_scope, SCOPE_LABELS, TransferScope.ALL)
 	_configure_dropdown(_export_format, FORMAT_LABELS, ExportFormat.ZIP)
-	_configure_dropdown(_source_format, SOURCE_LABELS, SourceFormat.AUTO)
 	_configure_dropdown(_import_scope, SCOPE_LABELS, TransferScope.ALL)
 	_configure_dropdown(_import_mode, MODE_LABELS, ImportMode.MERGE)
-	_character_id.text = Character.DEFAULT_ID
 
 
 func _configure_dropdown(dropdown: UnifiedDropdown, labels: Dictionary, selected_id: String) -> void:
@@ -378,7 +339,15 @@ func _refresh_controls() -> void:
 	}
 	for control_name: StringName in CONTROL_RULES:
 		_buttons[control_name].disabled = not bool(enabled_by_rule.get(CONTROL_RULES[control_name], false))
-	_character_id.editable = is_idle
+	var pending := is_available and _controller.is_index_pending()
+	var commit_button: Button = _buttons[&"CommitImport"]
+	commit_button.text = "继续恢复索引" if pending else "确认导入"
+	if pending:
+		for key: StringName in [&"ImportMode", &"ChooseImportFile", &"ImportScope", &"PreviewImport"]:
+			_buttons[key].disabled = true
+		if is_idle:
+			_import_backup_id = _resolve_backup_id({"data": _controller.get_preview()})
+			_set_status(_import_status, "数据已提交，索引尚未恢复。请继续恢复索引，无需再次导入。", StatusKind.WARNING)
 	_buttons[&"DownloadExportBackup"].visible = not _export_backup_id.is_empty()
 	_buttons[&"DownloadImportBackup"].visible = not _import_backup_id.is_empty()
 
@@ -470,6 +439,8 @@ func _apply_export_result(result: Dictionary, epoch: int) -> void:
 	if is_ok:
 		_set_status(_export_status, "已保存：%s" % str(data.get("path", _last_export_destination)), StatusKind.SUCCESS)
 		_export_backup_id = _resolve_backup_id(result)
+	elif _controller.is_index_pending():
+		_set_status(_export_status, "上次导入已提交，请先在导入区继续恢复索引。", StatusKind.WARNING)
 	elif code == TransferError.CANCELLED:
 		_set_status(_export_status, "导出已取消。")
 	else:
@@ -492,6 +463,8 @@ func _on_choose_import_file_pressed() -> void:
 
 
 func _on_import_file_selected(path: String) -> void:
+	if _controller != null:
+		_controller.discard_preview()
 	_last_import_path = path
 	_import_path.text = path
 	_import_path.tooltip_text = path
@@ -512,9 +485,7 @@ func _preview_import_async(path: String) -> Dictionary:
 	_operation_epoch += 1
 	var epoch := _operation_epoch
 	var options := {
-		"source_format": _source_format.get_selected_id(),
 		"scope": _import_scope.get_selected_id(),
-		"character_id": _character_id.text.strip_edges(),
 	}
 	_clear_preview_view()
 	var result := await _controller.preview_import_async(path, options)
@@ -533,9 +504,8 @@ func _apply_preview_result(result: Dictionary, epoch: int) -> void:
 		_set_status(
 			_preview_status,
 			(
-				"预览完成：来源 %s；范围 %s；%s。"
+				"预览完成：范围 %s；%s。"
 				% [
-					SOURCE_LABELS.get(str(data.get("source_format", "")), str(data.get("source_format", "-"))),
 					SCOPE_LABELS.get(str(data.get("scope", "")), str(data.get("scope", ""))),
 					_format_counts_text(data.get("counts")),
 				]
@@ -552,7 +522,6 @@ func _apply_preview_result(result: Dictionary, epoch: int) -> void:
 			StatusKind.WARNING if not lines.is_empty() else StatusKind.MUTED
 		)
 		_set_status(_import_status, "预览完成，请核对实际范围后选择合并或替换。", StatusKind.INFO)
-		_extract_memories.set_pressed_no_signal(false)
 		_import_backup_id = ""
 	elif code == TransferError.CANCELLED:
 		_set_status(_import_status, "预览已取消。")
@@ -564,7 +533,7 @@ func _apply_preview_result(result: Dictionary, epoch: int) -> void:
 func _on_commit_import_pressed_async() -> void:
 	if not _can_start_operation() or not _controller.has_preview():
 		return
-	var mode := _import_mode.get_selected_id()
+	var mode := ImportMode.MERGE if _controller.is_index_pending() else _import_mode.get_selected_id()
 	if mode == ImportMode.REPLACE:
 		_is_replace_pending = true
 		var preview := _controller.get_preview()
@@ -575,31 +544,29 @@ func _on_commit_import_pressed_async() -> void:
 		)
 		_replace_dialog.popup_centered()
 		return
-	await _run_commit_async(mode, false, _extract_memories.button_pressed)
+	await _run_commit_async(mode, false)
 
 
 func _on_replace_confirmed_async() -> void:
 	if not _is_replace_pending:
 		return
 	_is_replace_pending = false
-	await _run_commit_async(ImportMode.REPLACE, true, _extract_memories.button_pressed)
+	await _run_commit_async(ImportMode.REPLACE, true)
 
 
 func _on_replace_canceled() -> void:
 	_is_replace_pending = false
 
 
-func _run_commit_async(mode: String, is_confirmed: bool, should_extract_memories: bool) -> Dictionary:
+func _run_commit_async(mode: String, is_confirmed: bool) -> Dictionary:
 	if not _can_start_operation() or not _controller.has_preview():
 		return _make_failure(TransferError.INVALID_PREVIEW)
 	_operation_epoch += 1
 	var epoch := _operation_epoch
 	_last_commit_mode = mode
 	_was_last_commit_confirmed = is_confirmed
-	_should_last_commit_extract = should_extract_memories
 	_buttons[&"RetryCommit"].hide()
-	_buttons[&"RetryExtraction"].hide()
-	var result := await _controller.commit_import_async("", mode, is_confirmed, should_extract_memories)
+	var result := await _controller.commit_import_async("", mode, is_confirmed)
 	if not _is_current_operation(epoch):
 		return _make_cancelled_result()
 	_apply_commit_result(result, epoch)
@@ -607,11 +574,7 @@ func _run_commit_async(mode: String, is_confirmed: bool, should_extract_memories
 
 
 func _on_retry_commit_pressed_async() -> void:
-	await _run_commit_async(_last_commit_mode, _was_last_commit_confirmed, _should_last_commit_extract)
-
-
-func _on_retry_extraction_pressed_async() -> void:
-	await _run_commit_async(_last_commit_mode, _was_last_commit_confirmed, true)
+	await _run_commit_async(_last_commit_mode, _was_last_commit_confirmed)
 
 
 func _apply_commit_result(result: Dictionary, epoch: int) -> void:
@@ -619,18 +582,16 @@ func _apply_commit_result(result: Dictionary, epoch: int) -> void:
 		return
 	var data := _as_dictionary(result.get("data"))
 	var code := str(result.get("code", ""))
-	var extraction := _as_dictionary(data.get("extraction"))
-	var extraction_status := str(extraction.get("status", ExtractionStatus.NOT_REQUESTED))
-	var has_extraction_failed := extraction_status in [ExtractionStatus.FAILED, ExtractionStatus.UNAVAILABLE]
 	var is_committed := bool(data.get("committed", false))
 	_import_backup_id = _resolve_backup_id(result)
-	_set_status(_import_result, _format_commit_result_text(data, extraction), StatusKind.INFO)
+	_set_status(_import_result, _format_commit_result_text(data), StatusKind.INFO)
 	_buttons[&"RetryCommit"].hide()
-	_buttons[&"RetryExtraction"].hide()
 	if bool(result.get("ok", false)) and is_committed:
-		_show_commit_success(has_extraction_failed)
+		_show_commit_success()
+	elif _controller.is_index_pending():
+		_set_status(_import_result, "已提交，等待恢复索引。", StatusKind.WARNING)
 	else:
-		_show_commit_failure(code, has_extraction_failed)
+		_show_commit_failure(code)
 		if (
 			str(data.get("failed_phase", "")) in ["restore", "rollback"]
 			or not str(data.get("rollback_error", "")).is_empty()
@@ -639,16 +600,12 @@ func _apply_commit_result(result: Dictionary, epoch: int) -> void:
 	_refresh_controls()
 
 
-func _show_commit_success(has_extraction_failed: bool) -> void:
-	if has_extraction_failed:
-		_set_status(_import_status, "聊天导入成功，记忆提取未完成；可重试提取。", StatusKind.WARNING)
-		_buttons[&"RetryExtraction"].show()
-	else:
-		_set_status(_import_status, "导入完成。已请求重新连接并刷新历史。", StatusKind.SUCCESS)
+func _show_commit_success() -> void:
+	_set_status(_import_status, "导入完成。已请求重新连接并刷新历史。", StatusKind.SUCCESS)
 	reconnect_requested.emit()
 
 
-func _show_commit_failure(code: String, has_extraction_failed: bool) -> void:
+func _show_commit_failure(code: String) -> void:
 	match code:
 		TransferError.TRANSFER_CONFLICT:
 			_set_status(_import_status, "服务器正忙，本次导入未确认完成；可重试。", StatusKind.WARNING)
@@ -657,10 +614,9 @@ func _show_commit_failure(code: String, has_extraction_failed: bool) -> void:
 		_:
 			_set_status(_import_status, "导入未完成：%s" % _format_error_message(code), StatusKind.ERROR)
 	_buttons[&"RetryCommit"].visible = _controller != null and _controller.has_preview()
-	_buttons[&"RetryExtraction"].visible = has_extraction_failed
 
 
-func _format_commit_result_text(data: Dictionary, extraction: Dictionary) -> String:
+func _format_commit_result_text(data: Dictionary) -> String:
 	var lines: Array[String] = [
 		"导入结果：%s" % ("成功" if bool(data.get("success", false)) else "未完成"),
 		"已提交：%s" % ("是" if bool(data.get("committed", false)) else "否"),
@@ -670,21 +626,8 @@ func _format_commit_result_text(data: Dictionary, extraction: Dictionary) -> Str
 	var failed_phase := str(data.get("failed_phase", ""))
 	if not failed_phase.is_empty():
 		lines.append("失败阶段：%s" % failed_phase)
-	var extraction_status := str(extraction.get("status", ExtractionStatus.NOT_REQUESTED))
-	(
-		lines
-		. append(
-			(
-				"记忆提取：%s；生成 %d 条"
-				% [
-					EXTRACTION_LABELS.get(extraction_status, extraction_status),
-					int(extraction.get("memories", 0)),
-				]
-			)
-		)
-	)
 	var errors := {
-		"提取错误": extraction.get("error", ""), "导入错误": data.get("error", ""), "恢复错误": data.get("rollback_error", "")
+		"导入错误": data.get("error", ""), "恢复错误": data.get("rollback_error", "")
 	}
 	for label: String in errors:
 		var text := str(errors.get(label, ""))
@@ -755,7 +698,6 @@ func _reset_transfer_view() -> void:
 	_set_status(_export_status, "")
 	_set_status(_import_status, "")
 	_buttons[&"RetryExport"].hide()
-	_extract_memories.set_pressed_no_signal(false)
 	_clear_preview_view()
 
 
@@ -763,7 +705,6 @@ func _clear_preview_view() -> void:
 	_set_status(_preview_status, "")
 	_set_status(_import_warnings, "")
 	_set_status(_import_result, "")
-	_buttons[&"RetryExtraction"].hide()
 	_buttons[&"RetryCommit"].hide()
 
 

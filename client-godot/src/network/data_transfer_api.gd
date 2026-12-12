@@ -1,7 +1,6 @@
 extends Node
 ## 聊天与记忆迁移 HTTP 客户端：Bearer 鉴权、禁止重定向、只接受受控业务结果。
 
-const Character = preload("res://src/domain/character.gd")
 const Defaults = preload("res://src/network/network_defaults.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const TransferFiles = preload("res://src/storage/transfer_files.gd")
@@ -16,13 +15,10 @@ const CHUNKS_PER_FRAME := 8
 const PROGRESS_STEP := 1024 * 1024
 const SCOPES: Array[String] = ["all", "chat", "memory"]
 const FORMATS: Array[String] = ["zip", "markdown", "txt"]
-const SOURCE_FORMATS: Array[String] = [
-	"auto", "native", "chatgpt", "sillytavern", "generic",
-]
 const IMPORT_MODES: Array[String] = ["merge", "replace"]
 const CONTROLLED_FIELDS: Array[String] = [
 	"success", "committed", "preview_id", "scope", "source_format", "counts",
-	"warnings", "imported", "skipped", "backup_id", "failed_phase", "extraction",
+	"warnings", "imported", "skipped", "backup_id", "failed_phase",
 	"code", "error", "rollback_error", "retryable",
 ]
 const KEY_BYTES := "bytes"
@@ -134,23 +130,11 @@ func _preview_import_bytes_async(
 	var prepared := _prepare(server, token)
 	if not bool(prepared.get("ok", false)):
 		return prepared
-	var source_format := str(options.get("source_format", "auto"))
 	var scope := str(options.get("scope", "all"))
-	var character_id := str(options.get("character_id", Character.DEFAULT_ID))
-	if source_format not in SOURCE_FORMATS:
-		return _failure("INVALID_SOURCE_FORMAT", 0, "导入来源格式无效")
 	if scope not in SCOPES:
 		return _failure("INVALID_SCOPE", 0, "请选择有效的数据范围")
-	if character_id.is_empty():
-		return _failure("INVALID_CHARACTER", 0, "角色标识为空")
 	var prepared_data: Dictionary = prepared.get("data", {})
-	var url: String = (
-		str(prepared_data.get("base", ""))
-		+ "/user/data/import/preview?source_format="
-		+ source_format.uri_encode()
-		+ "&scope=" + scope.uri_encode()
-		+ "&character_id=" + character_id.uri_encode()
-	)
+	var url := str(prepared_data.get("base", "")) + "/user/data/import/preview?scope=" + scope.uri_encode()
 	var headers := PackedStringArray([
 		"Authorization: Bearer " + token,
 		"Content-Type: application/octet-stream",
@@ -174,8 +158,7 @@ func commit_import_async(
 	token: String,
 	preview_id: String,
 	mode: String = "merge",
-	confirm_replace: bool = false,
-	extract_memories: bool = false
+	confirm_replace: bool = false
 ) -> Dictionary:
 	var prepared := _prepare(server, token)
 	if not bool(prepared.get("ok", false)):
@@ -190,7 +173,6 @@ func commit_import_async(
 		"preview_id": preview_id,
 		"mode": mode,
 		"confirm_replace": confirm_replace,
-		"extract_memories": extract_memories,
 	})
 	var headers := PackedStringArray([
 		"Authorization: Bearer " + token,
