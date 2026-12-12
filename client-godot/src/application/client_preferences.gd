@@ -58,7 +58,7 @@ const SECTIONS := {
 	},
 	"avatar": {
 		"avatar_eye_follow": true, "avatar_report_touch": true, "avatar_show_unread_card": true,
-		"avatar_bg_path": "", "local_chat_title": DEFAULT_CHAT_TITLE, "local_agent_avatar_path": "",
+		"avatar_bg_path": "", "local_chat_title": DEFAULT_CHAT_TITLE,
 		"avatar_fps": AvatarDriver.DEFAULT_TARGET_FPS, "avatar_pause_on_inactive": true,
 	},
 	"window": {

@@ -68,6 +68,7 @@ func _ready() -> void:
 		)
 	resized.connect(_layout_avatar)
 	_layout_avatar()
+	visibility_changed.connect(_reset_pointer_follow)
 	gui_input.connect(_handle_pointer)
 	%Heading.gui_input.connect(_handle_heading_input)
 
@@ -174,9 +175,9 @@ func _apply_personalization() -> void:
 	if _prefs == null or not is_node_ready():
 		return
 	if is_instance_valid(_driver):
-		if not bool(_prefs.get_value("avatar_eye_follow")):
-			_driver.set_gaze(Vector2.ZERO)
-		_driver.set_mouse_follow_enabled(bool(_prefs.get_value("avatar_mouse_bounce")))
+		_driver.configure_mouse_follow(
+			bool(_prefs.get_value("avatar_eye_follow")), bool(_prefs.get_value("avatar_mouse_bounce"))
+		)
 	%Heading.visible = bool(_prefs.get_value("avatar_show_unread_card")) and not _dynamic_post.is_empty()
 	_apply_avatar_background()
 	_apply_avatar_fps()
@@ -368,19 +369,19 @@ func _update_pointer_follow(viewport_position: Vector2) -> void:
 	if stage_size.x <= 0.0 or stage_size.y <= 0.0:
 		return
 	var local := stage.get_global_transform_with_canvas().affine_inverse() * viewport_position
+	if not Rect2(Vector2.ZERO, stage_size).has_point(local):
+		_reset_pointer_follow()
+		return
 	var target := Vector2(
 		clampf(local.x / stage_size.x * 2.0 - 1.0, -1.0, 1.0),
 		clampf(1.0 - local.y / stage_size.y * 2.0, -1.0, 1.0)
 	)
-	if _prefs == null or bool(_prefs.get_value("avatar_eye_follow")):
-		_driver.set_gaze(target)
 	_driver.set_mouse_follow_target(target)
 
 
 func _reset_pointer_follow() -> void:
 	if not is_instance_valid(_driver):
 		return
-	_driver.set_gaze(Vector2.ZERO)
 	_driver.set_mouse_follow_target(Vector2.ZERO)
 
 

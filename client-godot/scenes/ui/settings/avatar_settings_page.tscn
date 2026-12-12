@@ -5,8 +5,6 @@
 [ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="3_toggle"]
 [ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="4_segmented"]
 [ext_resource type="Texture2D" path="res://assets/ui/bg2.jpg" id="5_bg"]
-[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="6_avatar_icon"]
-[ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="7_round_shader"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_interaction_card"]
 resource_local_to_scene = true
@@ -58,10 +56,6 @@ corner_radius_top_left = 10
 corner_radius_top_right = 10
 corner_radius_bottom_right = 10
 corner_radius_bottom_left = 10
-
-[sub_resource type="ShaderMaterial" id="ShaderMaterial_agent_avatar"]
-resource_local_to_scene = true
-shader = ExtResource("7_round_shader")
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_perf_card"]
 resource_local_to_scene = true
@@ -170,7 +164,7 @@ theme_override_constants/separation = 2
 layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
-text = "眼神跟随鼠标"
+text = "眼睛、头部和身体跟随鼠标"
 metadata/ps_title_label = true
 
 [node name="EyeFollowToggle" type="BaseButton" parent="InteractionCard/Body/EyeFollowRow/Row"]
@@ -414,64 +408,6 @@ theme_type_variation = &"SettingsLineEdit"
 placeholder_text = "和天依聊聊"
 max_length = 32
 
-[node name="Divider1" type="ColorRect" parent="LocalDisplayCard/Body"]
-custom_minimum_size = Vector2(0, 1)
-layout_mode = 2
-mouse_filter = 2
-color = Color(0.933333, 0.952941, 0.968627, 1)
-metadata/ps_divider = true
-
-[node name="AgentAvatarRow" type="MarginContainer" parent="LocalDisplayCard/Body"]
-custom_minimum_size = Vector2(0, 54)
-layout_mode = 2
-theme_override_constants/margin_left = 18
-theme_override_constants/margin_top = 11
-theme_override_constants/margin_right = 18
-theme_override_constants/margin_bottom = 11
-metadata/ps_row = true
-
-[node name="Row" type="HBoxContainer" parent="LocalDisplayCard/Body/AgentAvatarRow"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="AgentAvatarPreview" type="TextureRect" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
-unique_name_in_owner = true
-material = SubResource("ShaderMaterial_agent_avatar")
-custom_minimum_size = Vector2(40, 40)
-layout_mode = 2
-texture = ExtResource("6_avatar_icon")
-expand_mode = 1
-stretch_mode = 6
-
-[node name="TextCol" type="VBoxContainer" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 4
-theme_override_constants/separation = 2
-
-[node name="Title" type="Label" parent="LocalDisplayCard/Body/AgentAvatarRow/Row/TextCol"]
-layout_mode = 2
-theme_type_variation = &"SettingsFieldLabel"
-theme_override_font_sizes/font_size = 14
-text = "聊天气泡中的角色头像"
-metadata/ps_title_label = true
-
-[node name="ChooseAvatarButton" type="Button" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(64, 32)
-layout_mode = 2
-size_flags_vertical = 4
-theme_type_variation = &"SettingsButton"
-text = "更换"
-
-[node name="ResetAvatarButton" type="Button" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 32)
-layout_mode = 2
-size_flags_vertical = 4
-theme_type_variation = &"SettingsButton"
-text = "恢复默认"
-
 [node name="PerformanceCard" type="PanelContainer" parent="."]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -630,13 +566,6 @@ theme_type_variation = &"SettingsButton"
 text = "重置位置"
 
 [node name="BackgroundPicker" type="FileDialog" parent="."]
-unique_name_in_owner = true
-file_mode = 0
-access = 2
-filters = PackedStringArray("*.png,*.jpg,*.jpeg,*.webp ; 图片文件")
-use_native_dialog = true
-
-[node name="AvatarPicker" type="FileDialog" parent="."]
 unique_name_in_owner = true
 file_mode = 0
 access = 2

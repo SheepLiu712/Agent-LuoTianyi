@@ -36,15 +36,11 @@ func set_mouth_openness(_value: float) -> void:
 	pass
 
 
-func set_gaze(_target: Vector2) -> void:
-	pass
-
-
 func set_mouse_follow_target(_target: Vector2) -> void:
 	pass
 
 
-func set_mouse_follow_enabled(_enabled: bool) -> void:
+func configure_mouse_follow(_enabled: bool, _bounce: bool) -> void:
 	pass
 
 

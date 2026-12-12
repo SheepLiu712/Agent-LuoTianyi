@@ -7,7 +7,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_scroll.svg" id="icon_nav_scroll"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_settings.svg" id="icon_nav_settings"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/nav_moon.svg" id="icon_nav_moon"]
-[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="avatar_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/user_icon.png" id="avatar_icon"]
 [ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="avatar_shader"]
 [ext_resource type="PackedScene" path="res://scenes/avatar/avatar_panel.tscn" id="3_avatar"]
 [ext_resource type="PackedScene" path="res://scenes/ui/chat/chat_view.tscn" id="4_chat"]
@@ -234,7 +234,7 @@ stretch_mode = 5
 [node name="NavAvatarButton" type="Button" parent="Navigation/Items/NavAvatarWrap/NavAvatarFrame"]
 unique_name_in_owner = true
 layout_mode = 2
-tooltip_text = "当前账号"
+tooltip_text = "打开设置 · 个人资料"
 theme_override_styles/normal = SubResource("NavAvatarBtnNormal")
 theme_override_styles/hover = SubResource("NavAvatarBtnHover")
 theme_override_styles/pressed = SubResource("NavAvatarBtnHover")

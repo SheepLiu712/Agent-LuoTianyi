@@ -10,16 +10,14 @@ const AvatarFraming = preload("res://src/avatar/avatar_framing.gd")
 const ImageCropWindow = preload("res://src/ui/image_crop_window.gd")
 const ImageFraming = preload("res://src/media/image_framing.gd")
 const DEFAULT_BG := preload("res://assets/ui/bg2.jpg")
-const DEFAULT_AVATAR := preload("res://assets/ui/tianyi_icon.png")
 const PREF_KEYS: Array[String] = [
 	"avatar_eye_follow", "avatar_report_touch", "avatar_show_unread_card", "avatar_bg_path",
-	"local_chat_title", "local_agent_avatar_path", "avatar_fps", "avatar_pause_on_inactive",
+	"local_chat_title", "avatar_fps", "avatar_pause_on_inactive",
 ]
 const PICKER_POPUP_RATIO := 0.6
 const CODE_ASSET_CLEAR_FAILED := "ASSET_CLEAR_FAILED"
 const FALLBACK_BG_ASPECT := preload("res://src/ui/workspace_split_layout.gd").AVATAR_ASPECT
 const BACKGROUND_MAX_SIDE := 1440
-const AVATAR_TARGET_SIDE := 256
 
 var _assets: LocalAssetStore
 var _get_framing: Callable
@@ -32,15 +30,11 @@ var _bg_thumb: TextureRect
 var _bg_title_label: Label
 var _bg_reset_btn: Button
 var _title_input: LineEdit
-var _avatar_preview: TextureRect
-var _avatar_reset_btn: Button
 var _fps_seg: SegmentedControl
 var _pause_inactive_toggle: ToggleSwitch
 var _framing_desc: Label
 var _bg_picker: FileDialog
-var _avatar_picker: FileDialog
 var _crop_window: ImageCropWindow
-var _crop_kind := "avatar"
 var _texture_cache: Dictionary[String, Texture2D] = {}
 var _pending_asset_resets: Array[String] = []
 var _crop_assets: LocalAssetStore
@@ -124,13 +118,10 @@ func _bind_nodes() -> void:
 	_bg_title_label = %BackgroundTitle
 	_bg_reset_btn = %ResetBackgroundButton
 	_title_input = %LocalTitleInput
-	_avatar_preview = %AgentAvatarPreview
-	_avatar_reset_btn = %ResetAvatarButton
 	_fps_seg = %AvatarFpsSegmented as SegmentedControl
 	_pause_inactive_toggle = %PauseInactiveToggle as ToggleSwitch
 	_framing_desc = %FramingDescription
 	_bg_picker = %BackgroundPicker
-	_avatar_picker = %AvatarPicker
 
 
 func _populate_options() -> void:
@@ -152,10 +143,6 @@ func _connect_signals() -> void:
 	)
 	_title_input.text_submitted.connect(func(_text: String) -> void: commit_draft())
 	_title_input.focus_exited.connect(commit_draft)
-	%ChooseAvatarButton.pressed.connect(
-		func() -> void: _avatar_picker.popup_centered_ratio(PICKER_POPUP_RATIO)
-	)
-	_avatar_reset_btn.pressed.connect(_reset_agent_avatar)
 	_fps_seg.segment_selected.connect(func(v: Variant) -> void: _set_draft("avatar_fps", int(v)))
 	_pause_inactive_toggle.toggled.connect(
 		func(is_on: bool) -> void: _set_draft("avatar_pause_on_inactive", is_on)
@@ -166,8 +153,6 @@ func _connect_signals() -> void:
 func _after_build_ui() -> void:
 	_bg_picker.file_selected.connect(_on_bg_selected)
 	_bg_picker.canceled.connect(_bg_picker.hide)
-	_avatar_picker.file_selected.connect(_on_avatar_selected)
-	_avatar_picker.canceled.connect(_avatar_picker.hide)
 	refresh_framing()
 
 
@@ -192,21 +177,9 @@ func _sync_asset_previews() -> void:
 			else "内置背景 · bg2.jpg"
 		)
 	_bg_reset_btn.disabled = bg_path.is_empty()
-	var av_path := str(_get_draft_value("local_agent_avatar_path"))
-	var av_tex: Texture2D = _load_preview_texture(av_path)
-	_avatar_preview.texture = av_tex if av_tex != null else DEFAULT_AVATAR
-	_avatar_reset_btn.disabled = av_path.is_empty()
 
 
 func _on_bg_selected(path: String) -> void:
-	_open_crop_window(path, "background")
-
-
-func _on_avatar_selected(path: String) -> void:
-	_open_crop_window(path, "avatar")
-
-
-func _open_crop_window(path: String, kind: String) -> void:
 	if _assets == null:
 		return
 	var opened: Dictionary = _assets.open_image(path)
@@ -217,11 +190,10 @@ func _open_crop_window(path: String, kind: String) -> void:
 	if image == null or image.is_empty():
 		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_INVALID_IMAGE))
 		return
-	_crop_kind = kind
 	_crop_assets = _assets
 	_crop_preferences = _prefs
 	_ensure_crop_window()
-	if not _crop_window.present(image, _build_crop_options(kind)):
+	if not _crop_window.present(image, _build_crop_options()):
 		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_IMAGE_READ_FAILED))
 
 
@@ -233,22 +205,14 @@ func _ensure_crop_window() -> void:
 	add_child(_crop_window)
 
 
-func _build_crop_options(kind: String) -> Dictionary:
-	if kind == "background":
-		var aspect := _background_aspect()
-		return {
-			"title": "设置角色区背景",
-			"description": "取景框会跟随当前角色面板比例；拖动图片选择要显示的区域。",
-			"aspect": aspect,
-			"target": ImageFraming.output_size(aspect, BACKGROUND_MAX_SIDE),
-			"save_text": "保存背景",
-		}
+func _build_crop_options() -> Dictionary:
+	var aspect := _background_aspect()
 	return {
-		"title": "设置聊天气泡中的角色头像",
-		"description": "拖动图片选择头像区域，滚轮或滑杆缩放。",
-		"aspect": 1.0,
-		"target": ImageFraming.output_size(1.0, AVATAR_TARGET_SIDE),
-		"save_text": "保存头像",
+		"title": "设置角色区背景",
+		"description": "取景框会跟随当前角色面板比例；拖动图片选择要显示的区域。",
+		"aspect": aspect,
+		"target": ImageFraming.output_size(aspect, BACKGROUND_MAX_SIDE),
+		"save_text": "保存背景",
 	}
 
 
@@ -266,13 +230,12 @@ func _on_crop_saved(image: Image) -> void:
 	if image == null or image.is_empty():
 		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_INVALID_IMAGE))
 		return
-	var slot := LocalAssetStore.SLOT_LOCAL_AGENT_AVATAR if _crop_kind == "avatar" else LocalAssetStore.SLOT_AVATAR_BG
-	var key := "local_agent_avatar_path" if _crop_kind == "avatar" else "avatar_bg_path"
+	var slot := LocalAssetStore.SLOT_AVATAR_BG
 	var res: Dictionary = _assets.save_cropped_image(slot, image)
 	if not bool(res.get("ok", false)):
 		ErrorDialog.present(self, _asset_error_text(str(res.get("code", ""))))
 		return
-	_set_draft(key, str(res.get("path", "")))
+	_set_draft("avatar_bg_path", str(res.get("path", "")))
 	_texture_cache.erase(str(res.get("path", "")))
 	_pending_asset_resets.erase(slot)
 	_sync_asset_previews()
@@ -280,10 +243,6 @@ func _on_crop_saved(image: Image) -> void:
 
 func _reset_bg() -> void:
 	_stage_asset_reset(LocalAssetStore.SLOT_AVATAR_BG, "avatar_bg_path")
-
-
-func _reset_agent_avatar() -> void:
-	_stage_asset_reset(LocalAssetStore.SLOT_LOCAL_AGENT_AVATAR, "local_agent_avatar_path")
 
 
 func _on_reset_framing() -> void:
