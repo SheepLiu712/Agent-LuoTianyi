@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from src.infrastructure.persistence.database.database_service import DatabaseManager
 
 
-_NEGATIVE_ACK_CAPABILITY = "negative_ack_v1"
+_CHAT_CAPABILITIES = frozenset({"negative_ack_v1", "chat_playback_v1"})
 
 
 class WebSocketService:
@@ -115,8 +115,8 @@ class WebSocketService:
         authed_username = username
         raw_capabilities = payload.get("capabilities", [])
         negotiated_capabilities = (
-            {_NEGATIVE_ACK_CAPABILITY}
-            if isinstance(raw_capabilities, list) and _NEGATIVE_ACK_CAPABILITY in raw_capabilities[:32]
+            {item for item in raw_capabilities[:32] if isinstance(item, str) and item in _CHAT_CAPABILITIES}
+            if isinstance(raw_capabilities, list)
             else set()
         )
         ws_connection.capabilities = negotiated_capabilities

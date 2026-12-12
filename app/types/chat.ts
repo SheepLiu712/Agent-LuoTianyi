@@ -28,6 +28,7 @@ export interface AgentMessagePayload {
   audio?: string | null;
   expression?: string | null;
   is_final_package?: boolean;
+  playback_required?: boolean;
   audio_error?: boolean;
   error_code?: string | null;
   display_in_chat?: boolean;

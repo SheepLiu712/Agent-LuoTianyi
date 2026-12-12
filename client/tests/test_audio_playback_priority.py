@@ -19,6 +19,7 @@ def _bare_stream() -> MultiMediaStream:
     stream = MultiMediaStream.__new__(MultiMediaStream)
     stream.logger = _FakeLogger()
     stream._state_lock = threading.Lock()
+    stream._finish_serial = 0
     stream._server_audio_active = False
     stream._mouth_thread = None
     stream._local_play_thread = None
@@ -46,7 +47,7 @@ def terminal_processor():
     stream.audio_queue_in = queue.Queue()
     stream.audio_queue_out = Mock()
     stream.audio_queue_out.empty.return_value = True
-    stream.audio_queue_out.get.return_value = "finished"
+    stream.audio_queue_out.get.return_value = (1, True)
     processor = MessageProcessor.__new__(MessageProcessor)
     processor._running = True
     processor._event_queue = queue.Queue()
@@ -216,17 +217,22 @@ def test_replay_stays_blocked_until_finish_ack_or_90_second_timeout(monkeypatch,
     monkeypatch.setattr(stream_module.os.path, "exists", lambda _path: True)
 
     def wait_for_finished(*, timeout):
-        assert timeout == 90
+        assert 89 <= timeout <= 90
         assert stream.is_server_audio_active() is True
         assert stream.feed_local_wav("saved.wav", conv_uuid="sentence-1") is False
         if timed_out:
             raise queue.Empty
-        return "finished"
+        return (1, True)
 
     stream.audio_queue_out.get.side_effect = wait_for_finished
-    stream.finish_one_sentense()
+    assert stream.finish_one_sentense() is not timed_out
 
     assert stream.is_server_audio_active() is False
-    assert stream.audio_queue_in.get_nowait() == {"cmd": "wait_finish"}
+    assert stream.audio_queue_in.get_nowait() == {"cmd": "wait_finish", "serial": 1}
     assert stream.audio_queue_in.empty()
     assert stream.logger.warning.call_count == int(timed_out)
+
+    if timed_out:
+        # 上一句的迟到成功不能掩盖下一句的设备失败。
+        stream.audio_queue_out.get.side_effect = [(1, True), (2, False)]
+        assert stream.finish_one_sentense() is False
