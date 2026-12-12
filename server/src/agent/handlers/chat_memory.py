@@ -2,12 +2,12 @@
 
 import asyncio
 import re
+from collections.abc import Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Literal
 from weakref import WeakKeyDictionary, WeakValueDictionary
-from zoneinfo import ZoneInfo
 
 from src.agent.context import InteractionContext
 from src.agent.context.models import ConversationEntry, ConversationSnapshot, UserContextSnapshot
@@ -40,11 +40,43 @@ _DATE_PATTERN = re.compile(
     r"(?P<day>[0-9]{1,2})(?![0-9])|(?:(?P<cn_year>[0-9]{4})年)?"
     r"(?P<cn_month>[0-9]{1,2})月(?P<cn_day>[0-9]{1,2})[日号]"
 )
+_CLAUSE_BOUNDARY = re.compile(r"[，,。；;！？!?：:\n]|(?<![0-9])\.|\.(?![0-9])")
+_DATE_RANGE_PREFIXES = ("截至", "截止", "截止到")
+_DATE_RANGE_SUFFIX = re.compile(r"\s*(?:之前|以前|前)")
+_HISTORY_LEAD = re.compile(
+    r"\s*(?:(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜里|之前|刚才|上次|的时候)\s*)?"
+    r"(?:(?:我们|你们|咱们|大家|[我你她他])\s*)?(?:(?:一起|还|又|都)\s*)?"
+    r"(?:[跟和同与对](?:我们|你们|咱们|大家|[我你她他])\s*)?(?:(?:一起|还|又|都)\s*)?"
+)
+_HISTORY_ACTION = re.compile(
+    r"(?:聊|谈|说|讨论|提|提到)(?:过|了)|(?:回忆|回顾|复盘)(?:了|过|一下)?(?:什么|哪些)|记得(?:些?什么|哪些)"
+    r"|(?:发生|去|到|做|见|遇到|参加|参观|看|看到|见到|买|吃|喝|逛|收到)(?:了|过)"
+    r"|的?(?:聊天|对话|谈话)(?:内容|记录)|的?(?:城市漫步|漫步|散步|逛街)(?:经历|见闻)\s*$"
+)
+_HISTORY_QUESTION = re.compile(r"什么|啥|哪些|哪[天儿里次]|怎么样|如何|[吗呢?？][。！!\s]*$")
+_RECALL_REQUEST = re.compile(r"\s*(?:帮我|请)?(?:回忆|回顾|复盘)")
+
+_SENTENCE_END = re.compile(r"[\s。.!！?？…，,；;：:]+$")
+_PARENTHESIZED_FACE = re.compile(r"[（(](?:[^\w（）()\n]|_)+(?:ω(?:[^\w（）()\n]|_)+)?[)）]")
+_FOLLOWUP_SYMBOLS = re.compile(r"[~～\u2600-\u27BF\u200D\uFE0F\U0001F300-\U0001FAFF]+")
+_FOLLOWUP_ASIDE = re.compile(r"我(?:就|来)?(?:负责听|听着|听你说|洗耳恭听)")
+_PURE_CONTINUATION = re.compile(r"(?:那|那么)?(?:后来|然后|接着|接下来)(?:呢|怎么样了?)?")
+_CONTEXT_FOLLOWUP = re.compile(
+    r"(?:那|那就)?(?:你)?(?:来)?(?:起个头|开个头)(?:吧|呢|好吗)?"
+    r"|(?:那就|就)(?:选|用|定)?(?:这个|那个|这样)(?:吧|好了)?"
+    r"|(?:那天|那次|那件事|这件事|这个|那个|那个人|那边)"
+    r"(?:呢|(?:后来)?(?:怎么样了?|怎么了|发生了什么|要带什么|还要准备什么|怎么办))"
+)
+
 _FULL_EXPERIENCE = re.compile(r"完整|全部|所有|整个|从头到尾|全程|详细讲讲")
 _CITYWALK_NOUN = re.compile(r"漫步|散步|逛街")
+_PAST_WALK = re.compile(r"的?(?:城市漫步|漫步|散步|逛街)\s*$")
 _WALK_REFERENCE = re.compile(r"漫步|散步|逛街|见闻|经历|行程|过程|那次|这次|那一趟|这一趟")
 
 _WALK_DETAIL = re.compile(r"(?:买了什么|买了啥|看到了什么|见到了什么|吃了什么|喝了什么)[？?。！!\s]*$")
+_NON_LOCATION_PREFIX = re.compile(
+    r"打算|计划|准备|还没|如果|明天|后天|聊聊|讨论|想知道|记得|(?:想要?|将要?|需要|要|得|会|可以)(?:去|到|在)"
+)
 _PLACE_QUERY_FRAME = re.compile(
     r"从头到尾|详细讲讲|能不能|可以|告诉我|回顾一下|说一下|讲一下|"
     r"讲讲|说说|那一次|这一次|那次|这次|那一趟|这一趟|刚才|"
@@ -69,7 +101,7 @@ def names_citywalk_or_place(text: str, clue: str) -> bool:
     return bool(_CITYWALK_NOUN.search(text) or _PLACE_SUFFIX.search(clue))
 
 
-def explicit_date(text: str, now: datetime, timezone: ZoneInfo) -> date | None:
+def explicit_date(text: str, now: datetime, timezone: tzinfo) -> date | None:
     """只解释当前消息中无歧义的单日表达。"""
     today = now.astimezone(timezone).date()
     days = set()
@@ -85,6 +117,105 @@ def explicit_date(text: str, now: datetime, timezone: ZoneInfo) -> date | None:
         except ValueError:
             return None
     return days.pop() if len(days) == 1 else None
+
+
+def _clauses(text: str) -> Iterator[str]:
+    start = 0
+    for boundary in _CLAUSE_BOUNDARY.finditer(text):
+        yield text[start : boundary.end()]
+        start = boundary.end()
+    yield text[start:]
+
+
+def _recall_clauses(text: str) -> Iterator[tuple[str, str]]:
+    clauses = tuple(_clauses(text))
+    requests = tuple(_HISTORY_QUESTION.search(clause) or _RECALL_REQUEST.match(clause) for clause in clauses)
+    has_request = any(requests)
+    previous_comma_clause = ""
+    for clause, request in zip(clauses, requests, strict=True):
+        body = _SENTENCE_END.sub("", clause)
+        if request or not has_request:
+            yield previous_comma_clause, body
+        previous_comma_clause = body.lstrip() if clause.endswith(("，", ",")) else ""
+
+
+def _dated_clauses(text: str) -> Iterator[tuple[str, str, bool]]:
+    """产出日期左右两侧的文本，以及该日期是否表达单日。"""
+    for previous, clause in _recall_clauses(text):
+        if _DATE_PATTERN.fullmatch(previous):
+            clause = f"{previous} {clause}"
+        location = previous if previous.startswith(("在", "于")) or _PLACE_SUFFIX.search(previous) else ""
+        for match in _DATE_PATTERN.finditer(clause):
+            before = clause[: match.start()].strip()
+            after = clause[match.end() :]
+            range_suffix = _DATE_RANGE_SUFFIX.match(after)
+            if range_suffix:
+                after = after[range_suffix.end() :]
+            single_day = range_suffix is None and not before.endswith(_DATE_RANGE_PREFIXES)
+            yield before or location, _HISTORY_LEAD.sub("", after, count=1), single_day
+
+
+def _walk_detail_place(text: str, before_date: str = "") -> str:
+    detail = _WALK_DETAIL.search(text)
+    if detail is None:
+        return ""
+    place = text[: detail.start()].strip() or before_date
+    return "" if _NON_LOCATION_PREFIX.search(place) else citywalk_place_clue(place)
+
+
+def _looks_back(text: str) -> bool:
+    return bool(_HISTORY_ACTION.match(text) or _walk_detail_place(text))
+
+
+def history_filter_date(current_text: str, now: datetime, timezone: tzinfo) -> date | None:
+    """当前消息中的单日表达直接限定回顾时，按本地发生日过滤。"""
+    day = explicit_date(current_text, now, timezone)
+    today = now.astimezone(timezone).date()
+    if day is None or day > today:
+        return None
+    for _, tail, single_day in _dated_clauses(current_text):
+        if single_day and (_looks_back(tail) or (day < today and _PAST_WALK.fullmatch(tail))):
+            return day
+    return None
+
+
+def _is_history_question(text: str) -> bool:
+    if not _HISTORY_QUESTION.search(text):
+        return False
+    return any(_looks_back(tail) for _, tail, _ in _dated_clauses(text)) or any(
+        _looks_back(_HISTORY_LEAD.sub("", clause, count=1)) for _, clause in _recall_clauses(text)
+    )
+
+
+def _followup_phrase(text: str) -> str:
+    text = _PARENTHESIZED_FACE.sub("", text)
+    phrase = _SENTENCE_END.sub("", _FOLLOWUP_SYMBOLS.sub("", text).lstrip())
+    if len(phrase) > 24:
+        return ""
+    clauses = filter(None, (clause.strip() for clause in _CLAUSE_BOUNDARY.split(phrase)))
+    head = next(clauses, "")
+    return head if all(map(_FOLLOWUP_ASIDE.fullmatch, clauses)) else ""
+
+
+def build_chat_search_text(current_text: str, recent_texts: Sequence[tuple[Literal["user", "character"], str]]) -> str:
+    """按需补入上文。上文按时间从早到晚排列，且均早于当前输入。"""
+    phrase = _followup_phrase(current_text)
+    continuation = _PURE_CONTINUATION.fullmatch(phrase)
+    if not (continuation or _CONTEXT_FOLLOWUP.fullmatch(phrase)):
+        return current_text
+    previous_two = recent_texts[-2:]
+    if (
+        continuation
+        and len(previous_two) == 2
+        and all(speaker == "user" and _is_history_question(text) for speaker, text in previous_two)
+    ):
+        tails = (text.strip()[-120:] for _, text in previous_two)
+        return "\n".join((current_text, *tails))
+    for _, text in reversed(recent_texts):
+        tail = text.strip()[-120:]
+        if tail:
+            return current_text + "\n" + tail
+    return current_text
 
 
 def previous_user_text(snapshot: ConversationSnapshot, message_id: str) -> str:
@@ -108,20 +239,19 @@ class PreparedMemory:
 
 
 def chat_search_text(entry: ConversationEntry, snapshot: ConversationSnapshot) -> str:
-    """原样保留当前输入，并补充至多四条、共四百字符的近期对话。"""
+    """从快照中截取当前输入之前的对话，用于构造搜索文本。"""
     pivot = next((i for i, item in enumerate(snapshot.entries) if item.entry_id == entry.entry_id), None)
     preceding = (
         snapshot.entries[:pivot]
         if pivot is not None
         else (item for item in snapshot.entries if item.timestamp < entry.timestamp)
     )
-    recent = [
-        item.content.text.strip()[-400:]
-        for item in preceding
-        if item.source in (ConversationSource.USER.value, ConversationSource.AGENT.value)
-    ]
-    context = "\n".join(recent[-4:])[-400:].strip()
-    return "\n".join(part for part in (entry.content.text, context) if part)
+    speakers: dict[str, Literal["user", "character"]] = {
+        ConversationSource.USER.value: "user",
+        ConversationSource.AGENT.value: "character",
+    }
+    recent = [(speakers[item.source], item.content.text) for item in preceding if item.source in speakers]
+    return build_chat_search_text(entry.content.text, recent)
 
 
 class PreprocessedMemoryBuffer:
@@ -198,7 +328,7 @@ class ChatMemoryPipeline:
         if current_text and full_experience_requested(current_text):
             if names_citywalk_or_place(current_text, citywalk_place_clue(current_text)):
                 return MemoryCandidates(())
-        day = explicit_date(current_text, interaction.now, interaction.timezone) if current_text is not None else None
+        day = history_filter_date(current_text, interaction.now, interaction.timezone) if current_text else None
         query = MemoryQuery(
             text,
             interaction.now,
@@ -208,8 +338,15 @@ class ChatMemoryPipeline:
             date_to=day,
         )
         async with self._index_lock(invocation):
-            if day is not None and current_text and _WALK_DETAIL.search(current_text):
-                clue = citywalk_place_clue(current_text)
+            if day is not None and current_text:
+                clue = next(
+                    (
+                        place
+                        for before, tail, single_day in _dated_clauses(current_text)
+                        if single_day and (place := _walk_detail_place(tail, before))
+                    ),
+                    "",
+                )
                 if clue:
                     scoped = replace(query, text=current_text, scopes=("character",), kinds=("citywalk",))
                     refs = await self.retrieval.locate_citywalk(invocation, scoped, clue)
