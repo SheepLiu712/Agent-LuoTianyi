@@ -1,0 +1,378 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/voice_settings_page.gd" id="1_voice_page"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="3_toggle"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="4_segmented"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="5_dropdown"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_play.svg" id="6_play_icon"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_playback_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85882354, 0.90588236, 0.9411765, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_pause_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85882354, 0.90588236, 0.9411765, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="VoiceSettingsPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
+script = ExtResource("1_voice_page")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "语音播放"
+
+[node name="PlaybackCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_playback_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="PlaybackCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="PlaybackCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="PlaybackCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="PlaybackCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.24705882, 0.33333334, 0.3882353, 1)
+theme_override_font_sizes/font_size = 12
+text = "播放"
+metadata/ps_muted_label = true
+
+[node name="AutoPlayRow" type="MarginContainer" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PlaybackCard/Body/AutoPlayRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PlaybackCard/Body/AutoPlayRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PlaybackCard/Body/AutoPlayRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "收到回复自动播报"
+metadata/ps_title_label = true
+
+[node name="AutoPlayToggle" type="BaseButton" parent="PlaybackCard/Body/AutoPlayRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="Divider1" type="ColorRect" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="VolumeRow" type="MarginContainer" parent="PlaybackCard/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PlaybackCard/Body/VolumeRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PlaybackCard/Body/VolumeRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PlaybackCard/Body/VolumeRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "音量"
+metadata/ps_title_label = true
+
+[node name="VolumeSlider" type="HSlider" parent="PlaybackCard/Body/VolumeRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(170, 24)
+layout_mode = 2
+size_flags_vertical = 4
+max_value = 100.0
+step = 1.0
+value = 100.0
+
+[node name="VolumeLabel" type="Label" parent="PlaybackCard/Body/VolumeRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(40, 0)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 12
+text = "100%"
+
+[node name="TestToneButton" type="Button" parent="PlaybackCard/Body/VolumeRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(72, 32)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+theme_type_variation = &"SettingsButton"
+theme_override_constants/icon_max_width = 13
+text = "试听"
+icon = ExtResource("6_play_icon")
+metadata/ps_theme_icon = "ui_play"
+
+[node name="Divider2" type="ColorRect" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="OutputDeviceRow" type="MarginContainer" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PlaybackCard/Body/OutputDeviceRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PlaybackCard/Body/OutputDeviceRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PlaybackCard/Body/OutputDeviceRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "输出设备"
+metadata/ps_title_label = true
+
+[node name="OutputDeviceDropdown" parent="PlaybackCard/Body/OutputDeviceRow/Row" instance=ExtResource("5_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 34)
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="Divider3" type="ColorRect" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="VoiceSpeedRow" type="MarginContainer" parent="PlaybackCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PlaybackCard/Body/VoiceSpeedRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PlaybackCard/Body/VoiceSpeedRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PlaybackCard/Body/VoiceSpeedRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "播报倍速"
+metadata/ps_title_label = true
+
+[node name="VoiceSpeedSegmented" type="PanelContainer" parent="PlaybackCard/Body/VoiceSpeedRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="PauseCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_pause_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="PauseCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="PauseCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="Row" type="HBoxContainer" parent="PauseCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="PauseCard/Body/Heading/Row"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.24705882, 0.33333334, 0.3882353, 1)
+theme_override_font_sizes/font_size = 12
+text = "自动暂停"
+metadata/ps_muted_label = true
+
+[node name="PauseOnTypingRow" type="MarginContainer" parent="PauseCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PauseCard/Body/PauseOnTypingRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PauseCard/Body/PauseOnTypingRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PauseCard/Body/PauseOnTypingRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "开始输入时暂停语音"
+metadata/ps_title_label = true
+
+[node name="PauseOnTypingToggle" type="BaseButton" parent="PauseCard/Body/PauseOnTypingRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="Divider1" type="ColorRect" parent="PauseCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.93333334, 0.9529412, 0.96862745, 1)
+metadata/ps_divider = true
+
+[node name="PauseOnBlurRow" type="MarginContainer" parent="PauseCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PauseCard/Body/PauseOnBlurRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PauseCard/Body/PauseOnBlurRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PauseCard/Body/PauseOnBlurRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "窗口失去焦点时暂停语音"
+metadata/ps_title_label = true
+
+[node name="PauseOnBlurToggle" type="BaseButton" parent="PauseCard/Body/PauseOnBlurRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("3_toggle")

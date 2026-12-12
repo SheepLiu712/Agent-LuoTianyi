@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "moke"
+accent = Color(0, 0.50196078, 1, 1.0)
+hover = Color(0, 0.43137255, 0.90196078, 1.0)
+deep = Color(0, 0.34901961, 0.70196078, 1.0)
+soft = Color(0.90196078, 0.94901961, 1, 1.0)
+tint = Color(0.8, 0.89803922, 1, 1.0)

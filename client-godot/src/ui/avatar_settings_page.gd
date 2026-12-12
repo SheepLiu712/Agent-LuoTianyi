@@ -1,0 +1,329 @@
+extends "res://src/ui/settings_page_base.gd"
+## 角色与 Live2D 设置页：互动、角色区背景、本地显示覆写、性能与省电、位置与缩放。
+
+const SegmentedControl = preload("res://src/ui/segmented_control.gd")
+const ToggleSwitch = preload("res://src/ui/toggle_switch.gd")
+const ErrorDialog = preload("res://src/ui/error_dialog.gd")
+const IMAGE_CROP_WINDOW_SCENE = preload("res://scenes/ui/windows/image_crop_window.tscn")
+const LocalAssetStore = preload("res://src/storage/local_asset_store.gd")
+const AvatarFraming = preload("res://src/avatar/avatar_framing.gd")
+const ImageCropWindow = preload("res://src/ui/image_crop_window.gd")
+const ImageFraming = preload("res://src/media/image_framing.gd")
+const DEFAULT_BG := preload("res://assets/ui/bg2.jpg")
+const DEFAULT_AVATAR := preload("res://assets/ui/tianyi_icon.png")
+const PREF_KEYS: Array[String] = [
+	"avatar_eye_follow", "avatar_report_touch", "avatar_show_unread_card", "avatar_bg_path",
+	"local_chat_title", "local_agent_avatar_path", "avatar_fps", "avatar_pause_on_inactive",
+]
+const PICKER_POPUP_RATIO := 0.6
+const CODE_ASSET_CLEAR_FAILED := "ASSET_CLEAR_FAILED"
+const FALLBACK_BG_ASPECT := 0.56
+const BACKGROUND_MAX_SIDE := 1440
+const AVATAR_TARGET_SIDE := 256
+
+var _assets: LocalAssetStore
+var _get_framing: Callable
+var _reset_framing: Callable
+var _get_bg_aspect_ratio: Callable
+var _eye_toggle: ToggleSwitch
+var _touch_toggle: ToggleSwitch
+var _unread_toggle: ToggleSwitch
+var _bg_thumb: TextureRect
+var _bg_title_label: Label
+var _bg_reset_btn: Button
+var _title_input: LineEdit
+var _avatar_preview: TextureRect
+var _avatar_reset_btn: Button
+var _fps_seg: SegmentedControl
+var _pause_inactive_toggle: ToggleSwitch
+var _framing_desc: Label
+var _bg_picker: FileDialog
+var _avatar_picker: FileDialog
+var _crop_window: ImageCropWindow
+var _crop_kind := "avatar"
+var _texture_cache: Dictionary[String, Texture2D] = {}
+var _pending_asset_resets: Array[String] = []
+var _crop_assets: LocalAssetStore
+var _crop_preferences: ClientPreferences
+
+
+static func _asset_error_text(code: String) -> String:
+	return {
+		LocalAssetStore.CODE_IMAGE_TOO_LARGE: "图片超过 6 MiB，请换一张小一点的图片。",
+		LocalAssetStore.CODE_IMAGE_FORMAT: "仅支持 PNG、JPG、WebP 格式的图片。",
+		LocalAssetStore.CODE_IMAGE_DIMENSIONS: "图片尺寸过大，请换一张分辨率更小的图片。",
+		LocalAssetStore.CODE_IMAGE_READ_FAILED: "这张图片无法读取，请换一张试试。",
+		LocalAssetStore.CODE_INVALID_IMAGE: "图片内容无效，请换一张试试。",
+		LocalAssetStore.CODE_INVALID_SLOT: "无法识别图片用途，请重新打开设置。",
+		LocalAssetStore.CODE_ASSET_STORE_UNCONFIGURED: "图片存储暂不可用，请重新打开设置。",
+		LocalAssetStore.CODE_IMAGE_WRITE_FAILED: "图片保存失败，请检查目录权限后重试。",
+	}.get(code, "图片保存失败，请重试。")
+
+
+func setup(
+	preferences: ClientPreferences, local_assets: LocalAssetStore = null,
+	get_framing: Callable = Callable(), reset_framing: Callable = Callable(),
+	get_bg_aspect_ratio: Callable = Callable()
+) -> void:
+	_assets = local_assets
+	_get_framing = get_framing
+	_reset_framing = reset_framing
+	_get_bg_aspect_ratio = get_bg_aspect_ratio
+	_texture_cache.clear()
+	_crop_assets = null
+	_crop_preferences = null
+	if is_instance_valid(_crop_window):
+		_crop_window.hide()
+	configure_preferences(preferences)
+	if is_node_ready():
+		refresh_framing()
+
+
+func refresh_framing() -> void:
+	if _framing_desc == null:
+		return
+	var state: Dictionary = _get_framing.call() if _get_framing.is_valid() else {}
+	var zoom := float(state.get("zoom", AvatarFraming.DEFAULT_ZOOM))
+	var offset: Vector2 = state.get("offset", Vector2.ZERO)
+	var zoom_pct := roundi(zoom / AvatarFraming.DEFAULT_ZOOM * 100.0)
+	_framing_desc.text = "当前缩放 %d%% · 偏移 (%.0f, %.0f)" % [
+		zoom_pct, offset.x * 100.0, offset.y * 100.0]
+
+
+func apply_theme_palette(palette: Dictionary, is_dark: bool) -> void:
+	super.apply_theme_palette(palette, is_dark)
+	if not _has_built_ui:
+		return
+	var deep: Color = _get_palette_color(palette, "deep")
+	_fps_seg.apply_palette(deep, is_dark)
+
+
+func get_page_section() -> String:
+	return "avatar"
+
+
+func get_page_title() -> String:
+	return "角色与 Live2D"
+
+
+func get_preference_keys() -> Array[String]:
+	return PREF_KEYS
+
+
+func _build_ui() -> void:
+	_bind_nodes()
+	_populate_options()
+	_connect_signals()
+
+
+func _bind_nodes() -> void:
+	_eye_toggle = %EyeFollowToggle as ToggleSwitch
+	_touch_toggle = %ReportTouchToggle as ToggleSwitch
+	_unread_toggle = %UnreadCardToggle as ToggleSwitch
+	_bg_thumb = %BackgroundThumb
+	_bg_title_label = %BackgroundTitle
+	_bg_reset_btn = %ResetBackgroundButton
+	_title_input = %LocalTitleInput
+	_avatar_preview = %AgentAvatarPreview
+	_avatar_reset_btn = %ResetAvatarButton
+	_fps_seg = %AvatarFpsSegmented as SegmentedControl
+	_pause_inactive_toggle = %PauseInactiveToggle as ToggleSwitch
+	_framing_desc = %FramingDescription
+	_bg_picker = %BackgroundPicker
+	_avatar_picker = %AvatarPicker
+
+
+func _populate_options() -> void:
+	_title_input.placeholder_text = str(_get_default_value("local_chat_title"))
+	_title_input.max_length = ClientPreferences.MAX_CHAT_TITLE_CHARS
+	_fps_seg.set_items(_make_options("avatar_fps", {}, " FPS"))
+
+
+func _connect_signals() -> void:
+	_eye_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_eye_follow", is_on))
+	_touch_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_report_touch", is_on))
+	_unread_toggle.toggled.connect(func(is_on: bool) -> void: _set_draft("avatar_show_unread_card", is_on))
+	%ChooseBackgroundButton.pressed.connect(
+		func() -> void: _bg_picker.popup_centered_ratio(PICKER_POPUP_RATIO)
+	)
+	_bg_reset_btn.pressed.connect(_reset_bg)
+	_title_input.text_changed.connect(
+		func(text: String) -> void: _set_draft("local_chat_title", text, false)
+	)
+	_title_input.text_submitted.connect(func(_text: String) -> void: commit_draft())
+	_title_input.focus_exited.connect(commit_draft)
+	%ChooseAvatarButton.pressed.connect(
+		func() -> void: _avatar_picker.popup_centered_ratio(PICKER_POPUP_RATIO)
+	)
+	_avatar_reset_btn.pressed.connect(_reset_agent_avatar)
+	_fps_seg.segment_selected.connect(func(v: Variant) -> void: _set_draft("avatar_fps", int(v)))
+	_pause_inactive_toggle.toggled.connect(
+		func(is_on: bool) -> void: _set_draft("avatar_pause_on_inactive", is_on)
+	)
+	%ResetFramingButton.pressed.connect(_on_reset_framing)
+
+
+func _after_build_ui() -> void:
+	_bg_picker.file_selected.connect(_on_bg_selected)
+	_bg_picker.canceled.connect(_bg_picker.hide)
+	_avatar_picker.file_selected.connect(_on_avatar_selected)
+	_avatar_picker.canceled.connect(_avatar_picker.hide)
+	refresh_framing()
+
+
+func _sync_controls() -> void:
+	_eye_toggle.set_pressed_no_signal(bool(_get_draft_value("avatar_eye_follow")))
+	_touch_toggle.set_pressed_no_signal(bool(_get_draft_value("avatar_report_touch")))
+	_unread_toggle.set_pressed_no_signal(bool(_get_draft_value("avatar_show_unread_card")))
+	_title_input.text = str(_get_draft_value("local_chat_title"))
+	_fps_seg.set_selected_id(int(_get_draft_value("avatar_fps")))
+	_pause_inactive_toggle.set_pressed_no_signal(bool(_get_draft_value("avatar_pause_on_inactive")))
+	_sync_asset_previews()
+
+
+func _sync_asset_previews() -> void:
+	var bg_path := str(_get_draft_value("avatar_bg_path"))
+	var bg_tex: Texture2D = _load_preview_texture(bg_path)
+	_bg_thumb.texture = bg_tex if bg_tex != null else DEFAULT_BG
+	if _bg_title_label != null:
+		_bg_title_label.text = (
+			"自定义背景 · %s" % bg_path.get_file()
+			if not bg_path.is_empty()
+			else "内置背景 · bg2.jpg"
+		)
+	_bg_reset_btn.disabled = bg_path.is_empty()
+	var av_path := str(_get_draft_value("local_agent_avatar_path"))
+	var av_tex: Texture2D = _load_preview_texture(av_path)
+	_avatar_preview.texture = av_tex if av_tex != null else DEFAULT_AVATAR
+	_avatar_reset_btn.disabled = av_path.is_empty()
+
+
+func _on_bg_selected(path: String) -> void:
+	_open_crop_window(path, "background")
+
+
+func _on_avatar_selected(path: String) -> void:
+	_open_crop_window(path, "avatar")
+
+
+func _open_crop_window(path: String, kind: String) -> void:
+	if _assets == null:
+		return
+	var opened: Dictionary = _assets.open_image(path)
+	if not bool(opened.get("ok", false)):
+		ErrorDialog.present(self, _asset_error_text(str(opened.get("code", ""))))
+		return
+	var image := opened.get("image") as Image
+	if image == null or image.is_empty():
+		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_INVALID_IMAGE))
+		return
+	_crop_kind = kind
+	_crop_assets = _assets
+	_crop_preferences = _prefs
+	_ensure_crop_window()
+	if not _crop_window.present(image, _build_crop_options(kind)):
+		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_IMAGE_READ_FAILED))
+
+
+func _ensure_crop_window() -> void:
+	if is_instance_valid(_crop_window):
+		return
+	_crop_window = IMAGE_CROP_WINDOW_SCENE.instantiate() as ImageCropWindow
+	_crop_window.saved.connect(_on_crop_saved)
+	var host: Node = get_window()
+	if host == null:
+		host = self
+	host.add_child(_crop_window)
+
+
+func _build_crop_options(kind: String) -> Dictionary:
+	if kind == "background":
+		var aspect := _background_aspect()
+		return {
+			"title": "设置角色区背景",
+			"description": "取景框会跟随当前角色面板比例；拖动图片选择要显示的区域。",
+			"aspect": aspect,
+			"target": ImageFraming.output_size(aspect, BACKGROUND_MAX_SIDE),
+			"save_text": "保存背景",
+		}
+	return {
+		"title": "设置聊天气泡中的角色头像",
+		"description": "拖动图片选择头像区域，滚轮或滑杆缩放。",
+		"aspect": 1.0,
+		"target": ImageFraming.output_size(1.0, AVATAR_TARGET_SIDE),
+		"save_text": "保存头像",
+	}
+
+
+func _background_aspect() -> float:
+	var value: Variant = _get_bg_aspect_ratio.call() if _get_bg_aspect_ratio.is_valid() else FALLBACK_BG_ASPECT
+	var aspect := float(value)
+	if not is_finite(aspect) or aspect <= 0.0:
+		aspect = FALLBACK_BG_ASPECT
+	return clampf(aspect, 0.25, 2.0)
+
+
+func _on_crop_saved(image: Image) -> void:
+	if _assets == null or _crop_assets != _assets or _crop_preferences != _prefs:
+		return
+	if image == null or image.is_empty():
+		ErrorDialog.present(self, _asset_error_text(LocalAssetStore.CODE_INVALID_IMAGE))
+		return
+	var slot := LocalAssetStore.SLOT_LOCAL_AGENT_AVATAR if _crop_kind == "avatar" else LocalAssetStore.SLOT_AVATAR_BG
+	var key := "local_agent_avatar_path" if _crop_kind == "avatar" else "avatar_bg_path"
+	var res: Dictionary = _assets.save_cropped_image(slot, image)
+	if not bool(res.get("ok", false)):
+		ErrorDialog.present(self, _asset_error_text(str(res.get("code", ""))))
+		return
+	_set_draft(key, str(res.get("path", "")))
+	_texture_cache.erase(str(res.get("path", "")))
+	_pending_asset_resets.erase(slot)
+	_sync_asset_previews()
+
+
+func _reset_bg() -> void:
+	_stage_asset_reset(LocalAssetStore.SLOT_AVATAR_BG, "avatar_bg_path")
+
+
+func _reset_agent_avatar() -> void:
+	_stage_asset_reset(LocalAssetStore.SLOT_LOCAL_AGENT_AVATAR, "local_agent_avatar_path")
+
+
+func _on_reset_framing() -> void:
+	if _reset_framing.is_valid():
+		_reset_framing.call()
+	refresh_framing()
+
+
+func _refresh_extra_state() -> void:
+	_pending_asset_resets.clear()
+
+
+func _has_additional_changes() -> bool:
+	return not _pending_asset_resets.is_empty()
+
+
+func _apply_saved_changes() -> Dictionary:
+	for slot: String in _pending_asset_resets.duplicate():
+		var error := _assets.clear_slot(slot) if _assets != null else ERR_UNCONFIGURED
+		if error != OK:
+			return {"ok": false, "code": CODE_ASSET_CLEAR_FAILED,
+				"message": "默认设置已保存，但图片文件清理失败，请重试。"}
+		_pending_asset_resets.erase(slot)
+	_texture_cache.clear()
+	return {"ok": true}
+
+
+func _load_preview_texture(path: String) -> Texture2D:
+	if _assets == null or path.is_empty():
+		return null
+	if not _texture_cache.has(path):
+		_texture_cache[path] = _assets.load_texture(path)
+	return _texture_cache.get(path)
+
+
+func _stage_asset_reset(slot: String, key: String) -> void:
+	if not _pending_asset_resets.has(slot):
+		_pending_asset_resets.append(slot)
+	_set_draft(key, "")
+	_sync_asset_previews()

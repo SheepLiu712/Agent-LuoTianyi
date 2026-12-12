@@ -1,0 +1,338 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/profile_page.gd" id="1_profile"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="3_shader"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="4_toggle"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_avatar"]
+shader = ExtResource("3_shader")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_connection_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="ProfilePage" type="MarginContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+script = ExtResource("1_profile")
+
+[node name="Column" type="VBoxContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+text = "个人资料"
+
+[node name="ProfileCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/ProfileCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/ProfileCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "账号与头像"
+
+[node name="AvatarSides" type="HBoxContainer" parent="Column/ProfileCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MyAvatar" type="Button" parent="Column/ProfileCard/Content/AvatarSides"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+toggle_mode = true
+button_pressed = true
+text = "我的头像"
+
+[node name="AgentAvatar" type="Button" parent="Column/ProfileCard/Content/AvatarSides"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+toggle_mode = true
+text = "天依的头像"
+
+[node name="Row" type="HBoxContainer" parent="Column/ProfileCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Preview" type="TextureRect" parent="Column/ProfileCard/Content/Row"]
+unique_name_in_owner = true
+material = SubResource("ShaderMaterial_avatar")
+custom_minimum_size = Vector2(96, 96)
+layout_mode = 2
+size_flags_vertical = 0
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Info" type="VBoxContainer" parent="Column/ProfileCard/Content/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="AccountLabel" type="Label" parent="Column/ProfileCard/Content/Row/Info"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "当前账号"
+
+[node name="Account" type="Label" parent="Column/ProfileCard/Content/Row/Info"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "—"
+
+[node name="Actions" type="HBoxContainer" parent="Column/ProfileCard/Content/Row/Info"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="PickButton" type="Button" parent="Column/ProfileCard/Content/Row/Info/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "选择本地图片"
+
+[node name="ResetButton" type="Button" parent="Column/ProfileCard/Content/Row/Info/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "恢复默认头像"
+
+[node name="Result" type="Label" parent="Column/ProfileCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+autowrap_mode = 3
+
+[node name="ConnectionCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_connection_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="ConnectionContent" type="VBoxContainer" parent="Column/ConnectionCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="Column/ConnectionCard/ConnectionContent"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="Column/ConnectionCard/ConnectionContent/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="Column/ConnectionCard/ConnectionContent/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "账号与连接"
+metadata/ps_muted_label = true
+
+[node name="ServerRow" type="MarginContainer" parent="Column/ConnectionCard/ConnectionContent"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="Column/ConnectionCard/ConnectionContent/ServerRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="Column/ConnectionCard/ConnectionContent/ServerRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Column/ConnectionCard/ConnectionContent/ServerRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "服务器地址"
+metadata/ps_title_label = true
+
+[node name="ProbeStatus" type="Label" parent="Column/ConnectionCard/ConnectionContent/ServerRow/Row/TextColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "仅支持 HTTPS 或本机回环地址"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ServerAddress" type="LineEdit" parent="Column/ConnectionCard/ConnectionContent/ServerRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(236, 34)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "https://..."
+editable = false
+
+[node name="ProbeButton" type="Button" parent="Column/ConnectionCard/ConnectionContent/ServerRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 34)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "测试"
+
+[node name="ServerDivider" type="ColorRect" parent="Column/ConnectionCard/ConnectionContent"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="RememberLoginRow" type="MarginContainer" parent="Column/ConnectionCard/ConnectionContent"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="Column/ConnectionCard/ConnectionContent/RememberLoginRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="Column/ConnectionCard/ConnectionContent/RememberLoginRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Column/ConnectionCard/ConnectionContent/RememberLoginRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "记住登录状态"
+metadata/ps_title_label = true
+
+[node name="RememberLoginToggle" type="BaseButton" parent="Column/ConnectionCard/ConnectionContent/RememberLoginRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("4_toggle")
+
+[node name="RememberDivider" type="ColorRect" parent="Column/ConnectionCard/ConnectionContent"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="AutoLoginRow" type="MarginContainer" parent="Column/ConnectionCard/ConnectionContent"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "自动登录"
+metadata/ps_title_label = true
+
+[node name="AutoLoginToggle" type="BaseButton" parent="Column/ConnectionCard/ConnectionContent/AutoLoginRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+mouse_default_cursor_shape = 2
+toggle_mode = true
+script = ExtResource("4_toggle")
+
+[node name="LogoutCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Row" type="HBoxContainer" parent="Column/LogoutCard"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Info" type="VBoxContainer" parent="Column/LogoutCard/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="LogoutTitle" type="Label" parent="Column/LogoutCard/Row/Info"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "退出登录"
+
+[node name="LogoutHint" type="Label" parent="Column/LogoutCard/Row/Info"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "退出当前账号并返回登录页，本机保存的聊天与媒体缓存不会删除。"
+autowrap_mode = 3
+
+[node name="LogoutButton" type="Button" parent="Column/LogoutCard/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 38)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsDangerButton"
+text = "退出登录"
+
+[node name="FileDialog" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择头像图片"
+size = Vector2i(720, 480)
+ok_button_text = "使用这张图片"
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.png,*.jpg,*.jpeg,*.webp ; 图片")
+use_native_dialog = true

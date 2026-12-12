@@ -1,0 +1,644 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/avatar_settings_page.gd" id="1_avatar"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="3_toggle"]
+[ext_resource type="Script" path="res://src/ui/segmented_control.gd" id="4_segmented"]
+[ext_resource type="Texture2D" path="res://assets/ui/bg2.jpg" id="5_bg"]
+[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="6_avatar_icon"]
+[ext_resource type="Shader" path="res://assets/ui/round_avatar.gdshader" id="7_round_shader"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_interaction_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_bg_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_local_display_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_agent_avatar"]
+resource_local_to_scene = true
+shader = ExtResource("7_round_shader")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_perf_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_framing_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="AvatarSettingsPage" type="VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 12
+script = ExtResource("1_avatar")
+
+[node name="Header" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TopRow" type="HBoxContainer" parent="Header"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Header/TopRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+theme_override_font_sizes/font_size = 21
+text = "角色与 Live2D"
+
+[node name="InteractionCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_interaction_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="InteractionCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="InteractionCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="InteractionCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="InteractionCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "互动"
+metadata/ps_muted_label = true
+
+[node name="EyeFollowRow" type="MarginContainer" parent="InteractionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InteractionCard/Body/EyeFollowRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InteractionCard/Body/EyeFollowRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InteractionCard/Body/EyeFollowRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "眼神跟随鼠标"
+metadata/ps_title_label = true
+
+[node name="EyeFollowToggle" type="BaseButton" parent="InteractionCard/Body/EyeFollowRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="Divider1" type="ColorRect" parent="InteractionCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="ReportTouchRow" type="MarginContainer" parent="InteractionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InteractionCard/Body/ReportTouchRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InteractionCard/Body/ReportTouchRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InteractionCard/Body/ReportTouchRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "上报触摸互动"
+metadata/ps_title_label = true
+
+[node name="ReportTouchToggle" type="BaseButton" parent="InteractionCard/Body/ReportTouchRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="Divider2" type="ColorRect" parent="InteractionCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="UnreadCardRow" type="MarginContainer" parent="InteractionCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="InteractionCard/Body/UnreadCardRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="InteractionCard/Body/UnreadCardRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="InteractionCard/Body/UnreadCardRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "角色上方的未读动态卡片"
+metadata/ps_title_label = true
+
+[node name="UnreadCardToggle" type="BaseButton" parent="InteractionCard/Body/UnreadCardRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="BackgroundCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_bg_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="BackgroundCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="BackgroundCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="BackgroundCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="BackgroundCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "角色区背景"
+metadata/ps_muted_label = true
+
+[node name="BackgroundRow" type="MarginContainer" parent="BackgroundCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="BackgroundCard/Body/BackgroundRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="BackgroundThumb" type="TextureRect" parent="BackgroundCard/Body/BackgroundRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(68, 120)
+layout_mode = 2
+texture = ExtResource("5_bg")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="TextCol" type="VBoxContainer" parent="BackgroundCard/Body/BackgroundRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="BackgroundTitle" type="Label" parent="BackgroundCard/Body/BackgroundRow/Row/TextCol"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "内置背景 · bg2.jpg"
+metadata/ps_title_label = true
+
+[node name="ChooseBackgroundButton" type="Button" parent="BackgroundCard/Body/BackgroundRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "选择本地图片"
+
+[node name="ResetBackgroundButton" type="Button" parent="BackgroundCard/Body/BackgroundRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "恢复默认"
+
+[node name="LocalDisplayCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_local_display_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="LocalDisplayCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="LocalDisplayCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="LocalDisplayCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="LocalDisplayCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "本地显示"
+metadata/ps_muted_label = true
+
+[node name="Note" type="Label" parent="LocalDisplayCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.403922, 0.458824, 1)
+theme_override_font_sizes/font_size = 11
+text = "只改变本机显示，不修改服务端资料"
+metadata/ps_muted_label = true
+
+[node name="LocalTitleRow" type="MarginContainer" parent="LocalDisplayCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="LocalDisplayCard/Body/LocalTitleRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="LocalDisplayCard/Body/LocalTitleRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="LocalDisplayCard/Body/LocalTitleRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "会话标题"
+metadata/ps_title_label = true
+
+[node name="LocalTitleInput" type="LineEdit" parent="LocalDisplayCard/Body/LocalTitleRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(210, 34)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "和天依聊聊"
+max_length = 32
+
+[node name="Divider1" type="ColorRect" parent="LocalDisplayCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="AgentAvatarRow" type="MarginContainer" parent="LocalDisplayCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="LocalDisplayCard/Body/AgentAvatarRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="AgentAvatarPreview" type="TextureRect" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
+unique_name_in_owner = true
+material = SubResource("ShaderMaterial_agent_avatar")
+custom_minimum_size = Vector2(40, 40)
+layout_mode = 2
+texture = ExtResource("6_avatar_icon")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="TextCol" type="VBoxContainer" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="LocalDisplayCard/Body/AgentAvatarRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "聊天气泡中的角色头像"
+metadata/ps_title_label = true
+
+[node name="ChooseAvatarButton" type="Button" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "更换"
+
+[node name="ResetAvatarButton" type="Button" parent="LocalDisplayCard/Body/AgentAvatarRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "恢复默认"
+
+[node name="PerformanceCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_perf_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="PerformanceCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="PerformanceCard/Body"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="PerformanceCard/Body/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="PerformanceCard/Body/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "性能与省电"
+metadata/ps_muted_label = true
+
+[node name="FpsRow" type="MarginContainer" parent="PerformanceCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PerformanceCard/Body/FpsRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PerformanceCard/Body/FpsRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PerformanceCard/Body/FpsRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "渲染帧率"
+metadata/ps_title_label = true
+
+[node name="AvatarFpsSegmented" type="PanelContainer" parent="PerformanceCard/Body/FpsRow/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+size_flags_vertical = 4
+script = ExtResource("4_segmented")
+
+[node name="Divider1" type="ColorRect" parent="PerformanceCard/Body"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="PauseInactiveRow" type="MarginContainer" parent="PerformanceCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="PerformanceCard/Body/PauseInactiveRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="PerformanceCard/Body/PauseInactiveRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="PerformanceCard/Body/PauseInactiveRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "最小化或失焦时暂停渲染"
+metadata/ps_title_label = true
+
+[node name="PauseInactiveToggle" type="BaseButton" parent="PerformanceCard/Body/PauseInactiveRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(34, 20)
+layout_mode = 2
+size_flags_vertical = 4
+toggle_mode = true
+script = ExtResource("3_toggle")
+
+[node name="FramingCard" type="PanelContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_framing_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Body" type="VBoxContainer" parent="FramingCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="FramingRow" type="MarginContainer" parent="FramingCard/Body"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="FramingCard/Body/FramingRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextCol" type="VBoxContainer" parent="FramingCard/Body/FramingRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="FramingCard/Body/FramingRow/Row/TextCol"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "角色位置与缩放"
+metadata/ps_title_label = true
+
+[node name="FramingDescription" type="Label" parent="FramingCard/Body/FramingRow/Row/TextCol"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+theme_override_font_sizes/font_size = 12
+text = "在角色区可以拖动或用滚轮调整"
+autowrap_mode = 3
+metadata/ps_muted_label = true
+
+[node name="ResetFramingButton" type="Button" parent="FramingCard/Body/FramingRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(88, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "重置位置"
+
+[node name="BackgroundPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.png,*.jpg,*.jpeg,*.webp ; 图片文件")
+use_native_dialog = true
+
+[node name="AvatarPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.png,*.jpg,*.jpeg,*.webp ; 图片文件")
+use_native_dialog = true
