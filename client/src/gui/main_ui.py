@@ -21,6 +21,7 @@ from OpenGL.GL import *
 from typing import Dict, Any, List
 
 from ..live2d import Live2dModel
+from .avatar_settings_dialog import AvatarSettingsDialog
 from .binder import AgentBinder
 from ..types import ConversationItem
 from ..utils.image_encoding import prepare_image_payload
@@ -736,6 +737,8 @@ class ChatWidget(QWidget):
             QMessageBox.warning(self, "提示", "网络客户端未就绪，无法打开设置")
             return
         menu = QMenu(self)
+        avatar_action = menu.addAction("个人头像")
+        avatar_action.setEnabled(self.avatars is not None)
         prefs_action = menu.addAction("相处模式设置")
         llm_action = menu.addAction("LLM 模型设置")
         transfer_action = menu.addAction("聊天与记忆迁移")
@@ -746,7 +749,9 @@ class ChatWidget(QWidget):
         chosen = menu.exec(
             self.settings_btn.mapToGlobal(self.settings_btn.rect().bottomLeft())
         )
-        if chosen == prefs_action:
+        if chosen == avatar_action and self.avatars is not None:
+            AvatarSettingsDialog(self.avatars, side="user", parent=self).exec()
+        elif chosen == prefs_action:
             PreferencesDialog(self.network_client, self).exec()
         elif chosen == llm_action:
             LLMSettingsDialog(self.network_client, self).exec()
@@ -930,7 +935,6 @@ class ChatWidget(QWidget):
                     conv_uuid=item.uuid,
                     is_user=is_user,
                     playback_manager=self.playback_manager,
-                    avatars=self.avatars,
                 )
             else:
                 bubble = ChatTextBubble(
@@ -938,7 +942,6 @@ class ChatWidget(QWidget):
                     conv_uuid=item.uuid,
                     is_user=is_user,
                     playback_manager=self.playback_manager,
-                    avatars=self.avatars,
                 )
             if item.type=="audio" and item.audio_available:
                 self.audio_messages.add(item.uuid);bubble.enable_audio()
@@ -1059,7 +1062,6 @@ class ChatWidget(QWidget):
                 conv_uuid=conv_uuid,
                 is_user=is_user,
                 playback_manager=self.playback_manager,
-                avatars=self.avatars,
             )
         elif type == "text":
             bubble = ChatTextBubble(
@@ -1067,7 +1069,6 @@ class ChatWidget(QWidget):
                 conv_uuid=conv_uuid,
                 is_user=is_user,
                 playback_manager=self.playback_manager,
-                avatars=self.avatars,
             )
         elif type == "system":
             bubble = SystemMessage(content)

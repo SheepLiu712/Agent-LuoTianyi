@@ -19,8 +19,6 @@ agent_stop_icon_path = "res/gui/stop_agent_msg.png"
 agent_play_icon = None
 agent_stop_icon = None
 from ..utils.logger import get_logger
-from .avatar_label import AvatarLabel
-from .avatar_settings_dialog import AvatarSettingsDialog
 
 def has_wav_file(conv_uuid: str) -> bool:
     import os
@@ -157,7 +155,6 @@ class ChatBubble(QWidget):
         is_user: bool = False,
         parent=None,
         playback_manager: BubblePlaybackManager | None = None,
-        avatars=None,
     ):
         super().__init__(parent)
         self.is_user = is_user
@@ -165,7 +162,6 @@ class ChatBubble(QWidget):
         self.content_widget: QWidget | None = None
         self.conv_uuid = conv_uuid
         self.playback_manager = playback_manager
-        self.avatars = avatars
         self.init_ui()
         if self.playback_manager and not self.is_user:
             self.playback_manager.register_bubble(self)
@@ -202,24 +198,8 @@ class ChatBubble(QWidget):
             layout.addWidget(self.content_widget)
             layout.addStretch()
 
-        self.avatar_label = AvatarLabel(
-            "user" if self.is_user else "agent",
-            34,
-            avatars=self.avatars,
-            editable=self.is_user and self.avatars is not None,
-        )
-        self.avatar_label.clicked.connect(self._on_avatar_clicked)
-        if self.is_user:
-            layout.addWidget(self.avatar_label, 0, Qt.AlignmentFlag.AlignTop)
-        else:
-            layout.insertWidget(0, self.avatar_label, 0, Qt.AlignmentFlag.AlignTop)
         self.setLayout(layout)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-
-    def _on_avatar_clicked(self, side: str):
-        if side != "user" or not self.avatars:
-            return
-        AvatarSettingsDialog(self.avatars, side=side, parent=self).exec()
 
     def _on_agent_label_clicked(self):
         if not self.conv_uuid:
@@ -317,7 +297,7 @@ class ChatImageBubble(ChatBubble):
     '''
     def __init__(
         self, image_path, conv_uuid="", is_user=False, parent=None,
-        playback_manager: BubblePlaybackManager | None = None, avatars=None,
+        playback_manager: BubblePlaybackManager | None = None,
     ):
         self.image_label: QLabel | None = None
         self.image_path = image_path
@@ -327,7 +307,6 @@ class ChatImageBubble(ChatBubble):
             is_user=is_user,
             parent=parent,
             playback_manager=playback_manager,
-            avatars=avatars,
         )
 
     def build_content_widget(self) -> QWidget:
@@ -392,7 +371,7 @@ class ChatTextBubble(ChatBubble):
     '''
     def __init__(
         self, text, conv_uuid="", is_user=False, parent=None,
-        playback_manager: BubblePlaybackManager | None = None, avatars=None,
+        playback_manager: BubblePlaybackManager | None = None,
     ):
         self.text = text
         self.conv_uuid = conv_uuid
@@ -402,7 +381,6 @@ class ChatTextBubble(ChatBubble):
             is_user=is_user,
             parent=parent,
             playback_manager=playback_manager,
-            avatars=avatars,
         )
         self.update_bubble_size()
 

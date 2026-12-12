@@ -157,7 +157,7 @@ def desktop(qapp, tmp_path, monkeypatch):
         network.close_cache()
 
 
-def test_offline_settings_update_history_and_survive_restart_then_retry(desktop, tmp_path, monkeypatch):
+def test_offline_settings_update_dynamics_and_survive_restart_then_retry(desktop, tmp_path, monkeypatch):
     create, transport, path, windows = desktop
     transport.offline = True
     _network, avatars, chat = create(chat=True)
@@ -177,7 +177,10 @@ def test_offline_settings_update_history_and_survive_restart_then_retry(desktop,
     dialog.save_button.click()
     wait_for(lambda: "同步失败" in dialog.status_label.text())
     assert "自动重试" in dialog.status_label.text()
-    assert pixel(history.avatar_label) == "#ff0000"
+    assert history.findChild(AvatarLabel) is None
+    card = DynamicListItemWidget({"author_type": "user"}, avatars=avatars)
+    windows.append(card)
+    assert pixel(card.findChild(AvatarLabel)) == "#ff0000"
     saved = base64.b64decode(avatars.image("user").split(",", 1)[1])
     assert Image.open(BytesIO(saved)).size == (256, 256)
     avatars.close()
@@ -235,11 +238,12 @@ def test_on_demand_refresh_updates_views_without_overwriting_edits_during_sync(d
     wait_for(lambda: avatars.status == "头像已同步")
     assert transport.account()["user"] == image_uri("green")
     assert transport.account()["agent"] == image_uri("blue")
-    assert pixel(history.avatar_label) == "#0000ff"
+    assert history.findChild(AvatarLabel) is None
+    assert all(pixel(card.findChild(AvatarLabel)) == "#0000ff" for card in cards)
 
     transport.account().update(agent=image_uri("purple"), revision="99")
     avatars.refresh()
-    wait_for(lambda: pixel(history.avatar_label) == "#800080")
+    wait_for(lambda: pixel(cards[0].findChild(AvatarLabel)) == "#800080")
     for card in cards:
         assert pixel(card.findChild(AvatarLabel)) == "#800080"
     avatars.refresh()
@@ -380,18 +384,29 @@ def test_avatar_crop_accepts_png_jpeg_and_rejects_unsupported_format(tmp_path, q
 
 
 @pytest.mark.parametrize("side", ["user", "agent"])
-def test_only_user_avatar_click_opens_editor(desktop, monkeypatch, side):
-    create, _transport, _path, windows = desktop
+def test_chat_has_no_avatars_for_live_text_and_images(desktop, side):
+    create, _transport, _path, _windows = desktop
+    _network, _avatars, chat = create(chat=True)
+    for kind, content in (("text", "hello"), ("image", "res/gui/tianyi_icon.png")):
+        bubble = chat.add_message(kind, content, is_user=side == "user")
+        assert bubble.findChild(AvatarLabel) is None
+
+
+def test_settings_opens_personal_avatar_editor(desktop, monkeypatch):
+    from src.gui import main_ui
+
+    create, _transport, _path, _windows = desktop
     _network, avatars, chat = create(chat=True)
-    bubble = chat.add_message("text", "hello", is_user=side == "user")
-    windows.append(bubble)
     opened = []
-    monkeypatch.setattr(
-        "src.gui.chat_bubble.AvatarSettingsDialog.exec",
-        lambda dialog: opened.append(dialog.side),
-    )
-    QTest.mouseClick(bubble.avatar_label, Qt.MouseButton.LeftButton)
-    assert opened == (["user"] if side == "user" else [])
+
+    class PersonalAvatarMenu(main_ui.QMenu):
+        def exec(self, *_args):
+            return next(action for action in self.actions() if action.text() == "个人头像" and action.isEnabled())
+
+    monkeypatch.setattr(main_ui, "QMenu", PersonalAvatarMenu)
+    monkeypatch.setattr(AvatarSettingsDialog, "exec", lambda dialog: opened.append((dialog.side, dialog.avatars)))
+    chat.open_settings()
+    assert opened == [("user", avatars)]
 
 
 def test_crop_preview_zoom_and_cancel_do_not_save(desktop, tmp_path, monkeypatch):
@@ -502,16 +517,11 @@ def test_avatar_editor_choose_visible_at_small_size_and_restore_hides_crop(deskt
     assert avatars.image("user") is None
 
 
-def test_chat_default_matches_mobile_while_dynamic_keeps_its_resource(desktop):
+def test_editor_default_matches_mobile_while_dynamic_keeps_its_resource(desktop):
     create, _transport, _path, windows = desktop
     _network, avatars, chat = create(chat=True)
     mobile = Path("../app/assets/images/icon.png").read_bytes()
     assert Path("res/gui/chat_agent_icon.png").read_bytes() == mobile
-    bubble = chat.add_message("text", "hello", is_user=False)
-    expected = AvatarLabel("agent", size=34)
-    expected.set_image("data:image/png;base64," + base64.b64encode(mobile).decode("ascii"))
-    assert not bubble.avatar_label.pixmap().isNull()
-    assert bubble.avatar_label.pixmap().toImage() == expected.pixmap().toImage()
     dialog = AvatarSettingsDialog(avatars, side="agent")
     windows.append(dialog)
     assert dialog.current_avatar.default_agent == "res/gui/chat_agent_icon.png"
