@@ -54,7 +54,9 @@ def main() -> None:
         path.parts[0] == "docs" and path.suffix == ".md" for path in paths
     )
     client_godot = any(
-        path.parts[0] in {"client-godot", "contracts", "shared-client-cache", "server"}
+        path.parts[0] in {
+            "client-godot", "client-godot-mobile", "contracts", "shared-client-cache", "server"
+        }
         or path
         in {
             Path(".gitignore"),
