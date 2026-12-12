@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
-from src.agent.skills.contracts import SingingResolution, VerifiedSingingSegment
+from src.agent.skills.contracts import SingingCue, SingingResolution, VerifiedSingingSegment
 from support.skill_support import invocation
 
 
@@ -37,6 +37,8 @@ def scripted_reply_skills(producer, *, call=None, song=None):
             conversation_history=kwargs["conversation_history"],
         ):
             yield draft
+        if song is not None:
+            yield SingingCue()
 
     async def plan(*args, **kwargs):
         song_id, segment_id = song

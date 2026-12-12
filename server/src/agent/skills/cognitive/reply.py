@@ -7,7 +7,13 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 from src.agent.context.models import UserContextSnapshot
-from src.agent.skills.contracts import CharacterNarrative, ReplyDraft, SingingCatalogDisplay, SingingResolution
+from src.agent.skills.contracts import (
+    CharacterNarrative,
+    ReplyDraft,
+    SingingCatalogDisplay,
+    SingingCue,
+    SingingResolution,
+)
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.observability.reply_metrics import mark_chat_generation
 from src.utils.logger import get_logger
@@ -98,7 +104,7 @@ class ReplySkill:
             conversation_history,
             None,
             memory_hits,
-            self._singing_context(singing_context),
+            singing_context,
             current_time=current_time,
         )
         return measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
@@ -114,7 +120,7 @@ class ReplySkill:
         fact_hits: list[str] | None = None,
         memory_hits: list[str] | None = None,
         singing_context: tuple[SingingCatalogDisplay, ...] | SingingResolution | None = None,
-    ) -> AsyncIterator[ReplyDraft]:
+    ) -> AsyncIterator[ReplyDraft | SingingCue]:
         """输出已完成解析的草稿；调用方提前结束消费时必须关闭此异步流。"""
         if scene not in ("chat", "call"):
             raise ValueError(f"未知回复场景: {scene}")
@@ -127,10 +133,10 @@ class ReplySkill:
             conversation_history,
             fact_hits,
             memory_hits,
-            self._singing_context(singing_context),
+            singing_context,
         )
         self._check_capacity(character_id, resource, prompt)
-        queue: asyncio.Queue[ReplyDraft] = asyncio.Queue(maxsize=1)
+        queue: asyncio.Queue[ReplyDraft | SingingCue] = asyncio.Queue(maxsize=1)
         available = asyncio.Event()
 
         async def emit(draft):
@@ -140,7 +146,8 @@ class ReplySkill:
 
         async def produce():
             try:
-                await self._generate(resource, prompt, emit)
+                segment = singing_context.segment if isinstance(singing_context, SingingResolution) else None
+                await self._generate(resource, prompt, emit, segment)
             except Exception as error:
                 get_logger(__name__).error(
                     "回复生成失败 character_id=%s error_type=%s", character_id, type(error).__name__
@@ -167,14 +174,17 @@ class ReplySkill:
         if context is None:
             return ""
         if isinstance(context, SingingResolution):
-            data = {"resolution": asdict(context)}
+            if context.kind == "sing":
+                data = {"resolution": {"kind": "sing", "title": context.segment.title}}
+            else:
+                data = {"resolution": asdict(context)}
         else:
             data = {"capability_catalog": [asdict(item) for item in context]}
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
     def _prompt(resource, scene, user, topic, history, facts, memories, singing_context, *, current_time=None):
-        return asdict(
+        prompt = asdict(
             resource.prompt_assembler.build(
                 scene=scene,
                 character_name=resource.character_name,
@@ -187,10 +197,13 @@ class ReplySkill:
                 conversation_history=history,
                 fact_hits=facts,
                 memory_hits=memories,
-                singing_context=singing_context,
+                singing_context=ReplySkill._singing_context(singing_context),
                 current_time=current_time,
             )
         )
+
+        prompt["singing_required"] = isinstance(singing_context, SingingResolution) and singing_context.kind == "sing"
+        return prompt
 
     def _check_capacity(self, character_id, resource, prompt):
         capacity = measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
@@ -205,9 +218,9 @@ class ReplySkill:
             raise ReplyPromptCapacityError(message)
 
     @staticmethod
-    async def _generate(resource, prompt, emit):
+    async def _generate(resource, prompt, emit, segment):
         mark_chat_generation("started")
-        parser = StreamingReplyParser(resource.response_parser)
+        parser = StreamingReplyParser(resource.response_parser, segment=segment)
 
         async def delta(text):
             for draft in parser.feed(text):

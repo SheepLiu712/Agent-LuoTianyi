@@ -31,6 +31,7 @@ from src.agent.skills.cognitive import (
     ImageUnderstandingSkill,
     JargonRecognitionSkill,
 )
+from src.agent.skills.contracts import SingingCue
 from src.agent.skills.invocation import handling_invocation
 from src.infrastructure.observability.reply_metrics import chat_phase
 from src.infrastructure.observability.stage_timing import stage_timing
@@ -294,30 +295,50 @@ class ChatReplyHandler:
             singing_context = tuple(song.display() for song in self._skills.singing.catalog(invocation))
         plans.check_active()
 
+        stream = self._skills.reply.generate(
+            invocation.character_id,
+            user_context=user,
+            reply_topic=topic,
+            conversation_history=history,
+            memory_hits=memory_hits,
+            singing_context=singing_context,
+        )
+        await self._deliver_reply(request, plans, pending, round_id, stream, resolution)
+
+    async def _deliver_reply(self, request, plans, pending, round_id, stream, resolution):
+        """引导语即时交付，演唱及其后文等生成完整且协议校验成功后再提交。"""
+        after_song = None
+
         async def generate(on_drafts):
+            nonlocal after_song
             drafts = []
-            async with aclosing(
-                self._skills.reply.generate(
-                    invocation.character_id,
-                    user_context=user,
-                    reply_topic=topic,
-                    conversation_history=history,
-                    memory_hits=memory_hits,
-                    singing_context=singing_context,
-                )
-            ) as stream:
+            async with aclosing(stream):
                 async for draft in stream:
-                    drafts.append(draft)
-                    await on_drafts((draft,))
+                    if isinstance(draft, SingingCue):
+                        after_song = []
+                    elif after_song is not None:
+                        after_song.append(draft)
+                    else:
+                        drafts.append(draft)
+                        await on_drafts((draft,))
             return tuple(drafts)
 
         drafts = await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
         plans.check_active()
         if resolution is not None and resolution.kind in ("sing", "request_learning"):
-            if not any(draft.content.strip() and draft.sound_content.strip() for draft in drafts):
+            if not any(
+                draft.content.strip() and draft.sound_content.strip() for draft in (*drafts, *(after_song or ()))
+            ):
                 get_logger(__name__).error("唱歌请求缺少可交付的文字回复 request_id=%s", request.request_id)
                 raise ValueError("唱歌请求缺少可交付的文字回复")
+            if resolution.kind == "sing" and after_song is None:
+                raise ValueError("未收到演唱占位符")
+            plans.set_interruptible(False)
             await self._emit_singing(request, plans, pending, round_id, resolution)
+            if after_song:
+                await self._reply.commit_chat(
+                    request, plans, after_song, prefix="after-song-", sources=pending, round_id=round_id
+                )
 
     @staticmethod
     async def _emit_singing(request, plans, pending, round_id, resolution):

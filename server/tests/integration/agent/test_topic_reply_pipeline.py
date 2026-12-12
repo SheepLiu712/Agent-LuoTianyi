@@ -47,7 +47,10 @@ def pipeline(songs, response, *, choice=0, before_planning=None, before_reply=No
         calls.append(kwargs)
         if before_reply is not None:
             await before_reply()
-        return response if choice in (1, 2) else "[开心]好的。（挥手）"
+        if choice in (1, 2):
+            return response
+        sing = json.loads(kwargs["singing_context"])["resolution"]["kind"] == "sing"
+        return "[开心]好的。（挥手）" + ("\n<sing/>" if sing else "")
 
     async def select(**kwargs):
         if before_planning is not None:
@@ -209,7 +212,7 @@ async def test_immediate_request_uses_one_snapshot_and_passes_only_resolution(li
     assert all(set(row) == {"song_id", "title", "description", "emotion_tags"} for row in planning["catalog"])
     facts = json.loads(calls[0]["singing_context"])
     assert set(facts) == {"resolution"}
-    assert facts["resolution"]["segment"]["lyrics"] == "歌曲甲歌词"
+    assert facts["resolution"] == {"kind": "sing", "title": "歌曲甲"}
     assert "歌曲乙" not in calls[0]["singing_context"]
 
 
@@ -461,7 +464,9 @@ async def test_first_streamed_say_arrives_before_trailing_action(library, kind, 
     first_say = asyncio.Event()
     output = {"kind": kind, **({"song_id": "歌曲甲"} if kind == "sing" else {"song_name": "陌生歌"})}
     lead = "[开心]好呀我给你安排一下，"
-    provider = CharacterStream(lead + "我们继续聊聊吧。", gate_after=len(lead))
+    provider = CharacterStream(
+        lead + "我们继续聊聊吧。" + ("\n<sing/>" if kind == "sing" else ""), gate_after=len(lead)
+    )
     skills, _, _ = pipeline(library, structured(output))
     skills.reply._resources["luotianyi"].llm = module(provider)
 
@@ -490,6 +495,97 @@ async def test_first_streamed_say_arrives_before_trailing_action(library, kind, 
             assert status == d.HandlingRequestStatus.COMPLETED
             assert isinstance(actions[-1], d.Sing if kind == "sing" else d.RequestSongLearning)
             assert len(actions) >= 3 and all(isinstance(action, d.Say) for action in actions[:-1])
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("lead", ["", "[开心]是张卡斯写的！\n"])
+async def test_streamed_cue_orders_song_and_followup_without_reading_lyrics(library, lead):
+    skills, _, _ = pipeline(library, structured({"kind": "sing", "song_id": "歌曲甲"}))
+    stream = CharacterStream(lead + "<sing/>\r\n[中性]听起来怎么样？")
+    skills.reply._resources["luotianyi"].llm = module(stream)
+    status, actions, entries = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.COMPLETED
+    expected = (["是张卡斯写的！"] if lead else []) + ["唱了《歌曲甲》\n歌曲甲歌词", "听起来怎么样？"]
+    assert [action.content for action in actions] == expected
+    assert [entry.content.text for entry in entries] == expected
+    assert [action.message_id for action in actions] == [entry.entry_id for entry in entries]
+    assert isinstance(actions[-2], d.Sing)
+    assert (actions[-2].song_id, actions[-2].segment_id) == ("歌曲甲", "副歌")
+    assert [a.sound_content for a in actions if isinstance(a, d.Say)] == expected[:-2] + expected[-1:]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[开心]好呀。",
+        "[开心]好呀。\n<sing/>\n[中性]听完了。\n<sing/>",
+        "[开心]好呀。\n<sing song='歌曲乙'/>",
+        "[开心]好呀。<sing/>",
+        "[开心]好呀。\n<sing/>歌词",
+        "[开心]歌曲甲歌词\n<sing/>",
+        "[开心]好呀。\n<sing/>\n[中性]唱了《歌曲甲》",
+        "[开心]好呀。\n<sing/>\n[中性]歌曲甲歌词",
+    ],
+)
+async def test_invalid_singing_stream_never_emits_song_or_buffered_followup(library, body):
+    skills, _, _ = pipeline(library, structured({"kind": "sing", "song_id": "歌曲甲"}))
+    skills.reply._resources["luotianyi"].llm = module(CharacterStream(body))
+    status, actions, entries = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.FAILED
+    assert all(isinstance(a, d.Say) and a.sound_content == "好呀。" for a in actions)
+    assert all(entry.content.text == "好呀。" for entry in entries)
+
+
+async def test_normal_chat_can_quote_lyrics_but_cannot_schedule_a_song(library):
+    skills, _, _ = pipeline(library, "[中性]歌曲甲歌词", choice=1)
+    status, actions, _ = await run_handler(skills, texts=("这句歌词是什么？",))
+    assert status == d.HandlingRequestStatus.COMPLETED
+    assert [a.sound_content for a in actions] == ["歌曲甲歌词"]
+    skills, _, _ = pipeline(library, "[中性]好呀。\n<sing/>", choice=1)
+    status, actions, _ = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.FAILED
+    assert not any(isinstance(a, d.Sing) for a in actions)
+
+
+@pytest.mark.parametrize("speech", ["另一段，里的歌词！", "那句是另一段里的哦！", "另一段[开心]里的歌词！"])
+async def test_singing_rejects_spoken_lyrics_from_another_segment(tmp_path, speech):
+    config = write_song(tmp_path, "歌曲甲", [])
+    data = json.loads(config.read_text(encoding="utf-8"))
+    second = dict(data["segments"][0], description="主歌", start_time=1, end_time=2)
+    second["lyrics"] = [{"duration": 1, "content": "另一段里的歌词"}]
+    data["segments"].append(second)
+    config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    skills, _, _ = pipeline(singing(tmp_path, EmotionModels()), structured({"kind": "sing", "song_id": "歌曲甲"}))
+    skills.reply._resources["luotianyi"].llm = module(CharacterStream(f"[开心]{speech}\n<sing/>"))
+    assert await run_handler(skills) == (d.HandlingRequestStatus.FAILED, [], [])
+
+
+async def test_cancellation_after_cue_keeps_only_delivered_intro(library):
+    token = d.CancellationToken()
+    prefix = "[开心]好呀！\n<sing/>\n[中性]你觉得这个节奏怎么样？"
+    provider = CharacterStream(prefix + "我很喜欢。", gate_after=len(prefix))
+    skills, _, _ = pipeline(library, structured({"kind": "sing", "song_id": "歌曲甲"}))
+    skills.reply._resources["luotianyi"].llm = module(provider)
+    waiting = asyncio.Event()
+    release = provider.release
+
+    async def wait_at_gate():
+        waiting.set()
+        await release.wait()
+
+    provider.release = SimpleNamespace(wait=wait_at_gate)
+    task = asyncio.create_task(run_handler(skills, cancellation=token))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=3)
+        token.cancel(d.CancellationReason.SUPERSEDED)
+        release.set()
+        status, actions, entries = await asyncio.wait_for(task, 3)
+        assert status == d.HandlingRequestStatus.CANCELLED
+        assert [a.content for a in actions] == ["好呀！"]
+        assert [entry.content.text for entry in entries] == ["好呀！"]
     finally:
         if not task.done():
             task.cancel()
