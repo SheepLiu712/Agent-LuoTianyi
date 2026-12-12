@@ -173,7 +173,7 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 | `src/media/` | 图片校验与解码、TTS 与用户语音播放、流式波形与原生解码封装 |
 | `src/avatar/` | Live2D 角色驱动、构图、表情、口型与触摸反馈 |
 | `src/platform/` | Windows 窗口、文件选择、输入法、DPAPI/RSA 与运行时端口适配 |
-| `src/ui/` | 登录页、聊天页、动态窗口、11 个设置子页、颜色解析与配色注册表、日志窗口、通用弹窗与控件 |
+| `src/ui/` | 登录页、聊天页、动态页、11 个设置子页、颜色解析与配色注册表、日志窗口、通用弹窗与控件 |
 | `src/preview/` | 离线预览场景与演示数据 |
 | `src/extensions/` | 预留的外观、世界与设备扩展接口（当前返回 `NOT_IMPLEMENTED`） |
 | `scenes/` | 41 个 Godot 场景树文件 |
@@ -201,7 +201,7 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 | `logs/` | 按启动划分的 JSONL 分段日志与元数据 |
 | `custom_palettes.json` | 用户自定义主题配色配置（原子写入与容错回退） |
 | `window_layout.cfg` | 界面设置与主窗口分隔布局 |
-| `window-geometry.cfg`、`dynamics-window.cfg` | 主窗口与动态窗口位置及尺寸 |
+| `window-geometry.cfg`、`dynamics-window.cfg` | 窗口位置及尺寸、动态页分栏比例 |
 
 - **缓存治理**。用户语音和图片按服务器、用户标识和角色隔离，共享默认 512 MiB 的容量上限。超限时优先删除最久未使用的文件。角色合成语音不计入限额，清理时保留角色语音和正在播放的用户语音。 设置页支持按 1、3、6 个自然月或全部范围清理媒体。单独选择“清理全部本地缓存”并确认后，还会清除已确认的本地消息和历史同步范围，保留待发消息、动态和设置。聊天历史从服务端重新同步。
 - **迁移临时文件安全**：数据导出下载、目录解包暂存与文件替换备份统一使用 `Crypto` 生成的 32 位随机 hex 同目录临时名称（`<基名>.lty-tmp.<32位hex><后缀>`），分配前检查冲突且绝不删除用户原有的 `.part` / `.bak` / `.part-dir` 同名文件。

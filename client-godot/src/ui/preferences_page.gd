@@ -86,13 +86,6 @@ func discard_changes() -> void:
 		_controller.discard()
 
 
-func is_data_settled() -> bool:
-	if _controller == null:
-		return false
-	var phase := int(_controller.get_state().get("phase", PreferencesController.Phase.IDLE))
-	return phase not in [PreferencesController.Phase.IDLE, PreferencesController.Phase.LOADING]
-
-
 ## 再次显示页面时可重试加载；控制器自行管理即发即忘请求的代际与退出取消。
 func retry_if_failed() -> void:
 	if _controller != null and _controller.get_state().get("phase") == PreferencesController.Phase.ERROR:

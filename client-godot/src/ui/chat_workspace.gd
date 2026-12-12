@@ -65,6 +65,7 @@ var _local_assets: LocalAssetStore
 @onready var _log_unread: PanelContainer = %LogUnread
 @onready var _nav_avatar_button: Button = %NavAvatarButton
 @onready var _nav_avatar: TextureRect = %NavAvatar
+@onready var _active_mark: Panel = %NavChat.get_node("ActiveMark")
 @onready var _split: HSplitContainer = %Split
 @onready var _avatar: AvatarPanel = %AvatarPanel
 @onready var _chat_view: ChatView = %ChatView
@@ -149,6 +150,25 @@ func setup(
 func set_log_problem(is_active: bool) -> void:
 	if is_instance_valid(_log_unread):
 		_log_unread.visible = is_active
+
+
+func mount_page(page: Control) -> void:
+	%Content.add_child(page)
+
+
+func select_tab(kind: String) -> void:
+	var active := _nav_chat
+	if kind == "settings":
+		active = _nav_settings
+	elif kind == "dynamics":
+		active = _nav_dynamics
+	for button: Button in [_nav_chat, _nav_settings, _nav_dynamics]:
+		button.set_pressed_no_signal(button == active)
+	if _active_mark.get_parent() != active:
+		_active_mark.reparent(active, false)
+	_split.visible = active == _nav_chat
+	if _split.visible:
+		_resize_split.call_deferred()
 
 
 func get_avatar_panel() -> AvatarPanel:
@@ -432,7 +452,6 @@ func _on_theme_transition_starting(expand_new: bool, origin_vp: Viewport, origin
 
 
 func _on_nav_chat_pressed() -> void:
-	_nav_chat.button_pressed = true
 	chat_requested.emit()
 
 

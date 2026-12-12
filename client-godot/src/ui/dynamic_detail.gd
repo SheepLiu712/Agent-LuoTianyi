@@ -487,16 +487,6 @@ func loss_warnings() -> Array[String]:
 	return warnings
 
 
-func clear_drafts() -> void:
-	_draft.clear()
-	if _comment_autosave != null:
-		_comment_autosave.clear()
-	_set_reply_target("")
-	_has_reply_target_failure = false
-	_sync_reply_chip()
-	_sync_draft_height()
-
-
 func refresh_comments_async() -> void:
 	if not is_inside_tree() or not _post.has("id"):
 		return

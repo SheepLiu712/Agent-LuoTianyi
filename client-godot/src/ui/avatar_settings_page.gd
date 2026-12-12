@@ -17,7 +17,7 @@ const PREF_KEYS: Array[String] = [
 ]
 const PICKER_POPUP_RATIO := 0.6
 const CODE_ASSET_CLEAR_FAILED := "ASSET_CLEAR_FAILED"
-const FALLBACK_BG_ASPECT := 0.56
+const FALLBACK_BG_ASPECT := preload("res://src/ui/workspace_split_layout.gd").AVATAR_ASPECT
 const BACKGROUND_MAX_SIDE := 1440
 const AVATAR_TARGET_SIDE := 256
 
@@ -230,10 +230,7 @@ func _ensure_crop_window() -> void:
 		return
 	_crop_window = IMAGE_CROP_WINDOW_SCENE.instantiate() as ImageCropWindow
 	_crop_window.saved.connect(_on_crop_saved)
-	var host: Node = get_window()
-	if host == null:
-		host = self
-	host.add_child(_crop_window)
+	add_child(_crop_window)
 
 
 func _build_crop_options(kind: String) -> Dictionary:

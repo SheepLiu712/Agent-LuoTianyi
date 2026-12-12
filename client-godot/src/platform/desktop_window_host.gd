@@ -58,10 +58,11 @@ func select_layout(key: String, default_size: Vector2i, minimum: Vector2i) -> vo
 
 
 func reset_layout(default_size: Vector2i, minimum: Vector2i) -> void:
-	# 恢复已重置的存储前，不把旧几何写回。
+	# 重置时直接使用默认尺寸，不恢复之前的最大化状态。
 	_has_saved_before_presentation = false
 	_save_debounce_remaining = 0.0
 	_restore(default_size.max(minimum), minimum, true)
+	_save_and_report()
 
 
 func reset_layout_preserving_position(default_size: Vector2i, minimum: Vector2i) -> void:
@@ -151,16 +152,17 @@ func _is_expanded_mode() -> bool:
 	return _window.mode in [Window.MODE_MAXIMIZED, Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
 
 
-func _restore(default_size: Vector2i, minimum: Vector2i, center_on_screen: bool = false) -> void:
+func _restore(default_size: Vector2i, minimum: Vector2i, reset: bool = false) -> void:
 	if not is_instance_valid(_window):
 		return
 	var screens := _screen_rects()
 	var fallback := Rect2i(_window.position + (_window.size - default_size) / 2, default_size)
+	# 主窗口只恢复尺寸和最大化状态，位置由当前显示器决定。
+	var center_on_screen := reset or _window == _window.get_tree().root
 	if center_on_screen and not screens.is_empty():
-		var usable := screens[clampi(_window.current_screen, 0, screens.size() - 1)]
-		fallback = Rect2i(usable.position + (usable.size - default_size) / 2, default_size)
+		screens = [screens[clampi(_window.current_screen, 0, screens.size() - 1)]]
 	var state: Dictionary = {"rect": fallback, "maximized": false}
-	if _store != null and not _key.is_empty():
+	if not reset and _store != null and not _key.is_empty():
 		state = _store.read_layout(_key, fallback, minimum, screens)
 	var rect: Rect2i = state.get("rect", fallback)
 	var is_maximized: bool = bool(state.get("maximized", false))
@@ -171,7 +173,10 @@ func _restore(default_size: Vector2i, minimum: Vector2i, center_on_screen: bool 
 	_window.mode = Window.MODE_WINDOWED
 	# OS 缩放后可用区可能小于最小尺寸；尺寸夹取只在此处的辅助方法执行。
 	_enforce_window_size(rect.size, minimum)
-	_window.position = rect.position
+	if center_on_screen:
+		_clamp_visible_frame(true)
+	else:
+		_window.position = rect.position
 	_restored_rect = Rect2i(_window.position, _window.size)
 	_is_maximized = is_maximized
 	if _is_maximized:
@@ -179,7 +184,7 @@ func _restore(default_size: Vector2i, minimum: Vector2i, center_on_screen: bool 
 	_remember_layout()
 	if not _is_maximized:
 		_enforce_window_size.call_deferred(rect.size, minimum)
-	_clamp_visible_frame.call_deferred()
+	_clamp_visible_frame.call_deferred(center_on_screen)
 
 
 func _screen_rects() -> Array[Rect2i]:
@@ -198,6 +203,8 @@ func _enforce_window_size(target_size: Vector2i, target_min: Vector2i) -> void:
 	if DisplayServer.get_name() != HEADLESS_DISPLAY_SERVER and DisplayServer.get_screen_count() > 0:
 		var screen_index := clampi(_window.current_screen, 0, DisplayServer.get_screen_count() - 1)
 		var usable := DisplayServer.screen_get_usable_rect(screen_index)
+		if _window == _window.get_tree().root:
+			usable.size -= (_window.get_size_with_decorations() - _window.size).max(Vector2i.ZERO)
 		if usable.size.x > 0 and usable.size.y > 0:
 			expected_min = target_min.min(usable.size.max(Vector2i.ONE))
 			expected_size = expected_size.clamp(expected_min, usable.size)
@@ -209,7 +216,7 @@ func _enforce_window_size(target_size: Vector2i, target_min: Vector2i) -> void:
 		_remember_layout()
 
 
-func _clamp_visible_frame() -> void:
+func _clamp_visible_frame(center: bool = false) -> void:
 	if DisplayServer.get_name() == HEADLESS_DISPLAY_SERVER or not is_instance_valid(_window):
 		return
 	if _window.is_embedded() or not _window.visible or _window.mode != Window.MODE_WINDOWED:
@@ -217,12 +224,15 @@ func _clamp_visible_frame() -> void:
 	var outer_position := _window.get_position_with_decorations()
 	var outer_size := _window.get_size_with_decorations()
 	var work := DisplayServer.screen_get_usable_rect(_window.current_screen)
-	var visible_position := Vector2i(
-		clampi(outer_position.x, work.position.x, maxi(work.position.x, work.end.x - outer_size.x)),
-		clampi(outer_position.y, work.position.y, maxi(work.position.y, work.end.y - outer_size.y))
-	)
-	_window.position += visible_position - outer_position
+	var target := frame_position(work, Rect2i(outer_position, outer_size), center)
+	_window.position += target - outer_position
 	_restored_rect = Rect2i(_window.position, _window.size)
+
+
+## 按包含标题栏和边框的外框居中，辅助窗口只在越界时移回可用区。
+static func frame_position(work: Rect2i, frame: Rect2i, center: bool) -> Vector2i:
+	var target := work.get_center() - frame.size / 2 if center else frame.position
+	return target.clamp(work.position, (work.end - frame.size).max(work.position))
 
 
 func _remember_layout() -> void:

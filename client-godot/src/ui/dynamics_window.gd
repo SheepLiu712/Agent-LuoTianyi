@@ -1,6 +1,5 @@
-extends "res://src/ui/draft_guard_window.gd"
+extends "res://src/ui/workspace_page.gd"
 
-const WindowSystem = preload("res://src/platform/window_system.gd")
 const SettingsStore = preload("res://src/storage/settings_store.gd")
 const DynamicsController = preload("res://src/session/dynamics_controller.gd")
 const AvatarSync = preload("res://src/session/avatar_sync.gd")
@@ -30,13 +29,11 @@ const UNREAD_CAP_LABEL := "99+"
 const LOAD_MORE_THRESHOLD_PX := 24.0
 const READ_ACTIVITY_KEY_FORMAT := "%s|%s|%s"
 const SETTINGS_SECTION := "window"
-const SETTINGS_SIZE_KEY := "size"
 const SETTINGS_RATIO_KEY := "ratio"
 const LOG_EVENT_WINDOW_STATE_CHANGED := "window_state_changed"
 const LOG_CODE_INVALID_CONFIG := "INVALID_CONFIG"
 const LOG_CODE_SAVE_FAILED := "SAVE_FAILED"
 
-@export var window_system: WindowSystem = WindowSystem.new()
 @export var settings: SettingsStore = SettingsStore.new()
 
 var _controller: DynamicsController
@@ -80,8 +77,13 @@ var _log: ModuleLogger
 @onready var _read_all: Button = %ReadAll
 
 
+func open() -> void:
+	show()
+	_update()
+	_resize_split.call_deferred()
+
+
 func _ready() -> void:
-	super._ready()
 	UiMotion.bind_interactive_cursors(self)
 	UiMotion.bind_tactile_press(_publish, _get_ui_style)
 	if _controller == null:
@@ -99,16 +101,14 @@ func _exit_tree() -> void:
 	if _ui_style != null:
 		if _ui_style.style_changed.is_connected(_apply_ui_style):
 			_ui_style.style_changed.disconnect(_apply_ui_style)
-		if _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
-			_ui_style.appearance_transition_starting.disconnect(_on_theme_transition_starting)
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not visible or not (event is InputEventKey and event.pressed and not event.echo):
+	if not is_visible_in_tree() or not (event is InputEventKey and event.pressed and not event.echo):
 		return
 	if event.is_action_pressed("ui_cancel") and not _publisher_is_visible():
 		get_viewport().set_input_as_handled()
-		close_requested.emit()
+		back_requested.emit()
 	elif event.keycode == KEY_F5 or (event.ctrl_pressed and event.keycode == KEY_R):
 		get_viewport().set_input_as_handled()
 		_refresh_async()
@@ -133,15 +133,10 @@ func set_ui_style(style: UiStyleController) -> void:
 	if _ui_style != null:
 		if _ui_style.style_changed.is_connected(_apply_ui_style):
 			_ui_style.style_changed.disconnect(_apply_ui_style)
-		if _ui_style.has_signal("appearance_transition_starting"):
-			if _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
-				_ui_style.appearance_transition_starting.disconnect(_on_theme_transition_starting)
 	_ui_style = style
 	if _ui_style != null:
 		if not _ui_style.style_changed.is_connected(_apply_ui_style):
 			_ui_style.style_changed.connect(_apply_ui_style)
-		if not _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
-			_ui_style.appearance_transition_starting.connect(_on_theme_transition_starting)
 	if is_node_ready():
 		_apply_ui_style()
 
@@ -216,23 +211,17 @@ func flush_drafts() -> bool:
 
 
 func loss_warnings() -> Array[String]:
-	if _drafts == null or _scope.is_empty():
-		return super.loss_warnings()
 	var warnings: Array[String] = []
+	if _drafts == null or _scope.is_empty():
+		if is_dirty():
+			warnings.append("动态发布或评论草稿")
+		return warnings
 	if _publisher_is_valid():
 		warnings.append_array(_publisher.loss_warnings())
 	for detail: DynamicDetail in _details.values():
 		if is_instance_valid(detail):
 			warnings.append_array(detail.loss_warnings())
 	return warnings
-
-
-func clear_drafts() -> void:
-	if _publisher_is_valid():
-		_publisher.clear_drafts()
-	for detail: DynamicDetail in _details.values():
-		if is_instance_valid(detail):
-			detail.clear_drafts()
 
 
 func _initialize() -> void:
@@ -242,10 +231,6 @@ func _initialize() -> void:
 	var config: SettingsStore = settings
 	var load_error: Error = config.load_settings()
 	if load_error == OK:
-		var saved: Variant = config.get_value(SETTINGS_SECTION, SETTINGS_SIZE_KEY, size)
-		if saved is Vector2i:
-			var saved_size: Vector2i = saved
-			size = saved_size.max(min_size)
 		var saved_ratio: Variant = config.get_value(
 			SETTINGS_SECTION, SETTINGS_RATIO_KEY, DEFAULT_SPLIT_RATIO
 		)
@@ -276,7 +261,6 @@ func _initialize() -> void:
 	_list_scroll.gui_input.connect(_list_input)
 	_split.resized.connect(_on_split_resized)
 	_split.dragged.connect(_on_split_dragged)
-	size_changed.connect(_on_window_size_changed)
 	_controller.dynamics_changed.connect(_on_controller_changed)
 	_controller.unread_changed.connect(_on_unread_changed)
 	_update()
@@ -482,14 +466,6 @@ func _get_ui_style() -> UiStyleController:
 	return _ui_style
 
 
-func _on_theme_transition_starting(
-	expand_new: bool, _origin_vp: Viewport, _origin_pos: Vector2
-) -> void:
-	if not visible:
-		return
-	_ui_style.begin_appearance_transition(self, expand_new)
-
-
 func _on_controller_changed() -> void:
 	_update()
 
@@ -538,17 +514,14 @@ func _on_split_dragged(_offset: int) -> void:
 	_queue_layout_save()
 
 
-func _on_window_size_changed() -> void:
-	_queue_layout_save()
-
-
 func _update() -> void:
 	if _controller == null:
 		return
 	var state: Dictionary = _controller.get_state()
 	var posts: Array[Dictionary] = _controller.get_posts()
 	_posts_snapshot = posts
-	_announce_failures(state, posts)
+	if is_visible_in_tree():
+		_announce_failures(state, posts)
 	_update_unread(state)
 	_sync_rows(posts)
 	_mark_selected_read(posts)
@@ -609,7 +582,7 @@ func _announce_unread_failure(state: Dictionary) -> void:
 
 
 func _mark_selected_read(posts: Array[Dictionary]) -> void:
-	if _selected.is_empty() or not visible:
+	if _selected.is_empty() or not is_visible_in_tree():
 		return
 	for post: Dictionary in posts:
 		var post_id := str(post.get("id", ""))
@@ -922,10 +895,7 @@ func _on_layout_save_timeout() -> void:
 
 
 func _save_layout() -> void:
-	if window_system.is_minimized(self):
-		return
 	var config: SettingsStore = settings
-	config.set_value(SETTINGS_SECTION, SETTINGS_SIZE_KEY, size.max(min_size))
 	config.set_value(SETTINGS_SECTION, SETTINGS_RATIO_KEY, _ratio)
 	var save_error: Error = config.save_settings()
 	if save_error != OK and _log != null:

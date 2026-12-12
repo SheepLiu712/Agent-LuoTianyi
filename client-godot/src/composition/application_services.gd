@@ -171,7 +171,7 @@ func mount_services(
 	_mount_avatar(host, secrets)
 
 
-func create_settings_window() -> Dictionary:
+func create_settings_page() -> Dictionary:
 	var controller := PreferencesController.new(
 		JsonRequest.new(Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, Defaults.DEFAULT_MAX_BODY_BYTES, log), log
 	)
@@ -196,11 +196,11 @@ func create_settings_window() -> Dictionary:
 	window.set_agreement_loader(
 		func() -> Dictionary: return await agreements.fetch_document_async(str(account.get_session().get("server", "")))
 	)
-	# 窗口展示后即发即忘；控制器以 generation 丢弃关闭窗口后的响应。
-	return {"window": window, "start": func() -> void: controller.start_async(account.get_session())}
+	# 预热设置页时启动加载，账号切换后由控制器丢弃过期响应。
+	return {"page": window, "start": func() -> void: controller.start_async(account.get_session())}
 
 
-func create_dynamics_window() -> Dictionary:
+func create_dynamics_page() -> Dictionary:
 	var window := DYNAMICS_WINDOW_SCENE.instantiate() as DynamicsWindow
 	window.set_ui_style(ui_style)
 	window.set_logger(log)
@@ -208,7 +208,7 @@ func create_dynamics_window() -> Dictionary:
 	var scope := AccountScope.cache_key(session)
 	window.setup(dynamics, dynamics_settings, drafts, scope)
 	window.set_avatar_source(avatar)
-	return {"window": window, "start": Callable()}
+	return {"page": window, "start": Callable()}
 
 
 ## 导入完成或恢复失败后，重建聊天连接并让历史从库与服务端重新取 state/epoch。

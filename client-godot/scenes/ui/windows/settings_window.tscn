@@ -2,7 +2,6 @@
 
 [ext_resource type="Script" path="res://src/ui/settings_window.gd" id="script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
-[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
 [ext_resource type="PackedScene" path="res://scenes/ui/components/toast_overlay.tscn" id="toast_overlay"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/profile_page.tscn" id="profile_page"]
 [ext_resource type="PackedScene" path="res://scenes/ui/settings/preferences_page.tscn" id="preferences_page"]
@@ -102,13 +101,13 @@ corner_radius_top_right = 6
 corner_radius_bottom_right = 6
 corner_radius_bottom_left = 6
 
-[node name="SettingsWindow" type="Window"]
-title = "设置"
-size = Vector2i(960, 780)
+[node name="SettingsWindow" type="Control"]
 visible = false
-transient = false
-min_size = Vector2i(720, 620)
-force_native = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 theme = ExtResource("theme")
 script = ExtResource("script")
 
@@ -786,12 +785,6 @@ layout_mode = 2
 [node name="AdvancedSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("advanced_settings_page")]
 unique_name_in_owner = true
 layout_mode = 2
-
-[node name="Chrome" type="Control" parent="."]
-unique_name_in_owner = true
-visible = false
-mouse_filter = 2
-script = ExtResource("window_host_adapter")
 
 [node name="SaveToast" parent="." instance=ExtResource("toast_overlay")]
 unique_name_in_owner = true

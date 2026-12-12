@@ -7,8 +7,8 @@ const ZOOM_MAX := 2.4
 const OFFSET_LIMIT := 0.4
 const PANEL_CENTER := Vector2(0.5, 0.5)
 const SETTINGS_SECTION := "framing"
-const DEFAULT_ZOOM := 1.2
-const DEFAULT_OFFSET := Vector2(-0.02280702, 0.109756045)
+const DEFAULT_ZOOM := 1.5
+const DEFAULT_OFFSET := Vector2.ZERO
 
 var _settings: SettingsStore
 var _zoom := DEFAULT_ZOOM

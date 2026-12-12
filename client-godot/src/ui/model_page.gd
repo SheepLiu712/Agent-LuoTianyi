@@ -103,15 +103,6 @@ func discard_changes() -> void:
 	dirty_changed.emit()
 
 
-func is_data_settled() -> bool:
-	if _settings == null:
-		return true
-	var phase := int(_settings.get_state().get("phase", ModelSettingsController.Phase.IDLE))
-	if phase in [ModelSettingsController.Phase.IDLE, ModelSettingsController.Phase.LOADING]:
-		return false
-	return phase != ModelSettingsController.Phase.READY or _cards.size() == _types.size()
-
-
 func validate_changes() -> Dictionary:
 	var failures: Array[Dictionary] = []
 	var configs: Dictionary[String, Dictionary] = {}

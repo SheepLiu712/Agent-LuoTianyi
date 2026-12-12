@@ -94,7 +94,7 @@ func _input(event: InputEvent) -> void:
 func _process(_delta: float) -> void:
 	var is_minimized: bool = window_system.is_minimized(get_window())
 	var should_pause_inactive := _prefs != null and bool(_prefs.get_value("avatar_pause_on_inactive"))
-	var is_paused := is_minimized or (should_pause_inactive and not _is_window_focused)
+	var is_paused := not is_visible_in_tree() or is_minimized or (should_pause_inactive and not _is_window_focused)
 	if not _has_process_state or is_minimized != _is_minimized:
 		_driver.visible = not is_minimized
 	if not _has_process_state or is_paused != _is_paused:
@@ -293,7 +293,7 @@ func _finish_dynamic_open(post: Dictionary) -> void:
 
 
 func _emit_dynamic_post(post: Dictionary) -> void:
-	if _dynamic_post.is_empty() or str(_dynamic_post.get("id", "")) != str(post.get("id", "")):
+	if not is_visible_in_tree() or _dynamic_post.is_empty() or str(_dynamic_post.get("id", "")) != str(post.get("id", "")):
 		return
 	dynamic_requested.emit(post)
 
