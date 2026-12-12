@@ -2,26 +2,25 @@ extends "res://src/storage/history_image_source.gd"
 ## 账号作用域历史图片缓存：本地 `.image` 缓存、网络下载队列、内存缩略图与 LRU 配额。
 ## 源抽象与 null-object 默认实现位于 `history_image_source.gd`。
 
+signal capacity_changed
+
 const HistoryImageDecoder = preload("res://src/storage/history_image_decoder.gd")
 const ImagePresentation = preload("res://src/media/image_presentation.gd")
-const PythonClientLocator = preload("res://src/storage/python_client_locator.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
 const LogSchema = preload("res://src/logging/log_schema.gd")
 const LogEvents = preload("res://src/logging/log_events.gd")
-const CachePolicy = preload("res://src/storage/cache_policy.gd")
+
 const ImageAttachment = preload("res://src/media/image_attachment.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 
-const MAX_SCOPE_BYTES := 256 * 1024 * 1024
 const MAX_CONCURRENT_DOWNLOADS := 3
 const THUMBNAIL_MAX_SIDE := 480.0
 const MAX_RECENT_STATES := 24
 
 var _download_factory := Callable()
 var _root: String
-var _max_scope_bytes := MAX_SCOPE_BYTES
 var _logger: ClientLog
 var _session: Dictionary = {}
 var _directory := ""
@@ -31,7 +30,6 @@ var _active: Dictionary = {}
 var _queue: Array[String] = []
 var _recent: Array[String] = []
 var _volatile: Dictionary = {}
-var _local_source := Callable()
 
 
 func _init(
@@ -48,22 +46,8 @@ func _exit_tree() -> void:
 	stop()
 
 
-## Python 媒体目录由装配层注入；未选择或目录失效时返回空串即可。
-func set_local_source(provider: Callable) -> void:
-	_local_source = provider
-
-
 func get_directory() -> String:
 	return _directory
-
-
-func set_max_scope_bytes(limit_bytes: int) -> void:
-	_max_scope_bytes = maxi(0, limit_bytes)
-	_prune_scope_bytes()
-
-
-func get_max_scope_bytes() -> int:
-	return _max_scope_bytes
 
 
 func get_root() -> String:
@@ -106,18 +90,35 @@ func start(session: Dictionary) -> void:
 		return
 	if not ServerAddress.allows_insecure(server):
 		return
-	_session = {"server": server, "username": username, "token": token}
-	_directory = _root.path_join(AccountScope.compute_key(server, username))
-	_prune_scope_bytes()
+	var scope := AccountScope.cache_key(session)
+	if scope.is_empty():
+		return
+	_session = {
+		"server": server, "username": username, "token": token,
+		"user_id": session["user_id"], "character_id": session.get("character_id", AccountScope.Character.DEFAULT_ID),
+	}
+	_directory = _root.path_join(scope)
+	capacity_changed.emit()
 
 
-func stop() -> void:
+func cancel_downloads() -> void:
+	var pending := _active.keys() + _queue
+	_cancel_requests()
+	for id in pending:
+		_error(id, "CANCELLED")
+
+
+func _cancel_requests() -> void:
 	_generation += 1
 	for http in _active.values():
 		http.cancel()
 		http.queue_free()
 	_active.clear()
 	_queue.clear()
+
+
+func stop() -> void:
+	_cancel_requests()
 	_states.clear()
 	_recent.clear()
 	_volatile.clear()
@@ -152,26 +153,21 @@ func ensure_loaded(id: String) -> void:
 	if cached != null:
 		_ready_image(id, cached, "")
 		return
-	var imported := _local_source_bytes(id)
-	if not imported.is_empty():
-		var local := _decode(imported)
-		if local != null:
-			var result := _save(id, imported)
-			_ready_image(
-				id, local, "" if result == OK else "CACHE_WRITE_FAILED"
-			)
-			return
 	_states[id] = _make_state(STATUS_LOADING)
 	history_image_state_changed.emit(id, get_state(id))
 	_queue.append(id)
 	_pump()
 
 
-## 本地发送的图片只有本地副本，缺失即不可用，不回源服务器。
-func ensure_local(id: String) -> void:
+## 媒体淘汰后，未确认消息仍可直接从待发内容显示。
+func ensure_local(id: String, encoded: String = "") -> void:
 	if id.is_empty() or _session.is_empty() or _states.has(id):
 		return
 	var cached := _cached(id)
+	if cached == null and not encoded.is_empty():
+		cached = _decode(Marshalls.base64_to_raw(encoded))
+		if cached != null:
+			_volatile[id] = cached
 	if cached == null:
 		_error(id, "IMAGE_MISSING")
 		return
@@ -184,27 +180,35 @@ func retry(id: String) -> void:
 		ensure_loaded(id)
 
 
-func preview(id: String) -> Texture2D:
+func preview(id: String, encoded: String = "") -> Texture2D:
+	return _preview_texture(id, _preview_bytes(id, encoded))
+
+
+func _preview_bytes(id: String, encoded: String) -> PackedByteArray:
+	var bytes := _read_cached_file(id)
+	if bytes.is_empty() and not encoded.is_empty():
+		return Marshalls.base64_to_raw(encoded)
+	return bytes
+
+
+func _preview_texture(id: String, bytes: PackedByteArray) -> Texture2D:
 	var image: Image = _volatile.get(id)
-	if image == null:
-		image = _cached(id)
+	if image == null and not bytes.is_empty():
+		image = _decode(bytes)
 	if image == null:
 		_error(id, "INVALID_IMAGE")
 		return null
 	return ImageTexture.create_from_image(image)
 
 
-## 图片窗口需要原始字节播放 GIF；气泡仍使用静态缩略预览。
-func preview_visual(id: String) -> Variant:
-	var bytes := _read_cached_file(id)
-	if (
-		not bytes.is_empty()
-		and ImageAttachment.detect_mime(bytes) == "image/gif"
-	):
+## 图片窗口需要原始字节播放 GIF，气泡仍使用静态缩略预览。
+func preview_visual(id: String, encoded: String = "") -> Variant:
+	var bytes := _preview_bytes(id, encoded)
+	if not bytes.is_empty() and ImageAttachment.detect_mime(bytes) == "image/gif":
 		var visual: Variant = ImagePresentation.create_from_bytes(bytes, "image/gif")
 		if visual != null:
 			return visual
-	return preview(id)
+	return _preview_texture(id, bytes)
 
 
 func _make_state(
@@ -247,6 +251,11 @@ func _read_cached_file(id: String) -> PackedByteArray:
 		return PackedByteArray()
 	var bytes := file.get_buffer(length)
 	file.close()
+	if bytes.size() != length:
+		return PackedByteArray()
+	var error := AtomicFileWriter.write_text(path + ".used", "")
+	if error != OK:
+		push_error("无法记录图片访问时间：%s" % error_string(error))
 	return bytes
 
 
@@ -393,7 +402,7 @@ func _save(id: String, bytes: PackedByteArray) -> Error:
 		transaction_id, "history_image_save", error == OK, started, error
 	)
 	if error == OK:
-		_prune_scope_bytes()
+		capacity_changed.emit()
 	return error
 
 
@@ -441,38 +450,5 @@ func _path(id: String) -> String:
 	return _directory.path_join(id.sha256_text() + ".image")
 
 
-# 按文件修改时间淘汰旧图片；不读取图片内容，也不影响当前内存纹理。
-func _prune_scope_bytes() -> void:
-	if _directory.is_empty():
-		return
-	var entries := CachePolicy.scan_images(_directory)
-	var plan := CachePolicy.create_capacity_plan(entries, _max_scope_bytes)
-	CachePolicy.execute(
-		plan,
-		func(item: Dictionary) -> Error: return CachePolicy.remove_entry(item),
-	)
-
-
 func _decode(bytes: PackedByteArray) -> Image:
 	return HistoryImageDecoder.decode(bytes)
-
-
-func _local_source_bytes(id: String) -> PackedByteArray:
-	if not _local_source.is_valid():
-		return PackedByteArray()
-	var directory := str(_local_source.call())
-	if directory.is_empty() or directory == _directory:
-		return PackedByteArray()
-	var path := PythonClientLocator.find_image(directory, id)
-	if path.is_empty():
-		return PackedByteArray()
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return PackedByteArray()
-	var length := file.get_length()
-	if length > HistoryImageDecoder.MAX_BYTES:
-		file.close()
-		return PackedByteArray()
-	var bytes := file.get_buffer(length)
-	file.close()
-	return bytes

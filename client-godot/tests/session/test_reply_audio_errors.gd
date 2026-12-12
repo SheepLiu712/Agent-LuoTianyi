@@ -56,7 +56,7 @@ func _session_errors_and_ephemeral(logger: Log) -> void:
 	var chat: Chat = Chat.new(transport, logger, media, null, null, null, null, persistence)
 	root.add_child(chat)
 	await _frames(1)
-	chat.start({"server": "http://127.0.0.1", "username": "test"})
+	chat.start({"server": "http://127.0.0.1", "username": "test", "user_id": "fixture-id"})
 	transport.accept_connection()
 	transport.push_agent_reply("temporary", "ephemeral", {"is_ephemeral": true})
 	await _frames(3)

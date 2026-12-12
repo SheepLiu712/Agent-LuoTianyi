@@ -3,7 +3,7 @@ extends Node
 ## 服务端回复语音（reply_audio / TTS）优先：TTS 播放中拒绝启动用户语音，
 ## TTS 一开始播放就立刻中断用户语音。
 ## 媒体接口要求的 history_epoch 与 character_id 由历史同步通过 set_history_epoch 提供，
-## 账号 session 里没有这两项。
+## 本地语音仅在同一角色、历史版本内复用。
 
 signal playback_state_changed(id: String, state: Dictionary)
 
@@ -96,11 +96,11 @@ func start(session: Dictionary) -> void:
 
 
 ## 历史同步得到（或换成）新的历史版本时调用；空版本表示还没同步或已停止。
-## 版本变化后，内存里按旧版本查到的 /media/status 结果作废，按旧版本发出的请求一并作废。
-## 磁盘上的语音文件按消息 uuid 缓存、内容不随历史版本变化，不删除，之后照常命中。
+## 相同 UUID 在新版历史中可能对应另一段录音。先停止旧播放，再废弃状态和在途请求。
 func set_history_epoch(epoch: String, character_id: String = "") -> void:
 	if epoch == _history_epoch and character_id == _character_id:
 		return
+	_stop_playback()
 	_history_epoch = epoch
 	_character_id = character_id
 	_forget_statuses()
@@ -172,15 +172,14 @@ func play_async(id: String, should_ignore_cache: bool = false) -> Dictionary:
 
 
 func _load_async(id: String, generation: int, should_ignore_cache: bool) -> Dictionary:
+	if _history_epoch.is_empty() or _character_id.is_empty():
+		return {"ok": false, "code": "HISTORY_NOT_READY"}
 	if not should_ignore_cache:
 		var cached := _load_cached(id)
 		if not cached.is_empty():
 			return cached
 	if _api == null:
 		return {"ok": false, "code": "NETWORK_UNAVAILABLE"}
-	# 历史同步还没给出历史版本：服务端会拒绝不带版本的请求，所以先不发。
-	if _history_epoch.is_empty():
-		return {"ok": false, "code": "HISTORY_NOT_READY"}
 	var request_session := _request_session()
 	return await _fetch_remote_status_async(id, generation, request_session)
 
@@ -281,7 +280,11 @@ func _cached(id: String) -> Dictionary:
 	if _cache == null:
 		return {}
 	var entry: Dictionary = _cache.lookup(id)
-	if entry.is_empty() or str(entry.get("purpose", "")) != CACHE_PURPOSE:
+	if entry.get("purpose") != CACHE_PURPOSE:
+		return {}
+	if entry.get("history_epoch") != _history_epoch or entry.get("character_id") != _character_id:
+		# 同名的旧用户语音不能占住新录音的缓存位置。角色合成语音不会进入此分支。
+		_cache.remove(id)
 		return {}
 	return entry
 
@@ -310,7 +313,7 @@ func _store(id: String, bytes: PackedByteArray, decoded: Dictionary, mime: Strin
 		status,
 		decoded.waveform,
 		CACHE_PURPOSE,
-		{"mime_type": mime, "history_epoch": _history_epoch}
+		{"mime_type": mime, "history_epoch": _history_epoch, "character_id": _character_id}
 	)
 	if result != OK:
 		_cache.abort(id)
@@ -550,10 +553,12 @@ func _request_session() -> Dictionary:
 	return session
 
 
-## 正在加载的条目按旧版本发出了请求：作废这些请求，并把它们标成"聊天记录已更新"，
-## 让界面恢复可点击。正在播放的语音来自已下载的数据，不受影响，保留它的状态。
-## 其余条目（例如"聊天记录还在同步"之类的旧错误）发一次空闲状态，气泡据此清掉旧提示。
-func _forget_statuses() -> void:
+## 手动清理只取消下载，保留正在播放的录音。历史版本切换则先停止播放。
+func cancel_downloads() -> void:
+	_forget_statuses("CANCELLED")
+
+
+func _forget_statuses(reason: String = "HISTORY_EPOCH_MISMATCH") -> void:
 	var stale: Dictionary = {}
 	var cleared: Array = []
 	for id in _states:
@@ -561,10 +566,9 @@ func _forget_statuses() -> void:
 			stale[id] = _states[id]
 		elif id != _active:
 			cleared.append(id)
-	if not stale.is_empty():
-		_generation += 1
-		if _api != null and _api.has_method("cancel"):
-			_api.cancel()
+	_generation += 1
+	if _api != null:
+		_api.cancel()
 	var active: Dictionary = _states.get(_active, {})
 	_states.clear()
 	if not active.is_empty():
@@ -574,7 +578,7 @@ func _forget_statuses() -> void:
 			id,
 			_error_state(
 				id,
-				"HISTORY_EPOCH_MISMATCH",
+				reason,
 				int(stale[id].get("duration_ms", 0)),
 				str(stale[id].get("mime_type", ""))
 			)

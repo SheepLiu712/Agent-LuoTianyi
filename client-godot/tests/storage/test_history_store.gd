@@ -33,10 +33,48 @@ func _run_all() -> void:
 	_eq(database.close(), OK, "close history database")
 	_check(database.open(root, SCOPE).get("ok", false), "reopen history database")
 	_eq(_ids(database), ["m1", "m2", "m3", "m4", "m5"], "history persists after reopen")
+	_check(database.execute("save_local", {"scope": SCOPE, "message": {
+		"id": "pending", "role": "user", "type": "text", "text": "local", "timestamp": 1700000001,
+		"status": "pending"}, "entry": {"event": "send"}}).ok, "save pending before cleanup")
+	_check(database.execute("save_local", {"scope": SCOPE, "message": {
+		"id": "partial", "role": "assistant", "type": "text", "text": "unfinished", "timestamp": 1700000002,
+		"status": "received", "stream_complete": false}, "entry": {}}).ok, "save interrupted reply")
+	_check(database.execute("clear_history", {"scope": SCOPE}).ok, "clear confirmed history")
 	_eq(database.close(), OK, "close reopened history")
+	_check(database.open(root, SCOPE).ok, "reopen after cleanup")
+	_eq(_ids(database), ["pending", "partial"], "outstanding messages survive")
+	_eq(database.metadata().data.coverage, [], "no false coverage after cleanup")
+	_eq(database.metadata().data.next_end, -1, "local paging cursor cleared")
+	_eq(database.metadata().data.baseline_index, -1, "local baseline cleared")
+	_save_page(database, [_item("m4", 4), _item("m5", 5)], 3, 5, true)
+	_eq(_ids(database), ["m4", "m5", "pending", "partial"], "server history can repopulate without losing pending text")
+	database.close()
 	database = null
 	_remove_tree(root)
 	_check(not DirAccess.dir_exists_absolute(root), "temporary database removed")
+	_check_reconnect_page()
+
+
+func _check_reconnect_page() -> void:
+	var root := _temp_dir("storage-reconnect")
+	var database := Database.new()
+	_check(database.open(root, SCOPE).ok, "open before reconnect")
+	var state := {"user_id": "tester", "character_id": "agent", "history_epoch": "epoch-1", "latest_index": 6}
+	_check(database.execute("apply_history_state", {"scope": SCOPE, "state": state}).ok, "reconnect summary")
+	_save_page(database, [_item("m3", 3), _item("m4", 4)], 2, 4, true)
+	_check(database.execute("apply_committed", {
+		"scope": SCOPE, "item": _item("m5", 5), "history_epoch": "epoch-1",
+	}).ok, "realtime message arrives during reconnect")
+	var saved := database.execute("save_page", {
+		"scope": SCOPE, "page": _page([_item("m5", 5), _item("m6", 6)], 4, 6, false),
+		"context": {"page_size": 30, "after_index": 4, "through_index": 6, "direction": "latest"},
+	})
+	_check(saved.ok, "save missed messages overlapping a realtime message")
+	_eq(database.close(), OK, "close after reconnect")
+	_check(database.open(root, SCOPE).ok, "restore after reconnect")
+	_eq(_ids(database), ["m3", "m4", "m5", "m6"], "one ordered copy after restart")
+	_eq(database.metadata().data.next_end, 2, "reconnect preserves earlier history cursor")
+	_eq(database.close(), OK, "close restored history")
 
 
 func _check_epoch_and_rollback(database: Database) -> void:

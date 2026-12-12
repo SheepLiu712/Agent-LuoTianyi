@@ -54,6 +54,25 @@ layout_mode = 2
 theme_type_variation = &"SettingsCardTitle"
 text = "账号与头像"
 
+[node name="AvatarSides" type="HBoxContainer" parent="Column/ProfileCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MyAvatar" type="Button" parent="Column/ProfileCard/Content/AvatarSides"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+toggle_mode = true
+button_pressed = true
+text = "我的头像"
+
+[node name="AgentAvatar" type="Button" parent="Column/ProfileCard/Content/AvatarSides"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+toggle_mode = true
+text = "天依的头像"
+
 [node name="Row" type="HBoxContainer" parent="Column/ProfileCard/Content"]
 layout_mode = 2
 theme_override_constants/separation = 16

@@ -5,7 +5,7 @@ const JsonNumber = preload("res://src/domain/json_number.gd")
 const MONTH_DAYS: Array[int] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 
-static func is_valid_page(page: Dictionary, epoch: String, through: int, limit: int) -> bool:
+static func is_valid_page(page: Dictionary, epoch: String, through: int, limit: int, after: int = 0) -> bool:
 	if epoch.is_empty() or str(page.get("history_epoch", "")) != epoch:
 		return false
 	if not page.get("items") is Array or not page.get("covered_range") is Dictionary:
@@ -14,9 +14,9 @@ static func is_valid_page(page: Dictionary, epoch: String, through: int, limit: 
 	if not is_valid_index(bounds.get("after_index")) or not is_valid_index(bounds.get("through_index")):
 		return false
 	var lo := int(bounds.get("after_index", -1))
-	if lo > through or int(bounds.get("through_index", -1)) != through:
+	if after < 0 or lo < after or lo > through or int(bounds.get("through_index", -1)) != through:
 		return false
-	if not _is_valid_continuation(page, lo, through, limit):
+	if not _is_valid_continuation(page, lo, through, limit, after):
 		return false
 	return _are_valid_items(page.get("items", []), lo, through)
 
@@ -41,7 +41,7 @@ static func is_valid_index(value: Variant) -> bool:
 	return JsonNumber.parse_index(value) >= 0
 
 
-static func _is_valid_continuation(page: Dictionary, lo: int, through: int, limit: int) -> bool:
+static func _is_valid_continuation(page: Dictionary, lo: int, through: int, limit: int, after: int) -> bool:
 	var items: Array = page.get("items", [])
 	if not page.get("has_more") is bool or items.size() > limit:
 		return false
@@ -50,8 +50,8 @@ static func _is_valid_continuation(page: Dictionary, lo: int, through: int, limi
 	if int(page.get("snapshot_latest_index", -1)) < through:
 		return false
 	if bool(page.get("has_more", false)):
-		return lo > 0 and lo < through and page.get("next_boundary") == lo and items.size() == limit
-	return lo == 0 and page.get("next_boundary") == null
+		return lo > after and lo < through and page.get("next_boundary") == lo and items.size() == limit
+	return lo == after and page.get("next_boundary") == null
 
 
 static func _are_valid_items(rows: Array, lo: int, hi: int) -> bool:

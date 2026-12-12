@@ -1,6 +1,7 @@
 extends "res://tests/support/test_harness.gd"
 
 const AudioCache = preload("res://src/storage/audio_cache.gd")
+const Policy = preload("res://src/storage/cache_policy.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 
 
@@ -22,8 +23,9 @@ class ObservedCache:
 func _run_all() -> void:
 	var root: String = _temp_dir("storage-audio")
 	var logger: ClientLog = ClientLog.new(root.path_join("logs"))
-	var cache: ObservedCache = ObservedCache.new(root.path_join("audio"), logger)
-	_eq(cache.set_scope("http://127.0.0.1:8000", "audio-tester"), OK, "select isolated audio scope")
+	var clock := [1700000000]
+	var cache: ObservedCache = ObservedCache.new(root.path_join("audio"), logger, func(): return clock[0])
+	_eq(cache.set_scope("a".repeat(64)), OK, "select isolated audio scope")
 	_store(cache, "user", "user_audio")
 	for observed: bool in cache.observations:
 		_check(observed, "commit order is part -> audio -> temporary manifest -> final manifest")
@@ -36,6 +38,10 @@ func _run_all() -> void:
 	_eq(cache.lookup("user").get("bytes", -1), 48, "read validates committed length")
 	_check(cache.lookup("user").get("waveform", PackedFloat32Array()).size() == 24, "waveform restored")
 	_check_length(cache)
+	clock[0] += 90 * 86400
+	var mode := Policy.create_months_mode(1)
+	var old := Policy.create_cleanup_plan(Policy.scan_audio(cache.get_directory()), mode, clock[0])
+	_eq(old.count, 1, "unused recording is eligible after a month")
 	_eq(cache.set_pinned("user", true), OK, "pin user audio")
 	_eq(cache.remove("user"), ERR_UNAUTHORIZED, "pin prevents removal")
 	_store(cache, "tts", "assistant_tts")
@@ -44,6 +50,8 @@ func _run_all() -> void:
 	_check(not cache.lookup("user").is_empty(), "clear preserves pinned user audio")
 	_check(not cache.lookup("tts").is_empty(), "clear preserves assistant TTS")
 	_eq(cache.set_pinned("user", false), OK, "unpin user audio")
+	var fresh := Policy.create_cleanup_plan(Policy.scan_audio(cache.get_directory()), mode, clock[0])
+	_eq(fresh.count, 0, "recent playback prevents age-based cleanup")
 	_eq(cache.remove("user"), OK, "unprotected user audio removable")
 	_eq(cache.lookup("user"), {}, "removed audio is not readable")
 	cache.abort_all()

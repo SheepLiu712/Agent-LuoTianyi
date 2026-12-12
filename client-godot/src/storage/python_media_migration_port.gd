@@ -8,7 +8,7 @@ signal progress_changed(state: Dictionary)
 signal items_imported(kind: String, ids: Array[String])
 
 ## 运行状态机。`get_state()["mode"]` 始终返回 `mode_text()` 的字符串形式。
-enum RunMode { IDLE, BULK, INCREMENTAL, DONE, UNAVAILABLE }
+enum RunMode { IDLE, BULK, DONE, UNAVAILABLE }
 
 const KIND_AUDIO := "audio"
 const KIND_IMAGE := "image"
@@ -21,11 +21,6 @@ const CODE_PARTIAL := "PARTIAL"
 const UNAVAILABLE_CODES: Array[String] = [
 	CODE_TARGET_MISSING, CODE_TARGET_INVALID, CODE_SOURCE_NOT_FOUND, CODE_STORAGE_UNAVAILABLE,
 ]
-
-## 注入设置存储；端口自身不决定持久化位置。
-func set_settings(_store: Resource) -> void:
-	pass
-
 
 ## 注入当前登录会话提供者，用于推导目标缓存作用域。
 func set_scope_provider(_provider: Callable) -> void:
@@ -51,7 +46,7 @@ func set_target(_path: String) -> Dictionary:
 ## `ok`、`code`、`has_previous_import`、`pending_audio_count`、
 ## `pending_image_count`、`already_imported`，成功时另含
 ## `audio_count`、`image_count`、`unmatched_count`、`audio_dir`、`images_dir`、
-## `has_audio`、`has_images`、`account`、`cache` 与 `cache_scope_mismatch`。
+## `has_audio`、`has_images`、`account` 与 `cache`。
 func scan() -> Dictionary:
 	return _unavailable_scan()
 
@@ -85,16 +80,7 @@ func request_import() -> void:
 	pass
 
 
-## 只导入刚进入视野的语音 id；图片仍由历史图片缓存按需兜底。
-func request_ids(_ids: Array[String]) -> void:
-	pass
-
-
 func get_target_path() -> String:
-	return ""
-
-
-func get_images_directory() -> String:
 	return ""
 
 
@@ -110,8 +96,6 @@ static func mode_text(mode: int) -> String:
 	match mode:
 		RunMode.BULK:
 			return "bulk"
-		RunMode.INCREMENTAL:
-			return "incremental"
 		RunMode.DONE:
 			return "done"
 		RunMode.UNAVAILABLE:

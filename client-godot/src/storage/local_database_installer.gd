@@ -27,20 +27,3 @@ static func install(
 ## user_version 是最后一道写入：结构没建全之前不宣称已完成迁移。
 static func set_version(access: SqliteStatementExecutor, target_version: int) -> Dictionary:
 	return access.execute(Schema.SET_VERSION % target_version)
-
-
-## SQLite 没有 ADD COLUMN IF NOT EXISTS：逐列判存后再补，兼容已经部分升级过的库。
-static func ensure_columns(
-		access: SqliteStatementExecutor,
-		table: String,
-		columns: Dictionary) -> Dictionary:
-	var present: Array = access.get_column_names(table)
-	for column in columns:
-		if present.has(column):
-			continue
-		var altered: Dictionary = access.execute(
-			Schema.ADD_COLUMN % [table, column, columns[column]]
-		)
-		if not altered.ok:
-			return altered
-	return SqliteStatementExecutor.make_success()

@@ -56,7 +56,7 @@ func start_async(session: Dictionary) -> void:
 	_scope = session.duplicate(true)
 	var generation := _generation
 	var base := ServerAddress.normalize(str(session.get("server", "")))
-	_store.set_scope(base, str(session.get("username", "")))
+	_store.set_scope(base, str(session.get("user_id", "")))
 	_state["phase"] = Phase.LOADING
 	_notify()
 	var result: Dictionary = await _http.send_idempotent_async(

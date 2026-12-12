@@ -14,7 +14,7 @@ config/name="AgentLuo"
 ; 发布版本由 release.json 统一提供。
 run/main_scene="res://scenes/main.tscn"
 config/use_custom_user_dir=true
-config/custom_user_dir_name="AgentLuo-Godot"
+config/custom_user_dir_name="AgentLuo-Desktop"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://assets/ui/app_icon.svg"
 config/windows_native_icon="res://assets/ui/app_icon.ico"

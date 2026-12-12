@@ -28,13 +28,11 @@ const TIMESTAMP_ABSOLUTE := "absolute"
 const TIMESTAMP_RELATIVE := "relative"
 const HISTORY_NEW_REPLY_PROMPT := "prompt"
 const HISTORY_NEW_REPLY_SCROLL := "scroll"
-const KEY_CACHE_LIMIT_MIB := "cache_limit_mib"
 const KEY_MEDIA_ROOT := "media_root"
 const DEFAULT_CHAT_TITLE := "和天依聊聊"
 const MAX_CHAT_TITLE_CHARS := 32
 const MAX_QUICK_PROMPT_COUNT := 12
 const MAX_QUICK_PROMPT_CHARS := 60
-const LEGACY_CACHE_LIMIT_MIB := 2048
 const RESULT_OK := "ok"
 const RESULT_VALUE := "value"
 
@@ -69,7 +67,7 @@ const SECTIONS := {
 		"close_action": "exit",
 		"ui_scale": 0.0,
 	},
-	"storage": {KEY_CACHE_LIMIT_MIB: 512, KEY_MEDIA_ROOT: ""},
+	"storage": {KEY_MEDIA_ROOT: ""},
 	"advanced": {
 		"debug_log_enabled": false, "network_timeout_profile": Defaults.PROFILE_STANDARD,
 		"history_page_size": HistorySyncPolicy.PAGE_SIZE, "dynamics_retention_days": 90,
@@ -90,7 +88,7 @@ const OPTIONS := {
 	"voice_speed": [0.8, 1.0, 1.25, 1.5], "avatar_fps": AvatarDriver.SUPPORTED_TARGET_FPS,
 	KEY_WORKSPACE_LAYOUT: [WORKSPACE_AVATAR_LEFT, WORKSPACE_AVATAR_RIGHT, WORKSPACE_FOCUS_CHAT],
 	"close_action": ["exit", "tray"],
-	"ui_scale": [0.0, 0.85, 1.0, 1.25, 1.5], "cache_limit_mib": [128, 256, 512, 1024],
+	"ui_scale": [0.0, 0.85, 1.0, 1.25, 1.5],
 	"network_timeout_profile": [Defaults.PROFILE_STANDARD, Defaults.PROFILE_WEAK],
 	"history_page_size": HistorySyncPolicy.SUPPORTED_PAGE_SIZES,
 	"dynamics_retention_days": [30, 90, 365],
@@ -98,7 +96,7 @@ const OPTIONS := {
 const RANGES := {"crystal_alpha": [0.40, 0.95], "chat_wallpaper_blur": [0, 20], "chat_wallpaper_mask": [-60, 60]}
 const LEGACY_KEYS := {
 	"ui_style": "style", "reduced_motion": "reduced_motion",
-	"default_preview_image": "default_preview_image", "cache_limit_mib": "cache_limit_mib", "media_root": "media_root",
+	"default_preview_image": "default_preview_image", "media_root": "media_root",
 }
 var _store: SettingsStore
 var _logger: ClientLog
@@ -119,7 +117,7 @@ func configure(store: SettingsStore) -> void:
 		_log_load_error(error)
 	for key in _values:
 		var raw: Variant = _read_value(key)
-		var normalized: Dictionary[String, Variant] = normalize_value(key, raw, true)
+		var normalized: Dictionary[String, Variant] = normalize_value(key, raw)
 		if bool(normalized.get(RESULT_OK, false)):
 			_values[key] = normalized.get(RESULT_VALUE)
 
@@ -261,12 +259,10 @@ static func _copy(value: Variant) -> Variant:
 	return value.duplicate(true) if value is Array or value is Dictionary else value
 
 
-func normalize_value(key: String, value: Variant, reading: bool = false) -> Dictionary[String, Variant]:
+func normalize_value(key: String, value: Variant) -> Dictionary[String, Variant]:
 	var fallback: Variant = get_default(key)
 	if not _compatible_type(value, fallback):
 		return {RESULT_OK: false}
-	if reading and key == KEY_CACHE_LIMIT_MIB and value == LEGACY_CACHE_LIMIT_MIB:
-		return {RESULT_OK: true, RESULT_VALUE: LEGACY_CACHE_LIMIT_MIB}
 	if not _valid_option(key, value):
 		return {RESULT_OK: false}
 	if RANGES.has(key):

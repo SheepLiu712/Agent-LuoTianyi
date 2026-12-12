@@ -34,6 +34,10 @@ func open_scope_async(root: String, account_scope: String) -> Dictionary:
 	return await _scope_session.ensure_open_async(root, account_scope)
 
 
+func clear_history_async() -> Dictionary:
+	return await _submit_write_async(SQLiteWorker.OP_CLEAR_HISTORY, {})
+
+
 func reset_scope_async() -> Dictionary:
 	if _scope_session == null:
 		return Result.fail(CODE_STORAGE_UNAVAILABLE)

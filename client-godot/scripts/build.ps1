@@ -29,12 +29,17 @@ function Export-BuildFiles($temporaryDirectory, $engine, $ProjectRoot, $logDirec
     if (-not (Test-Path -LiteralPath $executable) -or -not (Test-Path -LiteralPath (Join-Path $temporaryDirectory 'agentluo.pck'))) {
         throw 'Export did not produce agentluo.exe and agentluo.pck.'
     }
-    Invoke-GodotChecked $executable @('--headless', '--quit-after', '3') 'export-startup' -LogDirectory $logDirectory
+    foreach ($dll in @('windows_security.dll', 'libgd_cubism.windows.release.x86_64.dll', 'libgdsqlite.windows.template_release.x86_64.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $temporaryDirectory $dll) -PathType Leaf)) {
+            throw "Missing exported library: $dll"
+        }
+    }
     foreach ($required in @('licenses', 'PREVIEW.md', 'release.json')) {
         $source = Join-Path $ProjectRoot $required
         if (-not (Test-Path -LiteralPath $source)) { throw "Missing release input: $required" }
         Copy-Item -LiteralPath $source -Destination $temporaryDirectory -Recurse -Force
     }
+    Invoke-GodotChecked $executable @('--headless', '--quit-after', '8', '--', '--verify-startup') 'export-startup' -LogDirectory $logDirectory
 }
 
 function Read-BuildVersion($Version, $release, $interactiveVersion) {

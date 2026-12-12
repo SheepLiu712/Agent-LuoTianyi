@@ -19,10 +19,8 @@ function Assert-Version([string]$value) {
 }
 
 function Find-BuildDirectory([string]$version) {
-    $exact = Join-Path $ProjectRoot "dist/agentluo-$version"
-    if (Test-Path -LiteralPath $exact -PathType Container) { return $exact }
     $candidates = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'dist') -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "agentluo-$version-*" } |
+        Where-Object { $_.Name -eq "agentluo-$version" -or $_.Name -like "agentluo-$version-*" } |
         Sort-Object LastWriteTime -Descending)
     if ($candidates.Count -eq 0) {
         throw "找不到 dist/agentluo-$version，请先运行 build.ps1 或传入 -BuildDirectory。"
@@ -51,15 +49,11 @@ function Write-LauncherSource([string]$target, [string]$version, [string]$launch
 
 function Get-BuildRoot([bool]$Build, [string]$Godot, [string]$Version, [string]$BuildDirectory) {
     if ($Build) {
-        $buildArgs = @('-Version', $Version)
-        if ($Godot) { $buildArgs += @('-Godot', $Godot) }
+        $buildArgs = @{ Version = $Version }
+        if ($Godot) { $buildArgs.Godot = $Godot }
         & (Join-Path $PSScriptRoot 'build.ps1') @buildArgs
         if (-not $?) { throw 'build.ps1 failed.' }
-        $latest = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'dist') -Directory |
-            Where-Object { $_.Name -like "agentluo-$Version*" } |
-            Sort-Object LastWriteTime -Descending)
-        if ($latest.Count -eq 0) { throw "构建后仍找不到 dist/agentluo-$Version。" }
-        return $latest[0].FullName
+        return Find-BuildDirectory $Version
     }
     if ($BuildDirectory) { return [IO.Path]::GetFullPath($BuildDirectory) }
     return Find-BuildDirectory $Version
@@ -96,9 +90,9 @@ function New-SingleExecutable([string]$buildRoot, [string]$Version, [string]$ico
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::CreateFromDirectory($buildRoot, $payload, [IO.Compression.CompressionLevel]::Optimal, $false)
         Write-LauncherSource $source $Version "$Version-$stamp"
-        & $csc /nologo /codepage:65001 /target:winexe /win32icon:$icon /out:$single /resource:$payload,payload.zip `
+        $compilerOutput = & $csc /nologo /codepage:65001 /target:winexe /win32icon:$icon /out:$single "/resource:$payload,payload.zip" `
             /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll $source
-        if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE $compilerOutput" }
         return @{ path = $single; work = $work }
     }
     catch {
@@ -112,7 +106,10 @@ function Copy-SingleExecutable([string]$single, [string]$Version, [string]$Outpu
     $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
     New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
     $destination = Join-Path $outputRoot "agentluo-$Version-single.exe"
-    Copy-Item -LiteralPath $single -Destination $destination -Force
+    if (Test-Path -LiteralPath $destination) {
+        $destination = Join-Path $outputRoot ("agentluo-$Version-single-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + ".exe")
+    }
+    [IO.File]::Copy($single, $destination, $false)
     return $destination
 }
 
@@ -125,9 +122,9 @@ function Write-SingleReport([string]$destination) {
 }
 
 function Test-SingleStartup([string]$destination) {
-    & $destination --launcher-wait --headless --quit-after 3
-    if ($LASTEXITCODE -ne 0) { throw "single exe startup failed: $LASTEXITCODE" }
-    Write-Host 'Single exe startup passed.'
+    $logs = Join-Path $ProjectRoot 'artifacts/logs'
+    $arguments = @('--launcher-wait', '--headless', '--quit-after', '8', '--', '--verify-startup')
+    Invoke-GodotChecked $destination $arguments 'single-startup' -LogDirectory $logs
 }
 
 function Remove-LauncherWork([string]$work) {

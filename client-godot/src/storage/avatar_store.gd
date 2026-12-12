@@ -1,11 +1,12 @@
 extends RefCounted
 ## 每个账号作用域保存双方头像、同步凭据与离线待办。
-## 图片是普通 PNG 文件，revision/token/pending 放同一目录的 JSON，写入都走临时文件。
+## 图片、版本和待办独立于 Windows 加密凭据存储。
 
+const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
+const TokenStore = preload("res://src/storage/login_token_store.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 const AvatarImageFraming = preload("res://src/media/avatar_image_framing.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
-const ServerAddress = preload("res://src/domain/server_address.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 
 const ALLOWED_MIME: Array[String] = [
@@ -14,46 +15,30 @@ const ALLOWED_MIME: Array[String] = [
 const SIDES: Array[String] = ["user", "agent"]
 const USER_FILE := "user.png"
 const AGENT_FILE := "agent.png"
-## 旧版本只存一张 avatar.png；读到时迁移成 user 侧，避免用户重新选图。
-const LEGACY_FILE := "avatar.png"
 const STATE_FILE := "avatar-state.json"
-## 跨服务器的已知头像按 username 存一份；换服时据此重建目标服 pending。
-const ACCOUNT_DIR := "accounts"
-const PNG_PREFIX := "data:image/png;base64,"
 const FULL_FRAME_ZOOM := 1.0
 
+var _tokens: TokenStore
+var _server := ""
+var _subject := ""
 var _root := ""
 var _directory := ""
-var _server := ""
-var _username := ""
-var _account_file := ""
-var _account: Dictionary = {}
 var _logger: ClientLog
 var _state: Dictionary = {}
 
 
-func _init(root: String, logger: ClientLog) -> void:
+func _init(root: String, logger: ClientLog, tokens: TokenStore = null) -> void:
+	_tokens = tokens
 	_root = root
 	_logger = logger
 
 
-func set_scope(server: String, username: String) -> void:
-	_server = ServerAddress.normalize(server)
-	_username = username
-	var scope := AccountScope.compute_key(server, username)
+func set_scope(server: String, user_id: String) -> void:
+	_server = server
+	_subject = "avatar/" + user_id if not user_id.is_empty() else ""
+	var scope := AccountScope.compute_key(server, user_id)
 	_directory = _root.path_join(scope) if not scope.is_empty() else ""
-	_state = {}
-	_account_file = ""
-	_account = _default_account()
-	if _directory.is_empty():
-		return
-	_account_file = _account_file_path()
-	_account = _read_account()
-	_migrate_legacy()
-	_state = _read_state()
-	_remember_scope_state()
-	if str(_account.get("last_server", "")) != _server:
-		_migrate_known_images()
+	_state = {} if _directory.is_empty() else _read_state()
 
 
 func has_avatar(side: String = "user") -> bool:
@@ -87,7 +72,7 @@ func read_image(path: String) -> Image:
 	return image if image != null and not image.is_empty() else null
 
 
-func save_image_side(side: String, image: Image) -> Dictionary:
+func prepare_image_side(side: String, image: Image) -> Dictionary:
 	if side not in SIDES:
 		return _failure("INVALID_INPUT", "unknown avatar side")
 	if _directory.is_empty():
@@ -97,11 +82,7 @@ func save_image_side(side: String, image: Image) -> Dictionary:
 	)
 	if squared == null:
 		return _failure("IMAGE_FORMAT", "image is unavailable")
-	var written := _write_side(side, squared)
-	if written != OK:
-		return _failure("AVATAR_WRITE_FAILED", error_string(written))
 	var png := squared.save_png_to_buffer()
-	_remember_png(side, png)
 	return {
 		"ok": true,
 		"code": "OK",
@@ -111,6 +92,14 @@ func save_image_side(side: String, image: Image) -> Dictionary:
 
 
 func save_side(side: String, bytes: PackedByteArray) -> Dictionary:
+	var prepared := prepare_side(side, bytes)
+	if not prepared.ok:
+		return prepared
+	var error := _write_side(side, prepared.bytes)
+	return prepared if error == OK else _failure("AVATAR_WRITE_FAILED", error_string(error))
+
+
+func prepare_side(side: String, bytes: PackedByteArray) -> Dictionary:
 	if side not in SIDES:
 		return _failure("INVALID_INPUT", "unknown avatar side")
 	if _directory.is_empty():
@@ -136,11 +125,7 @@ func save_side(side: String, bytes: PackedByteArray) -> Dictionary:
 	if source == null:
 		return _failure("IMAGE_FORMAT", "decoded image is unavailable")
 	var squared := AvatarImageFraming.fit_square(source)
-	var written := _write_side(side, squared)
-	if written != OK:
-		return _failure("AVATAR_WRITE_FAILED", error_string(written))
 	var png := squared.save_png_to_buffer()
-	_remember_png(side, png)
 	return {
 		"ok": true,
 		"code": "OK",
@@ -153,14 +138,11 @@ func clear_side(side: String) -> Error:
 	if side not in SIDES:
 		return OK
 	if not has_avatar(side):
-		_remember_side(side, null)
 		return OK
 	var error := DirAccess.remove_absolute(
 		ProjectSettings.globalize_path(_side_path(side))
 	)
-	if error == OK:
-		_remember_side(side, null)
-	elif _logger != null:
+	if error != OK and _logger != null:
 		_logger.record_as("storage", "storage_avatar_clear_failed", {
 			"scope": "file",
 			"operation": "avatar_clear",
@@ -181,28 +163,25 @@ func get_revision() -> String:
 func set_revision(value: String) -> Error:
 	if get_revision() == value:
 		return OK
-	_state["revision"] = value
-	return _persist_state()
+	return _persist_state(_state.merged({"revision": value}, true))
 
 
 func get_sync_token() -> String:
-	return str(_state.get("sync_token", ""))
+	if _tokens == null or _directory.is_empty():
+		return ""
+	return str(_tokens.read(_server, _subject).token)
 
 
 func set_sync_token(value: String) -> Error:
-	if value.is_empty():
-		return clear_sync_token()
-	if get_sync_token() == value:
-		return OK
-	_state["sync_token"] = value
-	return _persist_state()
+	if _tokens == null or _directory.is_empty():
+		return ERR_UNCONFIGURED
+	return _tokens.save(_server, _subject, value) if not value.is_empty() else clear_sync_token()
 
 
 func clear_sync_token() -> Error:
-	if not _state.has("sync_token"):
-		return OK
-	_state.erase("sync_token")
-	return _persist_state()
+	if _tokens == null or _directory.is_empty():
+		return ERR_UNCONFIGURED
+	return _tokens.forget(_server, _subject)
 
 
 func has_pending(side: String) -> bool:
@@ -221,26 +200,59 @@ func pending_image(side: String) -> Variant:
 	return entry.get("image") if entry.has("image") else null
 
 
-func write_pending(
-	side: String, image_base64: Variant, updated_at: int
-) -> Error:
-	if side not in SIDES:
+## 图片与待办一起生效。未发布的编辑不应在回到前台时上传。
+func commit_edit(side: String, png: PackedByteArray, payload: Variant, updated_at: int) -> Error:
+	if side not in SIDES or (payload == null) != png.is_empty():
 		return ERR_INVALID_PARAMETER
-	if image_base64 != null and not image_base64 is String:
-		return ERR_INVALID_PARAMETER
-	var pending: Dictionary = _state.get("pending", {})
-	pending[side] = {"image": image_base64, "updated_at": updated_at}
-	_state["pending"] = pending
-	return _persist_state()
+	var next := _state.duplicate(true)
+	next.pending[side] = {"image": payload, "updated_at": updated_at}
+	next.revision = ""
+	return _commit({side: png}, next)
 
 
-func clear_pending(side: String) -> Error:
-	var pending: Dictionary = _state.get("pending", {})
-	if not pending.has(side):
-		return OK
-	pending.erase(side)
-	_state["pending"] = pending
-	return _persist_state()
+## 只有所有文件均落盘，才同时确认上传并更新快照版本。
+func commit_snapshot(files: Dictionary, uploaded: String, revision: String) -> Error:
+	var next := _state.duplicate(true)
+	next.pending.erase(uploaded)
+	next.revision = revision if next.pending.is_empty() else ""
+	return _commit(files, next)
+
+
+# 两张图片均有大小上限。写入前保留原字节，后续文件或状态替换失败时恢复已改动的一侧。
+func _commit(files: Dictionary, next: Dictionary) -> Error:
+	var previous := {}
+	for side: String in files:
+		var original := read_bytes(_side_path(side)) if has_avatar(side) else PackedByteArray()
+		if original.is_empty() and has_avatar(side):
+			_restore(previous)
+			_log_state_failure("cannot read current avatar", "avatar_save", _side_path(side))
+			return ERR_FILE_CANT_READ
+		if original == files[side]:
+			continue
+		var error := _replace(side, files[side])
+		if error != OK:
+			_restore(previous)
+			return error
+		previous[side] = original
+	var result := _persist_state(next)
+	if result != OK:
+		_restore(previous)
+	return result
+
+
+func _replace(side: String, bytes: PackedByteArray) -> Error:
+	if bytes.is_empty():
+		return clear_side(side)
+	var error := _write_side(side, bytes)
+	if error != OK:
+		_log_state_failure(error_string(error), "avatar_save", _side_path(side))
+	return error
+
+
+func _restore(previous: Dictionary) -> void:
+	for side: String in previous:
+		if _replace(side, previous[side]) != OK:
+			push_error("无法恢复头像文件：" + side)
 
 
 func _pending_sides() -> Array[String]:
@@ -259,93 +271,8 @@ func _read_pending(side: String) -> Dictionary:
 	return (pending[side] as Dictionary).duplicate(true)
 
 
-# 旧作用域里的图片或待上传项都是「已知头像」；共享记录缺失时据此补种。
-func _remember_scope_state() -> void:
-	var images: Dictionary = _account.get("images", {})
-	var pending: Dictionary = _state.get("pending", {})
-	var has_changed := false
-	for side in SIDES:
-		var entry: Variant = pending.get(side)
-		if entry is Dictionary and entry.has("image"):
-			if not images.has(side) or images[side] != entry.get("image"):
-				images[side] = entry.get("image")
-				has_changed = true
-			continue
-		if images.has(side) or not has_avatar(side):
-			continue
-		var bytes := read_bytes(_side_path(side))
-		if bytes.is_empty():
-			continue
-		images[side] = PNG_PREFIX + Marshalls.raw_to_base64(bytes)
-		has_changed = true
-	if has_changed:
-		_account["images"] = images
-		_persist_account()
-
-
-# 每次换服（包括 A→B→A）都把已知两侧搬进目标服 pending，并让 revision 归零。
-# 未知的一侧仍留给远端快照补全。
-func _migrate_known_images() -> void:
-	var images: Dictionary = _account.get("images", {})
-	var pending: Dictionary = {}
-	var now := Time.get_ticks_msec()
-	for side in SIDES:
-		if images.has(side):
-			pending[side] = {"image": images[side], "updated_at": now}
-	_state["pending"] = pending
-	_state["revision"] = ""
-	_account["last_server"] = _server
-	_persist_state()
-	_persist_account()
-
-
-func _remember_png(side: String, bytes: PackedByteArray) -> void:
-	if bytes.is_empty():
-		return
-	_remember_side(side, PNG_PREFIX + Marshalls.raw_to_base64(bytes))
-
-
-func _remember_side(side: String, image: Variant) -> void:
-	if _account_file.is_empty():
-		return
-	if image != null and not image is String:
-		return
-	var images: Dictionary = _account.get("images", {})
-	if images.has(side) and images[side] == image:
-		return
-	images[side] = image
-	_account["images"] = images
-	_persist_account()
-
-
 func _default_state() -> Dictionary:
-	return {"revision": "", "sync_token": "", "pending": {}}
-
-
-func _default_account() -> Dictionary:
-	return {"images": {}, "last_server": ""}
-
-
-func _read_account() -> Dictionary:
-	var result := _default_account()
-	var data := _read_json(_account_file)
-	if data.is_empty():
-		return result
-	var images: Dictionary = {}
-	var stored_images: Variant = data.get("images")
-	if stored_images is Dictionary:
-		for side in SIDES:
-			if not stored_images.has(side):
-				continue
-			var image: Variant = stored_images.get(side)
-			if image != null and not image is String:
-				continue
-			images[side] = image
-	result["images"] = images
-	var last_server: Variant = data.get("last_server")
-	if last_server is String:
-		result["last_server"] = str(last_server)
-	return result
+	return {"revision": "", "pending": {}}
 
 
 func _read_state() -> Dictionary:
@@ -356,9 +283,11 @@ func _read_state() -> Dictionary:
 	var revision: Variant = data.get("revision")
 	if revision is String:
 		result["revision"] = str(revision)
-	var sync_token: Variant = data.get("sync_token")
-	if sync_token is String:
-		result["sync_token"] = str(sync_token)
+	# 丢弃历史明文，由当前登录会话重新取得凭据，绝不将明文作为认证来源。
+	if data.has("sync_token"):
+		data.erase("sync_token")
+		if _write_json(_state_path(), data, "avatar_state") != OK:
+			push_error("未能移除头像状态文件中的旧凭据。")
 	var pending: Dictionary = {}
 	var stored_pending: Variant = data.get("pending")
 	if stored_pending is Dictionary:
@@ -391,12 +320,11 @@ func _read_json(target: String) -> Dictionary:
 	return parser.data
 
 
-func _persist_state() -> Error:
-	return _write_json(_state_path(), _state, "avatar_state")
-
-
-func _persist_account() -> Error:
-	return _write_json(_account_file, _account, "avatar_account")
+func _persist_state(next: Dictionary) -> Error:
+	var error := _write_json(_state_path(), next, "avatar_state")
+	if error == OK:
+		_state = next
+	return error
 
 
 func _write_json(
@@ -404,30 +332,10 @@ func _write_json(
 ) -> Error:
 	if target.is_empty():
 		return ERR_UNCONFIGURED
-	var global_target := ProjectSettings.globalize_path(target)
-	var directory := global_target.get_base_dir()
-	var made := DirAccess.make_dir_recursive_absolute(directory)
-	if made != OK and not DirAccess.dir_exists_absolute(directory):
-		_log_state_failure(error_string(made), operation, target)
-		return made
-	var temporary := global_target + ".tmp"
-	var file := FileAccess.open(temporary, FileAccess.WRITE)
-	if file == null:
-		_log_state_failure("cannot open avatar state file", operation, target)
-		return FileAccess.get_open_error()
-	file.store_string(JSON.stringify(data))
-	file.flush()
-	var error := file.get_error()
-	file.close()
-	if error != OK:
-		DirAccess.remove_absolute(temporary)
-		_log_state_failure(error_string(error), operation, target)
-		return error
-	if DirAccess.rename_absolute(temporary, global_target) != OK:
-		DirAccess.remove_absolute(temporary)
-		_log_state_failure("cannot replace avatar state file", operation, target)
-		return ERR_FILE_CANT_WRITE
-	return OK
+	var result := AtomicFileWriter.write_text(target, JSON.stringify(data))
+	if result != OK:
+		_log_state_failure(error_string(result), operation, target)
+	return result
 
 
 func _log_state_failure(
@@ -448,35 +356,6 @@ func _log_state_failure(
 	})
 
 
-# 旧版本的单图直接改名为 user.png；改名失败才走复制，避免迁移本身丢图。
-func _migrate_legacy() -> void:
-	var legacy := _directory.path_join(LEGACY_FILE)
-	var user := _directory.path_join(USER_FILE)
-	if not FileAccess.file_exists(legacy) or FileAccess.file_exists(user):
-		return
-	var global_legacy := ProjectSettings.globalize_path(legacy)
-	var global_user := ProjectSettings.globalize_path(user)
-	var directory := global_user.get_base_dir()
-	var made := DirAccess.make_dir_recursive_absolute(directory)
-	if made != OK and not DirAccess.dir_exists_absolute(directory):
-		return
-	if DirAccess.rename_absolute(global_legacy, global_user) == OK:
-		return
-	var bytes := read_bytes(legacy)
-	if bytes.is_empty():
-		return
-	var temporary := global_user + ".tmp"
-	var file := FileAccess.open(temporary, FileAccess.WRITE)
-	if file == null:
-		return
-	file.store_buffer(bytes)
-	file.close()
-	if DirAccess.rename_absolute(temporary, global_user) == OK:
-		DirAccess.remove_absolute(global_legacy)
-	else:
-		DirAccess.remove_absolute(temporary)
-
-
 func _side_path(side: String) -> String:
 	if _directory.is_empty():
 		return ""
@@ -487,35 +366,10 @@ func _state_path() -> String:
 	return "" if _directory.is_empty() else _directory.path_join(STATE_FILE)
 
 
-func _account_file_path() -> String:
-	if _username.is_empty():
-		return ""
-	return _root.path_join(ACCOUNT_DIR).path_join(
-		_username.sha256_text() + ".json"
-	)
-
-
-func _write_side(side: String, image: Image) -> Error:
-	return _write_to(image, _side_path(side))
-
-
-# 先写临时文件再整体改名：中途失败不会留下半张头像。
-func _write_to(image: Image, target_path: String) -> Error:
-	if target_path.is_empty():
-		return ERR_UNAUTHORIZED
-	var target := ProjectSettings.globalize_path(target_path)
-	var directory := target.get_base_dir()
-	var made := DirAccess.make_dir_recursive_absolute(directory)
-	if made != OK and not DirAccess.dir_exists_absolute(directory):
-		return made
-	var temporary := target + ".tmp"
-	var error := image.save_png(temporary)
-	if error != OK:
-		return error
-	if DirAccess.rename_absolute(temporary, target) != OK:
-		DirAccess.remove_absolute(temporary)
-		return ERR_FILE_CANT_WRITE
-	return OK
+func _write_side(side: String, bytes: PackedByteArray) -> Error:
+	if bytes.is_empty():
+		return ERR_INVALID_DATA
+	return AtomicFileWriter.write_bytes(_side_path(side), bytes)
 
 
 func _failure(code: String, detail: String = "") -> Dictionary:

@@ -14,7 +14,7 @@ func _run_all() -> void:
 		_eq(rejected.get("ok", true), false, "invalid scope rejected")
 		_eq(rejected.get("code", ""), "INVALID_INPUT", "invalid scope code")
 	_check(database.open(root, SCOPE).get("ok", false), "64 hex scope opens")
-	for operation: String in ["read_latest", "save_local", "reset_scope", "close_scope"]:
+	for operation: String in ["read_latest", "save_local", "reset_scope", "clear_history", "close_scope"]:
 		var rejected: Dictionary = database.execute(operation, {"scope": OTHER_SCOPE})
 		_eq(rejected.get("ok", true), false, operation + " rejects another scope")
 		_eq(rejected.get("code", ""), "STALE_SCOPE", operation + " scope error")

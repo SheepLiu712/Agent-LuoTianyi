@@ -32,7 +32,18 @@ try {
         }
         if ($ImportOnly) { return }
 
-        & $py (Join-Path $PSScriptRoot 'check_gdscript_complexity.py')
+        Push-Location $ProjectRoot
+        $previousErrorAction = $ErrorActionPreference
+        try {
+            # unittest writes progress to stderr. Windows PowerShell treats it as NativeCommandError.
+            $ErrorActionPreference = 'Continue'
+            & $py -m unittest discover -s tests -p test_gdscript_complexity.py -v 2>&1 | ForEach-Object { "$_" }
+            if ($LASTEXITCODE -ne 0) { throw 'GDScript complexity self-test failed.' }
+        } finally {
+            $ErrorActionPreference = $previousErrorAction
+            Pop-Location
+        }
+        & $py (Join-Path $PSScriptRoot 'check_gdscript_complexity.py') --all
         if ($LASTEXITCODE -ne 0) { throw 'GDScript complexity check failed.' }
 
         $previousErrorAction = $ErrorActionPreference

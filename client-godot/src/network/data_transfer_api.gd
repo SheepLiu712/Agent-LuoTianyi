@@ -41,6 +41,7 @@ var _timeout: float
 var _in_memory_limit: int
 var _http: HTTPRequest
 var _client: HTTPClient
+var _download_requested := false
 var _is_busy := false
 var _is_cancelled := false
 var _has_emitted := false
@@ -57,6 +58,10 @@ func _init(
 	_in_memory_limit = maxi(in_memory_limit, 1)
 
 
+func was_download_requested() -> bool:
+	return _download_requested
+
+
 func export_data_async(
 	server: String,
 	token: String,
@@ -65,6 +70,7 @@ func export_data_async(
 	destination: String,
 	directory: bool = false
 ) -> Dictionary:
+	_download_requested = false
 	var prepared := _prepare(server, token)
 	if not bool(prepared.get("ok", false)):
 		return prepared
@@ -414,6 +420,7 @@ func _stream_download_async(
 	)
 	if error != OK:
 		return _download_failure(null, http, "NETWORK_ERROR", 0, error_string(error))
+	_download_requested = true
 	var responded := await _await_download_response_async(http, started)
 	if not bool(responded.get("ok", false)):
 		return responded

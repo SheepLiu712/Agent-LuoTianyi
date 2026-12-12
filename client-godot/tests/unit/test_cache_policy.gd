@@ -27,6 +27,11 @@ func _test_protected_and_lru() -> void:
 	entries.append({"path": "new.image", "category": "images", "bytes": 5, "last_used": 30})
 	entries.append({"path": "old.image", "category": "images", "bytes": 5, "last_used": 10})
 	entries.append({"path": "unknown.image", "category": "images", "bytes": 5, "last_used": 0})
+	var within: Dictionary = Policy.create_capacity_plan(entries, 19)
+	_eq(within.count, 0, "images and user audio share one budget excluding TTS and the database")
+	var over: Dictionary = Policy.create_capacity_plan(entries, 14)
+	_eq(over.files.size(), 1, "only the oldest shared entry needs eviction")
+	_eq(over.files[0].path, "old.image", "eviction ordered across both media types")
 	var plan: Dictionary = Policy.create_capacity_plan(entries, 0)
 	var files: Array[Dictionary] = []
 	files.assign(plan.get("files", []))

@@ -8,18 +8,18 @@
 | --- | --- | --- | ---: |
 | L0 | `scripts/check.ps1 -ImportOnly` | 静态解析与资源导入，发现脚本、依赖或资源加载错误 | 不计入行为用例 |
 | L1 | `unit` | 纯逻辑、地址与路径规则、可靠发件箱、时间与协议数据 | 10 |
-| L2 | `storage` | SQLite schema、迁移、账号隔离、消息与媒体缓存 | 7 |
-| L3 | `session` | 发送前持久化、回执、回复节奏、音频错误、历史与模型流 | 8 |
+| L2 | `storage` | SQLite 数据库结构、迁移、账号隔离、头像保存、消息与媒体缓存 | 9 |
+| L3 | `session` | 发送前持久化、回执、回复节奏、音频错误、导出重连、历史补取与模型流 | 9 |
 | L4 | `contract` | 本机 HTTP、WebSocket、SSE、TLS 与认证契约 | 5 |
 | L5 | `scenes` | 场景实例化、设置页、主题资源与离线预览启动 | 4 |
 
-当前基线为 **34 例（10 / 7 / 8 / 5 / 4）**，已有本地全绿实测约 75 秒；耗时随机器与导入缓存变化，不是性能门槛。runner 按测试脚本计数，脚本内可以包含多个断言。
+当前基线为 **37 例（10 / 9 / 9 / 5 / 4）**；耗时随机器与导入缓存变化，不是性能门槛。runner 按测试脚本计数，脚本内可以包含多个断言。
 
 PR 门禁只覆盖 L0–L5。CI 先完成冷导入，再运行 `check.ps1 -SkipImport -Group all`，避免重复导入。L6 的 GPU 截图回归、导出 EXE 启动、真实 FastAPI E2E、真实账号和付费模型验证均不进入 PR 门禁。L5 的 headless 通过不能替代这些验证。
 
 ## 本地运行
 
-首次运行先准备 Godot 4.7.1 standard 和 Python（CI 使用 Python 3.12）。contract 需要已安装 `cryptography`；安装依赖属于环境准备，测试执行期间不下载包、不访问外网。
+首次运行先准备 Godot 4.7.1 standard 和 Python（CI 使用 Python 3.12）。在客户端目录运行 `python -m pip install -r requirements-dev.txt`，安装协议测试与脚本复杂度检查依赖；安装依赖属于环境准备，测试执行期间不下载包、不访问外网。
 
 在仓库根目录运行完整检查，包含导入与 L1–L5：
 
@@ -82,7 +82,7 @@ runner 默认单脚本超时 60 秒、整次运行预算 180 秒，可通过 `--
 2. 日志至少有一行以 `PASS <case>` 开头。
 3. 日志没有 `FAIL `、`SCRIPT ERROR`、`Parse Error`、`ERROR:`。
 
-发现 0 个用例同样判失败。成功脚本汇总为 `RESULT ... status=PASS`；末尾 `TOTAL cases=34 pass=34 fail=0` 表示当前全量基线通过。不能只看进程正常退出或最后一条 PASS。
+发现 0 个用例同样判失败。成功脚本汇总为 `RESULT ... status=PASS`；末尾 `TOTAL cases=37 pass=37 fail=0` 表示当前全量基线通过。不能只看进程正常退出或最后一条 PASS。
 
 ## contract 夹具与环境变量
 
@@ -169,8 +169,8 @@ tests/
   support/       # SceneTree harness、fake transport、自检失败用例
   fixtures/      # 本机 HTTP / WS / SSE / TLS 夹具
   unit/          # L1：10 例
-  storage/       # L2：7 例
-  session/       # L3：8 例
+  storage/       # L2：9 例
+  session/       # L3：9 例
   contract/      # L4：5 例
   scenes/        # L5：4 例
 ```

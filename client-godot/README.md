@@ -23,7 +23,7 @@ AgentLuo 的独立 Windows x64 桌面客户端，基于 Godot 4.7.1 与 GDScript
 2. 在 Godot 项目管理器中导入 `client-godot/project.godot`。
 3. 等待首次资源导入完成后运行主场景（`scenes/main.tscn`）。
 
-客户端运行数据默认写入 `%APPDATA%\AgentLuo-Godot`，不写入安装目录或工程目录。
+客户端运行数据默认写入 `%APPDATA%\AgentLuo-Desktop`，不写入安装目录或工程目录。
 
 ## 构建与单文件打包
 
@@ -48,9 +48,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 默认产物输出到 `dist/agentluo-<版本>/` 与 `artifacts/agentluo-<版本>.zip`。目标版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出先写入临时目录，检查通过后再原子移动。
 
-完整发布目录必须包含：`agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 与 `libgdsqlite.windows.template_release.x86_64.dll`。构建脚本仅断言 `agentluo.exe` 与 `agentluo.pck`，三个 DLL 由导出预设自动带入，发布前请按清单核对。
+完整发布目录必须包含：`agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 与 `libgdsqlite.windows.template_release.x86_64.dll`。构建脚本会核对启动程序、资源包、三个动态链接库、许可证和发布说明。
 
-脚本中的 `--headless --quit-after 3` 仅验证程序可启动，不代表界面渲染、GPU 或实机交互正常。
+目录和单文件启动检查使用隔离目录，等待子进程结束，检查退出码、引擎错误和首帧就绪标记。图形渲染与窗口交互需要在桌面环境另行验证。
 
 ### 生成单文件 EXE
 
@@ -61,14 +61,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -
 脚本基于 `scripts/single-launcher/Launcher.cs` 将已有的 `dist/agentluo-<版本>` 打包为自解压单文件 EXE（默认输出到桌面）：
 - 首次启动解压至 `%LOCALAPPDATA%\AgentLuo-Single\<版本号-构建时间>` 后拉起 `agentluo.exe`。
 - 启动后自动清理未运行的其他版本目录（含未完成解压的残留）；正在运行或被占用的旧目录留待后续启动清理。
-- 用户数据始终保存在 `%APPDATA%\AgentLuo-Godot`，不参与清理。
+- 用户数据始终保存在 `%APPDATA%\AgentLuo-Desktop`，不参与清理。
 - 常用参数：`-Build`（先调用 `build.ps1`）、`-BuildDirectory <目录>`、`-OutputDirectory <目录>`、`-SkipRunCheck`。
+
+## 主题配色
+
+设置页提供七套内置配色。[主题接口](src/ui/appearance_theme.gd)提供注册、读取和保存自定义配色的开发接口。客户端启动时读取用户目录中的 custom_palettes.json。设置页尚无自定义配色编辑器。
 
 ## 测试与静态门禁
 
 在仓库根目录执行冷导入与全量自动化回归：
 
 ```powershell
+python -m pip install -r client-godot/requirements-dev.txt
 client-godot/scripts/check.ps1 -Godot D:\godot\godot4.7.1\godot.exe -Group all
 ```
 
@@ -79,10 +84,11 @@ client-godot/scripts/check.ps1 -Godot D:\godot\godot4.7.1\godot.exe -Group all
 python tests/run_tests.py --godot D:\godot\godot4.7.1\godot.exe --group all
 
 # GDScript 圈复杂度门禁（单函数上限 15）
-python scripts/check_gdscript_complexity.py
+python -m unittest discover -s tests -p test_gdscript_complexity.py
+python scripts/check_gdscript_complexity.py --all
 ```
 
-- **PR 自动化门禁**：覆盖 L0 静态/冷导入、L1–L5 行为回归（共 34 个脚本：`unit` 10 / `storage` 7 / `session` 8 / `contract` 5 / `scenes` 4）、GDScript 圈复杂度检查（≤ 15）与文档离线链接校验。
+- **PR 自动化门禁**：覆盖 L0 静态/冷导入、L1–L5 行为回归（`unit`、`storage`、`session`、`contract`、`scenes` 五组，脚本数量以检查日志为准）、GDScript 圈复杂度检查（≤ 15）与文档离线链接校验。
 - **隔离边界**：`contract` 测试仅连接 `127.0.0.1` 本地夹具，每次运行使用独立临时用户数据目录，不访问外网或真实账号。
 - 详细分组、单脚本执行、自检必红、JUnit 输出与 L6 手工验收说明见 [自动化测试说明](tests/README.md)。
 
@@ -163,7 +169,7 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 | `src/logging/` | 四域结构化 JSONL 日志、自动脱敏、轮转保错、引擎日志接管与诊断 |
 | `src/network/` | HTTP / WebSocket / SSE 传输、TLS、可靠发件箱与各业务 API |
 | `src/session/` | 账号、聊天、历史同步、消息投递、动态、模型执行、迁移与缓存控制器 |
-| `src/storage/` | SQLite 历史与动态仓储（schema 100–103）、文件缓存、原子写入与凭据存储 |
+| `src/storage/` | SQLite 历史与动态仓储（结构版本 103）、文件缓存、原子写入与凭据存储 |
 | `src/media/` | 图片校验与解码、TTS 与用户语音播放、流式波形与原生解码封装 |
 | `src/avatar/` | Live2D 角色驱动、构图、表情、口型与触摸反馈 |
 | `src/platform/` | Windows 窗口、文件选择、输入法、DPAPI/RSA 与运行时端口适配 |
@@ -182,7 +188,7 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 
 ## 本地数据与缓存策略
 
-默认数据根目录为 `%APPDATA%\AgentLuo-Godot`：
+默认数据根目录为 `%APPDATA%\AgentLuo-Desktop`：
 
 | 路径 | 内容 |
 | --- | --- |
@@ -197,7 +203,7 @@ New-Item -ItemType Junction -Path .\native\godot-cpp -Value '<真实 godot-cpp �
 | `window_layout.cfg` | 界面设置与主窗口分隔布局 |
 | `window-geometry.cfg`、`dynamics-window.cfg` | 主窗口与动态窗口位置及尺寸 |
 
-- **缓存治理**：聊天历史以服务端为真实数据源，本地 SQLite 支持离线展示与分页；语音和图片缓存按服务器与账号隔离，单账号默认上限 256 MiB、单条上限 16 MiB，按修改时间淘汰，可在设置页按天数手动清理语音缓存。
+- **缓存治理**。用户语音和图片按服务器、用户标识和角色隔离，共享默认 512 MiB 的容量上限。超限时优先删除最久未使用的文件。角色合成语音不计入限额，清理时保留角色语音和正在播放的用户语音。 设置页支持按 1、3、6 个自然月或全部范围清理媒体。单独选择“清理全部本地缓存”并确认后，还会清除已确认的本地消息和历史同步范围，保留待发消息、动态和设置。聊天历史从服务端重新同步。
 - **迁移临时文件安全**：数据导出下载、目录解包暂存与文件替换备份统一使用 `Crypto` 生成的 32 位随机 hex 同目录临时名称（`<基名>.lty-tmp.<32位hex><后缀>`），分配前检查冲突且绝不删除用户原有的 `.part` / `.bak` / `.part-dir` 同名文件。
 
 ## 平台边界

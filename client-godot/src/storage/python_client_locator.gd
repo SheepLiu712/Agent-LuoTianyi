@@ -21,9 +21,9 @@ const CACHE_DATABASE := "cache.db"
 const CACHE_MEDIA_RELATIVE := "media"
 const CACHE_APPLICATION := "AgentLuo"
 const CACHE_VARIANT := "desktop-cache"
-const CACHE_AUDIO_EXTENSIONS: Array[String] = ["wav", "m4a"]
-const CACHE_IMAGE_EXTENSIONS: Array[String] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"]
-const CACHE_PURPOSES: Array[String] = ["image", "user_audio", "assistant_tts"]
+const CACHE_AUDIO_EXTENSIONS: Array[String] = ["wav"]
+const CACHE_IMAGE_EXTENSIONS: Array[String] = ["bin", "png", "jpg", "jpeg", "webp", "gif", "bmp"]
+const CACHE_PURPOSES: Array[String] = ["image", "assistant_tts"]
 const CACHE_COPY_SUFFIXES: Array[String] = ["", "-wal", "-shm"]
 
 ## Python `json.dumps` 转义所需的字符边界；提前初始化，避免工作线程首次调用竞态。
@@ -64,11 +64,13 @@ static func inspect_target(path: String, session: Dictionary = {}) -> Dictionary
 	var root := _normalize_root(path)
 	if root.is_empty() or not DirAccess.dir_exists_absolute(root):
 		return _result(false, "TARGET_MISSING", {"root": root})
+	var cache_root := _resolve_cache_root(path, session)
+	if not cache_root.is_empty() and cache_root.get_file() == _session_digest(session):
+		return _cache_result(cache_root, session)
 	if bool(_fingerprint(root).get("ok", false)):
 		return _legacy_result(root)
-	var cache_root := _resolve_cache_root(path, session)
 	if not cache_root.is_empty():
-		return _cache_result(cache_root, session)
+		return _result(false, "ACCOUNT_MISMATCH", {"root": cache_root})
 	return _result(false, "TARGET_INVALID", {"root": root})
 
 
@@ -84,35 +86,6 @@ static func build_audio_index(directory: String) -> Dictionary:
 		if is_uuid(id):
 			entries[id.to_lower()] = directory.path_join(name)
 	return entries
-
-
-## 只收能按消息 UUID 对齐、且 Godot 可解码的历史图片。
-static func build_image_index(directory: String) -> Dictionary:
-	var data := _scan_images(directory)
-	var index: Dictionary = data.get("index", {})
-	return index
-
-
-static func find_audio(directory: String, id: String) -> String:
-	if not is_uuid(id):
-		return ""
-	for candidate in [id, id.to_lower()]:
-		var path := directory.path_join(candidate + ".wav")
-		if FileAccess.file_exists(path):
-			return path
-	return ""
-
-
-static func find_image(directory: String, id: String) -> String:
-	if not is_uuid(id):
-		return ""
-	for candidate in [id, id.to_lower()]:
-		for extension in IMAGE_EXTENSIONS:
-			for suffix in [extension, extension.to_upper()]:
-				var path := directory.path_join(candidate + "." + suffix)
-				if FileAccess.file_exists(path):
-					return path
-	return ""
 
 
 ## 只读账号字段：不回传 token，也不触碰 DPAPI 密文。
@@ -214,18 +187,11 @@ static func _cache_result(root: String, session: Dictionary) -> Dictionary:
 		return _result(false, str(snapshot.get("code", "SOURCE_UNREADABLE")), {
 			"root": root, "cache": true,
 		})
-	var expected := _session_digest(session)
-	var scope_mismatch := (
-		not expected.is_empty()
-		and root.get_file().to_lower() != expected.to_lower()
-	)
-	var account: Dictionary = {"username": "", "server_url": "", "available": false}
-	if not scope_mismatch and session.get("username") is String:
-		account = {
-			"username": str(session.get("username", "")),
-			"server_url": str(session.get("server", "")),
-			"available": true,
-		}
+	var account := {
+		"username": str(session.get("username", "")),
+		"server_url": str(session.get("server", "")),
+		"available": true,
+	}
 	var audio_index: Dictionary = snapshot.get("audio_index", {})
 	var image_index: Dictionary = snapshot.get("image_index", {})
 	return {
@@ -236,9 +202,8 @@ static func _cache_result(root: String, session: Dictionary) -> Dictionary:
 		"audio_count": audio_index.size(),
 		"image_count": image_index.size(),
 		"unmatched_count": int(snapshot.get("unmatched_count", 0)),
-		"audio_index": audio_index, "image_index": image_index,
+		"audio_index": audio_index, "image_index": image_index, "history_epoch": snapshot.get("history_epoch", ""),
 		"account": account,
-		"cache_scope_mismatch": scope_mismatch,
 	}
 
 
@@ -361,6 +326,7 @@ static func _read_cache_copy(temporary: String, media_root: String) -> Dictionar
 			unmatched += _cache_row_store(row, source, epoch, images, audio, fallback_tts)
 	_apply_fallback_audio(db, fallback_tts, audio)
 	db.close_db()
+	empty["history_epoch"] = epoch
 	empty["audio_index"] = audio
 	empty["image_index"] = images
 	empty["unmatched_count"] = unmatched
@@ -412,8 +378,7 @@ static func _cache_row_store(
 	if purpose == "image":
 		images[uuid.to_lower()] = resolved
 		return 0
-	if purpose == "assistant_tts" or not audio.has(uuid.to_lower()):
-		audio[uuid.to_lower()] = resolved
+	audio[uuid.to_lower()] = resolved
 	return 0
 
 

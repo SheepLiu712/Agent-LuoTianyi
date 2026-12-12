@@ -15,6 +15,31 @@ const LOCAL_EDITS: Dictionary[String, Dictionary] = {
 	"advanced_settings_page": {"key": "debug_log_enabled", "value": true},
 }
 
+class AvatarServer:
+	extends "res://src/network/avatar_api.gd"
+	var sides := {"user": null, "agent": null}
+	var uploads: Array[String] = []
+	var offline := false
+
+	func _init() -> void:
+		super(3.0, null)
+
+	func fetch_async(_session: Dictionary, _revision: String = "", _token: String = "") -> Dictionary:
+		return sides.merged({"ok": true, "revision": "r1"})
+
+	func put_image_async(_session: Dictionary, side: String, image: String, _token: String = "") -> Dictionary:
+		uploads.append(side)
+		if offline:
+			return {"ok": false, "code": "NETWORK_ERROR"}
+		sides[side] = image
+		return fetch_async({})
+
+	func clear_image_async(_session: Dictionary, side: String, _token: String = "") -> Dictionary:
+		sides[side] = null
+		return fetch_async({})
+
+
+var _cleanup_requests: Array[bool] = []
 var _preferences: ClientPreferences
 var _store: SettingsStore
 var _settings_path: String = ""
@@ -61,12 +86,35 @@ func _check_page(filename: String) -> void:
 		_check(capacity != null, "storage capacity dropdown resolves")
 		if capacity != null:
 			capacity.emit_signal("activated", "256")
-			_eq(_preferences.get_value("cache_limit_mib"), 256, "storage capacity UI saves preference")
+			var scope := _settings_path.get_base_dir().get_file()
+			var reopened: SettingsStore = SettingsStore.new(_settings_path)
+			_eq(reopened.load_settings(), OK, "reopen saved limits")
+			_eq(CacheController.capacity_for(reopened, scope), 256, "storage capacity persists")
+			_eq(CacheController.capacity_for(reopened, "other"), 512, "another account keeps its own limit")
+		await _confirm_cleanup(page, "%ClearCache", [])
+		await _confirm_cleanup(page, "%ClearAllCache", [false])
+		_eq(_cleanup_requests, [false, true], "only full cleanup requests a history reset")
 	elif id in ["preferences_page", "model_page"]:
 		_check(not bool(page.call("is_dirty")), id + " offline clean state")
 		_check(bool(await page.call("flush_pending_changes_async")), id + " offline flush")
 	page.queue_free()
 	await _frames(2)
+
+
+func _cleanup(scope: String, clear_history: bool) -> Error:
+	_eq(scope, _settings_path.get_base_dir().get_file(), "cleanup stays in current scope")
+	_cleanup_requests.append(clear_history)
+	return OK
+
+
+func _confirm_cleanup(page: Node, button: String, previous: Array) -> void:
+	page.get_node(button).emit_signal("pressed")
+	var dialog := page.get_node("%ClearDialog") as Window
+	_check(dialog.visible, "cleanup requires confirmation")
+	_eq(_cleanup_requests, previous, "preview does not clear data")
+	dialog.hide()
+	dialog.emit_signal("confirmed")
+	await _frames(3)
 
 
 func _configure_page(page: Node, id: String) -> void:
@@ -80,10 +128,10 @@ func _configure_page(page: Node, id: String) -> void:
 			page.call("set_account_session", null)
 		"storage_settings_page":
 			var controller: CacheController = CacheController.new(null)
-			controller.set_personalization(_preferences, Callable(), Callable(), Callable(), Callable())
+			controller.set_personalization(Callable(), Callable(), Callable(), Callable())
 			page.call("set_cache_controller", controller)
 			var directory: String = _settings_path.get_base_dir()
-			page.call("setup", Callable(), null, directory, null, directory, _store)
+			page.call("setup", _cleanup, null, directory, null, directory, _store, directory.get_file())
 			page.call("setup_storage_controls", _preferences)
 		"data_transfer_page":
 			page.call("setup_transfer", null)
@@ -133,6 +181,7 @@ func _check_window() -> void:
 	root.add_child(window)
 	await _frames(3)
 	_check(window.is_node_ready(), "settings window ready")
+	await _check_avatar_editor(window)
 	var chat: SettingsPage = window.get_node_or_null("%ChatSettingsPage") as SettingsPage
 	_check(chat != null, "window chat page resolves")
 	if chat != null:
@@ -144,3 +193,50 @@ func _check_window() -> void:
 	_check(not window.is_dirty() and not window.is_saving(), "window flush settled")
 	window.queue_free()
 	await _frames(3)
+
+
+func _check_avatar_editor(window: SettingsWindow) -> void:
+	var directory := _temp_dir("avatar-editor")
+	var logger := preload("res://src/logging/client_log.gd").new(directory.path_join("logs"))
+	var store := preload("res://src/storage/avatar_store.gd").new(directory, logger)
+	var server := AvatarServer.new()
+	var sync := preload("res://src/session/avatar_sync.gd").new(store, logger, server)
+	root.add_child(sync)
+	sync.start({"server": "https://example.test", "username": "test", "user_id": "account", "message_token": "test"})
+	window.set_avatar_source(sync)
+	await _frames(2)
+	var page := window.get_node("%ProfilePage")
+	var bubble := preload("res://scenes/ui/chat/message_bubble.tscn").instantiate()
+	root.add_child(bubble)
+	bubble.connect("avatar_edit_requested", window.edit_avatar)
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	var image := Image.create(32, 32, false, Image.FORMAT_RGB8)
+	image.fill(Color.BLUE)
+	server.sides.agent = "data:image/png;base64," + Marshalls.raw_to_base64(image.save_png_to_buffer())
+	bubble.call("configure", {"role": "assistant", "type": "text", "text": "reply"})
+	bubble.get_node("%Avatar").emit_signal("gui_input", click)
+	_check(page.get_node("%AgentAvatar").button_pressed, "reply avatar opens character editor")
+	_check(sync.has_custom("agent"), "opening editor refreshes remote avatar")
+	page.get_node("%ResetButton").emit_signal("pressed")
+	await _frames(2)
+	_check(server.sides.agent == null, "reset removes the remote agent avatar")
+	bubble.call("configure", {"role": "user", "type": "text", "text": "hello"})
+	bubble.get_node("%Avatar").emit_signal("gui_input", click)
+	_check(page.get_node("%MyAvatar").button_pressed, "outgoing avatar opens user editor")
+	server.offline = true
+	_check(sync.apply_image(image, "user").ok, "save local avatar while offline")
+	await _frames(2)
+	_check(store.has_pending("user"), "failed upload preserves user edit")
+	sync.set_foreground(false)
+	server.offline = false
+	sync.set_foreground(true)
+	await _frames(2)
+	_check(not store.has_pending("user") and server.sides.user != null, "foreground retries pending user edit")
+	_check(server.sides.agent == null, "user upload leaves the other side unchanged")
+	window.set_avatar_source(null)
+	bubble.free()
+	sync.stop()
+	sync.free()
+	logger.finish()

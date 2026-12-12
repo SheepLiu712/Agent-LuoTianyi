@@ -2,6 +2,8 @@ extends "res://src/storage/python_media_migration_port.gd"
 ## Python 媒体导入：用户选定 exe / 目录后，只读扫描并把 UUID 对齐的
 ## 语音与历史图片复制进当前账号缓存。文本历史仍由服务端提供。
 
+const AccountScope = preload("res://src/domain/account_scope.gd")
+const CachePolicy = preload("res://src/storage/cache_policy.gd")
 const Locator = preload("res://src/storage/python_client_locator.gd")
 const AudioImport = preload("res://src/storage/python_audio_importer.gd")
 const ImageImport = preload("res://src/storage/python_image_importer.gd")
@@ -10,32 +12,27 @@ const Schema = preload("res://src/logging/log_schema.gd")
 const LogEvents = preload("res://src/logging/log_events.gd")
 const ServerAddress = preload("res://src/domain/server_address.gd")
 
-const SETTINGS_SECTION := "migration"
-const SETTINGS_KEY := "python_client_path"
 const REPORT_MS := 150
 const JOB_KIND_AUDIO := "audio"
 const JOB_KIND_IMAGE := "image"
 const LOG_SCOPE_FILE := "file"
 const LOG_CATEGORY_STORAGE := "storage"
-const LOG_CATEGORY_BUSINESS := "business"
 const LOG_LEVEL_INFO := "INFO"
 const LOG_LEVEL_WARN := "WARN"
 
 var _audio_directory := Callable()
 var _images_directory := Callable()
 var _scope := Callable()
-var _settings: Resource
 var _logger: RefCounted
 
 var _target_path := ""
-var _loaded := false
-var _dirs_checked := false
 var _scan_result: Dictionary = {}
-var _audio_dir := ""
-var _images_dir := ""
 var _audio_entries: Dictionary = {}
 var _image_entries: Dictionary = {}
 var _source_hash := ""
+var _scan_scope := ""
+var _skipped_images := 0
+var _skipped_audio := 0
 var _mismatch := false
 
 var _jobs: Array[Dictionary] = []
@@ -57,7 +54,6 @@ var _audio_total := 0
 var _audio_done := 0
 var _image_total := 0
 var _image_done := 0
-var _seen: Dictionary = {}
 var _last_report := 0
 var _last_done := 0
 
@@ -73,10 +69,6 @@ func _process(_delta: float) -> void:
 
 func _exit_tree() -> void:
 	stop()
-
-
-func set_settings(store: Resource) -> void:
-	_settings = store
 
 
 func set_scope_provider(provider: Callable) -> void:
@@ -95,11 +87,9 @@ func set_logger(logger: RefCounted) -> void:
 
 func set_target(path: String) -> Dictionary:
 	_target_path = path.strip_edges()
-	_loaded = true
 	_scan_result = Locator.inspect_target(_target_path, _current_session())
 	if bool(_scan_result.get("ok", false)):
 		_apply_scan(_scan_result)
-		_save_path(_target_path)
 	else:
 		_reset_scan_state()
 		_mark_no_import_state(_scan_result)
@@ -108,7 +98,6 @@ func set_target(path: String) -> Dictionary:
 
 
 func scan() -> Dictionary:
-	_ensure_loaded()
 	if _target_path.is_empty():
 		_scan_result = _empty_import_scan()
 		return _scan_result
@@ -123,60 +112,37 @@ func scan() -> Dictionary:
 
 
 func get_target_path() -> String:
-	_ensure_loaded()
 	return _target_path
-
-
-func get_images_directory() -> String:
-	_ensure_dirs()
-	return (
-		_images_dir
-		if not _images_dir.is_empty() and DirAccess.dir_exists_absolute(_images_dir)
-		else ""
-	)
 
 
 func request_import() -> void:
 	if is_busy():
 		return
-	_ensure_dirs()
 	if not bool(_scan_result.get("ok", false)):
 		_finish(RunMode.UNAVAILABLE, str(_scan_result.get("code", "TARGET_MISSING")))
 		return
-	if (
-		bool(_scan_result.get("cache", false))
-		and bool(_scan_result.get("cache_scope_mismatch", false))
-	):
+	var session := _current_session()
+	if _mismatch or _scan_scope.is_empty() or _scan_scope != AccountScope.cache_key(session):
 		_finish(RunMode.UNAVAILABLE, "ACCOUNT_MISMATCH")
 		return
 	if _cache_audio().is_empty() and _cache_images().is_empty():
 		_finish(RunMode.UNAVAILABLE, "STORAGE_UNAVAILABLE")
 		return
+	# 确认前可能清理了历史或替换了归档，不能沿用选择目录时的校验结果。
+	_filter_verified(_scan_result, session)
 	_reset_run(RunMode.BULK)
-	_seen.clear()
+	_skipped = _skipped_audio + _skipped_images
+	_audio_done = _skipped_audio
+	_image_done = _skipped_images
+	_done = _skipped
+	_total = _done
 	_queue_audio()
 	_queue_images()
-	if _total == 0:
-		_finish(RunMode.DONE, "SOURCE_EMPTY")
+	_audio_total += _skipped_audio
+	_image_total += _skipped_images
+	if _total == _done:
+		_finish(RunMode.DONE, "SOURCE_EMPTY" if _total == 0 else "")
 		return
-	_start_worker()
-	_report()
-
-
-## 只处理刚进入视野的语音 id；图片在 history_image_cache 中按需兜底。
-func request_ids(ids: Array[String]) -> void:
-	if ids.is_empty() or is_busy():
-		return
-	_ensure_dirs()
-	if not bool(_scan_result.get("ok", false)) or _audio_dir.is_empty():
-		return
-	if not _allows_incremental(_cache_audio()):
-		return
-	var queued := _queue_requested(ids)
-	if queued == 0:
-		return
-	_audio_total += queued
-	_mode = RunMode.INCREMENTAL
 	_start_worker()
 	_report()
 
@@ -202,7 +168,7 @@ func get_state() -> Dictionary:
 
 
 func is_busy() -> bool:
-	return _mode in [RunMode.BULK, RunMode.INCREMENTAL] and _done < _total
+	return _mode == RunMode.BULK and _done < _total
 
 
 func stop() -> void:
@@ -220,76 +186,91 @@ func stop() -> void:
 		_jobs.clear()
 		_results.clear()
 		_mutex.unlock()
-	_seen.clear()
+	_reset_scan_state()
+	_scan_result = {}
+	_target_path = ""
 	_reset_run(RunMode.IDLE)
 	if was_running:
 		_report()
 
 
-func _ensure_loaded() -> void:
-	if _loaded:
-		return
-	_loaded = true
-	if _settings != null:
-		var stored: Variant = _settings.get_value(SETTINGS_SECTION, SETTINGS_KEY, "")
-		if stored is String:
-			_target_path = str(stored).strip_edges()
-
-
-func _ensure_dirs() -> void:
-	_ensure_loaded()
-	if _dirs_checked:
-		return
-	_dirs_checked = true
-	if _target_path.is_empty():
-		return
-	var result := Locator.inspect_target(_target_path, _current_session())
-	_scan_result = result
-	if bool(result.get("ok", false)):
-		_apply_scan(result)
-	else:
-		_reset_scan_state()
-		_mark_no_import_state(_scan_result)
-
-
 func _reset_scan_state() -> void:
-	_audio_dir = ""
-	_images_dir = ""
 	_audio_entries.clear()
 	_image_entries.clear()
 	_source_hash = ""
+	_scan_scope = ""
 	_mismatch = false
-	_seen.clear()
 
 
 func _apply_scan(result: Dictionary) -> void:
-	var next_hash := str(result.get("root", "")).to_lower().sha256_text()
-	if next_hash != _source_hash:
-		_seen.clear()
-	_audio_dir = str(result.get("audio_dir", ""))
-	_images_dir = str(result.get("images_dir", ""))
-	var audio_entries: Variant = result.get("audio_index")
-	var image_entries: Variant = result.get("image_index")
-	if audio_entries is Dictionary:
-		_audio_entries = audio_entries.duplicate()
-	else:
-		_audio_entries = Locator.build_audio_index(_audio_dir)
-	if image_entries is Dictionary:
-		_image_entries = image_entries.duplicate()
-	else:
-		_image_entries = Locator.build_image_index(_images_dir)
-	_source_hash = next_hash
-	_mismatch = (
-		bool(result.get("cache_scope_mismatch", false))
-		or _accounts_differ(result.get("account", {}))
-	)
+	_source_hash = str(result.get("root", "")).to_lower().sha256_text()
+	var session := _current_session()
+	_scan_scope = AccountScope.cache_key(session)
+	_filter_verified(result, session)
+	_mismatch = _accounts_differ(result.get("account", {}))
 	result.merge(_import_state(result), true)
+
+
+# 旧索引和文件名只提供候选项。正式历史只查本机已同步的消息，待发和未下载的历史不能证明归属。
+func _filter_verified(result: Dictionary, session: Dictionary) -> void:
+	var audio: Dictionary = result.audio_index
+	var images: Dictionary = result.image_index
+	var candidates := audio.duplicate()
+	candidates.merge(images)
+	var epoch := str(session.get("history_epoch", ""))
+	var matches := _verified_messages(session, epoch, candidates.keys())
+	_audio_entries.clear()
+	_image_entries.clear()
+	for id: String in matches:
+		if audio.has(id) and matches[id].role == "agent":
+			_audio_entries[id] = audio[id]
+		if images.has(id) and matches[id].image and result.get("history_epoch", epoch) == epoch:
+			_image_entries[id] = images[id]
+	_skipped_images = images.size() - _image_entries.size()
+	_skipped_audio = audio.size() - _audio_entries.size()
+	result["unverified_count"] = _skipped_images + _skipped_audio
+
+
+func _verified_messages(session: Dictionary, epoch: String, ids: Array) -> Dictionary:
+	var root := str(session.get("history_root", ""))
+	if root.is_empty() or _scan_scope.is_empty() or epoch.is_empty() or ids.is_empty():
+		return {}
+	var path := root.path_join(_scan_scope).path_join("history.db")
+	if not FileAccess.file_exists(path):
+		return {}
+	var identity := [
+		_scan_scope, session.user_id, session.get("character_id", AccountScope.Character.DEFAULT_ID), epoch,
+	]
+	var result := CachePolicy.query_read_only(path, _query_messages.bind(identity, ids))
+	if not result.ok:
+		push_error("无法核实旧媒体所属历史：" + str(result.code))
+		return {}
+	return result.data
+
+
+static func _query_messages(db: CachePolicy.Access, identity: Array, ids: Array) -> Dictionary:
+	const QUERY := """
+SELECT m.id, m.role, (m.kind='image' AND mm.purpose IS NOT NULL) AS image
+FROM messages m JOIN sync_state s USING (user_id,character_id,history_epoch)
+LEFT JOIN message_media mm ON mm.message_id=m.id AND mm.purpose='image'
+WHERE s.scope_key=? AND s.user_id=? AND s.character_id=? AND s.history_epoch=? AND m.id IN (%s)
+"""
+	# 分批绑定，约束每次查询的参数数量。
+	var matches := {}
+	for start in range(0, ids.size(), 400):
+		var batch := ids.slice(start, start + 400)
+		var result := db.query(QUERY % ("?,".repeat(batch.size() - 1) + "?"), identity + batch)
+		if not result.ok:
+			return result
+		for row: Dictionary in result.data.rows:
+			matches[row.id] = row
+	return CachePolicy.Access.make_success(matches)
 
 
 func _import_state(result: Dictionary) -> Dictionary:
 	var cache := _cache_audio()
 	var has_previous := _has_previous_import(cache)
-	var scoped_out := bool(result.get("cache_scope_mismatch", false))
+	var scoped_out := _mismatch
 	var pending_audio := 0 if scoped_out else _pending_audio_count()
 	var pending_images := 0 if scoped_out else _pending_image_count()
 	var total := int(result.get("audio_count", 0)) + int(result.get("image_count", 0))
@@ -297,7 +278,9 @@ func _import_state(result: Dictionary) -> Dictionary:
 		"has_previous_import": has_previous,
 		"pending_audio_count": pending_audio,
 		"pending_image_count": pending_images,
-		"already_imported": has_previous and pending_audio + pending_images == 0 and total > 0,
+		"already_imported": (
+			has_previous and pending_audio + pending_images == 0 and total > 0 and result.unverified_count == 0
+		),
 	}
 
 
@@ -380,7 +363,6 @@ func _queue_audio() -> void:
 			entries[id] = _audio_entries[id]
 	_audio_total = entries.size()
 	for id in entries:
-		_seen["audio:" + str(id)] = true
 		_enqueue(JOB_KIND_AUDIO, str(id), str(entries[id]), cache)
 
 
@@ -391,26 +373,7 @@ func _queue_images() -> void:
 	var entries := _image_entries
 	_image_total = entries.size()
 	for id in entries:
-		_seen["image:" + str(id)] = true
 		_enqueue(JOB_KIND_IMAGE, str(id), str(entries[id]), cache)
-
-
-func _queue_requested(ids: Array[String]) -> int:
-	var cache := _cache_audio()
-	var queued := 0
-	for value in ids:
-		var id := str(value)
-		if id.is_empty() or _seen.has("audio:" + id) or not Locator.is_uuid(id):
-			continue
-		var source := str(_audio_entries.get(id, ""))
-		if source.is_empty():
-			source = Locator.find_audio(_audio_dir, id)
-		if source.is_empty() or source.get_extension().to_lower() != "wav":
-			continue
-		_seen["audio:" + id] = true
-		_enqueue(JOB_KIND_AUDIO, id, source, cache)
-		queued += 1
-	return queued
 
 
 func _start_worker() -> void:
@@ -560,26 +523,12 @@ func _finish(mode: int, code: String) -> void:
 	_report()
 
 
-## 全量导入成功后仍允许后续按需补入新语音：marker 只表示「曾经完成过」，
-## 不能当成「以后永远不再导入」的闸门。
-func _allows_incremental(cache: String) -> bool:
-	return not cache.is_empty() and _mode != RunMode.BULK
-
-
 func _cache_audio() -> String:
 	return str(_audio_directory.call()) if _audio_directory.is_valid() else ""
 
 
 func _cache_images() -> String:
 	return str(_images_directory.call()) if _images_directory.is_valid() else ""
-
-
-func _save_path(path: String) -> void:
-	if _settings == null:
-		return
-	_settings.set_value(SETTINGS_SECTION, SETTINGS_KEY, path)
-	if _settings.save_settings() != OK:
-		_log_warning("SETTINGS_SAVE_FAILED")
 
 
 func _log_scan(outcome: String) -> void:
@@ -605,17 +554,6 @@ func _log_scan(outcome: String) -> void:
 		"level": LOG_LEVEL_INFO if success else LOG_LEVEL_WARN,
 	}
 	_logger.record_as(LOG_CATEGORY_STORAGE, event, fields)
-
-
-func _log_warning(code: String) -> void:
-	if _logger == null:
-		return
-	_logger.record_as(LOG_CATEGORY_BUSINESS, "settings_save_failed", {
-		"code": code,
-		"detail": "Python 客户端路径保存失败",
-		"phase": Schema.PHASE_FAILED,
-		"level": LOG_LEVEL_WARN,
-	})
 
 
 func _report() -> void:

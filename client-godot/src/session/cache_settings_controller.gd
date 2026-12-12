@@ -5,12 +5,10 @@ signal migration_progress_changed(state: Dictionary)
 
 const SettingsStore = preload("res://src/storage/settings_store.gd")
 const ModuleLogger = preload("res://src/logging/module_logger.gd")
-const ClientPreferences = preload("res://src/application/client_preferences.gd")
 const AccountStore = preload("res://src/storage/account_store.gd")
 const MigrationPort = preload("res://src/storage/python_media_migration_port.gd")
 const CachePolicy = preload("res://src/storage/cache_policy.gd")
-const SETTINGS_SECTION := "storage"
-const SETTINGS_CACHE_LIMIT := ClientPreferences.KEY_CACHE_LIMIT_MIB
+const SETTINGS_SECTION := "media_capacity_mib"
 const CODE_HISTORY_CLEAR_FAILED := "HISTORY_CLEAR_FAILED"
 const CODE_MIGRATION_BUSY := "MIGRATION_BUSY"
 const CODE_UNCONFIGURED := "UNCONFIGURED"
@@ -28,7 +26,6 @@ var _capacity_mib := CachePolicy.DEFAULT_CAPACITY_MIB
 var _pending_plan: Dictionary = {}
 var _cache_stats: Dictionary = {}
 var _log: ModuleLogger
-var _preferences: ClientPreferences
 var _capacity_changed: Callable
 var _media_root_provider: Callable
 var _media_root_migrator: Callable
@@ -44,13 +41,11 @@ func set_logger(logger: ModuleLogger) -> void:
 
 
 func set_personalization(
-	preferences: ClientPreferences,
 	capacity_changed: Callable,
 	media_root_provider: Callable,
 	media_root_migrator: Callable,
 	media_paths: Callable
 ) -> void:
-	_preferences = preferences
 	_capacity_changed = capacity_changed
 	_media_root_provider = media_root_provider
 	_media_root_migrator = media_root_migrator
@@ -58,17 +53,22 @@ func set_personalization(
 
 
 func save_capacity(mib: int) -> Error:
-	if mib not in CachePolicy.CAPACITY_OPTIONS_MIB:
+	if not _current_scope() or mib not in CachePolicy.CAPACITY_OPTIONS_MIB:
 		return ERR_INVALID_PARAMETER
 	var error := _persist_capacity(mib)
 	if error != OK:
 		return error
 	_capacity_mib = mib
-	# 偏好保存成功时 changed 已通知装配根，不能重复应用同一容量。
-	if _preferences == null and _capacity_changed.is_valid():
-		_capacity_changed.call(mib)
+	if _capacity_changed.is_valid():
+		_capacity_changed.call()
 	invalidate_usage()
 	return OK
+
+
+func get_scope_label() -> String:
+	if not _media_paths.is_valid():
+		return _scope
+	return str(_media_paths.call().get("label", _scope))
 
 
 func get_media_root() -> String:
@@ -95,7 +95,7 @@ func get_cache_stats() -> Dictionary:
 	return result
 
 
-## scope 是 AccountScope.compute_key() 生成的账号键；不接收原始身份拼接串。
+## scope 是 AccountScope.cache_key() 生成的账号键；不接收原始身份拼接串。
 func configure(
 	clear_cache: Callable,
 	storage_service: AccountStore,
@@ -149,13 +149,13 @@ func refresh_stats() -> void:
 
 
 func plan_cleanup(mode: Dictionary) -> Dictionary:
-	if _cache_stats.is_empty() or not bool(_cache_stats.get("ok", false)):
-		refresh_stats()
+	refresh_stats()
 	var entries: Array[Dictionary] = []
 	var raw_entries: Variant = _cache_stats.get("entries", [])
 	if raw_entries is Array:
 		entries.assign(raw_entries)
 	_pending_plan = CachePolicy.create_cleanup_plan(entries, mode, int(Time.get_unix_time_from_system()))
+	_pending_plan["tts_bytes"] = _cache_stats.get("assistant_tts_bytes", 0)
 	return _pending_plan.duplicate(true)
 
 
@@ -164,18 +164,19 @@ func execute_cleanup(mode: Dictionary) -> Dictionary:
 	if _migration != null and _migration.is_busy():
 		_is_clearing = false
 		return {"ok": false, "code": CODE_MIGRATION_BUSY, "skipped": []}
-	var plan := _pending_plan if not _pending_plan.is_empty() else plan_cleanup(mode)
-	var outcome := CachePolicy.execute(
-		plan,
-		func(entry: Dictionary) -> Error: return CachePolicy.remove_entry(entry),
-	)
+	var plan := _pending_plan
 	_pending_plan = {}
-	var plan_mode: Dictionary = plan.get("mode", mode)
-	if str(plan_mode.get("kind", "")) == CachePolicy.MODE_ALL_CACHE and _clear_cache.is_valid():
-		var result: Error = _clear_cache.call(0)
-		if result != OK:
-			outcome["ok"] = false
-			outcome["code"] = CODE_HISTORY_CLEAR_FAILED
+	if plan.is_empty() or plan.mode != mode or not _current_scope():
+		_is_clearing = false
+		return {"ok": false, "code": "STALE_SCOPE"}
+	var clear_history: bool = mode.get("kind") == CachePolicy.MODE_ALL_CACHE
+	var scope := _scope
+	var result: Error = await _clear_cache.call(scope, clear_history)
+	if result != OK or scope != _scope or not _current_scope():
+		_is_clearing = false
+		return {"ok": false, "code": "CACHE_BUSY" if result == ERR_BUSY else CODE_HISTORY_CLEAR_FAILED}
+	var outcome := CachePolicy.execute(plan, CachePolicy.remove_entry)
+	outcome["history_cleared"] = clear_history
 	if bool(outcome.get("ok", false)):
 		invalidate_usage()
 	refresh_stats()
@@ -256,13 +257,14 @@ func extract_unsent(group_path: String) -> Dictionary:
 	return CachePolicy.read_unsent_from_recovery(directory.path_join(group_path), _scope)
 
 
+static func capacity_for(store: SettingsStore, scope: String) -> int:
+	if store == null or scope.is_empty():
+		return CachePolicy.DEFAULT_CAPACITY_MIB
+	return CachePolicy.normalize_capacity_mib(store.get_value(SETTINGS_SECTION, scope, CachePolicy.DEFAULT_CAPACITY_MIB))
+
+
 func load_capacity() -> int:
-	var stored: Variant = CachePolicy.DEFAULT_CAPACITY_MIB
-	if _preferences != null:
-		stored = _preferences.get_value(ClientPreferences.KEY_CACHE_LIMIT_MIB)
-	elif _settings_store != null:
-		stored = _settings_store.get_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, CachePolicy.DEFAULT_CAPACITY_MIB)
-	_capacity_mib = CachePolicy.normalize_capacity_mib(stored)
+	_capacity_mib = capacity_for(_settings_store, _scope)
 	return _capacity_mib
 
 
@@ -279,7 +281,7 @@ func get_cache_stats_snapshot() -> Dictionary:
 	if _cache_stats.is_empty():
 		return {}
 	var result := _cache_stats.duplicate(true)
-	result["audio_bytes"] = int(result.get("user_audio_bytes", 0)) + int(result.get("assistant_tts_bytes", 0))
+	result["audio_bytes"] = int(result.get("user_audio_bytes", 0))
 	result["media_bytes"] = int(result.get("audio_bytes", 0)) + int(result.get("images_bytes", 0))
 	result["limit_bytes"] = CachePolicy.compute_capacity_bytes(load_capacity())
 	return result
@@ -289,8 +291,17 @@ func get_pending_plan() -> Dictionary:
 	return _pending_plan.duplicate(true)
 
 
+func _current_scope() -> bool:
+	if _scope.is_empty() or not _clear_cache.is_valid():
+		return false
+	if not _media_paths.is_valid():
+		return _directory.get_file() == _scope
+	var paths: Dictionary = _media_paths.call()
+	return str(paths.audio).get_file() == _scope and str(paths.images).get_file() == _scope
+
+
 func can_cleanup() -> bool:
-	return not _is_clearing and (_clear_cache.is_valid() or not _directory.is_empty())
+	return not _is_clearing and _current_scope()
 
 
 func begin_cleanup() -> bool:
@@ -321,17 +332,15 @@ func get_migration_target() -> String:
 
 
 func _persist_capacity(mib: int) -> Error:
-	if _preferences != null:
-		return _preferences.save_values({ClientPreferences.KEY_CACHE_LIMIT_MIB: mib})
 	if _settings_store == null:
 		return ERR_UNCONFIGURED
 	var previous: Variant = _settings_store.get_value(
-		SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, CachePolicy.DEFAULT_CAPACITY_MIB
+		SETTINGS_SECTION, _scope, CachePolicy.DEFAULT_CAPACITY_MIB
 	)
-	_settings_store.set_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, mib)
+	_settings_store.set_value(SETTINGS_SECTION, _scope, mib)
 	var error: Error = _settings_store.save_settings()
 	if error != OK:
-		_settings_store.set_value(SETTINGS_SECTION, SETTINGS_CACHE_LIMIT, previous)
+		_settings_store.set_value(SETTINGS_SECTION, _scope, previous)
 	return error
 
 

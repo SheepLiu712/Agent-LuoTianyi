@@ -21,6 +21,10 @@ func start(_session: Dictionary) -> void:
 	pass
 
 
+func cancel_downloads() -> void:
+	pass
+
+
 func stop() -> void:
 	pass
 
@@ -39,7 +43,7 @@ func ensure_loaded(id: String) -> void:
 
 
 ## 本地发送的图片只有本地副本，缺失时不发起网络请求。
-func ensure_local(id: String) -> void:
+func ensure_local(id: String, _encoded: String = "") -> void:
 	history_image_state_changed.emit(id, get_state(id))
 
 
@@ -47,7 +51,7 @@ func retry(id: String) -> void:
 	ensure_loaded(id)
 
 
-func preview(_id: String) -> Texture2D:
+func preview(_id: String, _encoded: String = "") -> Texture2D:
 	return null
 
 
@@ -61,5 +65,5 @@ func refresh(ids: Array[String]) -> void:
 		ensure_loaded(id)
 
 
-func preview_visual(id: String) -> Variant:
-	return preview(id)
+func preview_visual(id: String, encoded: String = "") -> Variant:
+	return preview(id, encoded)

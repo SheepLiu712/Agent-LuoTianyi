@@ -1,6 +1,7 @@
 extends VBoxContainer
 ## 单条消息单元：正文、图片、双方语音、时间条与投递失败操作。
 
+signal avatar_edit_requested(side: String)
 signal audio_action_requested(action: String)
 signal image_opened(texture: Texture2D)
 signal image_action_requested(action: String)
@@ -100,7 +101,17 @@ func _enter_tree() -> void:
 	_connect_style()
 
 
+func _on_avatar_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		_avatar.accept_event()
+		avatar_edit_requested.emit("user" if _is_own else "agent")
+
+
 func _ready() -> void:
+	_avatar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_avatar.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_avatar.tooltip_text = "编辑头像"
+	_avatar.gui_input.connect(_on_avatar_input)
 	var time_panel_style := _time_panel.get_theme_stylebox("panel") as StyleBoxFlat
 	if time_panel_style != null:
 		_time_style = time_panel_style.duplicate() as StyleBoxFlat

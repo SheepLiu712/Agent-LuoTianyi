@@ -107,7 +107,7 @@ theme_override_constants/separation = 16
 unique_name_in_owner = true
 layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
-text = "语音 --"
+text = "用户语音 --"
 
 [node name="ImageUsage" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageLegend"]
 unique_name_in_owner = true
@@ -257,7 +257,7 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.176471, 0.321569, 0.25098, 1)
 theme_override_font_sizes/font_size = 12
-text = "账号记录和受保护的凭据始终保存在 %APPDATA%\\AgentLuo-Godot，不会随媒体目录一起迁移。"
+text = "账号记录和受保护的凭据始终保存在 %APPDATA%\\AgentLuo-Desktop，不会随媒体目录一起迁移。"
 autowrap_mode = 3
 
 [node name="ImportCard" type="PanelContainer" parent="Column"]
@@ -434,7 +434,14 @@ layout_mode = 2
 size_flags_horizontal = 0
 tooltip_text = "按所选范围清理当前账号缓存；角色语音及保留或正在使用的文件会保留。"
 theme_type_variation = &"SettingsButton"
-text = "清理缓存…"
+text = "清理媒体…"
+
+[node name="ClearAllCache" type="Button" parent="Column/CleanupCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+theme_type_variation = &"SettingsButton"
+text = "清理全部本地缓存…"
 
 [node name="CacheStatusPanel" type="PanelContainer" parent="Column/CleanupCard/Content"]
 unique_name_in_owner = true

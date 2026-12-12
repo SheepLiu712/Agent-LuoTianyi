@@ -1,6 +1,7 @@
 extends MarginContainer
 ## 聊天主视图：将消息、附件、草稿、阅读定位和主题展示绑定到聊天会话。
 
+signal avatar_edit_requested(side: String)
 signal image_requested(provider: Callable)
 signal attachment_requested(provider: Callable, confirm: Callable)
 signal attachment_cleared
@@ -1192,6 +1193,7 @@ func _bind_control_actions() -> void:
 	_history_skip.pressed.connect(_on_history_skip_pressed)
 	_history_reset.pressed.connect(_on_history_reset_pressed)
 	_scroll.audio_action_requested.connect(_on_scroll_audio_action_requested_async)
+	_scroll.avatar_edit_requested.connect(avatar_edit_requested.emit)
 	_scroll.image_action_requested.connect(_on_scroll_image_action_requested)
 	_scroll.delivery_action_requested.connect(_on_scroll_delivery_action_requested)
 	_scroll.visible_messages_changed.connect(_on_scroll_visible_messages_changed)

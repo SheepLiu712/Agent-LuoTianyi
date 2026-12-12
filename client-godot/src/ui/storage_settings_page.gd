@@ -51,6 +51,7 @@ var _app_data_directory := ""
 var _settings_store: SettingsStore
 var _scope := ""
 var _cache_stats_labels: Dictionary[String, Label] = {}
+var _confirmed_mode: Dictionary = {}
 var _cleanup_mode_by_id: Dictionary[String, Dictionary] = {}
 var _pending_media_dir := ""
 var _recovery_plan: Dictionary = {}
@@ -86,6 +87,7 @@ func _ready() -> void:
 
 func _connect_signals() -> void:
 	%ClearCache.pressed.connect(_request_clear)
+	%ClearAllCache.pressed.connect(_request_clear.bind(true))
 	%PreviewClear.pressed.connect(_preview_cleanup)
 	%CleanupMode.activated.connect(_on_cleanup_mode_activated)
 	_capacity_dropdown.activated.connect(_on_capacity_selected)
@@ -317,6 +319,9 @@ func _scan_summary(result: Dictionary, audio: int, images: int) -> String:
 			("新增：语音 %d 条，图片 %d 张。" if bool(result.get("has_previous_import", false)) else "可导入：语音 %d 条，图片 %d 张。")
 			% [pending_audio, pending_images]
 		)
+	var unverified := int(result.get("unverified_count", 0))
+	if unverified > 0:
+		text += " %d 项未能核实历史归属，将跳过。可同步历史后重新检测。" % unverified
 	var unmatched := int(result.get("unmatched_count", 0))
 	if unmatched > 0:
 		text += " 另有 %d 张图片无法匹配，将跳过。" % unmatched
@@ -328,12 +333,14 @@ func _scan_summary(result: Dictionary, audio: int, images: int) -> String:
 	if not missing.is_empty():
 		text += " 缺少%s目录。" % "、".join(missing)
 	if _has_migration() and bool(_controller.get_migration_state().get("mismatch", false)):
-		text += " 客户端账号与当前登录不同，导入前会确认。"
+		text += " 客户端账号与当前登录不同，无法导入。"
 	return text
 
 
 func _scan_failure(code: String) -> String:
 	match code:
+		"ACCOUNT_MISMATCH":
+			return "缓存与当前账号或角色不匹配，无法导入。"
 		MigrationPort.CODE_TARGET_INVALID:
 			return "不是可识别的客户端程序，请重新选择。"
 		MigrationPort.CODE_TARGET_MISSING:
@@ -377,11 +384,12 @@ func _on_python_selected(path: String) -> void:
 	_apply_scan(result)
 
 
-func _request_clear() -> void:
+func _request_clear(all_cache: bool = false) -> void:
 	if _is_storage_busy():
 		_set_cache_status("正在导入媒体，请等导入完成后再清理。", StatusBanner.StatusKind.WARNING)
 		return
-	var plan := _build_plan()
+	_confirmed_mode = CachePolicy.create_all_cache_mode() if all_cache else _selected_mode()
+	var plan := _controller.plan_cleanup(_confirmed_mode)
 	%ClearDialog.dialog_text = _confirmation_text(plan)
 	%ClearDialog.popup_centered()
 
@@ -391,7 +399,7 @@ func _on_clear_dialog_confirmed_async() -> void:
 		return
 	var controller := _controller
 	var generation := _configuration_generation
-	var mode := _selected_mode()
+	var mode := _confirmed_mode
 	_cleanup_controller = controller
 	_update_cache_controls()
 	_update_import_button(false)
@@ -400,7 +408,9 @@ func _on_clear_dialog_confirmed_async() -> void:
 	if not is_inside_tree() or generation != _configuration_generation or controller != _controller:
 		return
 	_cleanup_controller = null
-	var outcome := controller.execute_cleanup(mode)
+	var outcome := await controller.execute_cleanup(mode)
+	if not is_inside_tree() or generation != _configuration_generation or controller != _controller:
+		return
 	_update_import_button(false)
 	_render_cache_stats()
 	if bool(outcome.get("ok", false)):
@@ -431,21 +441,7 @@ func _request_migrate() -> void:
 
 
 func _confirmation() -> String:
-	var text := "把 Python 客户端保存的语音与历史图片复制到当前账号？\n\n只新增、不覆盖：已有缓存保持不变，源文件保留。"
-	var state := _controller.get_migration_state()
-	if bool(state.get("mismatch", false)):
-		var scan: Dictionary = state.get("scan", {})
-		var account_value: Variant = scan.get("account")
-		var account: Dictionary = account_value if account_value is Dictionary else {}
-		text = (
-			"%s\n\n注意：Python 客户端记录的是 %s @ %s，与当前登录不同；媒体仍会写入当前账号。"
-			% [
-				text,
-				str(account.get("username", "未知账号")),
-				str(account.get("server_url", "未知服务器")),
-			]
-		)
-	return text
+	return "将 Python 端的角色语音和历史图片复制到当前账号？只新增缺失的媒体，保留源文件，不导入聊天记录或凭据。"
 
 
 func _on_migration_dialog_confirmed() -> void:
@@ -461,12 +457,11 @@ func _on_migration_progress_changed(state: Dictionary) -> void:
 		return
 	var is_busy := bool(state.get("busy", false))
 	var mode := str(state.get("mode", MigrationPort.mode_text(MigrationPort.RunMode.IDLE)))
-	var imported := int(state.get("imported", 0))
 	_update_import_button(is_busy)
 	if is_busy:
 		_show_migration_progress(state)
 	else:
-		_show_migration_result(state, mode, imported)
+		_show_migration_result(state, mode)
 
 
 func _show_migration_progress(state: Dictionary) -> void:
@@ -486,14 +481,12 @@ func _show_migration_progress(state: Dictionary) -> void:
 	)
 
 
-func _show_migration_result(state: Dictionary, mode: String, imported: int) -> void:
+func _show_migration_result(state: Dictionary, mode: String) -> void:
 	if mode == MigrationPort.mode_text(MigrationPort.RunMode.DONE):
 		_show_done(state)
 	elif mode == MigrationPort.mode_text(MigrationPort.RunMode.UNAVAILABLE):
 		_set_detection_action()
 		_set_migration_status(_unavailable(str(state.get("code", ""))), StatusBanner.StatusKind.ERROR)
-	elif mode == MigrationPort.mode_text(MigrationPort.RunMode.INCREMENTAL) and imported > 0:
-		_set_migration_status("已按需导入 %d 条语音。" % imported, StatusBanner.StatusKind.SUCCESS)
 
 
 func _show_done(state: Dictionary) -> void:
@@ -530,7 +523,7 @@ func _summary(state: Dictionary) -> String:
 	if _is_unavailable_code(code):
 		return _unavailable(code)
 	if int(state.get("failed", 0)) > 0:
-		return "部分文件未导入，已成功的内容会保留；未成功的条目会在翻看历史时自动重试。"
+		return "部分文件未导入，已成功的内容会保留；请重新检测后手动导入剩余条目。"
 	return (
 		"已处理 %d 条（语音 %d、图片 %d）：导入 %d 条，跳过 %d 条，失败 %d 条。"
 		% [
@@ -696,7 +689,7 @@ func _load_capacity() -> void:
 
 func _selected_mode() -> Dictionary:
 	return _cleanup_mode_by_id.get(
-		%CleanupMode.get_selected_id(), CachePolicy.create_months_mode(1)
+		%CleanupMode.get_selected_id(), CachePolicy.create_months_mode(6)
 	)
 
 
@@ -726,41 +719,31 @@ func _preview_text(plan: Dictionary) -> String:
 		% [
 			_format_bytes(int(plan.get("bytes", 0))),
 			count,
-			_format_bytes(int(plan.get("protected_bytes", 0))),
+			_format_bytes(int(plan.get("tts_bytes", 0))),
 			skipped,
 		]
 	)
 
 
 func _confirmation_text(plan: Dictionary) -> String:
-	var count := int(plan.get("count", 0))
-	return (
-		"清理范围：%s\n预计释放：%s（%d 个文件）\n\n将保留：角色语音缓存 %s、保留或正在使用的文件、消息索引、尚未发送的消息、登录信息与设置。\n\n继续清理？"
-		% [
-			_mode_text(_selected_mode()),
-			_format_bytes(int(plan.get("bytes", 0))),
-			count,
-			_format_bytes(int(plan.get("protected_bytes", 0))),
-		]
-	)
+	var extra := "保留消息和同步记录。"
+	if plan.mode.kind == CachePolicy.MODE_ALL_CACHE:
+		extra = "同时清除已确认的本地消息和同步记录，可从服务端重新同步。"
+	return "当前账号：%s\n清理范围：%s\n预计释放媒体空间：%s（%d 个文件）\n%s\n保留天依语音、使用中的文件、待发消息、登录信息与设置。继续清理？" % [
+		_controller.get_scope_label(), _mode_text(plan.mode), _format_bytes(plan.bytes), plan.count, extra,
+	]
 
 
 func _clear_result_text(outcome: Dictionary) -> String:
-	var removed := int(outcome.get("removed_count", 0))
-	if removed <= 0:
-		return "没有可清理的缓存；角色语音缓存与保留或正在使用的文件已保留。"
-	return (
-		"已清理 %d 个文件，释放 %s；角色语音缓存与保留或正在使用的文件已保留。"
-		% [
-			removed,
-			_format_bytes(int(outcome.get("freed_bytes", 0))),
-		]
-	)
+	var prefix := "已清除本地消息和同步记录。" if outcome.get("history_cleared", false) else ""
+	return "%s清理 %d 个媒体文件，释放 %s。已保留天依语音和待发消息。" % [
+		prefix, int(outcome.get("removed_count", 0)), _format_bytes(int(outcome.get("freed_bytes", 0))),
+	]
 
 
 func _mode_text(mode: Dictionary) -> String:
 	if str(mode.get("kind", "")) == CachePolicy.MODE_MONTHS:
-		return "最近 %d 个自然月" % int(mode.get("months", 1))
+		return "超过 %d 个月未使用" % int(mode.get("months", 1))
 	if str(mode.get("kind", "")) == CachePolicy.MODE_ALL_MEDIA:
 		return "全部媒体"
 	return "全部缓存"
@@ -819,6 +802,7 @@ func _update_cache_controls(is_blocked: bool = false) -> void:
 	var is_busy := is_blocked or _is_storage_busy()
 	var can_cleanup := not is_busy and _controller.can_cleanup()
 	%ClearCache.disabled = not can_cleanup
+	%ClearAllCache.disabled = not can_cleanup
 	%PreviewClear.disabled = not can_cleanup
 	%CleanupMode.disabled = is_busy
 	_capacity_dropdown.disabled = is_busy
@@ -892,14 +876,14 @@ func _update_storage_bar() -> void:
 	var stats := _controller.get_cache_stats_snapshot() if _controller != null else {}
 	if stats.is_empty() or not bool(stats.get("ok", false)):
 		_storage_summary.text = "暂无数据"
-		_storage_audio_label.text = "语音 --"
+		_storage_audio_label.text = "用户语音 --"
 		_storage_image_label.text = "聊天图片 --"
 		_storage_bar.set_usage(0, 0, limit_bytes)
 		return
 	var audio_bytes := int(stats.get("audio_bytes", 0))
 	var image_bytes := int(stats.get("images_bytes", 0))
 	_storage_summary.text = _format_bytes(int(stats.get("media_bytes", 0)))
-	_storage_audio_label.text = "语音 %s" % _format_bytes(audio_bytes)
+	_storage_audio_label.text = "用户语音 %s" % _format_bytes(audio_bytes)
 	_storage_image_label.text = "聊天图片 %s" % _format_bytes(image_bytes)
 	_storage_bar.set_usage(audio_bytes, image_bytes, limit_bytes)
 
@@ -958,7 +942,7 @@ func _bind_preferences() -> void:
 
 
 func _on_preferences_changed(keys: Array[String]) -> void:
-	if ClientPreferences.KEY_CACHE_LIMIT_MIB in keys or ClientPreferences.KEY_MEDIA_ROOT in keys:
+	if ClientPreferences.KEY_MEDIA_ROOT in keys:
 		_sync_storage_controls()
 
 
@@ -991,8 +975,10 @@ func _show_cleanup_failure(outcome: Dictionary) -> void:
 	match code:
 		CacheSettingsController.CODE_MIGRATION_BUSY:
 			_set_cache_status("正在导入媒体，本次未清理；请等导入完成后重试。", StatusBanner.StatusKind.WARNING)
+		"CACHE_BUSY":
+			_set_cache_status("正在同步或接收消息，请稍后重试。", StatusBanner.StatusKind.WARNING)
 		CacheSettingsController.CODE_HISTORY_CLEAR_FAILED:
-			_set_cache_status("部分媒体可能已清理，但历史缓存清理失败，请重试。", StatusBanner.StatusKind.ERROR)
+			_set_cache_status("历史缓存清理失败，未清理媒体。", StatusBanner.StatusKind.ERROR)
 		CODE_CLEANUP_PARTIAL:
 			_set_cache_status(
 				(
@@ -1041,11 +1027,9 @@ func _populate_cleanup_modes() -> void:
 	for months in CachePolicy.MONTH_OPTIONS:
 		var id := "months_%d" % months
 		_cleanup_mode_by_id[id] = CachePolicy.create_months_mode(months)
-		items.append({"id": id, "label": "最近 %d 个自然月" % months})
+		items.append({"id": id, "label": "超过 %d 个月未使用" % months})
 	_cleanup_mode_by_id["all_media"] = CachePolicy.create_all_media_mode()
 	items.append({"id": "all_media", "label": "全部媒体"})
-	_cleanup_mode_by_id["all_cache"] = CachePolicy.create_all_cache_mode()
-	items.append({"id": "all_cache", "label": "全部缓存"})
 	var error := mode.set_items(items)
 	if error != OK:
 		mode.disabled = true

@@ -17,6 +17,7 @@ func _run_all() -> void:
 	image.fill(Color(0.2, 0.5, 0.8, 1.0))
 	var png: PackedByteArray = image.save_png_to_buffer()
 	_check_drafts(root.path_join("drafts"), scope, png, logger)
+	_check_avatar_credentials(root.path_join("secure"), scope, logger)
 	_check_avatars(root.path_join("avatars"), scope, png, logger)
 	_check_dynamics(root.path_join("database"), scope)
 	image = null
@@ -50,6 +51,32 @@ func _check_drafts(root: String, scope: String, png: PackedByteArray, logger: Cl
 	store = null
 
 
+func _check_avatar_credentials(root: String, scope: String, logger: ClientLog) -> void:
+	var secrets := preload("res://src/platform/windows_secret_protection.gd").new()
+	var tokens := preload("res://src/storage/login_token_store.gd").new(secrets, root.path_join("credentials"), logger)
+	var store := AvatarStore.new(root, logger, tokens)
+	var path := root.path_join(scope).path_join("avatar-state.json")
+	_eq(DirAccess.make_dir_recursive_absolute(path.get_base_dir()), OK, "create avatar scope")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"sync_token":"legacy-secret","revision":"r1","pending":{"agent":{"image":null}}}')
+	file.close()
+	store.set_scope(SERVER, USERNAME)
+	_eq(store.get_sync_token(), "", "legacy plaintext is never used")
+	_check(not FileAccess.get_file_as_string(path).contains("legacy-secret"), "remove old plaintext")
+	_check(store.has_pending("agent") and store.get_revision() == "r1", "preserve pending reset and revision")
+	_eq(store.set_sync_token("test-avatar-secret"), OK, "protect avatar credential")
+	_eq(store.set_revision("r2"), OK, "persist avatar metadata")
+	_check(not FileAccess.get_file_as_string(path).contains("test-avatar-secret"), "no plaintext in metadata")
+	store = AvatarStore.new(root, logger, tokens)
+	store.set_scope(SERVER, USERNAME)
+	_eq(store.get_sync_token(), "test-avatar-secret", "decrypt after restart")
+	store.set_scope(SERVER, "another")
+	_eq(store.get_sync_token(), "", "different account cannot read token")
+	store.set_scope(SERVER, USERNAME)
+	_eq(store.clear_sync_token(), OK, "forget revoked token")
+	_eq(store.get_sync_token(), "", "revocation persists")
+
+
 func _check_avatars(root: String, scope: String, png: PackedByteArray, logger: ClientLog) -> void:
 	var store: AvatarStore = AvatarStore.new(root, logger)
 	store.set_scope(SERVER, USERNAME)
@@ -66,6 +93,9 @@ func _check_avatars(root: String, scope: String, png: PackedByteArray, logger: C
 		if texture != null:
 			_eq(texture.get_width(), texture.get_height(), "avatar is square")
 		texture = null
+	store.set_scope("https://second.test", USERNAME)
+	_check(store.first_pending_side().is_empty(), "same id on another server never uploads previous avatars")
+	store.set_scope(SERVER, USERNAME)
 	_eq(store.clear_side("user"), OK, "delete user avatar")
 	_check(not store.has_avatar("user"), "user avatar absent after clear")
 	_check(store.has_avatar("agent"), "clearing one side preserves the other")

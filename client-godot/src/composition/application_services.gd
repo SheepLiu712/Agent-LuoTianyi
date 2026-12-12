@@ -74,7 +74,6 @@ const DYNAMICS_WINDOW_SCENE = preload("res://scenes/ui/windows/dynamics_window.t
 const SETTINGS_WINDOW_SCENE = preload("res://scenes/ui/windows/settings_window.tscn")
 
 const DEFAULT_RETENTION_DAYS := 90
-const CACHE_STORE_COUNT := 2
 const ACCOUNT_PROFILE_FILE := "account.cfg"
 const CODE_MIGRATION_BUSY := "MIGRATION_BUSY"
 const CODE_MEDIA_BUSY := "MEDIA_BUSY"
@@ -169,7 +168,7 @@ func mount_services(
 	_mount_data_transfer(host)
 	media_migration.items_imported.connect(_on_media_items_imported)
 	host.add_child(chat)
-	_mount_avatar(host)
+	_mount_avatar(host, secrets)
 
 
 func create_settings_window() -> Dictionary:
@@ -178,7 +177,7 @@ func create_settings_window() -> Dictionary:
 	)
 	var window := SETTINGS_WINDOW_SCENE.instantiate() as SettingsWindow
 	var session: Dictionary = account.get_session()
-	var scope := AccountScope.compute_key(str(session.get("server", "")), str(session.get("username", "")))
+	var scope := AccountScope.cache_key(session)
 	window.set_cache_controller(_create_cache_controller())
 	window.set_ui_style(ui_style)
 	window.set_logger(log)
@@ -206,7 +205,7 @@ func create_dynamics_window() -> Dictionary:
 	window.set_ui_style(ui_style)
 	window.set_logger(log)
 	var session: Dictionary = account.get_session()
-	var scope := AccountScope.compute_key(str(session.get("server", "")), str(session.get("username", "")))
+	var scope := AccountScope.cache_key(session)
 	window.setup(dynamics, dynamics_settings, drafts, scope)
 	window.set_avatar_source(avatar)
 	return {"window": window, "start": Callable()}
@@ -223,13 +222,17 @@ func reconnect_chat() -> bool:
 	return chat.start(session) == OK
 
 
-func apply_cache_limit(mib: int) -> void:
-	var total_bytes := CachePolicy.compute_capacity_bytes(CachePolicy.normalize_capacity_mib(mib))
-	var per_store := floori(float(total_bytes) / float(CACHE_STORE_COUNT))
-	if cache != null:
-		cache.set_max_scope_bytes(per_store)
-	if images != null:
-		images.set_max_scope_bytes(per_store)
+func _enforce_media_limit() -> void:
+	if cache == null or images == null:
+		return
+	var audio := cache.get_directory()
+	var pictures := images.get_directory()
+	if audio.is_empty() or pictures.is_empty() or audio.get_file() != pictures.get_file():
+		return
+	var mib := CacheSettingsController.capacity_for(settings, audio.get_file())
+	var result := CachePolicy.enforce_limit(audio, pictures, CachePolicy.compute_capacity_bytes(mib))
+	if not result.ok:
+		push_error("媒体缓存淘汰失败，未清理 %d 个文件。" % result.skipped_count)
 
 
 func get_media_root() -> String:
@@ -300,17 +303,23 @@ func _mount_media(host: Node) -> void:
 		log,
 		func() -> LegacyImageApi: return LegacyImageApi.new(log, Defaults.IMAGE_TIMEOUT_SECONDS)
 	)
-	apply_cache_limit(int(client_preferences.get_value("cache_limit_mib")))
+	cache.capacity_changed.connect(_enforce_media_limit)
+	images.capacity_changed.connect(_enforce_media_limit)
 	# 目录随登录切换而变；Python 来源只由用户显式选择。
 	media_migration = PythonMediaMigration.new()
 	media_migration.bind(
 		func() -> String: return cache.get_directory(), func() -> String: return images.get_directory()
 	)
-	media_migration.set_settings(settings)
-	media_migration.set_scope_provider(func() -> Dictionary: return account.get_session())
+	media_migration.set_scope_provider(_migration_session)
 	media_migration.set_logger(log)
 	host.add_child(media_migration)
-	images.set_local_source(func() -> String: return media_migration.get_images_directory())
+
+
+func _migration_session() -> Dictionary:
+	var session := account.get_session()
+	session["history_root"] = _data_root.path_join("history")
+	session["history_epoch"] = chat.get_history_state().get("history_epoch", "")
+	return session
 
 
 func _mount_persistence(host: Node) -> void:
@@ -345,26 +354,36 @@ func _create_chat(decoder_factory: DecoderFactory) -> void:
 	_on_preferences_changed(["voice_auto_play", "voice_speed", "audio_output_device"])
 	chat.set_history_root(_data_root.path_join("history"))
 	chat.set_media_migration(media_migration)
+	history.history_epoch_changed.connect(_on_import_history_changed)
+
+
+func _on_import_history_changed(_epoch: String, _character: String) -> void:
+	if media_migration.is_busy():
+		media_migration.stop()
 
 
 func _mount_data_transfer(host: Node) -> void:
 	data_transfer = DataTransferController.new(
 		log, DataTransferApi.new(log, Defaults.TRANSFER_TIMEOUT_SECONDS, Defaults.TRANSFER_MEMORY_LIMIT_BYTES)
 	)
+	data_transfer.export_finished.connect(chat.reconnect_after_export)
 	host.add_child(data_transfer)
 	data_transfer.start(account.get_session())
 
 
-func _mount_avatar(host: Node) -> void:
+func _mount_avatar(host: Node, secrets: SecretProtection) -> void:
 	# 头像存储与同步 API 都从装配根注入：会话层不负责选实现。
 	var avatar_api := AvatarApi.new(Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, log)
 	host.add_child(avatar_api)
-	avatar = AvatarSync.new(AvatarStore.new(_data_root.path_join("avatar"), log), log, avatar_api)
+	var root := _data_root.path_join("avatar")
+	var tokens := LoginTokenStore.new(secrets, root.path_join("credentials"), log)
+	avatar = AvatarSync.new(AvatarStore.new(root, log, tokens), log, avatar_api)
 	host.add_child(avatar)
 	chat.set_avatar(avatar)
 
 
 func _on_media_items_imported(kind: String, ids: Array[String]) -> void:
+	_enforce_media_limit()
 	if kind == MigrationPort.KIND_AUDIO:
 		chat.refresh_message_audio(ids)
 	else:
@@ -407,7 +426,6 @@ func _preference_setters() -> Dictionary[String, Callable]:
 		"voice_auto_play": _set_voice_auto_play,
 		"voice_speed": _set_voice_speed,
 		"audio_output_device": _set_audio_device,
-		"cache_limit_mib": _set_cache_limit,
 		"media_root": _on_media_root_changed,
 	}
 
@@ -428,10 +446,6 @@ func _set_voice_auto_play(value: Variant) -> void:
 func _set_voice_speed(value: Variant) -> void:
 	if chat != null:
 		chat.set_playback_speed(float(value))
-
-
-func _set_cache_limit(value: Variant) -> void:
-	apply_cache_limit(int(value))
 
 
 func _set_debug_logging(enabled: Variant) -> void:
@@ -527,7 +541,6 @@ func _personalization_context() -> Dictionary:
 				"audio_devices": audio_devices,
 				"local_assets": local_assets,
 				"media_migrator": media_migrator,
-				"apply_cache_limit": apply_cache_limit,
 				"apply_media_root": apply_media_root,
 			},
 			true
@@ -539,10 +552,17 @@ func _personalization_context() -> Dictionary:
 func _create_cache_controller() -> CacheSettingsController:
 	var controller := CacheSettingsController.new(log.create_module_logger("settings"))
 	controller.set_personalization(
-		client_preferences,
-		apply_cache_limit,
+		_enforce_media_limit,
 		get_media_root,
 		apply_media_root,
-		func() -> Dictionary: return {"audio": cache.get_directory(), "images": images.get_directory()}
+		_current_media_paths
 	)
 	return controller
+
+
+func _current_media_paths() -> Dictionary:
+	var session: Dictionary = account.get_session()
+	return {
+		"audio": cache.get_directory(), "images": images.get_directory(),
+		"label": "%s @ %s" % [session.get("username", ""), session.get("server", "")],
+	}

@@ -1,4 +1,4 @@
-param([switch]$Open, [string]$Root = (Join-Path $env:APPDATA 'AgentLuo-Godot'))
+param([switch]$Open, [string]$Root = (Join-Path $env:APPDATA 'AgentLuo-Desktop'))
 
 $history = Join-Path $Root 'history'
 if (-not (Test-Path -LiteralPath $history)) {

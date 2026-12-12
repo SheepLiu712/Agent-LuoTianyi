@@ -24,18 +24,20 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        var cache = Path.GetFullPath(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AgentLuo-Single"));
-        var root = Path.Combine(cache, Version);
         var wait = Array.IndexOf(args, "--launcher-wait") >= 0;
+        var local = wait ? Environment.GetEnvironmentVariable("LOCALAPPDATA") :
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var cache = Path.GetFullPath(Path.Combine(local, "AgentLuo-Single"));
+        var root = Path.Combine(cache, Version);
         var forward = Array.FindAll(args, argument => argument != "--launcher-wait");
 
         try
         {
             using (var process = Start(cache, root, forward))
             {
-                if (!wait || process == null)
+                if (process == null)
+                    return 1;
+                if (!wait)
                     return 0;
                 process.WaitForExit();
                 return process.ExitCode;
@@ -43,6 +45,11 @@ internal static class Program
         }
         catch (Exception error)
         {
+            if (wait)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
             MessageBox.Show(
                 "AgentLuo 启动失败：\n" + error.Message,
                 "AgentLuo",
@@ -84,7 +91,7 @@ internal static class Program
         var start = new ProcessStartInfo(executable)
         {
             WorkingDirectory = root,
-            UseShellExecute = true,
+            UseShellExecute = false,
         };
         if (forward.Length > 0)
             start.Arguments = string.Join(" ", Array.ConvertAll(forward, Quote));

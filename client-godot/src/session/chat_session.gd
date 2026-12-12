@@ -74,6 +74,7 @@ var _logged_replies: Dictionary[String, bool] = {}
 var _deferred_committed: Dictionary[String, Dictionary] = {}
 var _state: Dictionary = _initial_state()
 var _session_generation := 0
+var _connection_generation := 0
 var _history: HistorySync
 var _delivery: MessageDelivery
 var _reading: ReadingPositionStore
@@ -136,6 +137,9 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
+		if _history != null and _state.phase == PHASE_READY:
+			_history.check_latest()
 	if what == NOTIFICATION_PREDELETE:
 		for child: Node in [_models, _media, _user_audio, _transport, _history, _images]:
 			if is_instance_valid(child) and child.get_parent() == null:
@@ -172,6 +176,9 @@ static func _copy_media(raw: Variant) -> Array[Dictionary]:
 
 func start(session: Dictionary) -> Error:
 	stop()
+	var scope := AccountScope.cache_key(session)
+	if scope.is_empty():
+		return ERR_INVALID_PARAMETER
 	# 先校验并建立 transport，再启动账号级历史/媒体/模型服务；transport 失败不得留下账号资源。
 	var transport_result: Error = _transport.start(session)
 	if transport_result != OK:
@@ -180,10 +187,10 @@ func start(session: Dictionary) -> Error:
 	if _models != null:
 		_models.start()
 	if _reading != null:
-		_reading.start_for_scope(session.get("server", ""), session.get("username", ""))
+		_reading.start_for_scope(scope)
 	if _images != null:
 		_images.start(session)
-	var scope_result: Error = _media.set_scope(session.get("server", ""), session.get("username", ""))
+	var scope_result: Error = _media.set_scope(scope)
 	if scope_result != OK:
 		stop()
 		return scope_result
@@ -200,7 +207,7 @@ func set_history_root(path: String) -> void:
 	_history_root = path
 
 
-## Python 媒体导入只在这里转交，会话层不碰文件系统也不认识具体实现。
+## 退出账号时停止旧端导入，避免将后台任务带入下一次登录。
 func set_media_migration(migration: PythonMediaMigrationPort) -> void:
 	_media_migration = migration
 
@@ -369,6 +376,12 @@ func cancel_connection() -> void:
 	_transport.cancel_connection()
 
 
+## 导出会解除服务端的聊天绑定。只重建连接，不停止本地历史、待发队列和媒体服务。
+func reconnect_after_export() -> void:
+	if _state.phase == PHASE_READY:
+		retry_connection()
+
+
 func retry_connection() -> void:
 	_transport.retry_connection()
 
@@ -394,11 +407,10 @@ func stop() -> void:
 	if _history != null:
 		_history.stop()
 	if _reading != null:
-		_reading.start_for_scope("", "")
+		_reading.start_for_scope("")
 	if _user_audio != null:
 		_user_audio.stop()
-	# 复位空作用域时 audio_cache.set_scope 固定返回 ERR_INVALID_PARAMETER，属预期复位行为。
-	var _scope_reset_err: Error = _media.set_scope("", "")
+	var _scope_reset_err: Error = _media.set_scope("")
 	_messages.clear()
 	_by_id.clear()
 	_replies.clear()
@@ -450,11 +462,32 @@ func stop_user_audio() -> void:
 		_user_audio.stop()
 
 
-func clear_cache(older_than_days: int = 0) -> Error:
-	var result: Error = _media.clear_cache(older_than_days)
+func clear_cache(scope: String, clear_history: bool) -> Error:
+	if clear_history:
+		var result := await _clear_confirmed_history(scope)
+		if result != OK:
+			return result
+	_images.cancel_downloads()
+	_user_audio.cancel_downloads()
+	return OK
+
+
+func _clear_confirmed_history(scope: String) -> Error:
+	if _history == null or not _replies.is_empty():
+		return ERR_BUSY
+	var confirmed: Array[String] = []
+	for message in _messages:
+		var completed: bool = message.get("status") in ["sent", "received"] and message.get("stream_complete", true)
+		if message.get("id_source") == "server" or completed:
+			confirmed.append(str(message.id))
+	var result := await _history.clear_history_async(scope)
 	if result != OK:
-		_on_system_error_reported(CODE_CACHE_CLEAR_FAILED, "", error_string(result))
-	return result
+		return result
+	for id in confirmed:
+		_by_id.erase(id)
+	_messages = _messages.filter(func(message: Dictionary) -> bool: return _by_id.has(str(message.id)))
+	message_changed.emit()
+	return OK
 
 
 func get_history_state() -> Dictionary:
@@ -563,7 +596,7 @@ func request_message_image(id: String, should_retry: bool = false) -> void:
 	if _images == null or message.get("type") != "image":
 		return
 	if str(message.get("id_source", "server")) == "local":
-		_images.ensure_local(id)
+		_images.ensure_local(id, _pending_image(id))
 	elif should_retry:
 		_images.retry(id)
 	else:
@@ -578,20 +611,27 @@ func get_message_image(id: String) -> Dictionary:
 	)
 
 
+func _pending_image(id: String) -> String:
+	var entry := _delivery.get_outgoing_entry(id)
+	return str(entry.get("payload", {}).get("image_base64", ""))
+
+
 func preview_message_image(id: String) -> Texture2D:
-	return _images.preview(id) if _images != null and _by_id.get(id, {}).get("type") == "image" else null
+	if _images == null or _by_id.get(id, {}).get("type") != "image":
+		return null
+	return _images.preview(id, _pending_image(id))
 
 
 func preview_message_visual(id: String) -> Variant:
 	if _images == null or _by_id.get(id, {}).get("type") != "image":
 		return null
-	return _images.preview_visual(id)
+	return _images.preview_visual(id, _pending_image(id))
 
 
 func _history_session(session: Dictionary) -> Dictionary:
 	var next := session.duplicate(true)
 	next["history_root"] = str(next.get("history_root", _history_root))
-	next["scope"] = AccountScope.compute_key(str(session.get("server", "")), str(session.get("username", "")))
+	next["scope"] = AccountScope.cache_key(session)
 	return next
 
 
@@ -722,6 +762,7 @@ func _on_transport_state_changed(connection: Dictionary) -> void:
 			ModuleLogger.LEVEL_WARN if connection.get("code", "") not in ["", CODE_OK] else ModuleLogger.LEVEL_INFO
 		}
 	)
+	var was_ready: bool = _state.phase == PHASE_READY
 	_state["phase"] = connection.get("phase", "")
 	_state["code"] = connection.get("code", "")
 	if connection.get("phase", "") != PHASE_READY:
@@ -729,21 +770,28 @@ func _on_transport_state_changed(connection: Dictionary) -> void:
 		_touch_areas.clear()
 		_touch_count = 0
 		_state["thinking"] = false
+		_connection_generation += 1
 		for id in _replies:
 			_finished[id] = true
+			if _history != null and not _by_id.has(id):
+				_history.revisit_unshown(int(_replies[id].get("skipped_index", -1)))
 		_replies.clear()
 		_deferred_committed.clear()
 		_media.reset()
 	else:
+		if _history != null and not was_ready:
+			_history.check_latest()
 		_delivery.release_pending_sends_async()
 	state_changed.emit(get_state())
 
 
 func _receive_committed_async(payload: Dictionary) -> void:
 	var generation := _session_generation
+	var connection := _connection_generation
 	if _history != null:
 		var saved: Dictionary = await _history.apply_committed_async(payload)
-		if generation != _session_generation:
+		# 旧连接的写盘结果可留在库中，但不再进入新连接的逐句播放队列。
+		if generation != _session_generation or connection != _connection_generation:
 			return
 		if not saved.get("ok", false) and saved.get("code", "") != CODE_STORAGE_UNAVAILABLE:
 			return
@@ -813,6 +861,8 @@ func _merge_committed_item(item: Dictionary, append_missing: bool = true) -> voi
 		message["index"] = index
 		message["history_epoch"] = str(item.get("history_epoch", message.get("history_epoch", "")))
 		message["media"] = _copy_media(item.get("media"))
+	if _history != null:
+		_history.mark_presented(index)
 	message_changed.emit()
 
 
@@ -1036,7 +1086,6 @@ func _on_history_local_history_loaded(messages: Array[Dictionary]) -> void:
 	_messages = next_messages
 	_by_id = next_by_id
 	_adopt_restored_local(messages)
-	_request_missing_audio(_messages)
 	message_changed.emit()
 
 
@@ -1109,7 +1158,6 @@ func _on_history_older_page_received(messages: Array[Dictionary]) -> void:
 			_by_id[str(message.get("id", ""))] = message
 			prepend.append(message)
 	_messages = prepend + _messages
-	_request_missing_audio(messages)
 	message_changed.emit()
 
 
@@ -1123,6 +1171,7 @@ func _on_history_page_received(messages: Array[Dictionary]) -> void:
 			# 正在等待逐句展示的实时回复由 _present_replies 负责上屏，
 			# 历史页此时整批插入会让多条气泡同时出现。
 			if _is_awaiting_presentation(str(message.get("id", ""))):
+				_replies[message.id]["skipped_index"] = int(message.get("index", -1))
 				continue
 			pending.append(message)
 			continue
@@ -1131,8 +1180,8 @@ func _on_history_page_received(messages: Array[Dictionary]) -> void:
 		existing["id_source"] = "server"
 		_insert_pending(pending, _message_index(str(message.get("id", ""))))
 		pending.clear()
-	_insert_pending(pending, _latest_tail())
-	_request_missing_audio(messages)
+	if not pending.is_empty():
+		_insert_pending(pending, _latest_tail(int(pending.back().get("index", -1))))
 	message_changed.emit()
 
 
@@ -1151,32 +1200,17 @@ func _is_awaiting_presentation(id: String) -> bool:
 	return not bool(_replies[id].get("presented", false))
 
 
-# 无锚点时：窗口里已有服务器消息，说明最新页排在缓存之后；只有本机记录
-# （首屏跳过或历史失败）时，服务器历史仍在本机记录之前。
-func _latest_tail() -> int:
-	for message in _messages:
-		if str(message.get("id_source", "server")) != "local":
-			return _messages.size()
-	return 0
-
-
-# 增量迁移的触发点：只针对刚进入视野的这一页里、属于对方的消息。
-# 后台补齐的页不经过这里（history_sync 不为它发信号），所以不会偷偷扫盘。
-func _request_missing_audio(messages: Array[Dictionary]) -> void:
-	if _media_migration == null:
-		return
-	var ids: Array[String] = []
-	for message in messages:
-		if str(message.get("role", "")) != "assistant":
+# 固定摘要上界之后到达的实时消息也能作为锚点，补取的消息应排在这些新消息之前。
+func _latest_tail(last_index: int) -> int:
+	var has_server := false
+	for i in _messages.size():
+		var message := _messages[i]
+		if str(message.get("id_source", "server")) == "local":
 			continue
-		var id := str(message.get("id", ""))
-		if not id.is_empty():
-			ids.append(id)
-	if not ids.is_empty():
-		_media_migration.request_ids(ids)
-
-
-# 新的发送状态机不再需要主动对账；历史页会直接确认并移除本地副本。
+		has_server = true
+		if last_index >= 0 and int(message.get("index", -1)) > last_index:
+			return i
+	return _messages.size() if has_server else 0
 
 
 func _on_history_delivery_reconciled(ids: Array[String]) -> void:

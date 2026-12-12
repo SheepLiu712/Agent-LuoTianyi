@@ -260,7 +260,7 @@ func set_cache_controller(controller: CacheSettingsController) -> void:
 		_storage_page.set_cache_controller(controller)
 
 
-## scope 使用 AccountScope.compute_key() 的账号键；数据传输控制器由 set_data_transfer() 注入。
+## scope 使用 AccountScope.cache_key() 的账号键；数据传输控制器由 set_data_transfer() 注入。
 func setup(
 	preferences: PreferencesController,
 	models: ModelSettingsController,
@@ -681,6 +681,11 @@ func _apply_tab_compact_state(tab: Button, compact: bool) -> void:
 	(row.get_node("Text") as Label).visible = not compact
 
 
+func edit_avatar(side: String) -> void:
+	select_page(PAGE_PROFILE)
+	_profile_page.select_avatar(side)
+
+
 func select_page(page: String) -> void:
 	if not _pane_nodes.has(page):
 		return
@@ -693,7 +698,9 @@ func select_page(page: String) -> void:
 
 func _focus_selected_page(target_key: String) -> void:
 	_content_scroll.scroll_vertical = 0
-	if target_key == PAGE_PREFERENCES and _preferences_page != null:
+	if target_key == PAGE_PROFILE and visible and _avatar_source != null:
+		_avatar_source.refresh()
+	elif target_key == PAGE_PREFERENCES and _preferences_page != null:
 		_preferences_page.retry_if_failed()
 	elif target_key == PAGE_AVATAR and _avatar_page != null:
 		_avatar_page.refresh_framing()
@@ -731,6 +738,8 @@ func open() -> void:
 		if _advanced_page != null:
 			_advanced_page.refresh_log_stats()
 	%Chrome.open_window()
+	if _current_page_key == PAGE_PROFILE and _avatar_source != null:
+		_avatar_source.refresh()
 
 
 func _dirty_sections() -> Dictionary:

@@ -2,6 +2,7 @@ extends Node
 ## 数据迁移控制器：把 DataTransferApi 的异步结果收敛为可观察状态。
 ## 不依赖任何 UI；同一时刻只允许一个操作，取消后的迟到结果不会落地。
 
+signal export_finished
 signal transfer_state_changed(state: Dictionary)
 
 enum TransferPhase { IDLE, EXPORT, PREVIEW, COMMIT, BACKUP, DONE, ERROR, CANCELLED }
@@ -110,6 +111,9 @@ func export_async(scope: String, format: String, destination: String, is_directo
 	if generation < 0:
 		return _busy_failure()
 	var response: Dictionary = await _api.export_data_async(_server, _token, scope, format, destination, is_directory)
+	# 请求到达服务端后，即使本地保存失败或下载被取消，旧聊天绑定也可能已失效。
+	if generation == _generation and is_inside_tree() and _api.was_download_requested():
+		export_finished.emit()
 	return _finish(generation, response)
 
 
@@ -170,8 +174,11 @@ func download_backup_async(backup_id: String, destination: String, is_directory:
 func cancel() -> void:
 	if not _state.get("is_busy"):
 		return
+	var reconnect: bool = _state.phase == TransferPhase.EXPORT and _api.was_download_requested()
 	_generation += 1
 	_api.cancel()
+	if reconnect:
+		export_finished.emit()
 	_state["is_busy"] = false
 	_state["phase"] = TransferPhase.CANCELLED
 	_state["code"] = CODE_CANCELLED

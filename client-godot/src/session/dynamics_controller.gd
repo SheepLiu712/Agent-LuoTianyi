@@ -614,7 +614,7 @@ func _accept_written_item_async(id: String, item: Dictionary) -> void:
 func _open_scope_async() -> bool:
 	if _persistence == null:
 		return false
-	var scope := AccountScope.compute_key(str(_session.get("server", "")), str(_session.get("username", "")))
+	var scope := AccountScope.cache_key(_session)
 	if scope.is_empty() or _history_root.is_empty():
 		return false
 	var generation := _generation

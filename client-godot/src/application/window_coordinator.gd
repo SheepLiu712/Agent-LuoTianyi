@@ -188,6 +188,13 @@ func reset_window_layouts() -> void:
 				dynamics.reset_layout_visuals()
 
 
+func open_avatar_async(side: String) -> void:
+	await open_async(KIND_SETTINGS)
+	var settings := _windows.get(KIND_SETTINGS) as SettingsWindow
+	if not _disposed and is_instance_valid(settings) and settings.visible:
+		settings.edit_avatar(side)
+
+
 func open_async(kind: String) -> void:
 	if _disposed or not MANAGED_KINDS.has(kind):
 		return

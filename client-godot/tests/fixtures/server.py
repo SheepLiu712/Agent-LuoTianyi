@@ -139,7 +139,9 @@ class FixtureState:
                 return 200, {"message": "registered", "user_id": self.config["user_id"]}
             if operation == "reset_account":
                 return 200, {"message": "reset", "username": payload.get("new_username", "tester")}
-            return 200, {key: self.config[key] for key in ("user_id", "login_token", "message_token")}
+            # 与服务端登录契约一致，稳定账号标识只来自历史状态。
+            return 200, {"user_id": self.config["username"], "login_token": self.config["login_token"],
+                         "message_token": self.config["message_token"]}
 
     def history(self, path: str, query: dict[str, list[str]]) -> tuple[int, Json]:
         with self.lock:

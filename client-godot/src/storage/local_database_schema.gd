@@ -3,26 +3,17 @@ extends RefCounted
 ## 这里只有常量与纯函数：不建立连接、不读写文件、不依赖其它模块。
 ##
 ## 本地库是「可重建缓存 + 在途发送队列」。
-## v100 原地升级媒体类型约束，保留聊天、在途队列与动态；
-## 其它不兼容版本沿用仓储层重建缓存的约定。
+## 正式版使用独立数据目录，不在此升级预发布库。
 
 ## 0x4C544859 == "LTHY"
 const APPLICATION_ID := 1280591961
 
-const VERSION_V100 := 100
-const VERSION_V101 := 101
-const VERSION_V102 := 102
-const VERSION_V103 := 103
-const VERSION := VERSION_V103
-
-## 文件头预检只放行能原地迁移的版本，避免把在途队列当成不兼容缓存删掉。
-const SUPPORTED_VERSIONS := [VERSION_V100, VERSION_V101, VERSION_V102, VERSION]
+const VERSION := 103
 
 const DEFAULT_PAGE_LIMIT := 30
-const MAX_INDEX_SENTINEL := 2147483647
 const LOCAL_TAIL_LIMIT := 500
 
-## 顺序有硬约束：auto_vacuum 必须最先执行，早于任何会初始化数据库头的 PRAGMA。
+## auto_vacuum 必须先于初始化数据库头的操作。
 const PRAGMAS := [
 	"PRAGMA auto_vacuum=INCREMENTAL",
 	"PRAGMA application_id=%d" % APPLICATION_ID,
@@ -160,16 +151,6 @@ CREATE TABLE dynamic_state (
 );
 """
 
-## 迁移只补建这一张表，避免从 CREATE_SCHEMA 里切字符串。
-const CREATE_HISTORY_COVERAGE := """
-CREATE TABLE history_coverage (
-  lo INTEGER NOT NULL,
-  hi INTEGER NOT NULL,
-  CHECK(0 <= lo AND lo <= hi),
-  PRIMARY KEY(lo,hi)
-);
-"""
-
 const SET_VERSION := "PRAGMA user_version=%d"
 const READ_VERSION := "PRAGMA user_version"
 const READ_APPLICATION_ID := "PRAGMA application_id"
@@ -186,7 +167,6 @@ SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' O
 """
 const TABLE_COLUMNS := "PRAGMA table_info(%s)"
 const TABLE_INDEXES := "PRAGMA index_list(%s)"
-const ADD_COLUMN := "ALTER TABLE %s ADD COLUMN %s %s"
 
 # 新库初始化：聊天游标与动态全局状态各一行，都绑定当前 scope。
 const INSTALL_CHAT_STATE := """
@@ -293,6 +273,11 @@ const CLEAR_SERVER_HISTORY := """
 DELETE FROM messages;
 DELETE FROM history_coverage;
 UPDATE sync_state SET next_end=-1,baseline_index=-1;
+"""
+## 手动清理保留账号和历史代次，以便继续接收当前连接的提交事件。
+const CLEAR_LOCAL_HISTORY := CLEAR_SERVER_HISTORY + """
+DELETE FROM local_messages WHERE state IN ('sent','received') AND stream_complete=1;
+UPDATE sync_state SET revision=revision+1 WHERE id=1;
 """
 const WRITE_SYNC_IDENTITY := """
 UPDATE sync_state
@@ -508,78 +493,6 @@ const REQUIRED_INDEXES := {
 	"local_messages": ["local_messages_seq"],
 	"dynamic_posts": ["dynamic_posts_feed", "dynamic_posts_activity", "dynamic_posts_unread"],
 	"dynamic_comments": ["dynamic_comments_post", "dynamic_comments_unread"],
-}
-
-# ---------------------------------------------------------------- 迁移
-
-## v100 -> v101：重建聊天表以扩宽媒体类型，历史行与在途队列原样抄写。
-const UPGRADE_MEDIA_SCHEMA := """
-ALTER TABLE messages RENAME TO messages_v100;
-ALTER TABLE local_messages RENAME TO local_messages_v100;
-DROP INDEX messages_server_index;
-DROP INDEX local_messages_seq;
-CREATE TABLE messages (
-  id TEXT PRIMARY KEY,
-  server_index INTEGER NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('user','agent','system')),
-  kind TEXT NOT NULL CHECK(kind IN ('text','image','sing','cmd','audio','call','voice_call')),
-  content TEXT NOT NULL DEFAULT '',
-  sent_ts_ms INTEGER NOT NULL,
-  created_at_ms INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX messages_server_index ON messages(server_index);
-CREATE TABLE local_messages (
-  id TEXT PRIMARY KEY,
-  local_seq INTEGER NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('user','agent','system')),
-  kind TEXT NOT NULL CHECK(kind IN ('text','image','sing','cmd','audio','call','voice_call')),
-  content TEXT NOT NULL DEFAULT '',
-  sent_ts_ms INTEGER NOT NULL,
-  state TEXT NOT NULL CHECK(state IN
-    ('waiting_history','pending','sending','sent','failed','received')),
-  error_code TEXT NOT NULL DEFAULT '',
-  stream_complete INTEGER NOT NULL DEFAULT 1,
-  payload_json TEXT NOT NULL DEFAULT '',
-  attempts INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX local_messages_seq ON local_messages(local_seq);
-INSERT INTO messages(id,server_index,role,kind,content,sent_ts_ms,created_at_ms)
-SELECT id,server_index,role,kind,content,sent_ts_ms,created_at_ms FROM messages_v100;
-INSERT INTO local_messages(id,local_seq,role,kind,content,sent_ts_ms,state,error_code,
-  stream_complete,payload_json,attempts,created_at_ms,updated_at_ms)
-SELECT id,local_seq,role,kind,content,sent_ts_ms,state,error_code,
-  stream_complete,payload_json,attempts,created_at_ms,updated_at_ms FROM local_messages_v100;
-DROP TABLE messages_v100;
-DROP TABLE local_messages_v100;
-"""
-
-## v101 -> v102：服务器历史改用正式序号；本地待发队列保留，服务器历史清空重拉。
-const MESSAGES_V2_COLUMNS := {
-	"user_id": "TEXT NOT NULL DEFAULT ''",
-	"character_id": "TEXT NOT NULL DEFAULT ''",
-	"history_epoch": "TEXT NOT NULL DEFAULT ''",
-	"client_request_id": "TEXT NOT NULL DEFAULT ''",
-	"media_json": "TEXT NOT NULL DEFAULT '[]'",
-	"body_json": "TEXT NOT NULL DEFAULT '{}'",
-}
-const SYNC_STATE_V2_COLUMNS := {
-	"user_id": "TEXT NOT NULL DEFAULT ''",
-	"character_id": "TEXT NOT NULL DEFAULT ''",
-	"history_epoch": "TEXT NOT NULL DEFAULT ''",
-	"latest_index": "INTEGER NOT NULL DEFAULT 0",
-}
-const RESET_SYNC_PROGRESS := """
-UPDATE sync_state SET next_end=-1,baseline_index=-1,revision=revision+1
-"""
-const DELETE_ALL_SERVER_MESSAGES := "DELETE FROM messages"
-
-## v102 -> v103：只补本地回执身份列；已有列的库必须跳过，SQLite 没有 IF NOT EXISTS。
-const LOCAL_MESSAGES_RECEIPT_COLUMNS := {
-	"server_uuid": "TEXT NOT NULL DEFAULT ''",
-	"server_index": "INTEGER NOT NULL DEFAULT -1",
-	"history_epoch": "TEXT NOT NULL DEFAULT ''",
 }
 
 # ---------------------------------------------------------------- 纯函数

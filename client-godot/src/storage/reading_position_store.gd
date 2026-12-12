@@ -1,6 +1,4 @@
 extends RefCounted
-const AccountScope = preload("res://src/domain/account_scope.gd")
-const ServerAddress = preload("res://src/domain/server_address.gd")
 const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
 const KEY_UUID := "uuid"
@@ -22,8 +20,8 @@ var _located := false
 var _reason := ""
 func _init(root: String = "user://reading") -> void:
 	_root = root
-	start_for_scope("", "")
-func start_for_scope(server: String, username: String) -> void:
+	start_for_scope("")
+func start_for_scope(scope_key: String) -> void:
 	_messages = []
 	_path = ""
 	_saved_id = ""
@@ -32,10 +30,6 @@ func start_for_scope(server: String, username: String) -> void:
 	_manual = false
 	_located = false
 	_reason = ""
-	var base := ServerAddress.normalize(server)
-	if base.is_empty() or username.is_empty():
-		return
-	var scope_key := AccountScope.compute_key(server, username)
 	if scope_key.is_empty():
 		return
 	_path = _root.path_join(scope_key + ".json")

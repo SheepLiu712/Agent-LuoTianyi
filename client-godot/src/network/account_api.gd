@@ -2,6 +2,8 @@ extends Node
 ## 账号认证 HTTP 入口：公钥获取、密码加密、登录/注册/重置/协议接受。
 ## 返回统一的 {ok, code, status, detail, data, request_sent} 信封。
 
+const HistoryApi = preload("res://src/network/history_api.gd")
+const Character = preload("res://src/domain/character.gd")
 const PasswordEncryption = preload("res://src/platform/password_encryption.gd")
 const Transport = preload("res://src/network/http_transport.gd")
 const Defaults = preload("res://src/network/network_defaults.gd")
@@ -19,6 +21,7 @@ const FIELDS: Dictionary = {
 const KEY_REQUEST_SENT := "request_sent"
 const MAX_KEY_ROTATION_ATTEMPTS := 2
 
+var _identity: HistoryApi
 var _security: PasswordEncryption
 var _is_busy := false
 var _generation := 0
@@ -31,6 +34,8 @@ func _init(
 	_security = security
 	_transport = Transport.new(timeout, Defaults.ACCOUNT_MAX_BODY_BYTES, logger)
 	add_child(_transport)
+	_identity = HistoryApi.new(timeout, logger)
+	add_child(_identity)
 
 
 func _exit_tree() -> void:
@@ -40,6 +45,7 @@ func _exit_tree() -> void:
 func cancel() -> void:
 	_generation += 1
 	_transport.cancel()
+	_identity.cancel()
 
 
 static func _failure(
@@ -253,7 +259,30 @@ func _perform_once_async(
 		response[KEY_REQUEST_SENT] = true
 	if not bool(response.get("ok", false)):
 		return response
-	return _validated_response(operation, response)
+	var validated := _validated_response(operation, response)
+	if validated.ok and operation in ["login", "auto_login"]:
+		return await _resolve_identity_async(base, payload.username, validated, generation)
+	return validated
+
+
+# 登录协议的 user_id 是用户名。历史接口按消息令牌返回真正的账号标识，
+# 必须在打开本地数据库、头像和模型配置之前确认，避免同名账号复用目录。
+func _resolve_identity_async(base: String, username: String, login: Dictionary, generation: int) -> Dictionary:
+	var state := await _identity.fetch_state_async({
+		"server": base, "username": username, "message_token": login.data.message_token,
+	})
+	if generation != _generation or not is_inside_tree():
+		return _failure("CANCELLED")
+	if not state.ok:
+		state[KEY_REQUEST_SENT] = true
+		return state
+	var identity: Variant = state.data.get("user_id")
+	if not identity is String or identity.strip_edges().is_empty() or state.data.get("character_id") != Character.DEFAULT_ID:
+		var invalid := _failure("INVALID_RESPONSE", 200, "invalid history identity")
+		invalid[KEY_REQUEST_SENT] = true
+		return invalid
+	login.data["user_id"] = identity
+	return login
 
 
 func _accept_async(

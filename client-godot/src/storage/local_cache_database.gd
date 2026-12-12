@@ -13,9 +13,6 @@ const PageStore = preload("res://src/storage/history_page_store.gd")
 const Installer = preload("res://src/storage/local_database_installer.gd")
 const DynamicsStore = preload("res://src/storage/dynamics_store.gd")
 const CoverageStore = preload("res://src/storage/history_coverage_store.gd")
-const MediaMigration = preload("res://src/storage/history_media_migrator.gd")
-const V2Migration = preload("res://src/storage/history_v2_migrator.gd")
-const ReceiptMigration = preload("res://src/storage/history_receipt_migrator.gd")
 const MessageTime = preload("res://src/domain/message_time.gd")
 const CachePolicy = preload("res://src/storage/cache_policy.gd")
 
@@ -70,8 +67,6 @@ func open(root_path: String, scope: String) -> Dictionary:
 		var identity_failure := _identity_failure(state, scope)
 		if not identity_failure.is_empty():
 			return identity_failure
-	if kind == "incompatible":
-		return _rebuild_cache(path, scope, "CACHE_VERSION_UNSUPPORTED", state)
 	var prepared := _prepare(is_new)
 	if not prepared.get("ok", false):
 		return _prepare_failure(prepared, kind, is_new, path, scope, state)
@@ -204,6 +199,7 @@ func _configure_handlers() -> void:
 		SQLiteWorker.OP_FLUSH: _flush_command,
 		SQLiteWorker.OP_CLOSE_SCOPE: _close_command,
 		SQLiteWorker.OP_RESET_SCOPE: _reset_command,
+		SQLiteWorker.OP_CLEAR_HISTORY: _clear_history_command,
 		SQLiteWorker.OP_DYNAMICS_LOAD: _dynamics_load_command,
 		SQLiteWorker.OP_DYNAMICS_SAVE_POSTS: _dynamics_save_posts_command,
 		SQLiteWorker.OP_DYNAMICS_SAVE_COMMENTS: _dynamics_save_comments_command,
@@ -320,6 +316,15 @@ func _close_command(payload: Dictionary) -> Dictionary:
 	return _success() if close() == OK else _failure("CACHE_CLOSE_FAILED")
 
 
+func _clear_history_command(payload: Dictionary) -> Dictionary:
+	var guard := _guard(payload)
+	if not guard.ok:
+		return guard
+	return _access.transaction(
+		func() -> Dictionary: return _access.execute_block(Schema.CLEAR_LOCAL_HISTORY), "clear_history"
+	)
+
+
 func _reset_command(payload: Dictionary) -> Dictionary:
 	var guard := _guard(payload)
 	if not guard.ok:
@@ -405,10 +410,9 @@ func _classify_existing(path: String, state: Dictionary, files: Array[String]) -
 		return _preserved("CACHE_FUTURE_VERSION", state)
 	if version < 0:
 		return _preserved("CACHE_IO_ERROR", state)
-	var kind := "current" if version == Schema.VERSION else "migratable"
-	if version < Schema.VERSION_V100:
-		kind = "incompatible"
-	return _success(state.merged({"state": kind, "path": path, "files": files}))
+	if version != Schema.VERSION:
+		return _preserved("CACHE_VERSION_UNSUPPORTED", state)
+	return _success(state.merged({"state": "current", "path": path, "files": files}))
 
 
 func _list_cache_files(directory: String) -> Dictionary:
@@ -477,7 +481,7 @@ func _prepare(is_new: bool) -> Dictionary:
 	var configured := _configure()
 	if not configured.get("ok", false):
 		return configured
-	var schema := _install() if is_new else _ensure_schema()
+	var schema := _install() if is_new else _validate()
 	if not schema.get("ok", false):
 		return schema
 	var recovered := _recover_delivery()
@@ -517,40 +521,6 @@ func _verify_pragmas() -> Dictionary:
 	if int(_access.get_first_row(foreign).get("foreign_keys", -1)) != 1:
 		return _failure("CACHE_CONFIG_FAILED")
 	return _success()
-
-
-func _ensure_schema() -> Dictionary:
-	var version := _version(_access)
-	if not version.get("ok", false):
-		return version
-	var value: int = version.get("data", {}).get("db_version", -1)
-	if value == Schema.VERSION:
-		return _validate()
-	if value == Schema.VERSION_V100:
-		var media: Dictionary = MediaMigration.migrate(_access)
-		if not media.ok:
-			return media
-		return _upgrade_v2()
-	if value == Schema.VERSION_V101:
-		return _upgrade_v2()
-	if value == Schema.VERSION_V102:
-		return _upgrade_receipts()
-	return _failure("CACHE_FUTURE_VERSION" if value > Schema.VERSION else "CACHE_VERSION_UNSUPPORTED")
-
-
-## v101 -> v102 -> v103 必须连续执行，否则中间版本永远写不出来。
-func _upgrade_v2() -> Dictionary:
-	var migrated: Dictionary = V2Migration.migrate(_access)
-	if not migrated.ok:
-		return migrated
-	return _upgrade_receipts()
-
-
-func _upgrade_receipts() -> Dictionary:
-	var migrated: Dictionary = ReceiptMigration.migrate(_access)
-	if not migrated.ok:
-		return migrated
-	return _validate()
 
 
 func _version(access: Access) -> Dictionary:

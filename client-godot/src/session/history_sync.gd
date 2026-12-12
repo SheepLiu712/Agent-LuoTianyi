@@ -73,6 +73,12 @@ var _join_target := -1
 var _is_open := false
 var _is_older_wanted := false
 var _through_index := -1
+# 实时消息可能跳过离线缺口，不能用见过的最大序号代替已经核对过的连续上界。
+var _checked_index := -1
+var _revisit_after := -1
+var _check_pending := false
+var _checking := false
+var _check_failed := false
 var _announced_epoch := ""
 var _is_exiting := false
 # 本轮同步是否已因版本冲突自动重新同步过；每轮同步结束（不论成败）、手动重试或停止时复位。
@@ -122,6 +128,11 @@ func stop() -> void:
 	_has_boundary_released = false
 	_is_older_wanted = false
 	_through_index = -1
+	_checked_index = -1
+	_revisit_after = -1
+	_check_pending = false
+	_checking = false
+	_check_failed = false
 	_has_conflict_resynced = false
 	_is_resync_queued = false
 	_state = _empty()
@@ -148,6 +159,9 @@ func get_history_epoch() -> String:
 ## 手动重试：版本冲突的自动重新同步机会也一并恢复。
 func retry() -> void:
 	_has_conflict_resynced = false
+	if _check_failed:
+		check_latest()
+		return
 	if str(_state.get("code")) == CODE_HISTORY_EPOCH_MISMATCH:
 		_restart_initial_async.call_deferred(_begin_sync_round())
 		return
@@ -195,7 +209,7 @@ func apply_committed_async(payload: Dictionary) -> Dictionary:
 			_notify()
 			return saved
 	_through_index = maxi(_through_index, JsonNumber.parse_index(item.get("index")))
-	_session["latest_index"] = maxi(int(_session.get("latest_index", 0)), JsonNumber.parse_index(item.get("index")))
+	_session["latest_index"] = _through_index
 	_session["history_epoch"] = epoch
 	_state["history_epoch"] = epoch
 	_state["through_index"] = _through_index
@@ -207,10 +221,99 @@ func apply_committed_async(payload: Dictionary) -> Dictionary:
 	return saved
 
 
+## 写入正式消息不代表气泡已经显示。逐句播放中的回复只有上屏后才能推进连续边界。
+func mark_presented(index: int) -> void:
+	if index == _checked_index + 1:
+		_checked_index = index
+
+
+## 历史页已覆盖但等待播放的回复，在断线清空播放队列后需要再次补取。
+func revisit_unshown(index: int) -> void:
+	if index > 0:
+		# 当前在途页仍可能推进连续边界，留到下次串行检查开始时回退。
+		_revisit_after = index - 1 if _revisit_after < 0 else mini(_revisit_after, index - 1)
+
+
+## 首次就绪、重连及回到前台共用一次检查。正在读首屏、补缺或上翻时，等请求通道空闲再核对。
+func check_latest() -> void:
+	if _session.is_empty() or _state[STAGE_INITIAL] == HistoryPhase.IDLE or _check_pending:
+		return
+	_check_pending = true
+	_check_latest_async.call_deferred(_generation)
+
+
+func _busy() -> bool:
+	return (
+		_checking or _is_resync_queued or _state[STAGE_INITIAL] == HistoryPhase.FIRST_LOADING
+		or _state[STAGE_OLDER] == STATUS_LOADING or _state[STAGE_CATCHUP] == STATUS_RUNNING
+		or _state.storage == STATUS_RESETTING
+	)
+
+
+func _check_latest_async(generation: int) -> void:
+	if not _is_current(generation) or not _check_pending or _busy():
+		return
+	_check_pending = false
+	if _state[STAGE_INITIAL] != HistoryPhase.COMPLETE:
+		resync()
+		return
+	_checking = true
+	var epoch := get_history_epoch()
+	var response := await _refresh_state_async(generation)
+	if not _is_current(generation):
+		return
+	if response.ok and get_history_epoch() != epoch:
+		_checking = false
+		await _fetch_initial_async(generation, false)
+		if _is_current(generation) and _state[STAGE_INITIAL] == HistoryPhase.COMPLETE:
+			await _catchup_async(generation)
+		return
+	if response.ok:
+		response = await _append_latest_async(generation, int(response.data.latest_index))
+	if not _is_current(generation):
+		return
+	_checking = false
+	if not response.ok:
+		_check_failed = true
+		_fail_stage(STAGE_CATCHUP, str(response.code))
+		return
+	if _check_failed:
+		_state[STAGE_CATCHUP] = STATUS_DONE
+		_state.code = ""
+		_check_failed = false
+	_notify()
+	if _is_older_wanted:
+		_is_older_wanted = false
+		load_older()
+
+
+# 每页只取离线期间缺失的区间，不移动用户正在上翻的游标。实时消息由会话按 UUID 合并。
+func _append_latest_async(generation: int, latest: int) -> Dictionary:
+	if _revisit_after >= 0:
+		_checked_index = mini(_checked_index, _revisit_after)
+		_revisit_after = -1
+	while _checked_index < latest:
+		var end := mini(latest, _checked_index + Policy.get_page_size())
+		var page := await _load_page_async(end, "latest", generation, _checked_index)
+		if not _is_current(generation) or not page.ok:
+			return page
+		_checked_index = maxi(_checked_index, end)
+		_apply_saved(page.saved)
+		_emit_removed(page.saved)
+		var messages := _messages_of(page.data.rows)
+		_remember(messages, _oldest_id.is_empty(), true)
+		page_received.emit(_typed(messages))
+	return {"ok": true}
+
+
 ## 历史已在服务端改变（history.changed、推送或发送被拒时版本不一致）：重新拉历史状态和首屏。
 ## 同一帧里的多次请求（例如几条排队消息先后被拒）合并成一次，避免两轮同步抢同一个请求通道。
 func resync() -> void:
 	if _is_resync_queued or _session.is_empty() or not is_inside_tree():
+		return
+	# 首次登录尚未建立历史身份时，不可取消正在打开的本地库。
+	if get_history_epoch().is_empty() and _state[STAGE_INITIAL] == HistoryPhase.FIRST_LOADING:
+		check_latest()
 		return
 	var generation := _begin_sync_round()
 	_is_resync_queued = true
@@ -224,6 +327,29 @@ func skip() -> void:
 	_state["code"] = ""
 	_notify()
 	_release_boundary_once()
+
+
+## 清理只影响本机。避免与首屏、翻页和补缺争用同一批数据。
+func clear_history_async(scope: String) -> Error:
+	if not _is_open or _persistence == null or scope != _session.get("scope", ""):
+		return ERR_UNCONFIGURED
+	if _busy():
+		return ERR_BUSY
+	var generation := _generation
+	_state[STAGE_OLDER] = STATUS_LOADING
+	var result := await _persistence.clear_history_async()
+	if not _is_current(generation):
+		return ERR_SKIP
+	_state[STAGE_OLDER] = STATUS_IDLE
+	if not result.ok:
+		return ERR_FILE_CANT_WRITE
+	_is_older_wanted = false
+	_reset_epoch_progress()
+	_checked_index = _through_index
+	_next_end = _through_index
+	_state["has_older"] = _next_end > 0
+	_notify()
+	return OK
 
 
 ## 存储损坏时的显式恢复：重建库后重新拉首屏，不假装旧数据仍在。
@@ -254,7 +380,7 @@ func load_older() -> void:
 	if _state.get(STAGE_INITIAL) != HistoryPhase.COMPLETE or _state.get(STAGE_OLDER) == STATUS_LOADING:
 		return
 	# catchup 与上翻共用 fetcher：先记下意图，等补齐结束后再读本地或发网络页。
-	if _state.get(STAGE_CATCHUP) == STATUS_RUNNING:
+	if _checking or _state.get(STAGE_CATCHUP) == STATUS_RUNNING:
 		_is_older_wanted = true
 		return
 	_load_older_async.call_deferred(_generation)
@@ -400,6 +526,7 @@ func _fetch_initial_async(generation: int, should_refresh_state: bool = true) ->
 
 
 func _complete_initial(page: Dictionary, saved: Dictionary) -> void:
+	_checked_index = int(page.data.page.covered_range.through_index)
 	var previous_baseline := _join_target
 	_apply_saved(saved)
 	_join_target = previous_baseline
@@ -435,7 +562,9 @@ func _refresh_state_async(generation: int) -> Dictionary:
 	if has_changed:
 		_reset_epoch_progress()
 	_session.merge(summary, true)
-	_through_index = int(summary.get("latest_index"))
+	var latest := int(summary.get("latest_index"))
+	_through_index = latest if has_changed else maxi(_through_index, latest)
+	_session["latest_index"] = _through_index
 	_state["history_epoch"] = str(summary.get("history_epoch"))
 	_state["through_index"] = _through_index
 	_announce_epoch()
@@ -456,6 +585,8 @@ func _valid_summary(summary: Dictionary) -> bool:
 	for key in ["user_id", "character_id", "history_epoch"]:
 		if not summary.get(key) is String or str(summary[key]).strip_edges().is_empty():
 			return false
+	if _session.has("user_id") and summary.user_id != _session.user_id:
+		return false
 	if str(summary.get("character_id")) != str(_session.get("character_id", Character.DEFAULT_ID)):
 		return false
 	return Validator.is_valid_index(summary.get("latest_index"))
@@ -463,7 +594,10 @@ func _valid_summary(summary: Dictionary) -> bool:
 
 func _reset_epoch_progress() -> void:
 	_fetcher.cancel()
-	var has_restored := not _oldest_id.is_empty()
+	var has_restored := not _oldest_id.is_empty() or _checked_index >= 0
+	_checked_index = -1
+	_revisit_after = -1
+	_check_failed = false
 	_seen.clear()
 	_next_end = -1
 	_baseline_index = -1
@@ -582,6 +716,9 @@ func _settle_catchup() -> void:
 func _load_older_async(generation: int) -> void:
 	if not _is_current(generation):
 		return
+	if _checking:
+		_is_older_wanted = true
+		return
 	_state[STAGE_OLDER] = STATUS_LOADING
 	_notify()
 	var local := await _read_local_older_async(generation)
@@ -623,17 +760,17 @@ func _fetch_older_async(generation: int) -> void:
 	_finish_older(_messages_of(page.get("data", {}).get("rows", [])))
 
 
-func _load_page_async(end_index: int, direction: String, generation: int) -> Dictionary:
+func _load_page_async(end_index: int, direction: String, generation: int, after: int = 0) -> Dictionary:
 	if not _is_current(generation):
 		return _failure(CODE_CANCELLED)
 	var count := Policy.get_page_size()
-	var response: Dictionary = await _fetcher.fetch_async(_session.duplicate(true), 0, end_index, count, "desc")
+	var response: Dictionary = await _fetcher.fetch_async(_session.duplicate(true), after, end_index, count, "desc")
 	if not _is_current(generation):
 		return _failure(CODE_CANCELLED)
-	var page := _validated(response, end_index, count)
+	var page := _validated(response, end_index, count, after)
 	if not page.get("ok", false):
 		return page
-	var saved := await _persist_async(page.get("data", {}).get("page", {}), direction, count)
+	var saved := await _persist_async(page.data.page, direction, count, after)
 	if not _is_current(generation):
 		return _failure(CODE_CANCELLED)
 	if not _can_display(saved):
@@ -658,7 +795,7 @@ func _exhaust_older() -> void:
 	_notify()
 
 
-func _persist_async(page: Dictionary, direction: String, page_size: int) -> Dictionary:
+func _persist_async(page: Dictionary, direction: String, page_size: int, after: int) -> Dictionary:
 	if not _is_open or _persistence == null:
 		return _storage_unavailable()
 	return await (
@@ -667,6 +804,7 @@ func _persist_async(page: Dictionary, direction: String, page_size: int) -> Dict
 			page,
 			{
 				"direction": direction,
+				"after_index": after,
 				"through_index": int(page.get("covered_range", {}).get("through_index")),
 				"page_size": page_size,
 			}
@@ -686,14 +824,14 @@ func _emit_removed(saved: Dictionary) -> void:
 		delivery_reconciled.emit(removed)
 
 
-func _validated(response: Dictionary, end_index: int, count: int = -1) -> Dictionary:
+func _validated(response: Dictionary, end_index: int, count: int = -1, after: int = 0) -> Dictionary:
 	if not response.get("ok"):
 		return _failure(str(response.get("code")))
 	var data: Dictionary = response.get("data", {})
 	if str(data.get("history_epoch", "")) != str(_session.get("history_epoch", "")):
 		return _failure(CODE_HISTORY_EPOCH_MISMATCH)
 	var limit := Policy.get_page_size() if count < 0 else count
-	if not Validator.is_valid_page(data, str(_session.get("history_epoch")), end_index, limit):
+	if not Validator.is_valid_page(data, str(_session.get("history_epoch")), end_index, limit, after):
 		return _failure(CODE_HISTORY_INVALID)
 	var rows: Array = data.get("items")
 	if not _valid_rows(rows):
@@ -753,12 +891,12 @@ func _messages_of(rows: Array) -> Array:
 	return messages
 
 
-func _remember(messages: Array, should_track_oldest: bool) -> void:
+func _remember(messages: Array, should_track_oldest: bool, allow_overlap: bool = false) -> void:
 	for message in messages:
-		if _seen.has(str(message.get("id"))):
+		if _seen.has(str(message.get("id"))) and not allow_overlap:
 			_state["has_gap"] = true
 		_seen[str(message.get("id", ""))] = true
-	_state["count"] += messages.size()
+	_state["count"] = _seen.size()
 	if should_track_oldest and not messages.is_empty():
 		_oldest_id = str(messages[0].get("id"))
 
@@ -810,6 +948,8 @@ func _notify() -> void:
 		}
 	)
 	state_changed.emit(get_state())
+	if _check_pending and not _busy():
+		_check_latest_async.call_deferred(_generation)
 
 
 func _typed(messages: Array) -> Array[Dictionary]:
@@ -838,6 +978,8 @@ func _begin_sync_round() -> int:
 	_generation += 1
 	_fetcher.cancel()
 	_is_resync_queued = false
+	_checking = false
+	_check_failed = false
 	_state[STAGE_OLDER] = STATUS_IDLE
 	_state[STAGE_CATCHUP] = STATUS_IDLE
 	return _generation

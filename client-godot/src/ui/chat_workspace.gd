@@ -1,6 +1,7 @@
 extends Control
 ## 主聊天工作区壳：组合导航、角色与聊天视图，协调作用域、分栏、主题与语音表情。
 
+signal avatar_edit_requested(side: String)
 signal chat_requested
 signal dynamics_requested
 signal settings_requested
@@ -136,7 +137,7 @@ func setup(
 	_chat = chat
 	_dynamics = dynamics
 	_settings = settings_store
-	_scope_key = AccountScope.compute_key(str(scope.get("server", "")), str(scope.get("username", "")))
+	_scope_key = AccountScope.cache_key(scope)
 	_drafts = drafts
 	_ui_style = ui_style
 	_client_log = log_sink
@@ -196,6 +197,7 @@ func _bind_navigation() -> void:
 func _bind_view_events() -> void:
 	_avatar.avatar_touched.connect(_on_avatar_touched)
 	_avatar.dynamic_requested.connect(_on_dynamic_post_requested)
+	_chat_view.avatar_edit_requested.connect(avatar_edit_requested.emit)
 	_chat_view.image_requested.connect(_on_image_requested)
 	_chat_view.attachment_requested.connect(_on_attachment_requested)
 	_chat_view.attachment_cleared.connect(_on_attachment_cleared)

@@ -1,6 +1,7 @@
 extends ScrollContainer
 ## 虚拟化聊天时间线：管理可见消息、测量高度、稳定阅读锚点与翻页请求。
 
+signal avatar_edit_requested(side: String)
 signal visible_messages_changed(ids: Array[String])
 signal at_latest_changed(at_latest: bool)
 signal older_history_requested
@@ -590,6 +591,7 @@ func _create_bubble(id: String, message: Dictionary) -> void:
 	_canvas.add_child(bubble)
 	bubble.configure(message)
 	bubble.audio_action_requested.connect(func(action: String) -> void: audio_action_requested.emit(id, action))
+	bubble.avatar_edit_requested.connect(avatar_edit_requested.emit)
 	bubble.image_action_requested.connect(func(action: String) -> void: image_action_requested.emit(id, action))
 	bubble.delivery_action_requested.connect(func(action: String) -> void: delivery_action_requested.emit(id, action))
 	_nodes[id] = bubble

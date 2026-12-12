@@ -327,14 +327,14 @@ func reset() -> void:
 	set_process(false)
 
 
-func set_scope(server: String, username: String) -> Error:
+func set_scope(scope: String) -> Error:
 	reset()
 	_metadata.clear()
 	_metadata_order.clear()
 	_cache_errors.clear()
 	_error_details.clear()
 	# 缓存对纯文字聊天可选：缺少重放能力不得让 transport/账号会话启动失败。
-	return _cache.set_scope(server, username) if _cache != null else OK
+	return _cache.set_scope(scope) if _cache != null else OK
 
 
 func get_message_audio(id: String) -> Dictionary:
@@ -408,23 +408,6 @@ func stop_replay() -> void:
 		_log("replay_stopped", replay_id)
 		_replay.stop()
 		_notify_audio(replay_id)
-
-
-func clear_cache(older_than_days: int = 0) -> Error:
-	if older_than_days < 0:
-		return ERR_INVALID_PARAMETER
-	stop_replay()
-	var result: Error = _cache.clear(older_than_days) if _cache != null else ERR_UNCONFIGURED
-	# TTS 永久保护：只移除缓存里确实已经不存在的条目，保留可重放的回复音频。
-	for id in _metadata.keys():
-		if _cache != null and not _cache.lookup(id).is_empty():
-			_notify_audio(id)
-			continue
-		_metadata.erase(id)
-		_metadata_order.erase(id)
-		_cache_errors.erase(id)
-		_notify_audio(id)
-	return result
 
 
 func _silence_queued_streams() -> void:

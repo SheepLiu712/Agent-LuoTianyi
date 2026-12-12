@@ -30,9 +30,9 @@ func _init(security: SecretProtection, root: String, logger: ClientLog) -> void:
 	_logger = logger
 
 
-func set_scope(server: String, username: String) -> void:
+func set_scope(server: String, user_id: String) -> void:
 	var base := ServerAddress.normalize(server)
-	_scope = "" if base.is_empty() or username.is_empty() else JSON.stringify([base, username])
+	_scope = "" if base.is_empty() or user_id.is_empty() else JSON.stringify([base, user_id])
 	_directory = "" if _scope.is_empty() else _root.path_join(_scope.sha256_text())
 
 

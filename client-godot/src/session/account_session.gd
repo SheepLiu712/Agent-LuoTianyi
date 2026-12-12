@@ -442,9 +442,6 @@ func _load_profile() -> void:
 		_is_storage_ready = false
 		return
 	var server := ServerAddress.normalize(data.get("server"))
-	if not data.has("version") and data.get("remember") is bool:
-		_migrate_profile(data, server)
-		return
 	if not _valid_profile_shape(data, server):
 		_has_storage_error = true
 		_is_storage_ready = false
@@ -627,29 +624,6 @@ func _log_security(
 	action: String, outcome: String, code: String, server: String, username: String, detail: String = ""
 ) -> void:
 	LogEvents.record_auth_event(_logger, action, outcome, code, ServerAddress.normalize(server), username, detail)
-
-
-func _migrate_profile(data: Dictionary, server: String) -> void:
-	var migrated := {
-		"version": PROFILE_VERSION,
-		"server": Defaults.get_default_server() if server.is_empty() else server,
-		"username": data.get("username"),
-		"accounts": [],
-	}
-	if not data.get("username").is_empty():
-		var should_remember: bool = data.get("remember") and not server.is_empty()
-		migrated.get("accounts", []).append(
-			{
-				"server": migrated.get("server"),
-				"username": data.get("username"),
-				"remember": should_remember,
-				"auto_login": should_remember,
-				"last_used": 0
-			}
-		)
-	_profile = migrated
-	_has_storage_error = _storage.write_login_profile(migrated) != OK
-	_is_storage_ready = not _has_storage_error
 
 
 func _parse_profile_accounts(entries: Array) -> Dictionary:

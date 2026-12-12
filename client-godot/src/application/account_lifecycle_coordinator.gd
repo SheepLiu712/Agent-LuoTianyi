@@ -56,9 +56,9 @@ func set_optional_services(
 
 
 func start(session: Dictionary) -> Error:
-	var server := str(session.get("server", ""))
-	var username := str(session.get("username", ""))
-	var scope := Scope.compute_key(server, username)
+	var scope := Scope.cache_key(session)
+	if scope.is_empty():
+		return ERR_INVALID_PARAMETER
 	var message_token := str(session.get("message_token", ""))
 	var identity_seed := JSON.stringify([scope, message_token])
 	var identity := identity_seed.sha256_text()

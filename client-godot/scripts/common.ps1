@@ -51,7 +51,7 @@ function Invoke-GodotLogged(
     $stdoutLog = Join-Path $LogDirectory "$LogName.stdout.log"
     $stderrLog = Join-Path $LogDirectory "$LogName.stderr.log"
     '' | Set-Content -LiteralPath $engineLog -Encoding UTF8
-    $quoted = @($Arguments + @('--log-file', $engineLog) | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' })
+    $quoted = @(@('--log-file', $engineLog) + $Arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' })
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Executable
     $startInfo.Arguments = $quoted -join ' '
@@ -113,7 +113,8 @@ function Invoke-GodotChecked(
     $scriptCheck = $Arguments -contains '--script'
     $errorPattern = Get-GodotFailurePattern $AllowEngineErrors.IsPresent
     $missingPass = ($RequirePass -or $scriptCheck) -and $result.Text -notmatch '(?m):\sPASS(?:\s|$)'
-    if ($result.ExitCode -ne 0 -or $result.Text -match $errorPattern -or $missingPass) {
+    $missingStartup = $Arguments -contains '--verify-startup' -and $result.Text -notmatch '(?m)^AGENTLUO_STARTUP_READY\s*$'
+    if ($result.ExitCode -ne 0 -or $result.Text -match $errorPattern -or $missingPass -or $missingStartup) {
         throw "Godot $LogName failed (exit $($result.ExitCode)). Logs: $LogDirectory`n$($result.Text)"
     }
     Write-Host "$LogName passed"

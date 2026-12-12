@@ -86,18 +86,6 @@ func get_rows(result: Dictionary) -> Array:
 
 
 # 表名只来自本工程的常量，不接受外部输入。
-func has_table(name: String) -> bool:
-	var result := query("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [name])
-	return result.ok and not get_rows(result).is_empty()
-
-
-func get_column_names(table: String) -> Array:
-	var names: Array = []
-	for row in get_rows(query(Schema.TABLE_COLUMNS % table)):
-		names.append(str(row.get("name", "")))
-	return names
-
-
 func get_index_names(table: String) -> Array:
 	var names: Array = []
 	for row in get_rows(query(Schema.TABLE_INDEXES % table)):

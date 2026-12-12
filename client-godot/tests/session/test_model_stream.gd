@@ -93,7 +93,7 @@ func _run_all() -> void:
 	root.add_child(settings)
 	root.add_child(chat)
 	await _frames(1)
-	chat.start({"server": "http://127.0.0.1", "username": "test"})
+	chat.start({"server": "http://127.0.0.1", "username": "test", "user_id": "fixture-id"})
 	transport.accept_connection()
 	transport.push_event("llm_request", _request("normal", "normal"))
 	await _wait_for(func() -> bool: return _responses(transport, "normal").size() == 3, "stream done")

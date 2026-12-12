@@ -35,7 +35,7 @@ func save(page: Dictionary, context: Dictionary) -> Dictionary:
 	var through := int(
 		context.get("through_index", bounds.get("through_index", -1))
 	)
-	if not Validator.is_valid_page(page, epoch, through, page_size):
+	if not Validator.is_valid_page(page, epoch, through, page_size, int(context.get("after_index", 0))):
 		return _failure("HISTORY_INVALID")
 	var rows: Array = page.get("items", [])
 	var valid: Dictionary = _local_store.validate_server_rows(rows)
@@ -106,6 +106,9 @@ func _progress(
 	if str(context.get("direction", "")) == "initial":
 		baseline = int(context.get("through_index", bounds.get("through_index", -1)))
 	var next_end := int(bounds.get("after_index", -1))
+	if str(context.get("direction", "")) == "latest":
+		baseline = int(bounds.through_index)
+		next_end = int(state.get("next_end", -1))
 	var updated: Dictionary = _access.execute(Schema.UPDATE_PROGRESS, [next_end, baseline])
 	if not updated.ok:
 		return updated

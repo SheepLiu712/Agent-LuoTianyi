@@ -3,9 +3,9 @@ extends RefCounted
 ## 每个条目由 `<sha256(id)>.audio` + `<sha256(id)>.json` 成对组成；
 ## 用户语音参与容量淘汰，角色语音缓存与 pinned 条目一律保留。
 
-const AccountScope = preload("res://src/domain/account_scope.gd")
+signal capacity_changed
+
 const JsonNumber = preload("res://src/domain/json_number.gd")
-const ServerAddress = preload("res://src/domain/server_address.gd")
 const LogSchema = preload("res://src/logging/log_schema.gd")
 const LogEvents = preload("res://src/logging/log_events.gd")
 const CachePolicy = preload("res://src/storage/cache_policy.gd")
@@ -14,7 +14,6 @@ const GodotReadStream = preload("res://src/storage/godot_read_stream.gd")
 
 ## 单条与单账号配额：长会话/多账号使用不能无限占用磁盘。
 const MAX_ITEM_BYTES := 16 * 1024 * 1024
-const MAX_SCOPE_BYTES := 256 * 1024 * 1024
 const MAX_PENDING_ITEMS := 16
 const MAX_APPEND_BYTES := 8 * 1024 * 1024
 const MAX_MANIFEST_BYTES := 8192
@@ -30,7 +29,6 @@ const AUDIO_PURPOSES: Array[String] = [
 ]
 
 var _root: String
-var _max_scope_bytes := MAX_SCOPE_BYTES
 var _directory := ""
 var _logger: ClientLog
 var _pending: Dictionary = {}
@@ -45,13 +43,14 @@ func _init(root: String, logger: ClientLog, now_seconds: Callable = Callable()) 
 	_owned.compile("^[0-9a-f]{64}\\.(part|audio|json|json\\.tmp)$")
 
 
-func set_scope(server: String, username: String) -> Error:
+func set_scope(scope: String) -> Error:
 	abort_all()
 	_directory = ""
-	var address := ServerAddress.normalize(server)
-	if address.is_empty() or username.is_empty():
+	if scope.is_empty():
+		return OK
+	if scope.length() != 64 or not scope.is_valid_hex_number(false):
 		return ERR_INVALID_PARAMETER
-	var target := _root.path_join(AccountScope.compute_key(server, username))
+	var target := _root.path_join(scope)
 	var ancestor := target
 	while not ancestor.is_empty():
 		if FileAccess.file_exists(ancestor):
@@ -68,21 +67,12 @@ func set_scope(server: String, username: String) -> Error:
 	if result != OK:
 		_directory = ""
 	else:
-		_prune_scope_bytes()
+		capacity_changed.emit()
 	return result
 
 
 func get_directory() -> String:
 	return _directory
-
-
-func set_max_scope_bytes(limit_bytes: int) -> void:
-	_max_scope_bytes = maxi(0, limit_bytes)
-	_prune_scope_bytes()
-
-
-func get_max_scope_bytes() -> int:
-	return _max_scope_bytes
 
 
 func get_root() -> String:
@@ -104,7 +94,7 @@ func set_root(new_root: String) -> void:
 	abort_all()
 	_root = root
 	_directory = target
-	_prune_scope_bytes()
+	capacity_changed.emit()
 
 
 func read_cached_bytes(path: String) -> PackedByteArray:
@@ -172,8 +162,8 @@ func commit(
 		if purpose in AUDIO_PURPOSES
 		else CachePolicy.CATEGORY_ASSISTANT_TTS
 	)
-	# 媒体类型与历史代次由调用方写入，不参与缓存有效性判断。
-	for key in ["mime_type", "history_epoch"]:
+	# 缓存层验证文件完整性，用户语音播放器核对角色和历史版本。
+	for key in ["mime_type", "history_epoch", "character_id"]:
 		if extra.get(key) is String and not str(extra.get(key)).is_empty():
 			metadata[key] = str(extra.get(key))
 	if not _valid_completion(status, metadata):
@@ -203,7 +193,7 @@ func commit(
 			"frames": int(metadata.get("frames", 0)),
 		},
 	)
-	_prune_scope_bytes()
+	capacity_changed.emit()
 	return OK
 
 
@@ -307,6 +297,8 @@ func set_pinned(id: String, pinned: bool) -> Error:
 	if metadata.is_empty():
 		return ERR_INVALID_DATA
 	metadata["pinned"] = pinned
+	if pinned:
+		metadata["last_used"] = _now()
 	var result := _write_manifest(id, metadata)
 	if result != OK:
 		DirAccess.remove_absolute(_path(id, ".json.tmp"))
@@ -323,6 +315,8 @@ func set_pinned(id: String, pinned: bool) -> Error:
 		DirAccess.remove_absolute(temporary)
 		return ERR_FILE_CANT_WRITE
 	DirAccess.remove_absolute(backup)
+	if not pinned:
+		capacity_changed.emit()
 	return OK
 
 
@@ -591,21 +585,6 @@ func _remove_cache_pair(audio_path: String, manifest_path: String) -> Error:
 	if FileAccess.file_exists(manifest_path):
 		result = DirAccess.remove_absolute(manifest_path)
 	return result
-
-
-# 只淘汰用户语音；角色语音缓存与 pinned 条目不进入候选。
-func _prune_scope_bytes() -> void:
-	if _directory.is_empty():
-		return
-	var entries: Array[Dictionary] = []
-	for entry in CachePolicy.scan_audio(_directory):
-		if str(entry.get("category", "")) == CachePolicy.CATEGORY_USER_AUDIO:
-			entries.append(entry)
-	var plan := CachePolicy.create_capacity_plan(entries, _max_scope_bytes)
-	CachePolicy.execute(
-		plan,
-		func(entry: Dictionary) -> Error: return CachePolicy.remove_entry(entry),
-	)
 
 
 func _user_audio_files(files: Dictionary) -> bool:

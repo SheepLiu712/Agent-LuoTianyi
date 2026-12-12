@@ -11,6 +11,7 @@ const LogSchema = preload("res://src/logging/log_schema.gd")
 # 主线程门面与后台仓储共用的命令契约。
 const OP_OPEN_SCOPE := "open_scope"
 const OP_CLOSE_SCOPE := "close_scope"
+const OP_CLEAR_HISTORY := "clear_history"
 const OP_RESET_SCOPE := "reset_scope"
 const OP_READ_LATEST := "read_latest"
 const OP_READ_BEFORE := "read_before"

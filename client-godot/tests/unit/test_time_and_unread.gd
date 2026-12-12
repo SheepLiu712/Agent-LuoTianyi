@@ -43,7 +43,7 @@ func _test_reading_watermark() -> void:
 	var path: String = root.path_join(Scope.compute_key("http://127.0.0.1", "fixture") + ".json")
 	_write_text(path, '{"uuid":"anchor"}')
 	var store: Reading = Reading.new(root)
-	store.start_for_scope("http://127.0.0.1", "fixture")
+	store.start_for_scope(Scope.compute_key("http://127.0.0.1", "fixture"))
 	_eq(store.get_state().get("pending", false), true, "reading starts pending")
 	var messages: Array[Dictionary] = [
 		{"id": "anchor", "history": true}, {"id": "next", "history": true},
@@ -69,7 +69,7 @@ func _test_reading_watermark() -> void:
 	_eq(store.get_state().get("target_id", "missing"), "", "dismiss consumes unread target")
 	_eq(store.get_state().get("manual", false), true, "dismiss records manual interaction")
 	var reopened: Reading = Reading.new(root)
-	reopened.start_for_scope("http://127.0.0.1", "fixture")
+	reopened.start_for_scope(Scope.compute_key("http://127.0.0.1", "fixture"))
 	reopened.update_messages(messages, {"phase": History.HistoryPhase.COMPLETE})
 	_eq(reopened.get_state().get("target_id", "missing"), "", "persisted last-message anchor has no unread")
 	_remove_tree(root)

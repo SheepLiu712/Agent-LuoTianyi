@@ -141,6 +141,8 @@ func _ready() -> void:
 	if not _is_active_in_tree():
 		return
 	_record_startup_phase("first_frame")
+	if "--verify-startup" in runtime.get_user_arguments():
+		print("AGENTLUO_STARTUP_READY")
 	_start_performance_sampling()
 	await _capture_or_resume_async()
 
@@ -515,6 +517,7 @@ func _mount_workspace() -> void:
 	_workspace.set_personalization(_services.client_preferences, _services.local_assets)
 	_workspace.chat_requested.connect(func() -> void: _log_ui("chat", _chrome.open_window))
 	_workspace.dynamics_requested.connect(func() -> void: _open_settings_async(WindowCoordinator.KIND_DYNAMICS))
+	_workspace.avatar_edit_requested.connect(_coordinator.open_avatar_async)
 	_workspace.settings_requested.connect(func() -> void: _open_settings_async(WindowCoordinator.KIND_SETTINGS))
 	_workspace.logs_requested.connect(func() -> void: _log_ui(WindowCoordinator.KIND_LOGS, _log_window.open))
 	_workspace.dynamic_post_requested.connect(_open_dynamic_post_async)

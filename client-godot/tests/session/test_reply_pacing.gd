@@ -31,7 +31,7 @@ func _run_all() -> void:
 	chat.expression_requested.connect(func(command: String) -> void: expressions.append(command))
 	root.add_child(chat)
 	await _frames(1)
-	_eq(chat.start({"server": "http://127.0.0.1", "username": "test"}), OK, "start")
+	_eq(chat.start({"server": "http://127.0.0.1", "username": "test", "user_id": "fixture-id"}), OK, "start")
 	transport.accept_connection()
 	transport.push_agent_reply("first", "first sentence", {"expression": "smile"})
 	transport.push_agent_reply("second", "second sentence", {"expression": "wave"})

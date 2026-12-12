@@ -22,7 +22,7 @@ func _run_all() -> void:
 	_eq(result.get("status", 0), 200, "login HTTP status")
 	_eq(result.get("request_sent", false), true, "encrypted request sent")
 	var data: Dictionary = result.get("data", {})
-	_eq(data.get("user_id", ""), "fixture-user", "user identity")
+	_eq(data.get("user_id", ""), "fixture-user", "login resolves stable history identity before opening caches")
 	_eq(data.get("login_token", ""), "fixture-login-token", "login token")
 	_eq(data.get("message_token", ""), "fixture-message-token", "message token")
 	for credentials: Dictionary in [
@@ -38,9 +38,21 @@ func _run_all() -> void:
 	result = await _login("tester", "密碼🌍 é 空格")
 	_eq(result.get("ok", false), true, "Unicode password survives production RSA path")
 	await _rotation()
+	await _check_login_scope()
 	await _control("reset")
 	_api.queue_free()
 	await _frames(2)
+
+
+func _check_login_scope() -> void:
+	await _control("reset")
+	var saved := {"username": "tester", "token": "fixture-login-token"}
+	var result := await _api.request_async("auto_login", _base, saved)
+	_check(result.ok, "automatic login resolves account")
+	_eq(result.get("data", {}).get("user_id"), "fixture-user", "automatic login shares the same cache")
+	await _control("config", {"user_id": ""})
+	result = await _api.request_async("auto_login", _base, saved)
+	_check(not result.ok, "missing stable identity must not open a username cache")
 
 
 func _rotation() -> void:

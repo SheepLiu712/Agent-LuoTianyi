@@ -1,11 +1,11 @@
 extends RefCounted
 ## 缓存策略：容量档位、分类统计、LRU 淘汰与安全清理计划。
-## 本模块只读文件与清单，不持有连接；执行删除必须由调用方显式传入 remove。
+## 自动淘汰和手动清理共用媒体分类和文件删除规则。
 ## 扫描中的 SQLite 计数只在用户显式扫描时执行只读短查询，不参与后台轮询。
 
-const CAPACITY_OPTIONS_MIB: Array[int] = [128, 256, 512, 1024]
+const CAPACITY_OPTIONS_MIB: Array[int] = [256, 512, 1024, 2048]
 const DEFAULT_CAPACITY_MIB := 512
-const MONTH_OPTIONS: Array[int] = [1, 3, 6]
+const MONTH_OPTIONS: Array[int] = [6, 3, 1]
 const MODE_MONTHS := "months"
 const MODE_ALL_MEDIA := "all_media"
 const MODE_ALL_CACHE := "all_cache"
@@ -138,6 +138,13 @@ static func create_cleanup_plan(
 	}
 
 
+static func enforce_limit(audio: String, images: String, limit: int) -> Dictionary:
+	var entries := scan_audio(audio)
+	entries.append_array(scan_images(images))
+	var plan := create_capacity_plan(entries, limit)
+	return execute(plan, remove_entry)
+
+
 ## 容量淘汰只处理未受保护的普通媒体；TTS 与数据库永不参与。
 static func create_capacity_plan(
 	entries: Array[Dictionary], max_bytes: int
@@ -149,13 +156,13 @@ static func create_capacity_plan(
 	var skipped := 0
 	for raw in entries:
 		var entry := _normalize(raw)
-		total += int(entry.get("bytes", 0))
 		if bool(entry.get("protected", false)):
 			protected_bytes += int(entry.get("bytes", 0))
 			skipped += 1
 			continue
 		if str(entry.get("category", "")) not in MEDIA_CATEGORIES:
 			continue
+		total += int(entry.get("bytes", 0))
 		if bool(entry.get("pinned", false)):
 			pinned_bytes += int(entry.get("bytes", 0))
 			skipped += 1
@@ -248,18 +255,27 @@ static func remove_entry(entry: Dictionary) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
 	var result := OK
+	if not FileAccess.file_exists(path):
+		return ERR_FILE_NOT_FOUND
 	if category == CATEGORY_USER_AUDIO:
 		var manifest := str(entry.get("manifest_path", ""))
 		if manifest.is_empty():
 			manifest = path.get_basename() + ".json"
-		if FileAccess.file_exists(path):
-			result = DirAccess.remove_absolute(path)
+		var metadata := read_manifest(manifest)
+		if _audio_purpose(metadata) != CATEGORY_USER_AUDIO or metadata.get("pinned", false):
+			return ERR_BUSY
+		if get_entry_last_used(metadata, path) != entry.last_used:
+			return ERR_BUSY
+		result = DirAccess.remove_absolute(path)
 		if result == OK and FileAccess.file_exists(manifest):
 			result = DirAccess.remove_absolute(manifest)
 		return result
-	if FileAccess.file_exists(path):
-		return DirAccess.remove_absolute(path)
-	return OK
+	if category != CATEGORY_IMAGES or image_last_used(path) != entry.last_used:
+		return ERR_BUSY
+	result = DirAccess.remove_absolute(path)
+	if result == OK and FileAccess.file_exists(path + ".used"):
+		result = DirAccess.remove_absolute(path + ".used")
+	return result
 
 
 ## 统计当前账号（或给定目录）的消息库、图片、用户语音与受保护 TTS。
@@ -599,7 +615,7 @@ static func query_database_copy(source: String, has_wal: bool, workspace: String
 	if copy_checked(source, target) < 0 or (has_wal and copy_checked(source + "-wal", target + "-wal") < 0):
 		result = _recovery_failure("CACHE_TEMP_COPY_FAILED", "无法复制备份数据库或 WAL。")
 	else:
-		result = _query_read_only(target, query)
+		result = query_read_only(target, query)
 	var error := remove_temporary_directory(temp)
 	if error != OK:
 		var failure := _recovery_failure("CACHE_TEMP_CLEANUP_FAILED", "无法删除临时副本（%s）。" % temp.get_file())
@@ -608,7 +624,7 @@ static func query_database_copy(source: String, has_wal: bool, workspace: String
 	return result
 
 
-static func _query_read_only(path: String, query: Callable) -> Dictionary:
+static func query_read_only(path: String, query: Callable) -> Dictionary:
 	var db: Object = ClassDB.instantiate("SQLite") if ClassDB.class_exists("SQLite") else null
 	if db == null:
 		return _recovery_failure("STORAGE_UNAVAILABLE", "SQLite 暂不可用。")
@@ -672,6 +688,12 @@ static func scan_audio(directory: String) -> Array[Dictionary]:
 	return entries
 
 
+## 图片本身保持原始字节，旁边的时间文件仅在成功读取图片后更新。
+static func image_last_used(path: String) -> int:
+	var marker := path + ".used"
+	return _modified_time(marker) if FileAccess.file_exists(marker) else _modified_time(path)
+
+
 ## 扫描图片目录，供容量策略与缓存实现共用。
 static func scan_images(directory: String) -> Array[Dictionary]:
 	var entries: Array[Dictionary] = []
@@ -682,7 +704,7 @@ static func scan_images(directory: String) -> Array[Dictionary]:
 			"category": CATEGORY_IMAGES,
 			"protected": false,
 			"pinned": false,
-			"last_used": _modified_time(path),
+			"last_used": image_last_used(path),
 		})
 	return entries
 
