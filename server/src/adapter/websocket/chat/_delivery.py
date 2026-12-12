@@ -16,6 +16,8 @@ from ._messages import ChatResponse
 from ._protocol_translate import encode_event, payloads
 
 if TYPE_CHECKING:
+    from src.stage.chat._playback import ChatPlayback
+
     from ._binding import Binding
 
 
@@ -73,6 +75,14 @@ class _Message:
     ended: bool = False
     sequence: int = 0
     current: _Item | None = None
+    has_audio: bool = False
+    playback: ChatPlayback | None = None
+    sending_final: bool = False
+    early_stop: bool | None = None
+
+    @property
+    def wire_id(self) -> str:
+        return self.message_id or str(uuid5(NAMESPACE_URL, json.dumps(["agent-message", *self.key])))
 
 
 class ConnectionDelivery:
@@ -111,6 +121,7 @@ class ConnectionDelivery:
             message = _Message(key, output.delivery, create_completion(f"message={key}"), output.message_id)
             self.messages.append(message)
             self.by_key[key] = message
+        self._prepare_playback(message, output)
         future = create_completion(f"interaction={key[0]} execution={key[1]} sequence={output.sequence_no}")
         message.items.append(_Item(output, future, size))
         message.accepted_end = isinstance(output, d.MessageEndOutput)
@@ -120,6 +131,32 @@ class ConnectionDelivery:
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._run(), name="websocket-output")
         return future
+
+    def _prepare_playback(self, message: _Message, output: d.AgentOutput) -> None:
+        if "chat_playback_v1" not in self.connection.capabilities:
+            return
+        if isinstance(output, d.AudioChunkOutput):
+            message.has_audio = True
+        if not isinstance(output, d.MessageEndOutput):
+            return
+        playback = self.connection.stage.playback_for(self.connection.generation, registering=True)
+        if playback is None:
+            return
+        if output.status is not d.MessageEndStatus.COMPLETED:
+            playback.cancel()
+        elif message.has_audio and playback.register(message.wire_id):
+            message.playback = playback
+
+    def settle_playback(self, message_id: str, *, stopped: bool) -> None:
+        # WebSocket 收发泵并发。尾包发出后，本地发送任务可能还没恢复执行。
+        message = self.messages[0] if self.messages else None
+        if message and message.sending_final and message.wire_id == message_id:
+            if message.early_stop is None:
+                message.early_stop = stopped
+            return
+        playback = self.connection.stage.playback_for(self.connection.generation)
+        if playback is not None:
+            playback.settle(message_id, stopped=stopped)
 
     def cancel(self, interaction_id: str, execution_id: str | None = None) -> list[asyncio.Future[None]]:
         """取消匹配交互或执行的未发送输出，返回各消息完成取消收尾的等待对象。"""
@@ -157,6 +194,8 @@ class ConnectionDelivery:
         self.pending_bytes -= item.size
 
     def _finish(self, message: _Message, error: Exception | None = None) -> None:
+        if message.playback is not None and (error is not None or message.cancelled):
+            message.playback.cancel()
         while message.items:
             item = message.items.popleft()
             if not item.future.done():
@@ -176,7 +215,7 @@ class ConnectionDelivery:
 
     async def _send(self, message: _Message, values: dict[str, object]) -> None:
         packet = ChatResponse(
-            uuid=message.message_id or str(uuid5(NAMESPACE_URL, json.dumps(["agent-message", *message.key]))),
+            uuid=message.wire_id,
             text="",
             audio="",
             expression="",
@@ -186,7 +225,15 @@ class ConnectionDelivery:
             packet_sequence=message.sequence,
         ).model_dump()
         packet.update(values)
+        if message.playback is not None and packet["is_final_package"] and not message.cancelled:
+            packet["playback_required"] = True
+            message.sending_final = True
         await self.connection.send(encode_event("agent_message", packet))
+        if message.sending_final and not message.cancelled:
+            message.sending_final = False
+            message.playback.final_sent(message.wire_id)
+            if message.early_stop is not None:
+                message.playback.settle(message.wire_id, stopped=message.early_stop)
         message.started = True
         message.sequence += 1
         message.ended = bool(packet["is_final_package"])

@@ -210,6 +210,9 @@ class WebSocketAdapter:
         if event.event_type == "hb_ping":
             heartbeat(binding, event)
             return
+        if event.event_type in {"playback.completed", "playback.skipped", "playback.stopped"}:
+            self._playback_feedback(binding, event)
+            return
         if event.event_type == "llm_response":
             if self._client_executor is not None:
                 self._client_executor.on_llm_response(event.payload, connection=binding)
@@ -218,6 +221,20 @@ class WebSocketAdapter:
             update_model_types(binding, event.payload)
         result = await self._receive(binding, event)
         self._respond(binding, event, result)
+
+    @staticmethod
+    def _playback_feedback(binding: Binding, event: WSMessage) -> None:
+        payload = event.payload
+        if (
+            "chat_playback_v1" not in binding.capabilities
+            or not isinstance(payload, dict)
+            or set(payload) != {"message_id"}
+            or not isinstance(payload["message_id"], str)
+            or not payload["message_id"].strip()
+        ):
+            reject(binding, event, "BAD_MESSAGE", "invalid chat playback feedback", False)
+            return
+        binding.settle_playback(payload["message_id"], stopped=event.event_type == "playback.stopped")
 
     @staticmethod
     def _respond(binding, event, result):
