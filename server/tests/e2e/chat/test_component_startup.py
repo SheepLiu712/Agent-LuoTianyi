@@ -18,6 +18,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from support.agreement import registration_agreement
 
+from src.infrastructure.data_transfer import decode_import
+
 
 def _child_environment(server):
     env = dict(os.environ)
@@ -100,6 +102,44 @@ def admin_login(http, url, root):
     response = http.post(url + "/admin/api/admin-auth/login", json={"password": password}, timeout=5)
     assert response.status_code == 200
     return {"Authorization": "Bearer " + response.json()["token"]}
+
+
+def test_production_http_archive_merges_native_round_and_restores_to_another_account(component_server):
+    url, http, root = component_server
+    admin = admin_login(http, url, root)
+    token = register_login(http, url, admin, "archive_source")
+    other = register_login(http, url, admin, "archive_target")
+    ws = connect_chat(url, "archive_source", token)
+    try:
+        assert send_text(ws, "请只回复：核心链路412")[0] == "核心链路412"
+    finally:
+        ws.close()
+    headers = {"Authorization": f"Bearer {token}"}
+    exported = http.get(url + "/user/data/export", headers=headers, timeout=15)
+    assert exported.ok, exported.text
+    payload, _ = decode_import(exported.content)
+    assert payload["version"] == 2
+    assert len(payload["chat_rounds"]) == 1
+    assert "核心链路412" in {row["content"] for row in payload["memories"]}
+    same = restore_archive(http, url, headers, exported.content)
+    assert same["imported"]["memories"] == 0
+    target = {"Authorization": f"Bearer {other}"}
+    restored = restore_archive(http, url, target, exported.content)
+    assert restored["imported"]["memories"] == len(payload["memories"])
+    reexported = http.get(url + "/user/data/export", headers=target, timeout=15)
+    assert reexported.ok, reexported.text
+    actual, _ = decode_import(reexported.content)
+    assert {row["content"] for row in actual["memories"]} == {row["content"] for row in payload["memories"]}
+
+
+def restore_archive(http, url, headers, archive):
+    view = http.post(url + "/user/data/import/preview", headers=headers, data=archive, timeout=15)
+    assert view.ok, view.text
+    result = http.post(
+        url + "/user/data/import/commit", headers=headers, json={"preview_id": view.json()["preview_id"]}, timeout=15
+    )
+    assert result.ok and result.json()["success"], result.text
+    return result.json()
 
 
 def encrypted_password(http, url, value):
@@ -248,10 +288,15 @@ def test_production_component_disabled_register_login_ws_history(component_serve
         == evidence["world_execution_count"]
         == 0
     )
-    assert evidence["speaking_enabled"] is False and evidence["vector_enabled"] is False
+    assert evidence["speaking_enabled"] is False and evidence["legacy_vector_directory_exists"] is False
     assert not any(evidence["resource_attempts"].values())
+    assert evidence["chat_memory_embedding_modules"] == evidence["chat_memory_rerank_modules"] == ["chat_memory"]
+    assert evidence["published_dynamic_memory_status"] == "written"
+    assert evidence["unavailable_reply_memory_status"] == "ignored"
+    assert evidence["published_dynamic_count"] == 2
     assert evidence["prompt_count"] > 0
     assert "FindMatchingEvent" in evidence["llm_module_names"]
+    assert "skill.singing_selection" in evidence["llm_module_names"]
     assert any("skill.reply.generate" in name for name in evidence["llm_module_names"])
     print(
         "A5_OFFLINE_PRODUCTION_LOOPBACK=PASS; text/terminal/history/world/disabled-resources; "

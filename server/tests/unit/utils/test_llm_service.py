@@ -23,8 +23,12 @@ def server_cwd():
 
 
 @pytest.fixture(scope="function")
-def llm_service():
-    config = load_config("config/config.json")
+def llm_service(monkeypatch, tmp_path):
+    monkeypatch.setenv("QWEN_API_KEY", "offline-test-key")
+    monkeypatch.setenv("BAILIAN_DECISION_ENDPOINT", "https://offline.invalid/compatible-mode/v1/systemone")
+    config_path = tmp_path / "config.json"
+    config_path.write_bytes(Path("config/config.json.template").read_bytes())
+    config = load_config(str(config_path))
     service = LLMService(config["llm_service"])
     return service
 

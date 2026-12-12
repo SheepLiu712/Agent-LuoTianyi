@@ -5,7 +5,6 @@ import type { AccountSession } from '../account/credentials';
 
 export type TransferScope = 'all' | 'chat' | 'memory';
 export type ExportFormat = 'zip' | 'markdown' | 'txt';
-export type SourceFormat = 'auto' | 'native' | 'chatgpt' | 'sillytavern' | 'generic';
 export type ImportMode = 'merge' | 'replace';
 
 export interface TransferCounts {
@@ -16,30 +15,24 @@ export interface TransferCounts {
 
 export interface ImportPreview {
   preview_id: string;
-  source_format: Exclude<SourceFormat, 'auto'>;
   scope: TransferScope;
   counts: TransferCounts;
   warnings: string[];
 }
 
-export interface ImportExtraction {
-  status: 'not_requested' | 'succeeded' | 'failed' | 'unavailable';
-  memories: number;
-  error?: string;
-}
-
 export interface ImportResult {
   success: boolean;
   committed: boolean;
-  failed_phase: 'commit' | null;
+  failed_phase: 'commit' | 'index' | null;
   imported?: TransferCounts;
   skipped?: TransferCounts;
   backup_id?: string | null;
-  extraction?: ImportExtraction;
   warnings?: string[];
   error?: string;
   rollback_error?: string | null;
 }
+
+type PendingRestore = ImportResult & Pick<ImportPreview, 'preview_id' | 'scope'>;
 
 const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 const EXPORT_FILES: Record<ExportFormat, { extension: string; mimeType: string }> = {
@@ -49,7 +42,9 @@ const EXPORT_FILES: Record<ExportFormat, { extension: string; mimeType: string }
 };
 
 export class DataTransferError extends Error {
-  constructor(message: string, readonly status?: number, readonly backupId?: string) {
+  constructor(
+    message: string, readonly status?: number, readonly backupId?: string, readonly pending?: PendingRestore,
+  ) {
     super(message);
   }
 }
@@ -65,9 +60,18 @@ function httpError(status: number, detail?: unknown) {
     413: '文件超过服务端限制，上传上限为 1 GiB。',
     422: '文件内容或选项无法验证，请确认文件格式和导入范围。',
   };
-  const problem = typeof detail === 'object' && detail !== null ? detail as { code?: unknown; backup_id?: unknown } : undefined;
+  const problem = typeof detail === 'object' && detail !== null ? detail as Record<string, unknown> : undefined;
   const explanation = typeof detail === 'string' ? detail : problem?.code;
   const backupId = typeof problem?.backup_id === 'string' ? problem.backup_id : undefined;
+  const scope = problem?.scope;
+  if (status === 409 && problem?.code === 'USER_DATA_TRANSFER_RESTORE_PENDING'
+      && typeof problem.preview_id === 'string' && problem.preview_id
+      && (scope === 'all' || scope === 'chat' || scope === 'memory')) {
+    return new DataTransferError('数据已提交，索引恢复未完成。', status, backupId, {
+      preview_id: problem.preview_id, scope, success: false, committed: true, failed_phase: 'index',
+      backup_id: backupId,
+    });
+  }
   const message = messages[status] ?? `服务器请求失败（HTTP ${status}）。`;
   return new DataTransferError(
     status < 500 && typeof explanation === 'string' ? `${message}\n${explanation.slice(0, 500)}` : message,
@@ -112,7 +116,7 @@ function bearer(session: AccountSession) {
 
 export async function pickImportFile() {
   const result = await DocumentPicker.getDocumentAsync({
-    type: '*/*',
+    type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
     copyToCacheDirectory: true,
     multiple: false,
     base64: false,
@@ -123,9 +127,7 @@ export async function pickImportFile() {
 export async function previewImport(
   session: AccountSession,
   file: DocumentPicker.DocumentPickerAsset,
-  source: SourceFormat,
   scope: TransferScope,
-  characterId: string,
 ): Promise<ImportPreview> {
   const isCacheCopy = FileSystem.cacheDirectory && file.uri.startsWith(FileSystem.cacheDirectory);
   try {
@@ -137,7 +139,7 @@ export async function previewImport(
     if (!info.exists || info.isDirectory) throw new DataTransferError('所选文件不可读取，请重新选择。');
     if (info.size > MAX_IMPORT_BYTES) throw httpError(413);
 
-    const query = new URLSearchParams({ source_format: source, scope, character_id: characterId });
+    const query = new URLSearchParams({ scope });
     const response = await FileSystem.uploadAsync(transferUrl(session, `/import/preview?${query}`), file.uri, {
       httpMethod: 'POST',
       uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
@@ -146,8 +148,7 @@ export async function previewImport(
     const preview = parseResponse<ImportPreview>(response.body, response.status);
     if (typeof preview.preview_id !== 'string' || !preview.preview_id || !validCounts(preview.counts)
       || !validWarnings(preview.warnings)
-      || !(preview.scope === 'chat' || preview.scope === 'memory' || preview.scope === 'all')
-      || !(['native', 'chatgpt', 'sillytavern', 'generic'] as const).includes(preview.source_format)) {
+      || !(preview.scope === 'chat' || preview.scope === 'memory' || preview.scope === 'all')) {
       throw new DataTransferError('服务器未返回有效的文件预览。');
     }
     return preview;
@@ -161,7 +162,6 @@ export async function commitImport(
   previewId: string,
   mode: ImportMode,
   confirmReplace: boolean,
-  extractMemories: boolean,
 ): Promise<ImportResult> {
   if (mode === 'replace' && !confirmReplace) throw new DataTransferError('请先确认本次替换操作。');
   const response = await fetch(transferUrl(session, '/import/commit'), {
@@ -171,14 +171,13 @@ export async function commitImport(
       preview_id: previewId,
       mode,
       confirm_replace: mode === 'replace' && confirmReplace,
-      extract_memories: extractMemories,
     }),
   });
   const result = parseResponse<ImportResult>(await response.text(), response.status);
-  const validCommitted = result.success === true && result.committed === true && result.failed_phase === null
-    && validCounts(result.imported) && validCounts(result.skipped) && result.extraction
-    && (['not_requested', 'succeeded', 'failed', 'unavailable'] as const).includes(result.extraction.status)
-    && Number.isInteger(result.extraction.memories) && validWarnings(result.warnings);
+  const validCommitted = result.committed === true
+    && ((result.success === true && result.failed_phase === null)
+      || (result.success === false && result.failed_phase === 'index'))
+    && validCounts(result.imported) && validCounts(result.skipped) && validWarnings(result.warnings);
   const validFailed = result.success === false && result.committed === false && result.failed_phase === 'commit';
   if (!validCommitted && !validFailed) {
     throw new DataTransferError('服务器未返回完整的导入结果。');
@@ -198,14 +197,20 @@ async function downloadFile(session: AccountSession, path: string, name: string,
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const { extension, mimeType } = EXPORT_FILES[format];
   const uri = `${directory}${name}-${stamp}.${extension}`;
+  let downloadedUri = uri;
   try {
     const task = FileSystem.createDownloadResumable(transferUrl(session, path), uri, { headers: bearer(session) });
     const response = await task.downloadAsync();
     if (!response) throw new DataTransferError('文件下载未完成，请重试。');
+    downloadedUri = response.uri ?? uri;
+    if (response.status === 409) {
+      const body = await FileSystem.readAsStringAsync(downloadedUri).catch(() => '');
+      parseResponse<never>(body, response.status);
+    }
     if (response.status !== 200) throw httpError(response.status);
     return { uri: response.uri, mimeType };
   } catch (error) {
-    await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+    await FileSystem.deleteAsync(downloadedUri, { idempotent: true }).catch(() => undefined);
     throw error;
   }
 }

@@ -18,6 +18,7 @@ from src.agent.handlers.action.say import SayHandler
 from src.agent.handlers.action.sing import SingHandler
 from src.agent.handlers.action.song_learning import RequestSongLearningHandler
 from src.agent.handlers.action.write_diary import WriteDiaryHandler
+from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.call import (
     CallAnswerRequestedHandler,
@@ -50,25 +51,20 @@ from src.agent.handlers.stimulus.world_activity import (
     WORLD_ACTIVITY_STIMULUS_KINDS,
     WorldActivityHandler,
 )
+from src.agent.memory.contracts import MemoryBudget
 from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.skills import SharedSkills
 from src.agent.skills.resources import SkillResources
 from src.agent_runtime.character_registry import CharacterRegistry
+from src.agent_runtime.chat_memory import _reply_counter, build_chat_memory
 from src.domain.agent import ActionKind, StimulusKind
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
-from src.infrastructure.persistence.database.vector_store import (
-    clear_vector_store,
-    get_vector_store,
-    init_vector_store,
-)
 from src.infrastructure.persistence.due_events import EventStoreDueEventProvider
 from src.utils.asyncio_helpers import (
     DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-    run_sync_owned,
-    wait_for_owned_tasks,
 )
 from src.utils.logger import get_logger
 
@@ -86,9 +82,13 @@ class AgentRuntime:
         """Expose the shared singing port only to the application composition root."""
         return self.skills.song_learning_tasks.world_resources
 
-    async def extract_imported_memories(self, user_id, character_id, batch_id, rows):
-        """向组合根提供显式导入提取端口，技能实现仍封装在角色运行时内。"""
-        return await self.skills.imported_memory.extract(user_id, character_id, batch_id, rows)
+    async def recover_pending_memory_writes(self) -> None:
+        """启动接收新交互前，恢复正式轮次和已发布动态的待写入记忆。"""
+        if self._chat_memory is not None:
+            await asyncio.to_thread(self.database_manager.dynamic_store.disable_legacy_system_comment_memory)
+            for character_id in self.character_ids:
+                await self._chat_memory.recover_pending_memory_writes(character_id)
+                await self.skills.memory_write.recover_dynamic_writes(character_id)
 
     @property
     def call_tts_character_ids(self) -> tuple[str, ...]:
@@ -126,30 +126,65 @@ class AgentRuntime:
         self._topic_events = EventStoreDueEventProvider(database_manager.event_store)
         self._shutdown_lock = asyncio.Lock()
         self._shutdown_complete = False
-        self._shutdown_task: asyncio.Task | None = None
         self.shutdown_timeout_seconds = DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS
-        self.vector_store = self._initialize_vector_store(self.config.get("vector_store", {}))
         try:
             first_login_names = self._first_login_prepared_names(self.config.get("proactive", {}))
             self.character_registry = CharacterRegistry(config.get("character_registry", {}))
             skills_config = SkillsConfig.from_runtime(config)
             characters = {key: value for key, value in self.character_registry.characters.items() if value.enabled}
+            memory_config = config.get("chat_memory")
+            if "chat_memory" in config and memory_config is None:
+                raise TypeError("agent_runtime.chat_memory 必须是对象")
+            reply_count_tokens = _reply_counter(memory_config) if isinstance(memory_config, dict) else len
+            memory = build_chat_memory(
+                memory_config,
+                llm_service=llm_service,
+                database=database_manager,
+                character_ids=frozenset(characters),
+                profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
+                count_tokens=reply_count_tokens,
+            )
+            self.memory_store = memory.record_store
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
                 skills_config,
                 resources=SkillResources(
                     llm_service=llm_service,
                     database=database_manager,
-                    vector_store=self.vector_store,
                     media_resolver=media_resolver,
                     characters=characters,
+                    chat_memory=memory,
+                    index_dynamic_publications=memory_config is not None,
+                    reply_count_tokens=reply_count_tokens,
                 ),
             )
+            self._chat_memory = (
+                ChatMemoryPipeline(
+                    self.skills.memory_retrieval,
+                    self.skills.memory_write,
+                    database_manager.chat_rounds,
+                    memory_config["max_candidates"],
+                    MemoryBudget(**memory_config["budget"]),
+                )
+                if memory_config is not None
+                else None
+            )
 
+            self._call_memory = (
+                LookupCallMemoryHandler(
+                    self.skills.memory_retrieval,
+                    max_candidates=self._chat_memory.max_candidates,
+                    budget=self._chat_memory.budget,
+                )
+                if self._chat_memory is not None
+                else LookupCallMemoryHandler(self.skills.memory_retrieval)
+            )
             self.default_character_id = self.character_registry.default_character_id
             self.character_ids = tuple(characters)
             self.context_factories = {
-                character_id: ContextFactory(character_id=character_id, database=database_manager.conversation_service)
+                character_id: ContextFactory(
+                    character_id=character_id, database=database_manager.conversation_service, memory=memory
+                )
                 for character_id in self.character_ids
             }
             self.omni_factory = omni_factory or QwenOmniSessionFactory(None)
@@ -165,7 +200,9 @@ class AgentRuntime:
     def _build_agents(self, first_login_names: tuple[str, ...]) -> dict[str, Agent]:
         """完整构造所有角色门面后一次性发布，避免暴露半装配状态。"""
         world_activity = WorldActivityHandler(
-            branches={CITYWALK_OBSERVATION_KIND: CitywalkObservationHandler(self.skills.dynamic)}
+            branches={
+                CITYWALK_OBSERVATION_KIND: CitywalkObservationHandler(self.skills.dynamic, self.skills.memory_write)
+            }
         )
         agents: dict[str, Agent] = {}
         for character_id in self.character_ids:
@@ -187,6 +224,7 @@ class AgentRuntime:
             omni_factory=self.omni_factory,
             narrative=self.skills.reply.narratives()[character_id],
             omni_prompt=CallSessionPrompt(prompt_file) if prompt_file is not None else None,
+            call_memory=self._call_memory,
             stimulus_router=self._build_stimulus_router(
                 character_id,
                 first_login_names,
@@ -202,16 +240,20 @@ class AgentRuntime:
         world_activity: WorldActivityHandler,
     ) -> StimulusRouter:
         """登记一个角色可处理的刺激，并复用无状态的输入预处理器。"""
+        buffer = PreprocessedMemoryBuffer() if self._chat_memory is not None else None
         preprocessing = ChatPreprocessingHandler(
             self.skills.jargon_recognition,
             self.skills.image_understanding,
             self.skills.audio_understanding,
+            memory=self._chat_memory,
+            buffer=buffer,
         )
         reply_skills = ReplySkills(
-            topic_extraction=self.skills.topic_extraction,
-            retrieval=self.skills.memory_retrieval,
+            singing_decision=self.skills.singing_decision,
+            singing_planner=self.skills.singing_planner,
             singing=self.skills.singing,
             reply=self.skills.reply,
+            memory=self._chat_memory,
         )
         registrations = [
             (StimulusKind.PROACTIVE_SPEECH_DUE, ProactiveSpeechHandler(skills=reply_skills, events=self._topic_events)),
@@ -235,8 +277,7 @@ class AgentRuntime:
                 StimulusKind.INTERACTION_DEADLINE,
                 ChatReplyHandler(
                     reply_skills,
-                    self.skills.explicit_memory_intent,
-                    self.skills.memory_write,
+                    buffer=buffer,
                     reply=self.reply_delivery,
                 ),
             ),
@@ -244,7 +285,7 @@ class AgentRuntime:
                 StimulusKind.TOUCH_INTERACTION,
                 TouchInteractionHandler(self.skills.touch_reaction),
             ),
-            (StimulusKind.SONG_KNOWLEDGE_DISCOVERED, SongKnowledgeHandler(self.skills.song_knowledge)),
+            (StimulusKind.SONG_KNOWLEDGE_DISCOVERED, SongKnowledgeHandler(self.skills.memory_write)),
             (
                 StimulusKind.DYNAMIC_OBSERVED,
                 DynamicObservedHandler(
@@ -263,7 +304,7 @@ class AgentRuntime:
                     character_id,
                     self.skills.memory_write,
                     self.skills.dynamic,
-                    self.skills.memory_retrieval,
+                    self.skills.singing,
                 ),
             ),
         ]
@@ -300,7 +341,7 @@ class AgentRuntime:
                     ActionKind.SAY,
                     SayHandler(character_id, self.skills.speaking, self.skills.prepared_speech),
                 ),
-                (ActionKind.LOOKUP_CALL_MEMORY, LookupCallMemoryHandler(self.skills.memory_retrieval)),
+                (ActionKind.LOOKUP_CALL_MEMORY, self._call_memory),
                 (ActionKind.SING, SingHandler(character_id, self.skills.singing)),
                 (ActionKind.RESTORE_EXPRESSION, RestoreExpressionHandler()),
                 (ActionKind.PUBLISH_DYNAMIC, PublishDynamicHandler(character_id, self.skills.dynamic)),
@@ -332,15 +373,7 @@ class AgentRuntime:
         skills = getattr(self, "skills", None)
         if skills is not None:
             skills.abort_initialization()
-        vector_store = getattr(self, "vector_store", None)
-        try:
-            close = getattr(vector_store, "close", None)
-            if close is not None:
-                close()
-        finally:
-            if vector_store is not None:
-                clear_vector_store(vector_store)
-            clear_agent_runtime(self)
+        clear_agent_runtime(self)
 
     async def shutdown(self) -> None:
         """停止接受并等待门面调用退出后关闭资源，成功后幂等。
@@ -356,7 +389,6 @@ class AgentRuntime:
             skills = getattr(self, "skills", None)
             if skills is not None:
                 await skills.stop()
-            await self._close_owned_vector_store()
             self._finalize_shutdown()
 
     def _stop_accepting_agents(self) -> None:
@@ -375,58 +407,8 @@ class AgentRuntime:
         if pending:
             raise RuntimeError("Agent calls are still running")
 
-    async def _close_owned_vector_store(self) -> None:
-        """关闭运行时拥有的向量库；关闭任务可跨超时或调用方取消继续完成。"""
-        close = getattr(self.vector_store, "close", None)
-        if close is None:
-            return
-        shutdown_task = getattr(self, "_shutdown_task", None)
-        if shutdown_task is None:
-            shutdown_task = asyncio.create_task(run_sync_owned(close))
-            self._shutdown_task = shutdown_task
-        cancellation = await self._wait_for_vector_store_close(shutdown_task)
-        try:
-            shutdown_task.result()
-        except BaseException:
-            self._shutdown_task = None
-            raise
-        if cancellation is not None:
-            raise cancellation
-
-    async def _wait_for_vector_store_close(
-        self,
-        shutdown_task: asyncio.Task,
-    ) -> asyncio.CancelledError | None:
-        """等待关闭任务；调用方取消时先替运行时收回任务结果。"""
-        cancellation: asyncio.CancelledError | None = None
-        try:
-            _done, pending = await wait_for_owned_tasks(
-                (shutdown_task,),
-                timeout_seconds=getattr(
-                    self,
-                    "shutdown_timeout_seconds",
-                    DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-                ),
-            )
-        except asyncio.CancelledError as error:
-            cancellation = error
-            _done, pending = await asyncio.shield(
-                wait_for_owned_tasks(
-                    (shutdown_task,),
-                    timeout_seconds=getattr(
-                        self,
-                        "shutdown_timeout_seconds",
-                        DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
-                    ),
-                )
-            )
-        if pending:
-            raise RuntimeError("Vector store close task is still running")
-        return cancellation
-
     def _finalize_shutdown(self) -> None:
         """仅在所有拥有资源成功关闭后清除全局引用。"""
-        clear_vector_store(self.vector_store)
         clear_agent_runtime(self)
         self._shutdown_complete = True
 
@@ -450,7 +432,6 @@ class AgentRuntime:
             "llm_service": self.llm_service,
             "database_manager": self.database_manager,
             "media_resolver": self.media_resolver,
-            "vector_store": self.vector_store,
             "character_registry": self.character_registry,
             "skills": self.skills,
             "default_character_id": self.default_character_id,
@@ -460,7 +441,6 @@ class AgentRuntime:
             raise RuntimeError(f"AgentRuntime dependencies are missing: {', '.join(missing)}")
         if not self.character_ids:
             raise RuntimeError("AgentRuntime dependency is missing: character_ids")
-        self.skills.ensure_dependencies()
 
     def get_agent(self, character_id: str | None = None) -> Agent:
         """返回角色的缓存门面；仅 None 选择默认角色。
@@ -496,13 +476,6 @@ class AgentRuntime:
         ):
             raise ValueError("proactive.first_login.prepared_names must contain two unique nonblank names")
         return tuple(names)
-
-    @staticmethod
-    def _initialize_vector_store(vector_config: dict[str, Any]) -> Any:
-        """根据连接配置初始化共享向量存储。"""
-        if vector_config:
-            init_vector_store(vector_config)
-        return get_vector_store()
 
 
 _agent_runtime: AgentRuntime | None = None

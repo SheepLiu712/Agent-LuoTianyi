@@ -178,7 +178,11 @@ class QwenOmniSession:
                         "type": "function",
                         "function": {
                             "name": "lookup_call_memory",
-                            "description": "查询已授权的用户和角色记忆；无依据时先查询，不得编造共同经历。",
+                            "description": (
+                                "查询已授权的用户和角色记忆。无依据时先查询，不得编造共同经历。"
+                                "source_truncated 或 budget_omitted 为 true 时结果不完整，"
+                                "即使 hits 为空，也不能断定没有相关记忆。"
+                            ),
                             "parameters": {
                                 "type": "object",
                                 "properties": {"query": {"type": "string"}},

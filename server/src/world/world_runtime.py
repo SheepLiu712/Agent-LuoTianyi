@@ -29,9 +29,11 @@ class WorldRuntime:
         config: Dict[str, Any],
         *,
         singing_backend: SingingBackendPort | None = None,
+        song_database: dict | None = None,
     ) -> None:
         self.config = config or {}
         self.singing_backend = singing_backend
+        self._song_database = song_database
         self.server_runtime: "ServerRuntime | None" = None
         self.logger = get_logger(__name__)
 
@@ -80,7 +82,9 @@ class WorldRuntime:
             else None
         )
         self.vcpedia_new_song_task = (
-            VCPediaNewSongTask(self.config.get("song_knowledge", {})) if self._task_enabled("song_knowledge") else None
+            VCPediaNewSongTask({**self.config.get("song_knowledge", {}), "song_database": self._song_database})
+            if self._task_enabled("song_knowledge")
+            else None
         )
         self.bili_event_update_tasks = self._build_bili_event_update_tasks()
         self.bili_event_update_task = self.bili_event_update_tasks[0] if self.bili_event_update_tasks else None
@@ -116,10 +120,6 @@ class WorldRuntime:
             if hasattr(task, "ensure_dependencies"):
                 task.ensure_dependencies()
 
-        if self.citywalk_tasks and not self.server_runtime.agent_runtime.vector_store.enabled:
-            for task in self.citywalk_tasks:
-                task.citywalk_service = None
-            self.logger.warning("Citywalk requested but skipped: vector projection is disabled")
         self._register_clock_actions()
         self._modules_initialized = True
 

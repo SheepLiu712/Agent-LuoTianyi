@@ -2,15 +2,17 @@
 
 from dataclasses import dataclass
 
+from src.agent.handlers.chat_memory import ChatMemoryPipeline
 from src.agent.skills.cognitive.reply import ReplySkill
-from src.agent.skills.cognitive.topic_extraction import TopicExtractionSkill
+from src.agent.skills.cognitive.singing_decision import SingingDecisionSkill
+from src.agent.skills.cognitive.singing_planner import SingingPlanner
 from src.agent.skills.expression.singing import SingingSkill
-from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 
 
 @dataclass(frozen=True)
 class ReplySkills:
-    topic_extraction: TopicExtractionSkill
-    retrieval: MemoryRetrievalSkill
+    singing_decision: SingingDecisionSkill
     singing: SingingSkill
     reply: ReplySkill
+    singing_planner: SingingPlanner
+    memory: ChatMemoryPipeline | None = None

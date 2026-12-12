@@ -1,3 +1,4 @@
+import { InterfaceEditor, type InterfaceKind, type ServerModelKind } from './model-interfaces';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
@@ -94,11 +95,10 @@ type LlmInterfaceConfig = {
 };
 
 type ModelKind = 'llm' | 'vlm' | 'audio';
-type InterfaceKind = 'available_llms' | 'available_vlms' | 'available_audio_models';
 
 type ModuleBinding = {
   path: string;
-  kind: ModelKind;
+  kind: ModelKind | ServerModelKind;
   interface_name: string;
   prompt_name?: string;
   enable_thinking?: boolean;
@@ -119,20 +119,23 @@ type ClientModelType = {
 
 type ComponentStartup = {
   speaking_enabled: boolean;
-  vector_store_enabled: boolean;
 };
 
 function componentStartupValues(values?: Partial<ComponentStartup>): ComponentStartup {
-  return { speaking_enabled: values?.speaking_enabled ?? true, vector_store_enabled: values?.vector_store_enabled ?? true };
+  return { speaking_enabled: values?.speaking_enabled ?? true };
 }
 
 type LlmConfigInfo = {
   available_llms: Record<string, LlmInterfaceConfig>;
   available_vlms: Record<string, LlmInterfaceConfig>;
   available_audio_models: Record<string, LlmInterfaceConfig>;
+  available_embeddings: Record<string, LlmInterfaceConfig>;
+  available_rerankers: Record<string, LlmInterfaceConfig>;
+  available_decision_models: Record<string, LlmInterfaceConfig>;
   call_transport: { enabled?: boolean; realtime_speech?: Record<string, unknown>; [key: string]: unknown };
   call_setup_timeout: number | string;
   client_model_types: ClientModelType[];
+  client_interfaces_enabled: boolean;
   module_bindings: ModuleBinding[];
   component_startup: ComponentStartup;
 };
@@ -145,23 +148,23 @@ const modelPanels = [
   {
     title: '模型 Interface（供应商接口）',
     Editor: LlmInterfacesDraftEditor,
-    select: ({ available_llms, available_vlms, available_audio_models }: LlmConfigInfo) =>
-      ({ available_llms, available_vlms, available_audio_models }),
+    select: ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_rerankers, available_decision_models }: LlmConfigInfo) =>
+      ({ available_llms, available_vlms, available_audio_models, available_embeddings, available_rerankers, available_decision_models }),
   },
   {
-    title: '客户端模型需求',
+    title: '用户自填写 Interface',
     Editor: ClientModelTypesDraftEditor,
-    select: ({ client_model_types }: LlmConfigInfo) => ({ client_model_types }),
-  },
-  {
-    title: '实时音频模型配置',
-    Editor: RealtimeSpeechDraftEditor,
-    select: ({ call_transport, call_setup_timeout }: LlmConfigInfo) => ({ call_transport, call_setup_timeout }),
+    select: ({ client_model_types, client_interfaces_enabled }: LlmConfigInfo) => ({ client_model_types, client_interfaces_enabled }),
   },
   {
     title: '模型 module（调用模块）绑定',
     Editor: LlmModuleBindingDraftEditor,
     select: ({ module_bindings }: LlmConfigInfo) => ({ module_bindings }),
+  },
+  {
+    title: '实时音频模型配置',
+    Editor: RealtimeSpeechDraftEditor,
+    select: ({ call_transport, call_setup_timeout }: LlmConfigInfo) => ({ call_transport, call_setup_timeout }),
   },
   {
     title: '组件启动',
@@ -753,7 +756,7 @@ function LlmModuleTable({ rows }: { rows: Array<Record<string, string | number |
       <thead>
         <tr>
           <th>Module</th>
-          <th>Interface</th>
+          <th>接口</th>
           <th>Model</th>
           <th>Calls</th>
           <th>Tokens</th>
@@ -1551,7 +1554,7 @@ function ConfigPage() {
       const saved = componentStartupValues(savedConfig.component_startup);
       const current = { ...saved, ...patch.component_startup };
       const changed = Object.fromEntries(
-        (['speaking_enabled', 'vector_store_enabled'] as const)
+        (['speaking_enabled'] as const)
           .filter(key => current[key] !== saved[key])
           .map(key => [key, current[key]]),
       );
@@ -1564,7 +1567,7 @@ function ConfigPage() {
     }
     const candidate = { ...savedConfig, ...patch,
       component_startup: { ...savedConfig.component_startup, ...patch.component_startup } };
-    const errors = validateClientModelTypes(candidate.client_model_types, candidate.module_bindings);
+    const errors = candidate.client_interfaces_enabled ? validateClientModelTypes(candidate.client_model_types, candidate.module_bindings) : [];
     if ('call_setup_timeout' in patch) {
       const raw = patch.call_setup_timeout;
       const timeout = Number(raw);
@@ -1722,9 +1725,12 @@ function LlmInterfacesDraftEditor({
 
   return (
     <div className="llm-config-editor">
-      <InterfaceEditor title="LLM Interfaces" kind="available_llms" rows={currentDraft.available_llms} onChange={updateInterfaces} />
-      <InterfaceEditor title="VLM Interfaces" kind="available_vlms" rows={currentDraft.available_vlms} onChange={updateInterfaces} />
+      <InterfaceEditor title="文本模型 Interface" kind="available_llms" rows={currentDraft.available_llms} onChange={updateInterfaces} />
+      <InterfaceEditor title="视觉模型 Interface" kind="available_vlms" rows={currentDraft.available_vlms} onChange={updateInterfaces} />
       <InterfaceEditor title="音频模型 Interface" kind="available_audio_models" rows={currentDraft.available_audio_models} onChange={updateInterfaces} />
+      <InterfaceEditor title="决策模型 Interface" kind="available_decision_models" rows={currentDraft.available_decision_models ?? {}} onChange={updateInterfaces} />
+      <InterfaceEditor title="嵌入模型 Interface" kind="available_embeddings" rows={currentDraft.available_embeddings ?? {}} onChange={updateInterfaces} />
+      <InterfaceEditor title="重排模型 Interface" kind="available_rerankers" rows={currentDraft.available_rerankers ?? {}} onChange={updateInterfaces} />
     </div>
   );
 }
@@ -1742,10 +1748,8 @@ function ComponentStartupDraftEditor({ draft, onChange }: {
     <div className="interface-flags">
       <label><input type="checkbox" checked={values.speaking_enabled}
         onChange={event => update('speaking_enabled', event.target.checked)} />启用语音合成（TTS）</label>
-      <label><input type="checkbox" checked={values.vector_store_enabled}
-        onChange={event => update('vector_store_enabled', event.target.checked)} />启用长期记忆向量库</label>
     </div>
-    <p>默认均开启。关闭语音合成仍保留文字和表情，不代表演唱静音；关闭向量库仍保存 SQL 正本，重新启用不会自动回填。</p>
+    <p>语音合成默认开启。关闭语音合成后，文字、表情和演唱仍可使用。</p>
     <p>点击“修改”只保存本面板有变化的开关；运行中的服务将请求重启，请以实际运行时状态确认是否就绪。</p>
   </div>;
 }
@@ -1849,9 +1853,13 @@ function ClientModelTypesDraftEditor({
   return (
     <div className="interface-editor">
       <div className="editor-head">
-        <h3>客户端模型需求</h3>
+        <h3>用户自填写接口</h3>
         <button onClick={addType}>新增类型</button>
       </div>
+      <label><input type="checkbox" checked={currentDraft.client_interfaces_enabled ?? true}
+        onChange={event => onChange({ ...currentDraft, client_interfaces_enabled: event.target.checked })} />允许用户填写并使用自己的模型接口</label>
+      <p>启用后，客户端可按下列需求类型填写接口；只有在 Module 中绑定了用户接口类型的文本、视觉和音频模块才会委托客户端执行。嵌入和决策模型始终使用服务端接口。</p>
+      <p>关闭后不向客户端提供填写类型，所有模块使用服务端接口；已有类型及绑定保留，再次开启可恢复。关闭前请确保服务端接口具有有效密钥。</p>
       {types.map((typeItem, tIndex) => (
         <div className="interface-card" key={`type-${tIndex}`}>
           <div className="client-type-row">
@@ -1944,107 +1952,15 @@ function LlmModuleBindingDraftEditor({
         llmNames={llmNames}
         vlmNames={vlmNames}
         audioNames={audioNames}
+        serverNames={{
+          embedding: Object.keys(currentDraft.available_embeddings ?? {}),
+          rerank: Object.keys(currentDraft.available_rerankers ?? {}),
+          decision: Object.keys(currentDraft.available_decision_models ?? {}),
+        }}
         clientTypes={currentDraft.client_model_types}
+        clientEnabled={currentDraft.client_interfaces_enabled ?? true}
         onChange={updateBindings}
       />
-    </div>
-  );
-}
-
-function InterfaceEditor({
-  title,
-  kind,
-  rows,
-  onChange,
-}: {
-  title: string;
-  kind: InterfaceKind;
-  rows: Record<string, LlmInterfaceConfig>;
-  onChange: (kind: InterfaceKind, next: Record<string, LlmInterfaceConfig>) => void;
-}) {
-  function updateName(oldName: string, newName: string) {
-    const trimmed = newName.trim();
-    if (!trimmed || trimmed === oldName) {
-      return;
-    }
-    const next = { ...rows };
-    next[trimmed] = next[oldName];
-    delete next[oldName];
-    onChange(kind, next);
-  }
-
-  function updateField(name: string, field: string, value: unknown) {
-    onChange(kind, { ...rows, [name]: { ...rows[name], [field]: value } });
-  }
-
-  function updateDefaultParams(name: string, value: string) {
-    try {
-      updateField(name, 'default_params', value.trim() ? JSON.parse(value) : {});
-    } catch {
-      updateField(name, 'default_params_text', value);
-    }
-  }
-
-  function addInterface() {
-    let index = Object.keys(rows).length + 1;
-    let name = `${kind === 'available_llms' ? 'llm' : kind === 'available_vlms' ? 'vlm' : 'audio'}_${index}`;
-    while (rows[name]) {
-      index += 1;
-      name = `${kind === 'available_llms' ? 'llm' : kind === 'available_vlms' ? 'vlm' : 'audio'}_${index}`;
-    }
-    onChange(kind, {
-      ...rows,
-      [name]: {
-        api_type: 'openai',
-        model: '',
-        api_key: '',
-        base_url: '',
-        can_enable_thinking: false,
-        can_use_json: false,
-        default_params: {},
-      },
-    });
-  }
-
-  function removeInterface(name: string) {
-    const next = { ...rows };
-    delete next[name];
-    onChange(kind, next);
-  }
-
-  return (
-    <div className="interface-editor">
-      <div className="editor-head">
-        <h3>{title}</h3>
-        <button onClick={addInterface}>新增</button>
-      </div>
-      {Object.entries(rows).map(([name, item]) => (
-        <div className="interface-card" key={name}>
-          <input className="interface-name-input" defaultValue={name} onBlur={(event) => {
-            const nextName = event.target.value.trim() || name;
-            event.target.value = nextName;
-            updateName(name, nextName);
-          }} />
-          <input className="interface-type-input" value={String(item.api_type || '')} onChange={(event) => updateField(name, 'api_type', event.target.value)} placeholder="api_type" />
-          <input className="interface-model-input" value={String(item.model || '')} onChange={(event) => updateField(name, 'model', event.target.value)} placeholder="model" />
-          <input className="interface-key-input" value={String(item.api_key || '')} onChange={(event) => updateField(name, 'api_key', event.target.value)} placeholder="$API_KEY" />
-          <input className="interface-url-input" value={String(item.base_url || '')} onChange={(event) => updateField(name, 'base_url', event.target.value)} placeholder="base_url" />
-          {kind !== 'available_audio_models' && <div className="interface-flags">
-            <label><input type="checkbox" checked={Boolean(item.can_enable_thinking)} onChange={(event) => updateField(name, 'can_enable_thinking', event.target.checked)} /> thinking</label>
-            <label><input type="checkbox" checked={Boolean(item.can_use_json)} onChange={(event) => updateField(name, 'can_use_json', event.target.checked)} /> json</label>
-          </div>}
-          {kind === 'available_audio_models' ? <>
-            <label>最大输出 token 数<input type="number" min="1" step="1" value={Number(item.max_tokens ?? 2048)} onChange={(event) => updateField(name, 'max_tokens', event.target.valueAsNumber)} /></label>
-            <label>温度<input type="number" step="any" value={Number(item.temperature ?? 0.1)} onChange={(event) => updateField(name, 'temperature', event.target.valueAsNumber)} /></label>
-          </> : <textarea
-            value={String(item.default_params_text || JSON.stringify(item.default_params || {}, null, 2))}
-            onChange={(event) => updateDefaultParams(name, event.target.value)}
-            placeholder="default_params JSON"
-          />}
-          <button className="danger-button" onClick={() => removeInterface(name)}>删除</button>
-        </div>
-      ))}
-      {Object.keys(rows).length === 0 && <div className="empty-state">暂无配置</div>}
     </div>
   );
 }
@@ -2054,14 +1970,18 @@ function ModuleBindingEditor({
   llmNames,
   vlmNames,
   audioNames,
+  serverNames,
   clientTypes,
+  clientEnabled,
   onChange,
 }: {
   bindings: ModuleBinding[];
   llmNames: string[];
   vlmNames: string[];
   audioNames: string[];
+  serverNames: Record<ServerModelKind, string[]>;
   clientTypes: ClientModelType[];
+  clientEnabled: boolean;
   onChange: (bindings: ModuleBinding[]) => void;
 }) {
   function updateBinding(index: number, patch: Partial<ModuleBinding>) {
@@ -2078,24 +1998,25 @@ function ModuleBindingEditor({
 
   return (
     <div className="module-binding-editor">
-      <h3>文本、视觉与音频模型模块绑定</h3>
+      <h3>模型模块绑定</h3>
       <div className="module-binding-table">
       <table>
         <thead>
           <tr>
-            <th>Kind</th>
-            <th>Module Path</th>
-            <th>Prompt</th>
-            <th>Interface</th>
-            <th>Thinking</th>
+            <th>模型类别</th>
+            <th>模块路径</th>
+            <th>提示模板</th>
+            <th>接口</th>
+            <th>思考</th>
             <th>JSON</th>
             <th>客户端委托（按类型）</th>
-            <th>Params</th>
+            <th>调用参数</th>
           </tr>
         </thead>
         <tbody>
           {bindings.map((binding, index) => {
-            const names = { llm: llmNames, vlm: vlmNames, audio: audioNames }[binding.kind];
+            const serverOnly = binding.kind in serverNames;
+            const names = { llm: llmNames, vlm: vlmNames, audio: audioNames, ...serverNames }[binding.kind];
             const clientTypeNames = clientTypes.filter((item) => item.model_kind === binding.kind).map((item) => item.id);
             const options = names.includes(binding.interface_name) ? names : [binding.interface_name, ...names].filter(Boolean);
             return (
@@ -2109,22 +2030,22 @@ function ModuleBindingEditor({
                   </select>
                 </td>
                 <td className="module-check-cell">
-                  <input
+                  {serverOnly ? '—' : <input
                     type="checkbox"
                     disabled={binding.kind === 'audio'}
                     checked={Boolean(binding.enable_thinking)}
                     onChange={(event) => updateBinding(index, { enable_thinking: event.target.checked })}
-                  />
+                  />}
                 </td>
                 <td className="module-check-cell">
-                  <input
+                  {serverOnly ? '—' : <input
                     type="checkbox"
                     checked={Boolean(binding.use_json)}
                     onChange={(event) => updateBinding(index, { use_json: event.target.checked })}
-                  />
+                  />}
                 </td>
                 <td>
-                  <select
+                  {serverOnly ? '不适用' : <select disabled={!clientEnabled}
                     value={binding.client_model_type || ''}
                     onChange={(event) =>
                       updateBinding(index, { client_model_type: event.target.value })
@@ -2136,15 +2057,15 @@ function ModuleBindingEditor({
                         {name}
                       </option>
                     ))}
-                  </select>
+                  </select>}
                 </td>
                 <td className="module-params-cell">
-                  <textarea
+                  {serverOnly ? '—' : <textarea
                     className={binding.params_text !== undefined ? 'json-invalid' : undefined}
                     value={binding.params_text ?? JSON.stringify(binding.params || {}, null, 2)}
                     onChange={(event) => updateParams(index, event.target.value)}
                     placeholder='{"temperature": 0.7}'
-                  />
+                  />}
                 </td>
               </tr>
             );

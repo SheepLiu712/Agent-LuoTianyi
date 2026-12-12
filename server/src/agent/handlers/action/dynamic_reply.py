@@ -28,7 +28,7 @@ class ReplyDynamicHandler:
         execution_context: d.ExecutionContext,
         outputs: OutputEmitter,
     ) -> d.ActionResult:
-        """发布评论并报告已提交效果；失败返回稳定错误码且不声称已提交。"""
+        """报告正式评论效果。待处理的记忆索引由动态技能留待恢复。"""
         _ = outputs
         if not isinstance(action, d.ReplyDynamic):
             raise TypeError("ReplyDynamicHandler 只处理 ReplyDynamic")

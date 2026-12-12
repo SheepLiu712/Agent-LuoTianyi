@@ -357,7 +357,32 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlsplit(self.path)
             path, query = parsed.path, parse_qs(parsed.query)
+            if path == "/user/data/export" and self.command == "GET":
+                self._json(409, {"detail": {
+                    "code": "USER_DATA_TRANSFER_RESTORE_PENDING", "preview_id": "preview-v2",
+                    "scope": "memory", "committed": True, "failed_phase": "index", "backup_id": "saved",
+                }})
+                return
+            if path == "/user/data/import/preview" and self.command == "POST":
+                # 只校验上传协议，归档解析由服务端集成测试覆盖。
+                sample = b"PK\x03\x04fixture"
+                if (query != {"scope": ["memory"]} or self.headers.get("Content-Type") != "application/octet-stream"
+                        or int(self.headers.get("Content-Length", 0)) != len(sample)
+                        or self.rfile.read(len(sample)) != sample):
+                    self._json(400, error_body("INVALID_UPLOAD", "归档预览请求无效"))
+                else:
+                    self._json(200, {"preview_id": "preview-v2", "scope": "memory", "source_format": "native"})
+                return
             payload = self._body() if self.command == "POST" else {}
+            if path == "/user/data/import/commit" and self.command == "POST":
+                mode = payload.get("mode")
+                if mode not in ("merge", "replace") or payload != {
+                    "preview_id": "preview-v2", "mode": mode, "confirm_replace": mode == "replace"
+                }:
+                    self._json(422, error_body("INVALID_COMMIT", "归档提交请求无效"))
+                else:
+                    self._json(200, {"success": True, "committed": True})
+                return
             if path == "/chat_ws" and self.headers.get("Upgrade", "").lower() == "websocket":
                 self._websocket()
                 return

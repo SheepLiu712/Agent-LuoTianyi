@@ -9,6 +9,7 @@ from ._storage import _Storage
 from .models import ContextIdentity, UserContextSnapshot, UserPreferences, UserProfile
 
 if TYPE_CHECKING:
+    from src.agent.memory.contracts import UserProfileSnapshot
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -27,6 +28,14 @@ class UserContext:
         """返回当前用户画像和偏好。"""
         self._state.check()
         return self._snapshot
+
+    async def refresh_profile(self, profile: "UserProfileSnapshot") -> None:
+        """用已确认的画像刷新交互快照。"""
+        if profile.user_id != self._storage.require_user():
+            raise PermissionError("画像所属用户与交互不一致")
+        async with self._state.lock:
+            self._state.check()
+            self._snapshot = replace(self._snapshot, profile=UserProfile(profile.description))
 
     async def update_profile(self, profile: UserProfile) -> None:
         """保存 profile 后更新内存；保存失败抛异常并保留原画像。"""

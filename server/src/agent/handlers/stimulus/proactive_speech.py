@@ -1,19 +1,19 @@
 """冷场后的角色决策：通话续聊，聊天优先分享今天的事件，否则根据上下文找话题。"""
 
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from uuid import uuid4
 
 import src.domain.agent as d
+from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.proactive import FirstLoginHandler
 from src.agent.processing.plan_emitter import ActionPlanDraft
 from src.agent.processing.reply_delivery import build_reply_delivery, render_conversation_history
-from src.agent.processing.reply_materials import ReplyGenerationResult, enrich_reply_drafts, resolve_song_selection
+from src.agent.processing.reply_dispatch import save_formal_entries
 from src.agent.skills.invocation import handling_invocation
-from src.agent.skills.memory_retrieval import MemoryQuery
 
 
 class ProactiveSpeechHandler:
-    def __init__(self, *, skills, events):
+    def __init__(self, *, skills: ReplySkills, events):
         self._events = events
         self._skills = skills
 
@@ -61,18 +61,40 @@ class ProactiveSpeechHandler:
             )
             topic = self._event_topic(event)
             facts = [f"{event.title}：{event.description}"]
+        invocation = handling_invocation(request, plans.context)
+        memory = self._skills.memory
+        scope = (
+            memory.round(invocation, request.request_id, kind="proactive", occurred_at=request.interaction.now)
+            if memory is not None
+            else nullcontext()
+        )
+        async with scope as round_id:
+            return await self._deliver(request, plans, invocation, topic, facts, selected, round_id)
+
+    async def _deliver(self, request, plans, invocation, topic, facts, selected, round_id):
+        if request.cancellation.is_cancelled:
+            return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
+        snapshot = plans.context.conversation.read()
+        user = plans.context.user.read()
+        memory_hits = []
+        if self._skills.memory is not None:
+            candidates = await self._skills.memory.search(invocation, facts[0] if facts else topic, request.interaction)
+            memory_hits = await self._skills.memory.select(invocation, (candidates,), topic, snapshot, user)
         result = await self._generate_reply(
-            handling_invocation(request, plans.context),
-            user_context=plans.context.user.read(),
+            invocation,
+            user_context=user,
             reply_topic=topic,
-            conversation_history=render_conversation_history(plans.context.conversation.read()),
+            conversation_history=render_conversation_history(snapshot),
             fact_hits=facts,
+            memory_hits=memory_hits,
         )
         if request.cancellation.is_cancelled:
             return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
-        entries, actions = build_reply_delivery(request, result.drafts, prefix="proactive-")
+        entries, actions = build_reply_delivery(request, result, prefix="proactive-")
         if not actions:
-            raise RuntimeError("主动发言未生成可执行回复")
+            if self._skills.memory is None:
+                raise RuntimeError("主动发言未生成可执行回复")
+            return FirstLoginHandler._report(request, plans)
         if selected is not None:
             actions = (
                 *actions,
@@ -82,21 +104,10 @@ class ProactiveSpeechHandler:
                     trigger_key=selected.trigger_key,
                 ),
             )
-        actions = (
-            *actions,
-            *(
-                d.RequestSongLearning(
-                    action_id=str(uuid4()),
-                    song_id=song,
-                    dedup_key=f"song-learning:{identity.character_id}:{song}",
-                )
-                for song in dict.fromkeys(result.learning_requests)
-            ),
-        )
-        await plans.context.conversation.append(entries)
+        await save_formal_entries(plans.context.conversation, entries, round_id)
         if request.cancellation.is_cancelled:
             return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
-        await plans.emit(ActionPlanDraft(source_stimulus_ids=(stimulus.stimulus_id,), actions=tuple(actions)))
+        await plans.emit(ActionPlanDraft(source_stimulus_ids=(request.stimulus.stimulus_id,), actions=tuple(actions)))
         return FirstLoginHandler._report(request, plans)
 
     async def _generate_reply(
@@ -107,45 +118,11 @@ class ProactiveSpeechHandler:
         reply_topic,
         conversation_history,
         fact_hits,
-        excluded_segments=None,
-        on_drafts=None,
-    ) -> ReplyGenerationResult:
+        memory_hits=None,
+    ):
         invocation.require_user_id()
         if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        decision = await self._skills.topic_extraction.extract(reply_topic, conversation_history=conversation_history)
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        recalled = (
-            await self._skills.retrieval.search(invocation, query=MemoryQuery(decision.memory_queries))
-            if decision.memory_queries
-            else None
-        )
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        candidate = (
-            await self._skills.singing.select(
-                invocation,
-                attempts=decision.sing_attempts,
-                excluded_segments=excluded_segments,
-                emotion_context="\n".join(part for part in (conversation_history, f"当前话题：{reply_topic}") if part),
-            )
-            if decision.sing_attempts
-            else None
-        )
-        sing_plan, learning_requests = resolve_song_selection(candidate)
-        lyrics = ""
-        if sing_plan is not None:
-            information = self._skills.singing.song_information(
-                invocation, song_id=sing_plan[0], segment_id=sing_plan[1]
-            )
-            if information is None:
-                sing_plan = None
-            else:
-                lyrics = information[2] or ""
-        if invocation.cancellation.is_cancelled:
-            return ReplyGenerationResult()
-        drafts = []
+            return ()
         async with aclosing(
             self._skills.reply.generate(
                 invocation.character_id,
@@ -153,22 +130,11 @@ class ProactiveSpeechHandler:
                 user_context=user_context,
                 reply_topic=reply_topic,
                 conversation_history=conversation_history,
-                memory_hits=recalled.render_for_prompt() if recalled is not None else [],
+                memory_hits=memory_hits or [],
                 fact_hits=fact_hits,
-                sing_plan=sing_plan,
             )
         ) as stream:
-            async for draft in stream:
-                if invocation.cancellation.is_cancelled:
-                    return ReplyGenerationResult()
-                drafts.append(draft)
-                if on_drafts is not None and sing_plan is None and draft.sing is None:
-                    await on_drafts((draft,))
-        return ReplyGenerationResult(
-            drafts=enrich_reply_drafts(drafts, sing_plan=sing_plan, lyrics=lyrics),
-            memory_hits=tuple(recalled.hits) if recalled is not None else (),
-            learning_requests=learning_requests,
-        )
+            return tuple([draft async for draft in stream])
 
     @staticmethod
     def _event_topic(event: d.EventReminder) -> str:

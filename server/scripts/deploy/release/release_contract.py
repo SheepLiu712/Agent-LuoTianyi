@@ -10,6 +10,7 @@ SCHEMA = "src/utils/database_schema.json"
 TEMPLATE = "config/config.json.template"
 CONFIG = "config/config.json"
 MIGRATOR = "scripts/deploy/release/migrate_database.py"
+DATABASE_VERSIONS = {"main": 1, "songs": 2}
 
 
 def validate_config(value):
@@ -25,9 +26,27 @@ def validate_config(value):
         validate_config(item)
 
 
+def seed_public_aliases(release, target):
+    name = "public_term_aliases.json"
+    destination = target / name
+    if destination.exists():
+        return
+    seed = (release / "config" / name).read_bytes()
+    try:
+        stream = destination.open("xb")
+    except FileExistsError:
+        return
+    with stream:
+        stream.write(seed)
+
+
 def database_paths(config):
     main = config["database"]
-    songs = config["agent_runtime"]["skills"]["knowledge"]["song_database"]
+    agent = config["agent_runtime"]
+    songs = agent.get("chat_memory", {}).get("song_database")
+    if songs is None:
+        # 已安装的旧版本配置仍用于部署前核对数据库位置。
+        songs = agent["skills"]["knowledge"]["song_database"]
     paths = {}
     for kind, folder, filename in (
         ("main", main["sql_db_folder"], main["sql_db_file"]),
@@ -48,16 +67,31 @@ def declarations(files):
     schema = json.loads(files[SCHEMA])
     if schema["schema_version"] != 1:
         raise ValueError("不支持的数据库契约版本")
+    definitions = schema["databases"]
+    versions = {kind: requirement["version"] for kind, requirement in definitions.items()}
+    legacy = versions == {"main": 1, "songs": 1} and all(
+        requirement.keys() == {"version", "tables"} for requirement in definitions.values()
+    )
+    if not legacy and versions != DATABASE_VERSIONS:
+        raise ValueError(f"不支持的数据库目标版本：{versions}")
     paths = database_paths(config)
     databases = {}
-    for kind, requirement in schema["databases"].items():
-        if requirement["version"] != 1 or not requirement["tables"]:
-            raise ValueError("不支持的数据库目标版本")
+    for kind, requirement in definitions.items():
+        if not requirement["tables"]:
+            raise ValueError(f"{kind} 缺少数据库表契约")
         databases[kind] = {**requirement, "path": paths[kind]}
+    migrations = (
+        [{"from": 0, "to": 1, "entrypoint": MIGRATOR}]
+        if legacy
+        else [
+            {"kind": kind, "from": source, "to": DATABASE_VERSIONS[kind], "entrypoint": MIGRATOR}
+            for kind, source in (("main", 0), ("songs", 0), ("songs", 1))
+        ]
+    )
     return {
         "configuration": {"source": CONFIG, "target": CONFIG, "policy": "replace_file_only"},
         "databases": databases,
-        "database_migrations": [{"from": 0, "to": 1, "entrypoint": MIGRATOR}],
+        "database_migrations": migrations,
     }
 
 

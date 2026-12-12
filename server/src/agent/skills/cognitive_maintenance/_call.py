@@ -8,31 +8,18 @@ import logging
 import re
 from dataclasses import replace
 from hashlib import sha256
-from typing import Protocol
 
-from src.agent.context import UserProfile
+from src.agent.memory import Memory
+from src.agent.memory.contracts import ProfileHistory
 from src.agent.skills.cognitive.call_settlement import render_call_turns
 from src.agent.skills.contracts import SkillInvocation
-from src.domain.agent import MaintenanceCandidate
-from src.domain.agent.maintenance import MemoryWriteResult
 from src.domain.call import CallFinalSnapshot
 from src.domain.call.contracts import CallMaintenanceSnapshot
 from src.infrastructure.persistence.call_maintenance import CallMaintenanceBatch
 from src.utils.owned_operation import complete_owned
 
 from ._parallel import parallel_results
-
-
-class CallMaintenanceMemory(Protocol):
-    async def extract_maintenance_candidates(
-        self, *, history: str, current_dialogue: str
-    ) -> tuple[MaintenanceCandidate, ...]: ...
-
-    async def write_maintenance_candidates(
-        self, *, user_id: str, maintenance_id: str, candidates: tuple[MaintenanceCandidate, ...]
-    ) -> MemoryWriteResult: ...
-
-    async def propose_user_profile(self, *, history: dict[str, object], current_profile: str) -> str | None: ...
+from ._profile import apply_frozen_profile, propose_profile
 
 
 class _WorkingConversation:
@@ -44,25 +31,24 @@ class _WorkingConversation:
 
 
 class _CallMaintenance:
-    def __init__(self, memories: dict[str, CallMaintenanceMemory], batches=None) -> None:
-        self._memories = memories
+    def __init__(self, memory: Memory, batches=None) -> None:
+        self._memory = memory
         self._batches = batches
 
     async def maintain(
         self,
         invocation: SkillInvocation,
-        snapshot: CallFinalSnapshot,
+        snapshot: CallFinalSnapshot | CallMaintenanceSnapshot,
         *,
         current_profile: str,
         settlement_input_digest: str,
     ) -> tuple[int, str | None]:
+        """读取或冻结指定通话范围的画像提案。"""
         turns = tuple(turn for turn in snapshot.completed_turns if turn.turn_seq > snapshot.maintenance_turn_seq)
         lines = render_call_turns(snapshot, after_turn_seq=snapshot.maintenance_turn_seq)
         if not lines or not turns:
             return snapshot.maintenance_turn_seq, None
-        identity = f"call:{_call_id(snapshot)}:{snapshot.maintenance_turn_seq}:{turns[-1].turn_seq}"
-        maintenance_id = "call-maint-v1-" + sha256(identity.encode("utf-8")).hexdigest()
-        memory = self._memories[invocation.character_id]
+        maintenance_id = _maintenance_id(snapshot, turns[-1].turn_seq)
         frozen = None
         if self._batches is not None:
             frozen = await complete_owned(
@@ -78,12 +64,8 @@ class _CallMaintenance:
             if frozen is not None and frozen.settlement_input_digest != settlement_input_digest:
                 raise ValueError("SETTLEMENT_INPUT_CONFLICT")
         if frozen is None:
-            candidates, profile = await parallel_results(
-                memory.extract_maintenance_candidates(history="", current_dialogue="\n".join(lines)),
-                memory.propose_user_profile(
-                    history={"summary": "", "recent_conversation": list(lines)},
-                    current_profile=current_profile,
-                ),
+            (profile,) = await parallel_results(
+                propose_profile(self._memory, invocation, current_profile, ProfileHistory("", tuple(lines))),
                 cancellation=invocation.cancellation,
             )
             self._check_cancelled(invocation)
@@ -95,7 +77,7 @@ class _CallMaintenance:
                 previous_turn_seq=snapshot.maintenance_turn_seq,
                 target_turn_seq=turns[-1].turn_seq,
                 settlement_input_digest=settlement_input_digest,
-                candidates=candidates,
+                candidates=(),
                 proposed_profile=profile,
                 status="frozen",
             )
@@ -104,27 +86,24 @@ class _CallMaintenance:
                 if self._batches is not None
                 else proposed
             )
-        await memory.write_maintenance_candidates(
-            user_id=invocation.require_user_id(),
-            maintenance_id=frozen.maintenance_id,
-            candidates=frozen.candidates,
-        )
         return turns[-1].turn_seq, frozen.proposed_profile
 
-    async def maintain_window(self, invocation, context, snapshot, *, compaction) -> None:
+    async def maintain_window(self, invocation, context, snapshot, *, compaction) -> bool:
         """Maintain and compact one settled prefix without shared interaction state."""
+        profile_updates: list[bool] = []
         for attempt in range(2):
             try:
-                await self._maintain_window_once(invocation, context, snapshot, compaction)
-                return
+                await self._maintain_window_once(invocation, context, snapshot, compaction, profile_updates)
+                return any(profile_updates)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "Call threshold maintenance failed call_id=%s attempt=%s", snapshot.call_id, attempt + 1
                 )
                 if attempt:
                     raise
+        raise AssertionError("通话阈值维护没有完成")
 
-    async def _maintain_window_once(self, invocation, context, snapshot, compaction):
+    async def _maintain_window_once(self, invocation, context, snapshot, compaction, profile_updates):
         self._check_cancelled(invocation)
         call_id = snapshot.call_id
         window = context.conversation.read_working()
@@ -166,7 +145,7 @@ class _CallMaintenance:
             progress,
         )
         digest = _maintenance_digest(maintenance)
-        await self._apply_pending(invocation, context, maintenance, digest)
+        await self._apply_pending(invocation, context, maintenance, digest, profile_updates)
         self._check_cancelled(invocation)
         await context.conversation.compact(result)
 
@@ -174,7 +153,8 @@ class _CallMaintenance:
     def _read_progress(context):
         return context.conversation.read_call_maintenance_progress()
 
-    async def _apply_pending(self, invocation, context, snapshot, digest):
+    async def _apply_pending(self, invocation, context, snapshot, digest, profile_updates: list[bool]) -> None:
+        self._check_cancelled(invocation)
         previous = snapshot.maintenance_turn_seq
         target = snapshot.completed_turns[-1].turn_seq if snapshot.completed_turns else previous
         if target <= self._read_progress(context):
@@ -186,12 +166,10 @@ class _CallMaintenance:
             settlement_input_digest=digest,
         )
         self._check_cancelled(invocation)
-        if profile is not None:
-            await context.user.update_profile(UserProfile(description=profile))
+        profile_updates.append(await apply_frozen_profile(self._memory, invocation, context.user, profile))
         self._check_cancelled(invocation)
         if self._batches is not None:
-            identity = f"call:{snapshot.call_id}:{previous}:{turn_seq}"
-            maintenance_id = "call-maint-v1-" + sha256(identity.encode("utf-8")).hexdigest()
+            maintenance_id = _maintenance_id(snapshot, turn_seq)
             await complete_owned(asyncio.to_thread(self._batches.mark_completed, maintenance_id))
         if not context.conversation.advance_call_maintenance_progress(expected=previous, new=turn_seq):
             raise RuntimeError("call maintenance progress conflict")
@@ -222,29 +200,15 @@ class _CallMaintenance:
                 digest = _maintenance_digest(bounded)
                 if digest != batch.settlement_input_digest:
                     raise ValueError("SETTLEMENT_INPUT_CONFLICT")
-                pending = (bounded, None, digest)
+                pending = (bounded, digest)
                 break
+        profile_updates: list[bool] = []
         if pending is not None:
-            bounded, _, digest = pending
-            await self._apply_pending(invocation, context, bounded, digest)
-        progress = self._read_progress(context)
-        bounded = replace(snapshot, maintenance_turn_seq=progress)
-        turn_seq, profile = await self.maintain(
-            invocation,
-            bounded,
-            current_profile=context.user.read().profile.description,
-            settlement_input_digest=_maintenance_digest(bounded),
-        )
-        self._check_cancelled(invocation)
-        if profile is not None:
-            await context.user.update_profile(UserProfile(description=profile))
-        if self._batches is not None and turn_seq > progress:
-            identity = f"call:{snapshot.terminal.call_id}:{progress}:{turn_seq}"
-            maintenance_id = "call-maint-v1-" + sha256(identity.encode("utf-8")).hexdigest()
-            await complete_owned(asyncio.to_thread(self._batches.mark_completed, maintenance_id))
-        if not context.conversation.advance_call_maintenance_progress(expected=progress, new=turn_seq):
-            raise RuntimeError("call maintenance progress conflict")
-        return turn_seq
+            bounded, digest = pending
+            await self._apply_pending(invocation, context, bounded, digest, profile_updates)
+        bounded = replace(snapshot, maintenance_turn_seq=self._read_progress(context))
+        await self._apply_pending(invocation, context, bounded, _maintenance_digest(bounded), profile_updates)
+        return any(profile_updates)
 
     @staticmethod
     def _check_cancelled(invocation):
@@ -254,6 +218,11 @@ class _CallMaintenance:
 
 def _call_id(snapshot):
     return snapshot.call_id if isinstance(snapshot, CallMaintenanceSnapshot) else snapshot.terminal.call_id
+
+
+def _maintenance_id(snapshot: CallMaintenanceSnapshot | CallFinalSnapshot, target: int) -> str:
+    identity = f"call:{_call_id(snapshot)}:{snapshot.maintenance_turn_seq}:{target}"
+    return "call-maint-v1-" + sha256(identity.encode("utf-8")).hexdigest()
 
 
 def _entry_turn(entry_id):

@@ -59,16 +59,6 @@ static func _make_failure_result(code: String, detail: String) -> Dictionary:
 	return {"ok": false, "code": code, "status": 0, "detail": detail, "data": {}}
 
 
-static func _keeps_preview(response: Dictionary) -> bool:
-	var data: Variant = response.get("data", {})
-	if not data is Dictionary:
-		return false
-	var extraction: Variant = data.get("extraction", {})
-	if not extraction is Dictionary:
-		return false
-	return str(extraction.get("status", "")) in ["failed", "unavailable"]
-
-
 static func _idle_state(phase: TransferPhase = TransferPhase.IDLE) -> Dictionary:
 	return {"is_busy": false, "phase": phase, "code": "", "detail": "", "progress_bytes": 0}
 
@@ -106,6 +96,15 @@ func has_preview() -> bool:
 	return not str(_preview_cache.get("preview_id", "")).is_empty()
 
 
+func is_index_pending() -> bool:
+	return bool(_preview_cache.get("index_pending", false))
+
+
+func discard_preview() -> void:
+	if not is_index_pending():
+		_preview_cache = {}
+
+
 func export_async(scope: String, format: String, destination: String, is_directory: bool = false) -> Dictionary:
 	var generation := _begin(TransferPhase.EXPORT)
 	if generation < 0:
@@ -121,6 +120,7 @@ func preview_import_async(path: String, options: Dictionary = {}) -> Dictionary:
 	var generation := _begin(TransferPhase.PREVIEW)
 	if generation < 0:
 		return _busy_failure()
+	discard_preview()
 	var response: Dictionary = await _api.preview_import_file_async(_server, _token, path, options)
 	if generation == _generation and is_inside_tree() and bool(response.get("ok", false)):
 		var response_data: Dictionary = response.get("data", {})
@@ -135,13 +135,18 @@ func preview_import_async(path: String, options: Dictionary = {}) -> Dictionary:
 	return _finish(generation, response)
 
 
-## preview_id 为空时复用缓存，避免提取失败后重复导入。
+## preview_id 为空时复用缓存，提交失败时可沿用原预览标识重试。
 func commit_import_async(
-	preview_id: String = "", mode: String = "merge", is_confirmed: bool = false, should_extract: bool = false
+	preview_id: String = "", mode: String = "merge", is_confirmed: bool = false
 ) -> Dictionary:
 	if _state.get("is_busy", false):
 		return _busy_failure()
 	var target_id := preview_id
+	if is_index_pending():
+		# 按原回执续建索引，禁止再次提交替换操作。
+		target_id = str(_preview_cache.preview_id)
+		mode = "merge"
+		is_confirmed = false
 	if target_id.is_empty():
 		target_id = str(_preview_cache.get("preview_id", ""))
 	if target_id.is_empty():
@@ -150,14 +155,12 @@ func commit_import_async(
 	if generation < 0:
 		return _busy_failure()
 	var response: Dictionary = await _api.commit_import_async(
-		_server, _token, target_id, mode, is_confirmed, should_extract
+		_server, _token, target_id, mode, is_confirmed
 	)
-	# 记忆提取失败时数据已经提交，但还需要用同一预览标识重试提取；保留缓存。
 	if (
 		generation == _generation
 		and is_inside_tree()
 		and bool(response.get("ok", false))
-		and not _keeps_preview(response)
 	):
 		_preview_cache = {}
 	return _finish(generation, response)
@@ -198,6 +201,21 @@ func _begin(phase: TransferPhase) -> int:
 	return _generation
 
 
+func _remember_pending_restore(response: Dictionary) -> void:
+	var data: Dictionary = response.get("data", {})
+	if data.get("committed") != true or data.get("failed_phase") != "index":
+		return
+	var key: Variant = data.get("preview_id")
+	if data.get("code") == "USER_DATA_TRANSFER_RESTORE_PENDING":
+		if not key is String or key.is_empty() or data.get("scope") not in DataTransferApi.SCOPES:
+			return
+		_preview_cache = {"preview_id": key, "scope": data.scope}
+	elif _state.phase != TransferPhase.COMMIT or not has_preview():
+		return
+	_preview_cache["index_pending"] = true
+	_preview_cache["backup_id"] = data.get("backup_id", "")
+
+
 func _finish(generation: int, response: Dictionary) -> Dictionary:
 	if generation != _generation or not is_inside_tree():
 		return {
@@ -210,6 +228,7 @@ func _finish(generation: int, response: Dictionary) -> Dictionary:
 	var has_failed := not bool(response.get("ok", false))
 	var code := str(response.get("code", ""))
 	if has_failed and code != CODE_CANCELLED:
+		_remember_pending_restore(response)
 		(
 			_log
 			. warn(

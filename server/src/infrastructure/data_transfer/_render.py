@@ -2,7 +2,8 @@
 
 import json
 
-from ._schema import json_bytes, read_json, require, validate_payload
+from ._schema import json_bytes, read_json, require
+from ._v2 import validate_payload
 
 
 def _heading(text, level, markdown):
@@ -28,10 +29,8 @@ def _conversations(payload, markdown):
 def _memories(payload, markdown):
     lines = [_heading("长期记忆", 2, markdown)]
     for row in payload["memories"]:
-        label = f"{row['owner_character_id']} · {row['memory_type']} · {row['created_at']}"
+        label = f"{row['owner_character_id']} · {row['content_kind']} · {row['created_at']}"
         lines.extend([_heading(label, 3, markdown), "", row["content"], ""])
-        if row["summary"]:
-            lines.extend([f"摘要：{row['summary']}", ""])
     profile = payload["profile"]
     if profile:
         lines.extend(

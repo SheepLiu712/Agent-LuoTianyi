@@ -14,11 +14,9 @@ from src.agent.context import UserContextSnapshot
 from src.agent.context.recalled_memory_context import RecalledMemoryContext
 from src.agent.handlers.stimulus.chat import ChatReplyHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
-from src.agent.processing.reply_materials import ReplyGenerationResult
 from src.agent.skills.cognitive import (
     ReplyDraft,
 )
-from src.domain.memory_context import MemoryHit
 
 
 class _Conversation:
@@ -51,7 +49,6 @@ class _Understanding:
 
 
 FORMAL = ReplyDraft(content="我记得你喜欢乌龙茶", sound_content="我记得你喜欢乌龙茶", tone="happy", expression="微笑脸")
-SING_ONLY = ReplyDraft(content="", sound_content="", tone="", expression=None, sing=("乌龙茶", "副歌"))
 
 
 class _DraftProducer:
@@ -67,14 +64,14 @@ class _DraftProducer:
         self.formal_calls += 1
         if self.gate is not None:
             await self.gate.wait()
-        return ReplyGenerationResult(drafts=self.formal_drafts, memory_hits=self.hits)
+        return self.formal_drafts
 
 
-def agent(composer):
+def agent(composer, *, song=None):
     return Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(
-            [(d.StimulusKind.TEXT_MESSAGE, ChatReplyHandler(scripted_reply_skills(composer)))]
+            [(d.StimulusKind.TEXT_MESSAGE, ChatReplyHandler(scripted_reply_skills(composer, song=song)))]
         ),
     )
 
@@ -106,18 +103,6 @@ async def test_all_emitted_plans_carry_the_same_basis_interaction_revision():
 
     basis = {plan.basis_interaction_revision for plan in sink.values}
     assert basis == {value.interaction.interaction_revision}
-
-
-@pytest.mark.asyncio
-async def test_recalled_memory_is_attached_to_the_triggering_stimulus():
-    hits = (MemoryHit(rendered_text="喜欢乌龙茶", score=0.9, query="你好"),)
-    ctx = context()
-
-    await agent(_DraftProducer(hits=hits)).handle_stimulus(deadline_request(), Sink(), context=ctx)
-
-    entries = ctx.recalled_memory.read()
-    assert [entry.stimulus_id for entry in entries] == ["m2"]
-    assert [entry.content.rendered_text for entry in entries] == ["喜欢乌龙茶"]
 
 
 @pytest.mark.asyncio
@@ -187,7 +172,7 @@ async def test_handle_becomes_non_interruptible_when_first_say_is_ready():
 
 
 @pytest.mark.asyncio
-async def test_handle_becomes_non_interruptible_when_first_sing_is_ready():
+async def test_handle_becomes_non_interruptible_when_trailing_sing_is_ready():
     formal_gate = asyncio.Event()
     sing_emitted = asyncio.Event()
     sink_release = asyncio.Event()
@@ -199,8 +184,8 @@ async def test_handle_becomes_non_interruptible_when_first_sing_is_ready():
             await sink_release.wait()
         return d.PlanReceipt(plan_id=plan.plan_id, status=d.PlanAcceptanceStatus.ACCEPTED)
 
-    composer = _DraftProducer(formal=(SING_ONLY,), gate=formal_gate)
-    facade = agent(composer)
+    composer = _DraftProducer(gate=formal_gate)
+    facade = agent(composer, song=("乌龙茶", "副歌"))
     sink = Sink(receive)
     value = deadline_request()
     task = asyncio.create_task(facade.handle_stimulus(value, sink, context=context()))
@@ -253,29 +238,3 @@ async def test_waiting_reply_never_reenters_the_public_stimulus_interface():
     assert not hasattr(d, "RecallCompleted")
     assert all(name != "RECALL_COMPLETED" for name in d.StimulusKind.__members__)
     assert all(isinstance(plan, d.ActionPlan) for plan in sink.values)
-
-
-@pytest.mark.asyncio
-async def test_cancelled_retrieval_closes_before_reply_generation_or_delivery():
-    entered, closed = asyncio.Event(), asyncio.Event()
-    skills = scripted_reply_skills(_DraftProducer())
-
-    async def blocked_search(invocation, *, query):
-        entered.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            closed.set()
-
-    skills.retrieval.search = blocked_search
-    handler = ChatReplyHandler(skills)
-    facade = Agent(character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.TEXT_MESSAGE, handler)]))
-    sink, ctx = Sink(), context()
-    task = asyncio.create_task(facade.handle_stimulus(deadline_request(), sink, context=ctx))
-    await asyncio.wait_for(entered.wait(), 2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert closed.is_set()
-    assert ctx.conversation.entries == []
-    assert all(isinstance(action, d.StartThinking) for plan in sink.values for action in plan.actions)

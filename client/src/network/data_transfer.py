@@ -227,15 +227,12 @@ class DataTransferRequest:
     token: str | None = field(repr=False)
     scope: str = "all"
     format: str = "zip"
-    source_format: str = "auto"
-    character_id: str = "luotianyi"
     source_path: str = field(default="", repr=False)
     destination: str = field(default="", repr=False)
     directory: bool = False
     preview_id: str = ""
     mode: str = "merge"
     confirm_replace: bool = False
-    extract_memories: bool = False
     backup_id: str = ""
 
     def execute(self, cancelled: Event) -> tuple[bool, str, dict]:
@@ -266,16 +263,19 @@ class DataTransferRequest:
             "timeout": (10, 180),
             "allow_redirects": False,
         }
+        response = self._send(session, headers, options, cancelled)
+        try:
+            return self._read_response(response, cancelled)
+        finally:
+            response.close()
+
+    def _send(self, session, headers, options, cancelled):
         if self.action == "preview":
             headers["Content-Type"] = "application/octet-stream"
             with read_import_payload(self.source_path, cancelled, file_backed=True) as payload:
                 response = session.post(
                     f"{self.base_url}/user/data/import/preview",
-                    params={
-                        "source_format": self.source_format,
-                        "scope": self.scope,
-                        "character_id": self.character_id,
-                    },
+                    params={"scope": self.scope},
                     data=payload,
                     **options,
                 )
@@ -290,7 +290,6 @@ class DataTransferRequest:
                     "preview_id": self.preview_id,
                     "mode": self.mode,
                     "confirm_replace": self.confirm_replace,
-                    "extract_memories": self.extract_memories,
                 },
                 **options,
             )
@@ -308,46 +307,54 @@ class DataTransferRequest:
             response = session.get(url, params=params, stream=True, **options)
         else:
             raise ValueError("迁移操作无效")
+        return response
+
+    def _read_response(self, response, cancelled):
+        if response.status_code != 200:
+            return self._read_failure(response)
+        if self.action in ("export", "backup"):
+            path = _save_download(response, self.destination, self.directory, cancelled)
+            return True, "已保存", {"path": path}
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("服务器返回的数据格式无效")
+        if self.action == "preview":
+            if not data.get("preview_id") or data.get("scope") not in (
+                "all",
+                "chat",
+                "memory",
+            ):
+                raise ValueError("预览响应缺少有效标识或数据范围")
+            return True, "预览完成", data
+        success = data.get("success") is True
+        if data.get("committed") is True and data.get("failed_phase") == "index":
+            return False, "数据已提交，索引恢复未完成", data
+        message = "导入完成" if success else str(data.get("error") or "导入未完成")
+        return success, message, data
+
+    @staticmethod
+    def _read_failure(response):
+        detail = f"HTTP {response.status_code}"
+        data = {}
         try:
-            if response.status_code != 200:
-                detail = f"HTTP {response.status_code}"
-                data = {}
-                try:
-                    server_detail = response.json().get("detail")
-                    if isinstance(server_detail, dict):
-                        data = {
-                            key: server_detail[key]
-                            for key in (
-                                "backup_id",
-                                "committed",
-                                "failed_phase",
-                                "code",
-                                "rollback_error",
-                            )
-                            if key in server_detail
-                        }
-                        server_detail = data.get("code")
-                    if isinstance(server_detail, str):
-                        detail += f"：{server_detail}"
-                except (ValueError, AttributeError):
-                    pass
-                return False, detail, data
-            if self.action in ("export", "backup"):
-                path = _save_download(response, self.destination, self.directory, cancelled)
-                return True, "已保存", {"path": path}
-            data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError("服务器返回的数据格式无效")
-            if self.action == "preview":
-                if not data.get("preview_id") or data.get("scope") not in (
-                    "all",
-                    "chat",
-                    "memory",
-                ):
-                    raise ValueError("预览响应缺少有效标识或数据范围")
-                return True, "预览完成", data
-            success = data.get("success") is True
-            message = "导入完成" if success else str(data.get("error") or "导入未完成")
-            return success, message, data
-        finally:
-            response.close()
+            server_detail = response.json().get("detail")
+            if isinstance(server_detail, dict):
+                data = {
+                    key: server_detail[key]
+                    for key in (
+                        "backup_id",
+                        "committed",
+                        "failed_phase",
+                        "code",
+                        "rollback_error",
+                    )
+                    if key in server_detail
+                }
+                if data.get("code") == "USER_DATA_TRANSFER_RESTORE_PENDING":
+                    data.update(preview_id=server_detail.get("preview_id"), scope=server_detail.get("scope"))
+                server_detail = data.get("code")
+            if isinstance(server_detail, str):
+                detail += f"：{server_detail}"
+        except (ValueError, AttributeError):
+            pass
+        return False, detail, data

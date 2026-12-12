@@ -3,22 +3,18 @@ from uuid import uuid4
 
 import pytest
 from support.call_apology import _Plans, _request, _stimulus
-from support.reply_skill import make_reply_skill
-from support.retrieval import stub_retrieval
+from support.call_memory import pooled
 
 import src.domain.agent as d
-from src.agent.context.memory_pool import CallMemory
 from src.agent.handlers.stimulus.call import (
     CallEndingHandler,
     CallTimeLimitWarningHandler,
 )
 from src.agent.processing.plan_identity import decode_plan, encode_plan
 from src.agent.skills.contracts import ReplyDraft
-from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.domain import MemoryContext, MemoryHit
 from src.domain.call import (
     CallAnswerDecision,
-    CallAudioSemantic,
     CallEndReason,
     CallFinalSnapshot,
     CallOutcome,
@@ -44,7 +40,7 @@ class _Generator:
     async def generate(self, **kwargs):
         return (
             ReplyDraft("正式回答", "正式回答", "normal", None),
-            ReplyDraft("不应演唱", "不应演唱", "normal", None, sing=("song", "segment")),
+            ReplyDraft("（不可朗读）", "", "normal", None),
         )
 
 
@@ -88,9 +84,8 @@ async def test_time_limit_warning_uses_fixed_agent_plan_without_generation():
 async def test_call_ending_emits_one_finalize_action_and_keeps_context_alive():
     call_id = uuid4()
     plans = _Plans()
-    plans.context.call_memory.remember_hits(
-        (MemoryHit("旧记忆", 1, "query", vector_id="one"), MemoryHit("新记忆", 1, "query", vector_id="two"))
-    )
+    for key, text in (("one", "旧记忆"), ("two", "新记忆")):
+        plans.context.call_memory.remember(pooled(key, text))
     ending = _stimulus(
         d.CallEnding,
         call_id=call_id,
@@ -114,4 +109,7 @@ async def test_call_ending_emits_one_finalize_action_and_keeps_context_alive():
     assert len(plans.drafts[0].actions) == 1
     assert isinstance(plans.drafts[0].actions[0], d.FinalizeCall)
     assert plans.drafts[0].actions[0].final_snapshot is ending.final_snapshot
-    assert tuple(item.content for item in plans.context.call_memory.snapshot()) == ("旧记忆", "新记忆")
+    assert tuple(item.candidate.materials[0].text for item in plans.context.call_memory.snapshot()) == (
+        "旧记忆",
+        "新记忆",
+    )

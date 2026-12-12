@@ -4,14 +4,16 @@ import json
 from types import SimpleNamespace
 
 import pytest
+
+from src.agent.memory import Memory
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from support.reply_capabilities import offline_selection_config
 
 from src.agent.skills import SharedSkills
 from src.agent.skills.resources import SkillResources
 from src.domain.character import CharacterProfile
 from src.infrastructure.config.skills import SkillsConfig
-from src.infrastructure.persistence.database.services.memory_store import MemoryStore
 
 
 def runtime_config(tmp_path):
@@ -26,7 +28,8 @@ def runtime_config(tmp_path):
     return {
         "skills": {
             "reply": module,
-            "memory_write": module,
+            "singing_selection": offline_selection_config(),
+            "singing_decision": {"decision": {"name": "offline"}},
             "cognitive_maintenance": {"user_profile": module},
             "speaking": {"enabled": False},
             "singing": {"characters": {"luotianyi": {"resource_path": str(tmp_path / "songs")}}},
@@ -69,12 +72,14 @@ async def test_shared_skills_disabled_speaking_never_constructs_tts_resources(tm
     assert not (tmp_path / "tts").exists()
     engine = create_engine(f"sqlite:///{tmp_path / 'memory.sqlite'}")
     sessions = sessionmaker(bind=engine)
-    database = SimpleNamespace(memory_store=MemoryStore({}, sessions, redis_buffer=None), open_sql_session=sessions)
-    # 模型端口仅注册测试模型；没有替换 SharedSkills、AgentMemory 或 SpeakingSkill。
+    # 模型端口仅注册测试模型；没有替换 SharedSkills 或 SpeakingSkill。
+    database = SimpleNamespace(open_sql_session=sessions)
     models = SimpleNamespace(
+        register_decision_module=lambda *args: object(),
         register_llm_module=lambda *args, **kwargs: SimpleNamespace(
+            params={},
             prompt_template=SimpleNamespace(get_variables=list),
-        )
+        ),
     )
     skills = None
     try:
@@ -83,12 +88,11 @@ async def test_shared_skills_disabled_speaking_never_constructs_tts_resources(tm
             resources=SkillResources(
                 llm_service=models,
                 database=database,
-                vector_store=object(),
                 media_resolver=None,
                 characters={"luotianyi": profile},
+                chat_memory=Memory(character_ids=frozenset({"luotianyi"})),
             ),
         )
-        skills.ensure_dependencies()
         assert skills.speaking.enabled is False
         assert not skills.speaking.supports_call_audio("luotianyi")
         await skills.stop()

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from support.reply_capabilities import offline_selection_config
+from support.users import seed_authenticated_user
 
 from src.application.admin import qq_music_credential_refresh as qq_refresh_module
 from src.application.admin.admin_shell import init_admin_shell, shutdown_admin_shell
@@ -17,6 +19,10 @@ from src.infrastructure.config.secrets import SecretStore
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.config.validation import RuntimeConfigValidator
 from src.infrastructure.observability import ObservabilityService
+from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment
+from src.infrastructure.persistence.song_knowledge import open_song_database
+from src.server_runtime import ServerRuntime
 from src.utils.helpers import apply_env_variables
 from src.web.admin.admin_interface import _collect_llm_api_key_names
 
@@ -29,15 +35,18 @@ def minimal_config(tmp_path: Path) -> dict:
         "tone.json",
         "song_name_keywords.txt",
         "song_lyric_keywords.txt",
-        "knowledge_db.db",
         "lyrics.json",
         "tts.yaml",
         "tts_interface.json",
     ]:
         (tmp_path / file_name).write_text("{}", encoding="utf-8")
+    aliases_file = tmp_path / "public_term_aliases.json"
+    aliases_file.write_text("[]", encoding="utf-8")
     (tmp_path / "knowledge").mkdir()
     (tmp_path / "ref_audio").mkdir()
     (tmp_path / "sing").mkdir()
+    song_database = {"db_folder": str(tmp_path), "db_file": "knowledge_db.db"}
+    open_song_database(song_database).dispose()
     return {
         "llm_service": {
             "prompt_manager": {"template_dir": str(prompt_dir)},
@@ -59,6 +68,30 @@ def minimal_config(tmp_path: Path) -> dict:
                     "base_url": "http://example.invalid",
                 }
             },
+            "available_embeddings": {
+                "memory": {
+                    "api_type": "siliconflow",
+                    "model": "embed",
+                    "api_key": "key",
+                    "base_url": "https://example.invalid/v1",
+                },
+            },
+            "available_rerankers": {
+                "memory": {
+                    "model": "rank",
+                    "api_key": "key",
+                    "timeout_seconds": 30,
+                    "endpoint": "https://example.invalid/rerank",
+                },
+            },
+            "available_decision_models": {
+                "singing_request": {
+                    "api_type": "bailian-systemone",
+                    "endpoint": "https://example.invalid/compatible-mode/v1/systemone",
+                    "api_key": "test",
+                    "model": "decision-model",
+                }
+            },
             "available_vlms": {
                 "vision": {
                     "api_type": "openai",
@@ -71,10 +104,15 @@ def minimal_config(tmp_path: Path) -> dict:
         "database": {
             "message_token_ttl_seconds": 3600,
             "event_store": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
-            "memory_store": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
         },
         "infrastructure": {},
         "agent_runtime": {
+            "chat_memory": {
+                "embedding": {"name": "memory"},
+                "rerank": {"name": "memory"},
+                "public_aliases_file": str(aliases_file),
+                "song_database": song_database,
+            },
             "skills": {
                 "jargon_recognition": {
                     "song_entity_linker": {
@@ -82,19 +120,13 @@ def minimal_config(tmp_path: Path) -> dict:
                         "lyric_file": str(tmp_path / "song_lyric_keywords.txt"),
                     }
                 },
-                "memory_write": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 "cognitive_maintenance": {
                     "user_profile": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                     "conversation_compaction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
                 },
-                "topic_extraction": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
+                "singing_selection": offline_selection_config("main"),
+                "singing_decision": {"decision": {"name": "singing_request"}},
                 "reply": {"llm_module": {"llm": {"name": "main"}, "prompt_name": "p"}},
-                "knowledge": {
-                    "song_database": {
-                        "db_folder": str(tmp_path),
-                        "db_file": "knowledge_db.db",
-                    }
-                },
                 "singing": {
                     "song_emotion_tagger": {
                         "llm": {"name": "main"},
@@ -745,30 +777,40 @@ def test_validator_enabled_or_omitted_speaking_still_requires_tts_resources(tmp_
     assert any(item["name"] == "resource.tts" and item["status"] == "error" for item in result["items"])
 
 
-@pytest.mark.parametrize("value", [0, 1, None, "false", [], {}])
-def test_validator_rejects_non_boolean_vector_enabled(tmp_path, monkeypatch, value):
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("agent_runtime", "vector_store"),
+        ("skills", "explicit_memory_intent"),
+        ("skills", "memory_write"),
+        ("skills", "memory_retrieval"),
+        ("agent_runtime", "skills", "explicit_memory_intent"),
+        ("agent_runtime", "skills", "memory_write"),
+        ("database", "memory_store"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_startup_and_validator_reject_retired_memory_options(tmp_path, monkeypatch, path):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
     config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": value}
+    parent = config
+    for key in path[:-1]:
+        parent = parent.setdefault(key, {})
+    parent[path[-1]] = {}
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
 
     result = validator.validate(config)
 
     assert result["core_ok"] is False
-    assert any(item["name"] == "agent_runtime.vector_store.enabled" and item["status"] == "error" for item in result["items"])
-
-
-def test_validator_reports_disabled_vectors_without_embedding_configuration(tmp_path, monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "jwt")
-    monkeypatch.setenv("AMAP_KEY", "amap")
-    config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": False}
-    validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
-    result = validator.validate(config)
-
-    assert result["core_ok"] is True
-    assert any(item["name"] == "resource.vector_store" and item["status"] == "disabled" for item in result["items"])
+    item = next(item for item in result["items"] if item["name"] == ".".join(path))
+    assert item["status"] == "error"
+    assert ".".join(path) in item["message"]
+    assert "migrate_memory_v1.py preflight" in item["message"]
+    with pytest.raises(ValueError) as error:
+        await ServerRuntime.initialize(config)
+    assert ".".join(path) in str(error.value)
+    assert "migrate_memory_v1.py preflight" in str(error.value)
 
 
 def test_citywalk_disabled_does_not_require_amap_but_jwt_stays_required(tmp_path, monkeypatch):
@@ -809,7 +851,19 @@ async def test_secrets_required_status_matches_citywalk_condition(tmp_path, monk
     assert (await admin_interface.secrets_status())["AMAP_KEY"]["required"] is True
 
 
-@pytest.mark.parametrize("task,value", [("citywalk", "false"), ("auto_song_learner", 0), ("qq_music_credential_refresh", 1), ("song_knowledge", None), ("bili_dynamic_fetcher", []), ("dynamic_interaction", {}), ("diary", "false"), ("expired_event_cleanup", 1)])
+@pytest.mark.parametrize(
+    "task,value",
+    [
+        ("citywalk", "false"),
+        ("auto_song_learner", 0),
+        ("qq_music_credential_refresh", 1),
+        ("song_knowledge", None),
+        ("bili_dynamic_fetcher", []),
+        ("dynamic_interaction", {}),
+        ("diary", "false"),
+        ("expired_event_cleanup", 1),
+    ],
+)
 def test_validator_rejects_non_boolean_world_task_enabled(tmp_path, monkeypatch, task, value):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
@@ -823,18 +877,17 @@ def test_validator_rejects_non_boolean_world_task_enabled(tmp_path, monkeypatch,
     assert any(item["name"] == f"world.{task}.enabled" and item["status"] == "error" for item in result["items"])
 
 
-def test_mixed_citywalk_warning_preserves_requested_enabled_and_amap_requirement(tmp_path, monkeypatch):
+def test_citywalk_with_chat_memory_still_requires_amap(tmp_path, monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "jwt")
     monkeypatch.setenv("AMAP_KEY", "amap")
     config = minimal_config(tmp_path)
-    config["agent_runtime"]["vector_store"] = {"enabled": False}
     config["world"]["citywalk"] = {"enabled": True, "amap": {"api_key": "test"}}
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
     result = validator.validate(config)
 
     assert result["core_ok"] is True
-    warning = next(item for item in result["items"] if item["name"] == "citywalk.vector_projection")
-    assert warning["status"] == "warning"
+    citywalk = next(item for item in result["items"] if item["name"] == "citywalk")
+    assert citywalk["status"] == "ok"
     assert validator.apply_world_disablements(config, result)["world"]["citywalk"]["enabled"] is True
     monkeypatch.delenv("AMAP_KEY")
     assert validator.validate(config)["core_ok"] is False
@@ -849,10 +902,12 @@ def test_explicit_disabled_world_does_not_read_bili_or_qq_credentials(tmp_path, 
     config["world"]["bili_dynamic_fetcher"]["bili_cookie_file"] = str(tmp_path / "do-not-read-cookie")
     config["world"]["auto_song_learner"]["qq_credential_file"] = str(tmp_path / "do-not-read-qq")
     original = Path.exists
+
     def guarded(self):
         if self.name.startswith("do-not-read"):
             pytest.fail("disabled task credential path was inspected")
         return original(self)
+
     monkeypatch.setattr(Path, "exists", guarded)
     validator = RuntimeConfigValidator(root_dir=tmp_path, secret_store=SecretStore(tmp_path / "secrets.local.env"))
     assert validator.validate(config)["core_ok"] is True
@@ -871,3 +926,41 @@ def test_invalid_new_world_switch_container_is_a_validation_error(tmp_path, monk
     assert result["core_ok"] is False
     assert any(item["name"] == path and item["status"] == "error" for item in result["items"])
     assert validator.required_secret_keys(config) == ["JWT_SECRET", "AMAP_KEY"]
+
+
+@pytest.mark.asyncio
+async def test_admin_comment_enabled_announcements_keep_replies_available_without_memory(tmp_path, monkeypatch):
+    from src.web.admin import admin_interface
+
+    monkeypatch.setenv("JWT_SECRET", "admin-dynamic-test")
+    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "admin-dynamic.sqlite"})
+    shell = SimpleNamespace(runtime_supervisor=SimpleNamespace(runtime=SimpleNamespace(database_manager=database)))
+    monkeypatch.setattr(admin_interface, "get_admin_shell", lambda: shell)
+    published = await admin_interface.admin_create_system_dynamic({"content": "服务恢复公告", "allow_comment": True})
+    post = published["item"]
+    assert post["memory_status"] == "disabled"
+    owner = seed_authenticated_user(database, "notice-reader")["user_uuid"]
+    dynamics = database.dynamic_store
+    ok, _, comment = dynamics.create_dynamic_comment(
+        dynamic_id=post["id"], author_type="user", author_id=owner, owner_user_id=owner, content="谢谢"
+    )
+    assert ok and comment["memory_status"] == "disabled"
+    assert [row["id"] for row in dynamics.list_pending_dynamic_comments_for_reply()] == [comment["id"]]
+    reply_id, created = dynamics.create_agent_reply(
+        identity="notice-reply",
+        character_id="luotianyi",
+        dynamic_id=post["id"],
+        owner_user_id=owner,
+        parent_comment_id=comment["id"],
+        content="谢谢你的耐心等待",
+    )
+    assert created and dynamics.read_memory_status("comment", reply_id) == "disabled"
+    assert not dynamics.pending_character_memory("luotianyi")
+    assert dynamics.read_memory_permissions(owner, "luotianyi", post["id"], {comment["id"]}) == ("access_revoked", {})
+    with database.open_sql_session() as db:
+        legacy = db.get(DynamicComment, comment["id"])
+        legacy.memory_policy, legacy.memory_status = "candidate", "pending"
+        db.commit()
+    dynamics.disable_legacy_system_comment_memory()
+    assert dynamics.read_memory_status("comment", comment["id"]) == "disabled"
+    assert [row["id"] for row in dynamics.list_pending_dynamic_comments_for_reply()] == [comment["id"]]

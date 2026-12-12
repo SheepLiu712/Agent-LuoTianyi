@@ -12,6 +12,7 @@ from .recalled_memory_context import RecalledMemoryContext
 from .user_context import UserContext
 
 if TYPE_CHECKING:
+    from src.agent.memory.contracts import UserProfileSnapshot
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -24,15 +25,16 @@ class InteractionContext:
         identity: ContextIdentity,
         database: "ConversationService",
         _conversation_store: ConversationStore | None = None,
+        _profile: "UserProfileSnapshot | None",
     ) -> None:
-        """从 database 同步加载 identity 的资料及对话，并建立空召回缓存。
+        """使用画像快照及 database 中的偏好和对话初始化交互。
 
         异步代码应通过 ContextFactory.create 创建。
         """
         self._identity = identity
         self._state = _Lifecycle()
         storage = _Storage(database, identity)
-        user_snapshot = storage.load_user()
+        user_snapshot = storage.load_user(_profile)
         conversation_store = _conversation_store or DatabaseConversationStore(database, identity)
         conversation_snapshot, _ = conversation_store.load()
         self._user = UserContext(snapshot=user_snapshot, identity=identity, database=database)
@@ -78,9 +80,11 @@ class InteractionContext:
 
     async def _close(self) -> None:
         async with self._state.lock:
+            if self._state.closed:
+                return
+            self._recalled_memory.clear()
             self._state.closed = True
             self._conversation._close_store()
             self._user._snapshot = UserContextSnapshot()
             self._conversation._snapshot = ConversationSnapshot()
-            self._recalled_memory._entries.clear()
             self._call_memory._close()

@@ -21,6 +21,8 @@ from src.infrastructure.models.response_parsing import extract_openai_response
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
 
+from .errors import provider_error_details
+
 
 class LLMContentInspectionError(Exception):
     """Raised when the provider rejects input/output due to content inspection."""
@@ -123,7 +125,7 @@ class OpenAIAPIInterface(LLMAPIInterface):
             return self.client
         if not self.api_key:
             raise RuntimeError(
-                "服务端未配置 LLM API Key（该接口处于客户端模式），" "且本次调用未启用客户端执行，无法完成调用"
+                "服务端未配置 LLM API Key（该接口处于客户端模式），且本次调用未启用客户端执行，无法完成调用"
             )
         if self._ssl_cert_file and not os.path.exists(self._ssl_cert_file):
             self.logger.warning(f"SSL_CERT_FILE 指向不存在的文件: {self._ssl_cert_file}，暂时移除。")
@@ -203,10 +205,13 @@ class OpenAIAPIInterface(LLMAPIInterface):
 
             except Exception as e:
                 last_exception = e
+                error_type, detail = type(e).__name__, provider_error_details(e)
                 if _is_content_inspection_failure(e):
-                    self.logger.warning(f"请求被内容审查拦截，不再重试: {e}")
-                    raise LLMContentInspectionError(str(e)) from e
-                self.logger.warning(f"请求失败 (尝试 {attempt + 1}/{self.max_retries}): {e}")
+                    self.logger.warning("请求被内容审查拦截，不再重试 error_type=%s detail=%s", error_type, detail)
+                    raise LLMContentInspectionError("请求被内容审查拦截") from e
+                self.logger.warning(
+                    "请求失败 (尝试 %s/%s) error_type=%s detail=%s", attempt + 1, self.max_retries, error_type, detail
+                )
 
                 if attempt < self.max_retries - 1:
                     # 异步等待
@@ -305,11 +310,11 @@ class RequestsAPIInterface(LLMAPIInterface):
             payload["response_format"] = {"type": "json_object"}
         return stream_completion(self.url, self.api_key, payload, self.request_timeout)
 
-    async def generate_response(self, prompt: str, use_json: bool = False, **kwargs) -> str:
+    async def generate_response(self, prompt: str, use_json: bool = False, **kwargs) -> Dict[str, Any]:
         # 实现调用SiliconFlow API生成响应的逻辑
         if not self.api_key:
             raise RuntimeError(
-                "服务端未配置 LLM API Key（该接口处于客户端模式），" "且本次调用未启用客户端执行，无法完成调用"
+                "服务端未配置 LLM API Key（该接口处于客户端模式），且本次调用未启用客户端执行，无法完成调用"
             )
         last_exception = None
         self.payload["messages"] = [{"role": "user", "content": prompt}]
@@ -325,18 +330,23 @@ class RequestsAPIInterface(LLMAPIInterface):
                     )
 
                 ret = await complete_owned(asyncio.to_thread(_do_request))
-                if _is_content_inspection_failure(ret):
-                    raise LLMContentInspectionError(_stringify_error_payload(ret.json()))
+                if not 200 <= ret.status_code < 300:
+                    raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
                 elapsed = time.time() - st_time
                 extracted = self._extract_content(ret, elapsed=elapsed)
                 return extracted
 
             except Exception as e:
                 last_exception = e
+                error_type, detail = type(e).__name__, provider_error_details(e)
                 if isinstance(e, LLMContentInspectionError) or _is_content_inspection_failure(e):
-                    self.logger.warning(f"请求被内容审查拦截，不再重试: {e}")
-                    raise e if isinstance(e, LLMContentInspectionError) else LLMContentInspectionError(str(e)) from e
-                self.logger.warning(f"请求失败 (尝试 {attempt + 1}/{self.max_retries}): {e}")
+                    self.logger.warning("请求被内容审查拦截，不再重试 error_type=%s detail=%s", error_type, detail)
+                    if isinstance(e, LLMContentInspectionError):
+                        raise
+                    raise LLMContentInspectionError("请求被内容审查拦截") from e
+                self.logger.warning(
+                    "请求失败 (尝试 %s/%s) error_type=%s detail=%s", attempt + 1, self.max_retries, error_type, detail
+                )
 
                 if attempt < self.max_retries - 1:
                     delay = self.retry_delay * (2**attempt) + random.uniform(0, 1)
@@ -397,16 +407,16 @@ class RequestsAPIInterface(LLMAPIInterface):
             {"content": str, "usage": Optional[dict], "response_time_s": float}
         """
         data = response.json()
-        usage_dict: Optional[Dict[str, int]] = None
+        usage_dict: Optional[Dict[str, int | None]] = None
         response_time_s: float = elapsed
 
         # 尝试提取 token 用量
         try:
             if data.get("usage"):
                 usage = data["usage"]
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                total_tokens = usage.get("total_tokens", 0)
+                prompt_tokens = usage.get("prompt_tokens")
+                completion_tokens = usage.get("completion_tokens")
+                total_tokens = usage.get("total_tokens")
                 usage_dict = {
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,

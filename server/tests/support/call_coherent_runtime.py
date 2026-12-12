@@ -7,13 +7,17 @@ import threading
 import wave
 from types import SimpleNamespace
 
-from src.infrastructure.persistence.database.vector_store import Document
+from src.infrastructure.models.embedding.module import EmbeddingModule
+from src.infrastructure.models.rerank import RerankModule
+from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
+from support.reply_capabilities import offline_selection_config
 
 
 class DeterministicLLMModule:
     def __init__(self, name: str) -> None:
         self.name = name
-        self.prompt_template = SimpleNamespace(get_variables=lambda: [])
+        self.params = {}
+        self.prompt_template = SimpleNamespace(get_variables=list, render=lambda **values: str(values))
         self.calls: list[dict[str, object]] = []
 
     async def generate_response(self, **kwargs) -> str:
@@ -35,8 +39,10 @@ class DeterministicLLMModule:
 
 
 class DeterministicLLMService:
-    def __init__(self, *_args, **_kwargs) -> None:
+    def __init__(self, config=None, **_kwargs) -> None:
+        self.config = {} if config is None else config
         self.modules: dict[str, DeterministicLLMModule] = {}
+        self.rerank_interfaces = {name: OfflineMemoryReranker() for name in self.config.get("available_rerankers", {})}
 
     def ensure_dependencies(self) -> None:
         return None
@@ -52,44 +58,16 @@ class DeterministicLLMService:
     def register_audio_model_module(self, name, _config):
         return DeterministicLLMModule(name)
 
+    def register_decision_module(self, name, _config):
+        # 通话只需要完成装配，演唱意图判断只在普通聊天调用。
+        return object()
 
-class DeterministicVectorStore:
-    enabled = True
+    def register_embedding_module(self, name, config):
+        provider = self.config["available_embeddings"][config["embedding"]["name"]]
+        return EmbeddingModule(name, OfflineMemoryEmbedding(provider["model"]))
 
-    async def embed_query(self, query):
-        return [1.0]
-
-    def __init__(self) -> None:
-        self.searches: list[tuple[str, str, int]] = []
-        self.closed = False
-
-    async def search(self, user_id: str, query: str, k: int = 5, **_kwargs):
-        self.searches.append((user_id, query, k))
-        return [(Document("用户喜欢音乐", {"user_id": user_id}, id="memory-vector-1"), 0.95)]
-
-    def add_documents(self, _documents):
-        return []
-
-    def upsert_documents(self, _documents, ids):
-        return list(ids)
-
-    def delete_documents(self, _doc_ids):
-        return True
-
-    def update_document(self, _doc_id, _document):
-        return True
-
-    def get_document_by_id(self, _doc_ids):
-        return []
-
-    def delete_user_records(self, _user_id):
-        return 0
-
-    def delete_user_records_strict(self, _user_id):
-        return 0
-
-    def close(self):
-        self.closed = True
+    def register_rerank_module(self, name, config):
+        return RerankModule(name, self.rerank_interfaces[config["rerank"]["name"]])
 
 
 class DeterministicCallTTSModule:
@@ -168,8 +146,8 @@ def runtime_config(tmp_path) -> dict[str, object]:
         "omni_prompt_file": "res/agent/prompts/realtime_call_prompt.json",
         "skills": {
             "prepared_speech": {"characters": {"luotianyi": {"manifest": str(manifest)}}},
+            "singing_selection": offline_selection_config(),
             "reply": {"llm_module": {"llm": {"name": "test"}}},
-            "memory_write": {"llm_module": {"llm": {"name": "test"}}},
             "cognitive_maintenance": {"user_profile": {"llm_module": {"llm": {"name": "test"}}}},
             "call_summary": {"llm_module": {"llm": {"name": "test"}}},
             "speaking": {"characters": {"luotianyi": {}}},

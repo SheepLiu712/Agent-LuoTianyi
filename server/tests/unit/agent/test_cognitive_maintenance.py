@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from support.maintenance import make_maintenance
+from support.maintenance import ProfileMemory, make_maintenance
 from support.skill_support import invocation
 
 import src.domain.agent as d
@@ -20,8 +20,6 @@ from src.agent.context import (
 )
 from src.agent.skills.cognitive_maintenance import MaintenanceRequest
 from src.domain.agent.maintenance import (
-    MaintenanceCandidate,
-    MaintenanceMemoryType,
     MaintenanceReason,
     MaintenanceStatus,
 )
@@ -105,11 +103,11 @@ class User:
     def read(self):
         return self.snapshot
 
-    async def update_profile(self, profile):
+    async def refresh_profile(self, profile):
         if self.fail:
             raise RuntimeError("profile failed")
         self.updates.append(profile)
-        self.snapshot = UserContextSnapshot(profile=profile)
+        self.snapshot = UserContextSnapshot(profile=UserProfile(profile.description))
 
 
 class Compaction:
@@ -139,32 +137,6 @@ class Compaction:
         )
 
 
-class Memory:
-    def __init__(self, *, fail_extract=False, fail_write=False, profile="新画像"):
-        self.fail_extract = fail_extract
-        self.fail_write = fail_write
-        self.profile = profile
-        self.extracts = []
-        self.writes = []
-        self.profiles = []
-        self.extract_result = (MaintenanceCandidate(MaintenanceMemoryType.USER_FACT, "用户喜欢茶"),)
-
-    async def extract_maintenance_candidates(self, *, history, current_dialogue):
-        self.extracts.append((history, current_dialogue))
-        if self.fail_extract:
-            raise RuntimeError("extract failed")
-        return self.extract_result
-
-    async def write_maintenance_candidates(self, *, user_id, maintenance_id, candidates):
-        if self.fail_write:
-            raise RuntimeError("write failed")
-        self.writes.append((user_id, maintenance_id, candidates))
-
-    async def propose_user_profile(self, *, history, current_profile):
-        self.profiles.append((history, current_profile))
-        return self.profile
-
-
 def context(entries=(), progress=None, *, cas=True, profile_fail=False):
     return SimpleNamespace(
         conversation=Conversation(entries, progress, cas=cas),
@@ -174,28 +146,28 @@ def context(entries=(), progress=None, *, cas=True, profile_fail=False):
 
 def skill(memory=None, compaction=None):
     return make_maintenance(
-        memories={"luotianyi": memory or Memory()},
+        memory=memory or ProfileMemory(),
         compaction=compaction or Compaction(),
     )
 
 
 @pytest.mark.asyncio
 async def test_below_threshold_has_zero_model_and_persistent_side_effects():
-    memory, compaction = Memory(), Compaction(required=False)
+    memory, compaction = ProfileMemory(), Compaction(required=False)
     ctx = context((entry(1),))
     report = await skill(memory, compaction).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.COMPACTION_THRESHOLD, context=ctx)
     )
 
     assert report.status is MaintenanceStatus.SKIPPED
-    assert memory.extracts == memory.writes == memory.profiles == []
+    assert memory.profile_inputs == memory.commits == []
     assert compaction.model_calls == 0
     assert ctx.conversation.progress is None
 
 
 @pytest.mark.asyncio
 async def test_threshold_maintains_only_covered_prefix_after_marker_then_compacts():
-    memory, compaction = Memory(), Compaction(required=True, keep=2)
+    memory, compaction = ProfileMemory(), Compaction(required=True, keep=2)
     ctx = context(tuple(entry(index) for index in range(1, 7)), progress="e2")
     report = await skill(memory, compaction).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.COMPACTION_THRESHOLD, context=ctx)
@@ -205,7 +177,7 @@ async def test_threshold_maintains_only_covered_prefix_after_marker_then_compact
     assert report.covered_entry_ids == ("e1", "e2", "e3", "e4")
     assert ctx.conversation.progress == "e4"
     assert len(ctx.conversation.compactions) == 1
-    assert "消息5" not in memory.extracts[0][1]
+    assert "消息5" not in "\n".join(memory.profile_inputs[0].recent_conversation)
 
 
 @pytest.mark.asyncio
@@ -220,7 +192,7 @@ async def test_marker_outside_current_window_treats_window_as_new():
 
 @pytest.mark.asyncio
 async def test_ending_maintains_short_dialogue_without_forced_compaction():
-    memory, compaction = Memory(), Compaction(required=False)
+    memory, compaction = ProfileMemory(), Compaction(required=False)
     ctx = context((entry(1), entry(2)))
     report = await skill(memory, compaction).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
@@ -233,21 +205,21 @@ async def test_ending_maintains_short_dialogue_without_forced_compaction():
 
 @pytest.mark.asyncio
 async def test_ending_with_no_new_entries_has_no_models_or_writes():
-    memory = Memory()
+    memory = ProfileMemory()
     ctx = context((entry(1), entry(2)), progress="e2")
     report = await skill(memory).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
     )
     assert report.status is MaintenanceStatus.SKIPPED
-    assert memory.extracts == memory.writes == memory.profiles == []
+    assert memory.profile_inputs == memory.commits == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["extract", "write", "profile", "compaction"])
+@pytest.mark.parametrize("failure", ["commit", "refresh", "compaction"])
 async def test_failure_does_not_advance_progress(failure):
-    memory = Memory(fail_extract=failure == "extract", fail_write=failure == "write")
+    memory = ProfileMemory(failures=int(failure == "commit"))
     compaction = Compaction(required=True, keep=1, fail=failure == "compaction")
-    ctx = context((entry(1), entry(2)), profile_fail=failure == "profile")
+    ctx = context((entry(1), entry(2)), profile_fail=failure == "refresh")
     with pytest.raises(RuntimeError):
         await skill(memory, compaction).maintain(
             invocation(), request=MaintenanceRequest(reason=MaintenanceReason.COMPACTION_THRESHOLD, context=ctx)
@@ -267,45 +239,32 @@ async def test_cas_conflict_does_not_compact_or_overwrite_progress():
 
 
 @pytest.mark.asyncio
-async def test_same_batch_uses_stable_maintenance_identity():
-    first_memory, second_memory = Memory(), Memory()
-    first_context = context((entry(1), entry(2)))
-    second_context = context((entry(1), entry(2)))
-    await skill(first_memory).maintain(
-        invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=first_context)
-    )
-    await skill(second_memory).maintain(
-        invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=second_context)
-    )
-    assert first_memory.writes[0][1] == second_memory.writes[0][1]
-
-
-@pytest.mark.asyncio
-async def test_retry_uses_frozen_candidates_and_profile_without_model_recall():
-    memory, compaction = Memory(), Compaction(required=True, keep=0)
+async def test_retry_uses_frozen_profile_without_model_recall():
+    memory, compaction = ProfileMemory(), Compaction(required=True, keep=0)
     ctx = context((entry(1), entry(2)), cas=False)
     first = await skill(memory, compaction).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.COMPACTION_THRESHOLD, context=ctx)
     )
     assert first.status is MaintenanceStatus.CONFLICT
-    assert len(memory.extracts) == len(memory.profiles) == 1
-    frozen_candidates = ctx.conversation.batch.candidates
+    assert len(memory.profile_inputs) == 1
+    assert ctx.conversation.batch.candidates == []
     frozen_profile = ctx.conversation.batch.proposed_profile
-    memory.profile = "已改变的画像"
+    memory.proposal = "已改变的画像"
     ctx.conversation.cas = True
     second = await skill(memory, compaction).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.COMPACTION_THRESHOLD, context=ctx)
     )
     assert second.status is MaintenanceStatus.COMPLETED
-    assert len(memory.extracts) == len(memory.profiles) == 1
-    assert memory.writes[-1][2][0].content == frozen_candidates[0]["content"]
+    assert len(memory.profile_inputs) == 1
+    assert first.profile_updated is True
+    assert second.profile_updated is False
+    assert [item.description for item in memory.commits] == [frozen_profile, frozen_profile]
     assert ctx.user.read().profile.description == frozen_profile
 
 
 @pytest.mark.asyncio
-async def test_initial_empty_candidate_batch_is_persisted_then_retried_without_models():
-    memory = Memory()
-    memory.extract_result = ()
+async def test_empty_profile_proposal_preserves_profile_and_is_reused():
+    memory = ProfileMemory(proposal=None)
     ctx = context((entry(1),), cas=False)
     await skill(memory).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
@@ -315,20 +274,26 @@ async def test_initial_empty_candidate_batch_is_persisted_then_retried_without_m
     await skill(memory).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
     )
-    assert len(memory.extracts) == 1
+    assert len(memory.profile_inputs) == 1
+    assert memory.commits == []
+    assert ctx.user.read().profile.description == "旧画像"
 
 
 @pytest.mark.asyncio
 async def test_cancellation_before_progress_does_not_advance_marker():
     token_invocation = invocation()
     ctx = context((entry(1),))
-    memory = Memory()
+    memory = ProfileMemory()
 
-    async def cancel_after_write(**kwargs):
-        memory.writes.append(kwargs)
+    commit = memory.commit_user_profile
+
+    async def cancel_after_commit(*args):
+        result = await commit(*args)
         token_invocation.cancellation.cancel(d.CancellationReason.NO_LONGER_NEEDED)
 
-    memory.write_maintenance_candidates = cancel_after_write
+        return result
+
+    memory.commit_user_profile = cancel_after_commit
     with pytest.raises(asyncio.CancelledError):
         await skill(memory).maintain(
             token_invocation, request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
@@ -337,8 +302,8 @@ async def test_cancellation_before_progress_does_not_advance_marker():
 
 
 @pytest.mark.asyncio
-async def test_summary_memory_and_profile_start_together_before_freezing_batch():
-    started = {name: asyncio.Event() for name in ("summary", "memory", "profile")}
+async def test_summary_and_profile_start_together_before_freezing_batch():
+    started = {name: asyncio.Event() for name in ("summary", "profile")}
     release = asyncio.Event()
 
     class ParallelCompaction(Compaction):
@@ -347,16 +312,11 @@ async def test_summary_memory_and_profile_start_together_before_freezing_batch()
             await release.wait()
             return await super().compact(conversation)
 
-    class ParallelMemory(Memory):
-        async def extract_maintenance_candidates(self, **kwargs):
-            started["memory"].set()
-            await release.wait()
-            return await super().extract_maintenance_candidates(**kwargs)
-
-        async def propose_user_profile(self, **kwargs):
+    class ParallelMemory(ProfileMemory):
+        async def propose_user_profile(self, *args):
             started["profile"].set()
             await release.wait()
-            return await super().propose_user_profile(**kwargs)
+            return await super().propose_user_profile(*args)
 
     memory = ParallelMemory()
     ctx = context((entry(1), entry(2), entry(3)))
@@ -368,20 +328,19 @@ async def test_summary_memory_and_profile_start_together_before_freezing_batch()
     try:
         await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 1)
         assert ctx.conversation.batch is None
-        assert memory.writes == []
+        assert memory.commits == []
     finally:
         release.set()
         result = await task
     assert result.maintained_entry_ids == ("e1", "e2")
-    assert "消息3" not in memory.extracts[0][1]
-    assert "消息3" not in str(memory.profiles[0][0])
+    assert "消息3" not in "\n".join(memory.profile_inputs[0].recent_conversation)
     assert ctx.conversation.progress == "e2"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["summary", "memory", "profile", "cancel"])
+@pytest.mark.parametrize("failure", ["summary", "profile", "cancel"])
 async def test_parallel_generation_failure_drains_siblings_without_freezing(failure):
-    started = {name: asyncio.Event() for name in ("summary", "memory", "profile")}
+    started = {name: asyncio.Event() for name in ("summary", "profile")}
     finished = set()
     cleanup_started, cleanup_release = asyncio.Event(), asyncio.Event()
 
@@ -402,11 +361,8 @@ async def test_parallel_generation_failure_drains_siblings_without_freezing(fail
         async def compact(self, conversation):
             return await generate("summary")
 
-    class FailingMemory(Memory):
-        async def extract_maintenance_candidates(self, **kwargs):
-            return await generate("memory")
-
-        async def propose_user_profile(self, **kwargs):
+    class FailingMemory(ProfileMemory):
+        async def propose_user_profile(self, *args):
             return await generate("profile")
 
     memory = FailingMemory()
@@ -432,32 +388,4 @@ async def test_parallel_generation_failure_drains_siblings_without_freezing(fail
             await task
     assert finished == set(started)
     assert ctx.conversation.batch is None and ctx.conversation.progress is None
-    assert memory.writes == [] and ctx.user.updates == []
-
-
-@pytest.mark.asyncio
-async def test_embedding_outage_skips_memory_but_commits_profile_summary_and_progress():
-    from src.agent.skills.adapters.memory.writer import MemoryWriter
-    from src.infrastructure.models.llm.embedding import EmbeddingUnavailable
-
-    async def unavailable(texts):
-        raise EmbeddingUnavailable("total_timeout")
-
-    class OutageMemory(Memory):
-        async def write_maintenance_candidates(self, **kwargs):
-            return await MemoryWriter({}, None).write_maintenance_candidates(
-                **kwargs, owner_character_id="luotianyi",
-                vector_store=SimpleNamespace(enabled=True, prepare_embeddings=unavailable),
-                memory_store=SimpleNamespace(),  # any canonical write would fail
-            )
-
-    ctx = context((entry(1), entry(2), entry(3), entry(4)))
-    memory = OutageMemory()
-    result = await skill(memory, Compaction(required=True, keep=0)).maintain(
-        invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=ctx)
-    )
-    assert result.status is MaintenanceStatus.COMPLETED
-    assert result.memory_skipped_count > 0
-    assert ctx.user.read().profile.description == "新画像"
-    assert ctx.conversation.compactions[0].summary.text == "新总结"
-    assert ctx.conversation.progress == "e4"
+    assert memory.commits == [] and ctx.user.updates == []

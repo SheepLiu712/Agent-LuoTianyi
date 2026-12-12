@@ -10,7 +10,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory
 from src.agent.facade import Agent
 from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.stimulus.call import CallReplyConfirmedHandler, CallTurnCompletedHandler
@@ -22,13 +21,14 @@ from src.infrastructure.persistence.call_sessions import BEIJING_TIMEZONE, CallS
 from src.infrastructure.persistence.database.sql_database import Base
 from src.stage.call.call_stage import CallStage, CallStageOwnership
 from support.call_output import output_sink
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_lifecycle import observe_release
 from support.stage_manager import start_call_stage
 
 
 class ContextDatabase:
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -223,7 +223,7 @@ async def create_active_stage(tmp_path, *, response_count: int = 1):
         ownership=ownership,
         record=record,
         agent=build_agent(response_count=response_count),
-        context_factory=ContextFactory(character_id="luotianyi", database=ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=ContextDatabase()),
         call_sessions=repository,
         speech_factory=provider_factory,
         output_sink=output_sink(transport),

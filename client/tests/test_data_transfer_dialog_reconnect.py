@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import zipfile
+from unittest.mock import Mock
 from urllib.parse import urlparse
 
 import pytest
@@ -12,6 +13,7 @@ import requests
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from websockets.sync.server import serve
 
 from src.gui import data_transfer_dialog as dialog_module
 from src.gui.data_transfer_dialog import DataTransferDialog
@@ -95,6 +97,53 @@ def export_dialog(qapp, network, tmp_path, monkeypatch):
     qapp.processEvents()
 
 
+def test_chat_after_saved_export_needs_no_manual_refresh(export_dialog, monkeypatch, tmp_path):
+    dialog, state = export_dialog
+    target = tmp_path / "export.zip"
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.setattr(dialog_module.QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    delivered = []
+
+    def handler(ws):
+        ws.send(json.dumps({"type": "system_ready", "payload": {}}))
+        assert json.loads(ws.recv())["type"] == "user_auth"
+        # 导出前绑定的聊天会话已经结束，但原连接仍能收到消息并返回拒绝回执。
+        bound_after_export = bool(state["calls"])
+        ws.send(json.dumps({"type": "auth_ok", "payload": {}}))
+        ws.send(json.dumps({"type": "chat.ready", "payload": {}}))
+        for raw in ws:
+            event = json.loads(raw)
+            if event["type"] != "user_text":
+                continue
+            payload = {"ok": False, "code": "BAD_MESSAGE"}
+            if bound_after_export:
+                delivered.append(event["payload"]["message"])
+                payload = {"ok": True}
+            ws.send(json.dumps({"type": "server_ack", "reply_to": event["client_msg_id"], "payload": payload}))
+
+    network = dialog.network_client
+    network._cache = Mock()
+    network._cache.local.epoch = 1
+    transport = network.ws_transport
+    with serve(handler, "127.0.0.1", 0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        transport.set_base_url(f"http://127.0.0.1:{server.socket.getsockname()[1]}", verify_ssl=True)
+        transport.start()
+        try:
+            assert transport.wait_until_ready(5)
+            dialog.export_button.click()
+            wait_for(lambda: not dialog.operation.busy)
+            assert target.is_file()
+            dialog.close_button.click()
+            result = transport.submit_user_text("今天心情好吗？", ack_timeout=3)
+            assert result["ok"], result
+            assert delivered == ["今天心情好吗？"]
+        finally:
+            transport.stop()
+            transport._thread.join(5)
+
+
 def test_export_failure_enables_refresh_reconnect(export_dialog, monkeypatch, tmp_path):
     """场景(a)：export 失败后，refresh 按钮必须可见且可用。"""
     dialog, state = export_dialog
@@ -115,16 +164,17 @@ def test_export_failure_enables_refresh_reconnect(export_dialog, monkeypatch, tm
 
 @pytest.fixture
 def import_dialog(qapp, network, tmp_path, monkeypatch):
-    path = tmp_path / "external.json"
-    path.write_text('[{"role":"user","content":"synthetic"}]')
+    path = tmp_path / "archive.zip"
+    path.write_bytes(archive_bytes())
     state = {
         "calls": [],
         "block": None,
         "started": threading.Event(),
         "release": threading.Event(),
         "status": 200,
-        "source_format": "generic",
         "commit_result": None,
+        "error_detail": "synthetic-error",
+        "preview_id": "preview-1",
     }
 
     def send(_session, request, **kwargs):
@@ -135,11 +185,10 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
             if not state["release"].wait(5):
                 raise requests.Timeout("test watchdog")
         if state["status"] != 200:
-            return response_for(request, {"detail": "synthetic-error"}, state["status"])
+            return response_for(request, {"detail": state["error_detail"]}, state["status"])
         if action == "preview":
             payload = {
-                "preview_id": "preview-1",
-                "source_format": state["source_format"],
+                "preview_id": state["preview_id"],
                 "scope": "chat",
                 "counts": {"conversations": 2, "memories": 0, "media": 0},
                 "warnings": ["仅导入文字"],
@@ -152,7 +201,6 @@ def import_dialog(qapp, network, tmp_path, monkeypatch):
                 "imported": {"conversations": 2},
                 "skipped": {},
                 "backup_id": "backup-1",
-                "extraction": {"status": "failed", "memories": 0, "error": "synthetic-model-unavailable"},
                 "warnings": [],
             }
         else:
@@ -198,6 +246,81 @@ def test_import_preview_reachable_with_stage_based_ui(import_dialog):
     assert dialog.details.isVisible()
 
 
+def test_pending_index_keeps_original_preview_and_backup(import_dialog):
+    dialog, state = import_dialog
+    state["commit_result"] = {"success": False, "committed": True, "failed_phase": "index", "backup_id": "backup-1"}
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert "数据已提交，索引恢复未完成" in dialog.status_label.text()
+    assert dialog.backup_button.isEnabled()
+    assert dialog.refresh_button.isEnabled()
+    assert not dialog.preview_button.isEnabled()
+    assert dialog.commit_button.text() == "继续恢复索引"
+    state["commit_result"] = None
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    requests_sent = [(action, json.loads(request.body)) for action, request, _ in state["calls"] if action == "commit"]
+    assert [request["preview_id"] for _, request in requests_sent] == ["preview-1", "preview-1"]
+    assert dialog.status_label.text() == "导入成功。"
+
+
+def test_new_preview_recovers_pending_receipt_when_window_is_reopened(import_dialog):
+    dialog, state = import_dialog
+    state["status"] = 409
+    state["error_detail"] = {
+        "code": "USER_DATA_TRANSFER_RESTORE_PENDING",
+        "preview_id": "original",
+        "scope": "memory",
+        "committed": True,
+        "failed_phase": "index",
+        "backup_id": "backup-1",
+    }
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert dialog.backup_button.isVisible()
+    assert dialog.commit_button.text() == "继续恢复索引"
+    state["status"] = 200
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "original"
+
+
+@pytest.mark.parametrize("backup_id", ["other-backup", None])
+def test_commit_conflict_switches_to_other_devices_pending_preview(import_dialog, backup_id):
+    dialog, state = import_dialog
+    state["preview_id"] = "completed-preview"
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert dialog.backup_button.isEnabled() and dialog._backup_id == "backup-1"
+    state["preview_id"] = "preview-1"
+    dialog.preview_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    state["status"] = 409
+    state["error_detail"] = {
+        "code": "USER_DATA_TRANSFER_RESTORE_PENDING",
+        "preview_id": "other-device",
+        "scope": "memory",
+        "committed": True,
+        "failed_phase": "index",
+        "backup_id": backup_id,
+    }
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "preview-1"
+    assert dialog.backup_button.isEnabled() == bool(backup_id)
+    assert dialog._backup_id == (backup_id or "")
+    assert dialog._preview["scope"] == "memory"
+    state["status"] = 200
+    dialog.commit_button.click()
+    wait_for(lambda: not dialog.operation.busy)
+    assert json.loads(state["calls"][-1][1].body)["preview_id"] == "other-device"
+    assert dialog.status_label.text() == "导入成功。"
+
+
 def test_export_cancel_enables_refresh_reconnect(export_dialog, monkeypatch, tmp_path):
     """场景(b)：export 取消并 settled 后，refresh 按钮必须可见且可用。"""
     dialog, state = export_dialog
@@ -222,25 +345,22 @@ def test_export_cancel_enables_refresh_reconnect(export_dialog, monkeypatch, tmp
     assert refreshed == [ui_thread]
 
 
-@pytest.mark.parametrize("extraction", ["not_requested", "failed"])
-def test_import_result_is_concise_and_usage_preserves_receipt(import_dialog, extraction, monkeypatch):
+@pytest.mark.parametrize("warnings", [[], ["旧媒体缺失"]])
+def test_import_result_is_concise_and_usage_preserves_receipt(import_dialog, warnings, monkeypatch):
     dialog, state = import_dialog
     state["commit_result"] = {
         "success": True,
         "committed": True,
         "imported": {"conversations": 2},
         "skipped": {},
-        "extraction": {"status": extraction, "memories": 0},
-        "warnings": [],
+        "warnings": warnings,
     }
     dialog.preview_button.click()
     wait_for(lambda: not dialog.operation.busy)
     dialog.commit_button.click()
     wait_for(lambda: not dialog.operation.busy)
-    assert dialog.details.isVisible() == (extraction == "failed")
-    assert "成功" in dialog.status_label.text()
-    if extraction == "failed":
-        assert "记忆提取未完成" in dialog.status_label.text()
+    assert dialog.details.isVisible() == bool(warnings)
+    assert dialog.status_label.text() == ("导入完成，请查看以下提示。" if warnings else "导入成功。")
     notices = []
     monkeypatch.setattr(dialog, "_show_information", lambda title, text: notices.append((title, text)))
     dialog.usage_button.click()

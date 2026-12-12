@@ -18,6 +18,7 @@ from src.infrastructure.persistence.chat_history import (
     publish_conversation,
     reset_history,
 )
+from src.infrastructure.persistence.chat_rounds import ChatRoundStore, FormalRoundMessage
 from src.infrastructure.persistence.cognitive_maintenance import (
     ORIGIN_PROGRESS_KEY,
     CognitiveMaintenanceBatch,
@@ -26,9 +27,15 @@ from src.infrastructure.persistence.cognitive_maintenance import (
 from src.infrastructure.persistence.conversation_order import conversation_order_columns, conversation_row_key
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, WatchError
 from src.infrastructure.persistence.database.sql_database import (
+    AgentMemoryRecord,
     ChatHistoryMessage,
+    ChatRound,
     Conversation,
     ConversationContext,
+    DynamicComment,
+    DynamicPost,
+    MemoryEventBatch,
+    MemoryUpdateRecord,
     User,
 )
 from src.infrastructure.persistence.database.sql_database import (
@@ -44,7 +51,7 @@ if TYPE_CHECKING:
 
 
 logger = get_logger("database.conversation")
-# 外部归档只用于历史展示；提取必须走用户显式选择的迁移用例。
+# 既有外部记录与仅展示的归档记录不进入运行上下文。
 _CONTEXT_ELIGIBLE = (func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_external"), 0) != 1) & (
     func.coalesce(func.json_extract(Conversation.meta_data, "$._transfer_history_only"), 0) != 1
 )
@@ -346,11 +353,6 @@ class ConversationService:
                 preferences = self._normalize_preferences(user.preferences)
                 redis.setex(f"user_preferences:{user_id}", 3600, preferences)
 
-            # 3.1 加载用户画像描述
-            if "all" in types or "description" in types:
-                description = user.description or ""
-                redis.setex(f"user_description:{user_id}", 3600, description)
-
             logger.info(f"Prefilled buffer for user {user_id} in Redis.")
             return True
 
@@ -370,11 +372,15 @@ class ConversationService:
         conversation_data: List[ConversationItem],
         commit: bool = True,
         character_id: str = "luotianyi",
+        *,
+        round_id: str | None = None,
     ) -> List[str]:
+        if round_id is not None and not commit:
+            raise ValueError("保存正式轮次回复需要提交事务")
         with self._conversation_index_lock:
-            return self._add_conversations_locked(user_id, conversation_data, commit, character_id)
+            return self._add_conversations_locked(user_id, conversation_data, commit, character_id, round_id)
 
-    def _add_conversations_locked(self, user_id, conversation_data, commit, character_id):
+    def _add_conversations_locked(self, user_id, conversation_data, commit, character_id, round_id):
         """
         在数据库中增加对话记录，同时更新 user 的对话计数。
         在 Redis 中相应更新。
@@ -385,8 +391,15 @@ class ConversationService:
         try:
             begin_write(db)
             result_rows, new_rows, reordered = run_sql_write(
-                lambda: self._persist_conversations(db, user_id, character_id, conversation_data, commit)
+                lambda: self._persist_conversations(
+                    db, user_id, character_id, conversation_data, commit and round_id is None
+                )
             )
+            if round_id is not None:
+                if len(result_rows) != len(conversation_data):
+                    raise RuntimeError("正式轮次回复未完整保存")
+                self._register_round_reply(db, round_id, character_id, user_id, conversation_data)
+                db.commit()
             if commit and reordered:
                 # 旧缓存中的序号已失效；重建与写入共用锁，防止旧快照在提交后重新发布。
                 redis.delete(self._context_redis_key(user_id, character_id))
@@ -402,6 +415,20 @@ class ConversationService:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _register_round_reply(db, round_id, character_id, user_id, items):
+        if any(item.source != "agent" or not item.uuid for item in items):
+            raise ValueError("轮次回复必须是有标识的角色消息")
+        messages = tuple(
+            FormalRoundMessage(
+                item.uuid, "character", character_id, item.content, datetime.fromisoformat(item.timestamp).astimezone()
+            )
+            for item in items
+        )
+        ChatRoundStore.append_formal_reply_in_transaction(
+            db, round_id=round_id, messages=messages, owner=(character_id, user_id)
+        )
 
     def add_call_conversation(self, user_id: str, character_id: str, item: ConversationItem) -> str:
         with self._conversation_index_lock:
@@ -1066,7 +1093,10 @@ class ConversationService:
             db.close()
 
     def reset_user_conversations(self, user_id: str) -> int:
-        """Idempotently delete conversation rows and reset their SQL/cache state."""
+        """清理用户会话与冻结轮次，同时撤销该用户的私有动态待写标记。"""
+        # 归档仓库加载 SQL 模型时会初始化本服务，重置时再引入事务检查。
+        from src.infrastructure.persistence.user_data_transfer import UserDataRepository
+
         redis = self._ensure_redis()
         db = self._new_session()
         try:
@@ -1080,8 +1110,28 @@ class ConversationService:
                 .filter(ConversationContext.user_id == user_id)
                 .all()
             ]
+            UserDataRepository.require_no_pending_in_transaction(db, user_id)
+            # 历史业务库仍有旧版材料。保留提交回执，防止重复导入已重置的内容。
+            for record in db.query(AgentMemoryRecord).filter_by(subject_user_id=user_id).all():
+                db.delete(record)
+            db.query(MemoryEventBatch).filter(
+                MemoryEventBatch.subject_user_id == user_id,
+                ~MemoryEventBatch.identity.startswith("data-transfer-commit:"),
+            ).delete(synchronize_session=False)
+            db.query(MemoryUpdateRecord).filter_by(user_id=user_id).delete(synchronize_session=False)
             reset_history(db, user_id)
             deleted = db.query(Conversation).filter(Conversation.user_id == user_id).delete(synchronize_session=False)
+            db.query(ChatRound).filter(ChatRound.user_id == user_id).delete(synchronize_session=False)
+            private_posts = DynamicPost.owner_user_id == user_id, DynamicPost.visibility == "private"
+            for model, filters in (
+                (DynamicPost, private_posts),
+                (DynamicComment, (DynamicComment.owner_user_id == user_id,)),
+            ):
+                db.execute(
+                    update(model)
+                    .where(*filters, model.memory_status == "pending")
+                    .values(memory_policy="disabled", memory_status="disabled", memory_error=None)
+                )
             db.query(CognitiveMaintenanceBatchRecord).filter(CognitiveMaintenanceBatchRecord.user_id == user_id).delete(
                 synchronize_session=False
             )

@@ -1,23 +1,31 @@
-"""本人迁移用例：校验预览、暂停交互、备份、事务接纳与显式记忆提取。"""
+"""本人迁移用例：校验预览、暂停交互、备份、事务恢复。"""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-from collections import defaultdict
+from contextlib import closing
 
 from src.infrastructure.data_transfer import (
+    TransferFormatError,
     decode_import,
     encode_archive,
     render_readable,
+    select_scope,
 )
-from src.infrastructure.persistence.user_data_transfer import dump_json
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
 
 from .identity import bind_import
 
 logger = get_logger("application.user.data_transfer")
+
+
+class DataTransferError(TransferFormatError):
+    def __init__(self, code, *, backup_id, committed, failed_phase):
+        super().__init__(code)
+        self.backup_id = backup_id
+        self.committed = committed
+        self.failed_phase = failed_phase
 
 
 class TransferCommitError(RuntimeError):
@@ -29,15 +37,14 @@ class TransferCommitError(RuntimeError):
 
 
 class UserDataTransferService:
-    def __init__(self, *, repository, projections, vectors, interactions, redis, workspace, characters, extract=None):
+    def __init__(self, *, repository, projections, interactions, redis, workspace, characters, memory_store=None):
         self._repository = repository
         self._projections = projections
-        self._vectors = vectors
+        self._memory_store = memory_store
         self._interactions = interactions
         self._redis = redis
         self._workspace = workspace
         self._characters = tuple(characters)
-        self._extract = extract
         self._busy = set()
         self._cleanup_task = None
         self._cleanup_stop = asyncio.Event()
@@ -76,6 +83,7 @@ class UserDataTransferService:
         self._claim(user_id)
         token = None
         try:
+            await asyncio.to_thread(self._repository.require_no_pending, user_id)
             token = await self._interactions.begin_user_data_transfer(user_id)
             payload, files = await self._snapshot(user_id, scope)
             data = (
@@ -85,114 +93,175 @@ class UserDataTransferService:
             )
             return data
         finally:
-            if token is not None:
-                await self._interactions.end_user_data_reset(user_id, token)
-            self._busy.discard(user_id)
+            await self._release(user_id, token)
 
-    async def preview(self, user_id, data, *, source_format="auto", scope="all", character_id="luotianyi"):
-        return await complete_owned(self._preview_owned(user_id, data, source_format, scope, character_id))
+    async def preview(self, user_id, data, *, scope="all"):
+        return await complete_owned(self._preview_owned(user_id, data, scope))
 
-    async def _preview_owned(self, user_id, data, source_format, scope, character_id):
+    async def _preview_owned(self, user_id, data, scope):
         self._validate_scope(scope)
-        if character_id not in self._characters:
-            raise ValueError("CHARACTER_NOT_ENABLED")
-        payload, files = await asyncio.to_thread(
-            decode_import, data, source_format=source_format, character_id=character_id, scope=scope
-        )
+        await asyncio.to_thread(self._repository.require_no_pending, user_id)
+        bound = await self._bind_archive(data, scope, user_id)
         # 完整语义校验在任何写入之前进行；不触碰聊天生命周期。
-        bound = bind_import(payload, files, user_id, self._characters)
         identity = await asyncio.to_thread(
             self._workspace.put,
             "previews",
             user_id,
             data,
-            {"source_format": source_format, "scope": scope, "character_id": character_id},
+            {"scope": scope},
         )
         return {
             "preview_id": identity,
-            "source_format": payload.get("source_format", "native"),
-            "scope": payload["scope"],
+            "scope": bound["scope"],
             "counts": self._counts(bound),
-            "warnings": payload.get("warnings", []),
+            "warnings": bound.get("warnings", []),
         }
 
-    async def commit(self, user_id, preview_id, *, mode="merge", confirm_replace=False, extract_memories=False):
+    async def commit(self, user_id, preview_id, *, mode="merge", confirm_replace=False, status_only=False):
+        if status_only:
+            result = await self._previous_result(user_id, preview_id)
+            return (
+                self._public_result(result)
+                if result is not None
+                else {
+                    "success": False,
+                    "committed": False,
+                    "failed_phase": "commit",
+                    "backup_id": None,
+                }
+            )
         if mode not in {"merge", "replace"}:
             raise ValueError("INVALID_IMPORT_MODE")
         if mode == "replace" and not confirm_replace:
             raise ValueError("REPLACE_CONFIRMATION_REQUIRED")
-        return await complete_owned(self._commit_owned(user_id, preview_id, mode, extract_memories))
+        return await complete_owned(self._commit_staged(user_id, preview_id, mode))
 
-    async def _commit_owned(self, user_id, preview_id, mode, extract_memories):
+    async def _decode(self, data):
+        payload, files = await asyncio.to_thread(decode_import, data)
+        if self._memory_store is None:
+            raise TransferFormatError("TRANSFER_MEMORY_STORE_UNAVAILABLE")
+        return payload, files
+
+    async def _bind_archive(self, data, scope, user_id):
+        payload, files = await self._decode(data)
+        return await self._bind_payload(payload, files, scope, user_id)
+
+    async def _bind_payload(self, payload, files, scope, user_id):
+        bound = await asyncio.to_thread(bind_import, payload, files, user_id, self._characters, scope=scope)
+        return select_scope(bound, scope)
+
+    async def _commit_staged(self, user_id, preview_id, mode):
         self._claim(user_id)
         token = None
         try:
             previous = await self._previous_result(user_id, preview_id)
-            retry_extraction = (
-                previous is not None
-                and previous.get("committed")
-                and previous.get("extraction", {}).get("status") in {"failed", "unavailable"}
-                and extract_memories
-            )
-            if previous is not None and not retry_extraction:
-                return previous
+            if previous is not None and previous["committed"]:
+                if "_recovery" not in previous or previous["success"]:
+                    return self._public_result(previous)
+                await asyncio.to_thread(self._repository.require_no_pending, user_id, preview_id)
+                token = await self._interactions.begin_user_data_transfer(user_id)
+                return await self._continue_staged(user_id, preview_id, previous)
             data, info = await asyncio.to_thread(self._workspace.get, "previews", preview_id, user_id)
-            payload, files = await asyncio.to_thread(
-                decode_import,
-                data,
-                source_format=info["source_format"],
-                scope=info["scope"],
-                character_id=info["character_id"],
-            )
-            bound = bind_import(payload, files, user_id, self._characters)
-            token = await self._interactions.begin_user_data_transfer(user_id)
-            if retry_extraction:
-                result = previous
-            else:
-                backup_id = await self._backup(user_id, bound["scope"]) if mode == "replace" else None
-                # 破坏性写入前先持久化备份位置；失败或响应丢失仍能由同预览取回。
-                pending = {"success": False, "committed": False, "failed_phase": "commit", "backup_id": backup_id}
-                try:
-                    await asyncio.to_thread(self._workspace.save_result, preview_id, user_id, pending)
-                except OSError as error:
-                    logger.exception(
-                        "data transfer receipt unavailable: preview_id=%s mode=%s backup_id=%s",
-                        preview_id,
-                        mode,
-                        backup_id,
-                    )
-                    raise TransferCommitError("TRANSFER_RECEIPT_UNAVAILABLE", backup_id=backup_id) from error
-                try:
-                    result = await self._apply(user_id, bound, mode, backup_id, preview_id, extract_memories)
-                except Exception as error:
-                    # 回执只保留类型名；原始异常链必须在此留档，否则无法定位提交失败根因。
-                    logger.exception(
-                        "data transfer commit failed: preview_id=%s mode=%s backup_id=%s rollback_error=%s",
-                        preview_id,
-                        mode,
-                        backup_id,
-                        getattr(error, "rollback_error", None),
-                    )
-                    pending.update(error=type(error).__name__, rollback_error=getattr(error, "rollback_error", None))
-                    await self._cache_result(user_id, preview_id, pending)
-                    return pending
-                result.update(
-                    extraction={"status": "failed" if extract_memories else "not_requested", "memories": 0},
-                    warnings=bound.get("warnings", []),
-                )
-                await self._cache_result(user_id, preview_id, result)
-            result["extraction"] = await self._extraction(user_id, bound, extract_memories)
-            result["warnings"] = bound.get("warnings", [])
-            try:
-                await asyncio.to_thread(self._repository.update_receipt, user_id, preview_id, result)
-            except Exception as error:
-                result["warnings"].append(f"最终提取状态暂未保存，可安全重试：{type(error).__name__}")
-            await self._cache_result(user_id, preview_id, result)
+            with closing(data):
+                payload, files = await self._decode_preview(data, previous)
+                if previous is not None:
+                    return self._public_result(previous)
+                bound = await self._bind_payload(payload, files, info["scope"], user_id)
+                await asyncio.to_thread(self._repository.require_no_pending, user_id, preview_id)
+                token = await self._interactions.begin_user_data_transfer(user_id)
+                result = await self._begin_staged(user_id, preview_id, mode, data, info["scope"], bound)
+            # 续跑会重新读取恢复文件，先释放预览解包得到的媒体暂存文件。
+            del bound, files
+            if result["committed"]:
+                return await self._continue_staged(user_id, preview_id, result)
             return result
         finally:
-            if token is not None:
-                await self._interactions.end_user_data_reset(user_id, token)
-            self._busy.discard(user_id)
+            await self._release(user_id, token)
+
+    async def _begin_staged(self, user_id, preview_id, mode, data, scope, bound):
+        if bound["scope"] != "chat":
+            await self._memory_store.check_personal_archive(bound)
+        backup_id = await self._backup(user_id, "all") if mode == "replace" else None
+        removed = (
+            await self._memory_store.plan_personal_archive_replace(user_id, bound)
+            if mode == "replace" and bound["scope"] != "chat"
+            else {}
+        )
+        job = await self._save_recovery(user_id, preview_id, data, scope, backup_id)
+        recovery = {"job": job, "removed": removed}
+        return await self._publish_staged(user_id, preview_id, mode, bound, backup_id, recovery)
+
+    async def _save_recovery(self, user_id, preview_id, data, scope, backup_id):
+        try:
+            return await asyncio.to_thread(self._workspace.put, "recovery", user_id, data, {"scope": scope})
+        except OSError as error:
+            logger.exception("归档续跑材料保存失败 preview_id=%s backup_id=%s", preview_id, backup_id)
+            raise TransferCommitError("TRANSFER_RECOVERY_UNAVAILABLE", backup_id=backup_id) from error
+
+    async def _publish_staged(self, user_id, preview_id, mode, bound, backup_id, recovery):
+        try:
+            return await self._apply(user_id, bound, mode, backup_id, preview_id, recovery=recovery)
+        except Exception as error:
+            logger.exception("个人归档提交失败 preview_id=%s backup_id=%s", preview_id, backup_id)
+            saved = await asyncio.to_thread(self._repository.receipt, user_id, preview_id)
+            if saved is not None:
+                return saved
+            await asyncio.to_thread(self._workspace.remove_recovery, recovery["job"], user_id)
+            result = {
+                "success": False,
+                "committed": False,
+                "failed_phase": "commit",
+                "backup_id": backup_id,
+                "error": type(error).__name__,
+                "rollback_error": getattr(error, "rollback_error", None),
+            }
+            await self._cache_result(user_id, preview_id, result)
+            return result
+
+    async def _continue_staged(self, user_id, preview_id, receipt):
+        recovery = receipt["_recovery"]
+        try:
+            await asyncio.to_thread(self._redis.clear_user, user_id)
+            data, info = await asyncio.to_thread(self._workspace.get, "recovery", recovery["job"], user_id)
+            try:
+                bound = await self._bind_archive(data, info["scope"], user_id)
+                if bound["media"]:
+                    await asyncio.to_thread(self._projections.restore_media, user_id, bound)
+                imported = (
+                    await self._memory_store.restore_personal_archive(user_id, preview_id, bound, recovery["removed"])
+                    if bound["scope"] != "chat"
+                    else 0
+                )
+            finally:
+                data.close()
+            result = await asyncio.to_thread(
+                self._repository.finish_receipt, user_id, preview_id, imported, len(bound["memories"])
+            )
+        except Exception:
+            logger.exception("个人归档索引恢复未完成 preview_id=%s", preview_id)
+            authoritative = await asyncio.to_thread(self._repository.receipt, user_id, preview_id)
+            return self._public_result(authoritative)
+        try:
+            await asyncio.to_thread(self._workspace.remove_recovery, recovery["job"], user_id)
+        except OSError:
+            logger.exception("个人归档已恢复，续跑文件清理失败 preview_id=%s", preview_id)
+        return result
+
+    @staticmethod
+    def _public_result(result):
+        return {key: value for key, value in result.items() if key != "_recovery"}
+
+    async def _decode_preview(self, data, previous):
+        try:
+            return await self._decode(data)
+        except TransferFormatError as error:
+            state = previous or {}
+            raise DataTransferError(
+                str(error),
+                backup_id=state.get("backup_id"),
+                committed=False,
+                failed_phase=state.get("failed_phase", "commit"),
+            ) from error
 
     async def _previous_result(self, user_id, preview_id):
         authoritative = await asyncio.to_thread(self._repository.receipt, user_id, preview_id)
@@ -203,11 +272,17 @@ class UserDataTransferService:
                 raise
             cached = None
         if authoritative is not None:
-            # 文件缓存只能补充提示，提交与提取状态始终服从 SQL 事务回执。
+            # 文件缓存只能补充提示，提交状态始终服从 SQL 事务回执。
             warnings = [*authoritative.get("warnings", []), *(cached or {}).get("warnings", [])]
             authoritative["warnings"] = list(dict.fromkeys(warnings))
-            return authoritative
-        return cached
+        result = authoritative if authoritative is not None else cached
+        if result is not None:
+            result.pop("extraction", None)
+            if "warnings" in result:
+                result["warnings"] = [
+                    warning for warning in result["warnings"] if not warning.startswith("最终提取状态暂未保存")
+                ]
+        return result
 
     async def _cache_result(self, user_id, preview_id, result):
         try:
@@ -215,22 +290,18 @@ class UserDataTransferService:
         except OSError:
             result.setdefault("warnings", []).append("结果文件未能保存；提交状态和备份编号可通过同一预览重试查询。")
 
-    async def _apply(self, user_id, payload, mode, backup_id, preview_id, extract_memories):
-        plan = await self._projections.prepare(user_id, payload, mode)
+    async def _apply(self, user_id, payload, mode, backup_id, preview_id, *, recovery):
+        plan = await self._projections.prepare(user_id, payload)
+        receipt = {"preview_id": preview_id, "backup_id": backup_id, "recovery": recovery}
         try:
-            imported, skipped = await asyncio.to_thread(
+            await asyncio.to_thread(
                 self._repository.apply,
                 user_id,
                 payload,
                 mode=mode,
-                vector_ids=plan.vector_ids,
                 legacy_images=plan.legacy_images,
                 publish=plan.publish,
-                receipt={
-                    "preview_id": preview_id,
-                    "backup_id": backup_id,
-                    "extract_memories": extract_memories,
-                },
+                receipt=receipt,
             )
         except BaseException as error:
             rollback_error = None
@@ -243,79 +314,44 @@ class UserDataTransferService:
                 backup_id=backup_id,
                 rollback_error=rollback_error,
             ) from error
-        # SQL 已提交，缓存失效/清理失败也不能误称未提交或再次执行 replace。
-        warnings = payload.setdefault("warnings", [])
-        try:
-            await asyncio.to_thread(self._redis.clear_user, user_id)
-            await asyncio.to_thread(plan.finish)
-        except Exception as error:
-            warnings.append(f"数据已提交，缓存刷新或旧投影清理失败：{type(error).__name__}")
-        return {
-            "success": True,
-            "committed": True,
-            "failed_phase": None,
-            "imported": imported,
-            "skipped": skipped,
-            "backup_id": backup_id,
-        }
+        await asyncio.to_thread(plan.finish)
+        return await asyncio.to_thread(self._repository.receipt, user_id, preview_id)
 
     async def _snapshot(self, user_id, scope):
-        if scope in {"memory", "all"}:
-            vectors = await asyncio.to_thread(self._vectors.list_user_documents, user_id)
-            await asyncio.to_thread(self._repository.backfill_legacy, user_id, vectors)
+        if self._memory_store is None:
+            raise TransferFormatError("TRANSFER_MEMORY_STORE_UNAVAILABLE")
         payload = await asyncio.to_thread(self._repository.snapshot, user_id, scope)
+        if scope in {"memory", "all"}:
+            payload.update(await self._memory_store.export_personal_archive(user_id))
         files = await asyncio.to_thread(self._projections.export_media, user_id, payload)
         return payload, files
 
     async def _backup(self, user_id, scope):
         payload, files = await self._snapshot(user_id, scope)
         data = await asyncio.to_thread(encode_archive, payload, files, file_backed=True)
-        identity = await asyncio.to_thread(self._workspace.put, "backups", user_id, data)
-        await asyncio.to_thread(self._workspace.get, "backups", identity, user_id)
+        try:
+            identity = await asyncio.to_thread(self._workspace.put, "backups", user_id, data)
+            saved, _ = await asyncio.to_thread(self._workspace.get, "backups", identity, user_id)
+            saved.close()
+        finally:
+            data.close()
         return identity
 
     async def backup(self, user_id, backup_id):
         data, _ = await asyncio.to_thread(self._workspace.get, "backups", backup_id, user_id)
         return data
 
-    async def _extraction(self, user_id, payload, requested):
-        empty = {"status": "not_requested", "memories": 0}
-        if not requested or payload.get("source_format", "native") == "native":
-            return empty
-        if self._extract is None:
-            return {"status": "unavailable", "memories": 0}
-        by_character = defaultdict(list)
-        for row in payload["conversations"]:
-            by_character[row["character_id"]].append(row)
-        count = 0
-        try:
-            for character_id, rows in by_character.items():
-                for batch in self._batches(rows):
-                    digest = hashlib.sha256(dump_json(batch).encode("utf-8")).hexdigest()
-                    count += await self._extract(user_id, character_id, digest, batch)
-        except Exception as error:
-            return {"status": "failed", "memories": count, "error": type(error).__name__}
-        return {"status": "succeeded", "memories": count}
-
-    @staticmethod
-    def _batches(rows):
-        batch, length = [], 0
-        for row in rows:
-            content = row["content"]
-            for offset in range(0, max(len(content), 1), 8000):
-                item = {"uuid": row["uuid"], "source": row["source"], "content": content[offset : offset + 8000]}
-                if batch and length + len(item["content"]) > 12000:
-                    yield batch
-                    batch, length = [], 0
-                batch.append(item)
-                length += len(item["content"])
-        if batch:
-            yield batch
-
     def _claim(self, user_id):
         if user_id in self._busy:
             raise RuntimeError("USER_DATA_TRANSFER_IN_PROGRESS")
         self._busy.add(user_id)
+
+    async def _release(self, user_id, token):
+        try:
+            if token is not None:
+                await self._interactions.end_user_data_reset(user_id, token)
+        finally:
+            self._busy.discard(user_id)
 
     @staticmethod
     def _validate_scope(scope):

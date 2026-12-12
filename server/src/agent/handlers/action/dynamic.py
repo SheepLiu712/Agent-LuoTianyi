@@ -25,7 +25,7 @@ class PublishDynamicHandler:
     async def realize(
         self, action: d.Action, execution_context: d.ExecutionContext, outputs: OutputEmitter
     ) -> d.ActionResult:
-        """发布动态并报告已提交效果；失败返回稳定错误码且不声称已提交。"""
+        """报告正式发布效果。待处理的记忆索引由动态技能留待恢复。"""
         _ = outputs
         if not isinstance(action, d.PublishDynamic):
             raise TypeError("PublishDynamicHandler 只处理 PublishDynamic")

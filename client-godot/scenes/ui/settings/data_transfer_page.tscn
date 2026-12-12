@@ -186,7 +186,7 @@ mouse_filter = 2
 [node name="Hint" type="Label" parent="Column/ImportCard/Content/Header"]
 layout_mode = 2
 theme_type_variation = &"SettingsHelpText"
-text = "预览不会写入；提交开始后无法取消。"
+text = "仅支持本项目 v2 ZIP 归档。预览不会写入，提交开始后无法取消。"
 
 [node name="SourceRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
 layout_mode = 2
@@ -213,22 +213,6 @@ layout_mode = 2
 theme_type_variation = &"SettingsButton"
 text = "选择文件"
 
-[node name="SourceFormatRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="Label" type="Label" parent="Column/ImportCard/Content/SourceFormatRow"]
-custom_minimum_size = Vector2(96, 0)
-layout_mode = 2
-theme_type_variation = &"SettingsFieldLabel"
-text = "来源格式"
-
-[node name="SourceFormat" parent="Column/ImportCard/Content/SourceFormatRow" instance=ExtResource("4_dropdown")]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(220, 40)
-layout_mode = 2
-tooltip_text = "自动识别，或指定本项目、ChatGPT、SillyTavern、通用文字记录"
-
 [node name="ImportScopeRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
 layout_mode = 2
 theme_override_constants/separation = 12
@@ -245,24 +229,6 @@ custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
 tooltip_text = "选择要写入的数据范围"
 
-[node name="CharacterRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="Label" type="Label" parent="Column/ImportCard/Content/CharacterRow"]
-custom_minimum_size = Vector2(96, 0)
-layout_mode = 2
-theme_type_variation = &"SettingsFieldLabel"
-text = "角色标识"
-
-[node name="CharacterId" type="LineEdit" parent="Column/ImportCard/Content/CharacterRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(220, 40)
-layout_mode = 2
-theme_type_variation = &"SettingsLineEdit"
-placeholder_text = "luotianyi"
-text = "luotianyi"
-
 [node name="ModeRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
 layout_mode = 2
 theme_override_constants/separation = 12
@@ -278,14 +244,6 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(220, 40)
 layout_mode = 2
 tooltip_text = "合并保留现有内容；替换会覆盖所选范围并要求二次确认"
-
-[node name="ExtractMemories" type="CheckBox" parent="Column/ImportCard/Content"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 40)
-layout_mode = 2
-tooltip_text = "导入后从聊天中提取长期记忆；失败不会回滚聊天"
-theme_type_variation = &"SettingsCheckBox"
-text = "同时提取记忆"
 
 [node name="Actions" type="HFlowContainer" parent="Column/ImportCard/Content"]
 layout_mode = 2
@@ -314,14 +272,6 @@ custom_minimum_size = Vector2(112, 40)
 layout_mode = 2
 theme_type_variation = &"SettingsButton"
 text = "重试导入"
-
-[node name="RetryExtraction" type="Button" parent="Column/ImportCard/Content/Actions"]
-unique_name_in_owner = true
-visible = false
-custom_minimum_size = Vector2(140, 40)
-layout_mode = 2
-theme_type_variation = &"SettingsButton"
-text = "重试记忆提取"
 
 [node name="CancelImport" type="Button" parent="Column/ImportCard/Content/Actions"]
 unique_name_in_owner = true
@@ -400,7 +350,7 @@ size = Vector2i(720, 500)
 visible = false
 file_mode = 0
 access = 2
-filters = PackedStringArray("*.zip ; 迁移包", "*.md ; Markdown", "*.txt ; 纯文本", "*.json ; JSON")
+filters = PackedStringArray("*.zip ; 本项目 v2 归档")
 use_native_dialog = true
 
 [node name="BackupFileDialog" type="FileDialog" parent="."]

@@ -133,6 +133,11 @@ def _clip_tail(segment: SongSegment, duration: float) -> SongSegment | None:
     return SongSegment(segment.description, segment.start_time, duration, lyrics)
 
 
+def segment_milliseconds(segment: SongSegment) -> tuple[int, int]:
+    """按音频切片使用的规则分别截断两个端点。"""
+    return int(segment.start_time * 1000), int(segment.end_time * 1000)
+
+
 def playable_segments(raw_segments: Any, audio_path: str | Path, *, metadata: dict | None = None) -> list[SongSegment]:
     """Validate against rendered audio, recovering metadata errors and clipping only the tail."""
     if not isinstance(raw_segments, list) or not raw_segments:
@@ -153,6 +158,11 @@ def playable_segments(raw_segments: Any, audio_path: str | Path, *, metadata: di
         if segment is not None and segment.end_time > duration:
             reason = f"audio boundary: start={segment.start_time}, end={segment.end_time}, duration={duration}"
             segment = _clip_tail(segment, duration) if index == len(raw_segments) - 1 else None
+        if segment is not None:
+            start_ms, end_ms = segment_milliseconds(segment)
+            if end_ms <= start_ms:
+                reason = f"empty millisecond interval: {start_ms}..{end_ms}"
+                segment = None
         if segment is not None and segment.description in descriptions:
             reason = f"duplicate description: {segment.description}"
             segment = None

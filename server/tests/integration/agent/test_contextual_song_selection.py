@@ -6,11 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import src.domain.agent as d
-from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.skills.expression.singing import SingingSkill
 from src.world.learn_sing_songs.task import LearnSingSongsTask
-from tests.integration.agent.test_topic_reply_pipeline import pipeline, run_handler
 
 
 class EmotionModels:
@@ -26,21 +23,29 @@ class EmotionModels:
         return '{"emotion_tags":["积极"]}'
 
 
-def write_song(root, name, tags):
+def write_song(root, name, tags, *, sample=1, segment="副歌", description=""):
     folder = root / "songs" / name
     folder.mkdir(parents=True)
     # 使用真实 WAV 内容验证可播放时长；资源加载器沿用既有 mp3 文件命名约定。
     with wave.open(str(folder / f"{name}.mp3"), "wb") as audio:
         audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-        audio.writeframes(b"\x01\x00" * 16000)
+        audio.writeframes(sample.to_bytes(2, "little", signed=True) * 16000)
     (folder / f"{name}.lrc").write_text("[00:00.00]测试歌词", encoding="utf-8")
     config = folder / f"{name}.json"
     config.write_text(
         json.dumps(
             {
                 "title": name,
+                "description": description,
                 "emotion_tags": tags,
-                "segments": [{"description": "副歌", "start_time": 0, "end_time": 1, "lyrics": []}],
+                "segments": [
+                    {
+                        "description": segment,
+                        "start_time": 0,
+                        "end_time": 1,
+                        "lyrics": [{"duration": 1, "content": f"{name}歌词"}],
+                    }
+                ],
             },
             ensure_ascii=False,
         ),
@@ -57,46 +62,6 @@ def singing(root, models):
         },
         llm_service=models,
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["chat", "memory", "proactive"])
-async def test_context_emotion_limits_the_song_chosen_by_the_reply_handler(tmp_path, monkeypatch, mode):
-    write_song(tmp_path, "冷清歌", ["伤感"])
-    write_song(tmp_path, "庆祝歌", ["积极"])
-    models = EmotionModels()
-    songs = singing(tmp_path, models)
-    # 没有情绪筛选时固定先选伤感歌曲，防止纯随机碰巧选对而掩盖断链。
-    monkeypatch.setattr(
-        "src.agent.skills.expression.singing.manager.random.shuffle",
-        lambda names: names.sort(key=lambda name: name != "冷清歌"),
-    )
-    skills, _, calls = pipeline(attempts=("random_song",), song_id="庆祝歌")
-    skills = ReplySkills(skills.topic_extraction, skills.retrieval, songs, skills.reply)
-
-    report, actions, _ = await run_handler(skills, mode)
-
-    assert report.request_status is d.HandlingRequestStatus.COMPLETED
-    selected = [(action.song_id, action.segment_id) for action in actions if isinstance(action, d.Sing)]
-    assert selected == [("庆祝歌", "副歌")]
-    assert len(models.calls) == 1
-    assert models.calls[0]["mode"] == "infer_target"
-    assert "以前讨论过歌曲" in models.calls[0]["content"]
-    assert f"当前话题：{calls['extract']['message_content']}" in models.calls[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_explicit_song_keeps_user_choice_without_emotion_inference(tmp_path):
-    write_song(tmp_path, "冷清歌", ["伤感"])
-    models = EmotionModels()
-    skills, _, _ = pipeline(attempts=("冷清歌",), song_id="冷清歌")
-    skills = ReplySkills(skills.topic_extraction, skills.retrieval, singing(tmp_path, models), skills.reply)
-
-    report, actions, _ = await run_handler(skills)
-
-    assert report.request_status is d.HandlingRequestStatus.COMPLETED
-    assert [action.song_id for action in actions if isinstance(action, d.Sing)] == ["冷清歌"]
-    assert models.calls == []
 
 
 @pytest.mark.asyncio

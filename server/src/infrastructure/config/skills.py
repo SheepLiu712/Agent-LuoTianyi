@@ -7,22 +7,19 @@ from typing import Any
 _SKILL_NODES = frozenset(
     {
         "reply",
-        "memory_write",
-        "memory_retrieval",
         "cognitive_maintenance",
         "call_summary",
         "dynamic",
         "diary",
         "jargon_recognition",
-        "topic_extraction",
-        "explicit_memory_intent",
         "speaking",
         "singing",
+        "singing_decision",
+        "singing_selection",
         "image_understanding",
         "audio_understanding",
         "touch_reaction",
         "prepared_speech",
-        "knowledge",
     }
 )
 
@@ -51,8 +48,8 @@ class SkillsConfig:
         cls._validate_skill_nodes(values)
         if type(values.get("speaking", {}).get("enabled", True)) is not bool:
             raise TypeError("agent_runtime.skills.speaking.enabled 必须是布尔值")
-        for key in ("reply", "memory_write"):
-            cls.require_model(values.get(key, {}), f"agent_runtime.skills.{key}")
+        cls.require_model(values.get("reply", {}), "agent_runtime.skills.reply")
+        cls.require_singing_selection(values.get("singing_selection", {}))
         maintenance = values.get("cognitive_maintenance", {})
         cls.require_model(
             maintenance.get("user_profile", {}), "agent_runtime.skills.cognitive_maintenance.user_profile"
@@ -110,6 +107,27 @@ class SkillsConfig:
             or not reference["name"].strip()
         ):
             raise ValueError(f"{path}.llm_module.llm.name 缺失，请配置模型引用")
+        return module
+
+    @classmethod
+    def require_singing_selection(cls, config: dict[str, Any]) -> dict[str, Any]:
+        path = "agent_runtime.skills.singing_selection"
+        module = cls.require_model(config, path)
+        if not isinstance(module.get("prompt_name"), str) or not module["prompt_name"].strip():
+            raise ValueError(f"{path}.llm_module.prompt_name 缺失，请配置选歌提示模板")
+        llm = module["llm"]
+        for key, expected in (("enable_thinking", False), ("use_json", True), ("stream", False)):
+            if llm.get(key) is not expected:
+                raise ValueError(f"{path}.llm_module.llm.{key} 必须为 {expected}")
+        params = llm.get("params")
+        max_tokens = params.get("max_tokens") if isinstance(params, dict) else None
+        if type(max_tokens) is not int or max_tokens <= 0:
+            raise ValueError(f"{path}.llm_module.llm.params.max_tokens 必须是正整数")
+        for key in ("model_context_window", "output_reserve"):
+            if type(config.get(key)) is not int or config[key] <= 0:
+                raise ValueError(f"{path}.{key} 必须是正整数")
+        if max(max_tokens, config["output_reserve"]) >= config["model_context_window"]:
+            raise ValueError(f"{path}.model_context_window 必须大于输出预留")
         return module
 
     def get(self, key: str) -> dict[str, Any]:

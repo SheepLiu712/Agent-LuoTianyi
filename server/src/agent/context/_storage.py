@@ -26,6 +26,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from src.agent.memory.contracts import UserProfileSnapshot
     from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 
 
@@ -40,14 +41,14 @@ class _Storage:
             raise ValueError("无用户的交互不能写入用户资料或正式对话")
         return self.identity.user_id
 
-    def load_user(self) -> UserContextSnapshot:
+    def load_user(self, profile: "UserProfileSnapshot | None") -> UserContextSnapshot:
         if self.identity.user_id is None:
             return UserContextSnapshot()
-        user_id = self.identity.user_id
-        description = self.database.get_user_description(user_id)
-        if description is None:
-            raise LookupError("上下文所属用户不存在")
-        return UserContextSnapshot(UserProfile(description), self.load_preferences())
+        if profile is None:
+            raise ValueError("有用户的交互需要画像快照")
+        if profile.user_id != self.identity.user_id:
+            raise PermissionError("画像所属用户与交互不一致")
+        return UserContextSnapshot(UserProfile(profile.description), self.load_preferences())
 
     def load_preferences(self) -> UserPreferences:
         """读取数据库中的最新偏好，不修改其它用户资料。"""
@@ -112,7 +113,7 @@ class _Storage:
             return ConversationSnapshot()
         return ConversationSnapshot(ConversationSummary(summary), entries)
 
-    def append(self, entries: tuple[ConversationEntry, ...]) -> None:
+    def append(self, entries: tuple[ConversationEntry, ...], *, round_id: str | None = None) -> None:
         items = [_encode_entry(entry) for entry in entries]
         for item in items:
             if self._history_epoch is not None:
@@ -122,6 +123,7 @@ class _Storage:
             self.require_user(),
             items,
             character_id=self.identity.character_id,
+            **({"round_id": round_id} if round_id is not None else {}),
         )
         if ids != [entry.entry_id for entry in entries]:
             raise RuntimeError("对话记录保存失败")

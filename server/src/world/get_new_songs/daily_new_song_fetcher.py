@@ -8,7 +8,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import requests
 
-from src.infrastructure.persistence import Song, get_song_session, init_song_db
+from src.infrastructure.persistence.song_knowledge import Song, open_song_database, safe_song_name
+from sqlalchemy.orm import Session
 from src.utils.logger import get_logger
 from src.world.get_new_songs.template_rules import song_field_value
 from src.world.get_new_songs.vcpedia_fetcher import VCPediaFetcher
@@ -30,14 +31,15 @@ def fetch_song_list_from_template(url: str, timeout: int = 20) -> List[str]:
     return titles
 
 
-def _safe_song_name(name: str) -> str:
-    return "".join([c for c in name if c.isalnum() or c in (" ", "-", "_")]).strip()
-
-
 def _song_exists(db, song_name: str) -> bool:
-    safe_name = _safe_song_name(song_name)
-    song = db.query(Song).filter((Song.name == song_name) | (Song.safe_name == safe_name)).first()
-    return song is not None
+    safe_name = safe_song_name(song_name)
+    song = (
+        db.query(Song.index_state)
+        .filter((Song.name == song_name) | (Song.safe_name == safe_name))
+        .order_by((Song.index_state == "pending").desc())
+        .first()
+    )
+    return song is not None and song.index_state != "pending"
 
 
 def _extract_song_fields(data: Dict[str, Any]) -> Dict[str, str]:
@@ -111,7 +113,7 @@ def _fetch_candidate(fetcher: VCPediaFetcher, song_name: str) -> Optional[NewSon
         return None
     return NewSongCandidate(
         song_name=song_name,
-        safe_name=_safe_song_name(song_name),
+        safe_name=safe_song_name(song_name),
         uploader=fields["uploader"],
         singers=_split_singers(fields["singers"]),
         introduction=fields["introduction"],
@@ -148,22 +150,21 @@ def collect_new_song_candidates(
     """
     song_db_cfg = song_knowledge_config.get("song_database", {})
     if not song_db_cfg:
-        raise ValueError("缺少 world.song_knowledge.song_database 配置")
+        raise ValueError("缺少 agent_runtime.chat_memory.song_database 配置")
 
     crawler_cfg = song_knowledge_config.get("crawler", {})
     if not crawler_cfg:
         raise ValueError("缺少 world.song_knowledge.crawler 配置")
 
-    init_song_db(song_db_cfg)
-    db = get_song_session()
+    database = open_song_database(song_db_cfg)
+    db = Session(database)
 
     discovered: List[NewSongCandidate] = []
     skipped_existing: List[str] = []
     fetch_failed: List[str] = []
     try:
         songs = fetch_song_list_from_template(TEMPLATE_URL)
-        fetcher = VCPediaFetcher(crawler_cfg, llm_module=llm_module,
-                                 extraction_llm_module=extraction_llm_module)
+        fetcher = VCPediaFetcher(crawler_cfg, llm_module=llm_module, extraction_llm_module=extraction_llm_module)
 
         for song_name in songs:
             if _song_exists(db, song_name):
@@ -186,3 +187,4 @@ def collect_new_song_candidates(
         }
     finally:
         db.close()
+        database.dispose()

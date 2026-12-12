@@ -4,23 +4,19 @@ import asyncio
 import hashlib
 import logging
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-import pytest
-from support.aliyun_realtime_speech import FakeAliyunConnector, FakeAliyunWebSocket
-from support.call_output import output_sink
-from support.stage_lifecycle import observe_release
+
 import src.domain.agent as d
-from src.agent.context import ContextFactory
 from src.agent.facade import Agent
-from src.agent.processing.omni_background import CallSessionPrompt
-from src.agent.handlers.action.call_settlement import FinalizeCallHandler
-from src.agent.skills.cognitive.call_settlement import CallSummaryResult, CallSummaryStatus
-from types import SimpleNamespace
-from src.agent.handlers.action.proactive import RequestCallSpeechHandler
-from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
+from src.agent.handlers.action.call_settlement import FinalizeCallHandler
+from src.agent.handlers.action.proactive import RequestCallSpeechHandler
+from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.stimulus.call import (
     CallAnswerRequestedHandler,
     CallEndingHandler,
@@ -30,22 +26,31 @@ from src.agent.handlers.stimulus.call import (
     CallTimeLimitWarningHandler,
     CallTurnCompletedHandler,
 )
-from src.agent.handlers.action.router import ActionRouter
+from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
-from src.agent.processing.output_drafts import TextFinalDraft, AudioChunkDraft, MessageEndDraft
+from src.agent.memory.contracts import MemoryCandidates, SelectedMemories, SelectedMemory
+from src.agent.processing.omni_background import CallSessionPrompt
+from src.agent.processing.output_drafts import AudioChunkDraft, MessageEndDraft, TextFinalDraft
+from src.agent.skills.cognitive.call_settlement import CallSummaryResult, CallSummaryStatus
 from src.agent.skills.contracts import CharacterNarrative
-from src.agent.skills.memory_retrieval import MemorySearchResult
+from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.domain.call import CallState
 from src.domain.stage.lifecycle import StageEndReason
 from src.infrastructure.models.realtime_speech.config import AliyunRealtimeSpeechConfig
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
 from src.infrastructure.persistence.call_sessions import BEIJING_TIMEZONE, CallSessionRecord, SqlCallSessionRepository
 from src.infrastructure.persistence.database.sql_database import Base
-from src.stage.call.call_stage import CallStage, CallStageOwnership, CallIngressReceipt
+from src.stage.call.call_stage import CallIngressReceipt, CallStage, CallStageOwnership
+from support.aliyun_realtime_speech import FakeAliyunConnector, FakeAliyunWebSocket
+from support.call_output import output_sink
+from support.context_support import make_context_factory
+from support.stage_lifecycle import observe_release
+
+from .call_memory import candidate
 
 
 class _ContextDatabase:
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -224,11 +229,19 @@ class Retrieval:
         if not block:
             self.gate.set()
 
-    async def search(self, invocation, *, query):
+    async def search_memory(self, invocation, *, query, max_candidates, association):
         self.invocation = invocation
         self.started.set()
         await self.gate.wait()
-        return MemorySearchResult(self.hits)
+        return MemoryCandidates(tuple(candidate(hit.memory_record_id, hit.rendered_text) for hit in self.hits))
+
+    async def select_memory(self, invocation, batches, context, budget):
+        units = tuple(
+            SelectedMemory(item.object, item.materials, item.truncated) for batch in batches for item in batch.items
+        )
+        return SelectedMemories(units, (), 0, False)
+
+    render_selected = staticmethod(MemoryRetrievalSkill.render_selected)
 
 
 async def create_stage(setup, *, retrieval=None, config=None, accept=True):
@@ -250,9 +263,11 @@ async def create_stage(setup, *, retrieval=None, config=None, accept=True):
             return CallSummaryResult(CallSummaryStatus.GENERATED, "本次通话总结")
 
     summary = Summary()
+    lookup = LookupCallMemoryHandler(retrieval)
     agent = Agent(
         character_id="luotianyi",
         omni_factory=omni,
+        call_memory=lookup,
         narrative=CharacterNarrative(name="洛天依", persona="虚拟歌手", speaking_style="自然"),
         omni_prompt=CallSessionPrompt("res/agent/prompts/realtime_call_prompt.json"),
         stimulus_router=StimulusRouter(
@@ -278,7 +293,7 @@ async def create_stage(setup, *, retrieval=None, config=None, accept=True):
                 (d.ActionKind.REQUEST_CALL_SPEECH, RequestCallSpeechHandler()),
                 (d.ActionKind.ANSWER_CALL, _NoOutputActionHandler()),
                 (d.ActionKind.SAY, _SayHandler()),
-                (d.ActionKind.LOOKUP_CALL_MEMORY, LookupCallMemoryHandler(retrieval)),
+                (d.ActionKind.LOOKUP_CALL_MEMORY, lookup),
             )
         ),
     )
@@ -287,7 +302,7 @@ async def create_stage(setup, *, retrieval=None, config=None, accept=True):
         ownership=ownership,
         record=record,
         agent=agent,
-        context_factory=ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        context_factory=make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         speech_factory=omni,
         output_sink=output_sink(transport),

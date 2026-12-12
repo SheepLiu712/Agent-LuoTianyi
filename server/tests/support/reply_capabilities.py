@@ -1,45 +1,52 @@
-"""回复交付测试的具名能力替身，不保留旧场景编排接口。"""
+"""为交付和调度测试提供已知的回复结果。"""
 
 from types import SimpleNamespace
 
 from src.agent.handlers.reply_skills import ReplySkills
-from src.agent.skills.contracts import TopicExtraction
-from src.agent.skills.memory_retrieval import MemorySearchResult
+from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
+from src.agent.skills.contracts import SingingCue, SingingResolution, VerifiedSingingSegment
+from support.skill_support import invocation
 
 
-def scripted_reply_skills(producer):
-    state = {}
+def offline_selection_config(name="test", prompt_name="singing_selection_prompt"):
+    return {
+        "llm_module": {
+            "prompt_name": prompt_name,
+            "llm": {
+                "name": name,
+                "stream": False,
+                "enable_thinking": False,
+                "use_json": True,
+                "params": {"max_tokens": 256},
+            },
+        },
+        "model_context_window": 128_000,
+        "output_reserve": 256,
+    }
 
-    async def extract(message, *, conversation_history=""):
-        state.update(reply_topic=message, conversation_history=conversation_history)
-        return TopicExtraction(memory_queries=("test",), sing_attempts=("test",))
 
-    async def search(invocation, *, query):
-        state["invocation"] = invocation
-        return MemorySearchResult(tuple(getattr(producer, "hits", ())))
-
-    async def select(invocation, *, attempts, excluded_segments=None, emotion_context=""):
-        state["excluded_segments"] = excluded_segments
-        drafts = getattr(producer, "drafts", getattr(producer, "formal_drafts", ()))
-        return next((draft.sing for draft in drafts if draft.sing and draft.sing[1]), None)
+def scripted_reply_skills(producer, *, call=None, song=None):
+    async def decide(message, *, conversation_history):
+        return SingingIntentDecision(song is not None, False)
 
     async def generate(character_id, **kwargs):
-        result = await producer.generate_drafts(
-            state["invocation"],
+        for draft in await producer.generate_drafts(
+            call or invocation(character_id=character_id),
             user_context=kwargs["user_context"],
-            reply_topic=state["reply_topic"],
-            conversation_history=state["conversation_history"],
-            excluded_segments=state.get("excluded_segments"),
-        )
-        for draft in getattr(result, "drafts", result):
+            reply_topic=kwargs["reply_topic"],
+            conversation_history=kwargs["conversation_history"],
+        ):
             yield draft
+        if song is not None:
+            yield SingingCue()
+
+    async def plan(*args, **kwargs):
+        song_id, segment_id = song
+        return SingingResolution(kind="sing", segment=VerifiedSingingSegment(song_id, segment_id, song_id, ""))
 
     return ReplySkills(
-        topic_extraction=SimpleNamespace(extract=extract),
-        retrieval=SimpleNamespace(search=search),
-        singing=SimpleNamespace(
-            select=select,
-            song_information=lambda invocation, **kwargs: (kwargs["song_id"], (kwargs["segment_id"],), ""),
-        ),
+        singing_decision=SimpleNamespace(decide=decide),
+        singing=SimpleNamespace(),
         reply=SimpleNamespace(generate=generate),
+        singing_planner=SimpleNamespace(plan=plan),
     )

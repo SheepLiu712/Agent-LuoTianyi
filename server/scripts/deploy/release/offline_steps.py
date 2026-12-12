@@ -11,7 +11,7 @@ from pathlib import Path
 from cli import check_path, file_digest
 from deployment_state import DeploymentError, atomic_bytes, atomic_json
 from plan_database import inspect_database
-from release_contract import effective_config
+from release_contract import effective_config, seed_public_aliases
 from service_control import run
 
 
@@ -139,6 +139,7 @@ def switch(root, release, environment, assets, instance):
     # Only the ordinary config is replaced; credentials remain in their original files.
     config = effective_config(json.loads((release / "config/config.json").read_text()), instance)
     atomic_json(root / "config/config.json", config)
+    seed_public_aliases(release, root / "config")
     values = {
         **runtime_bindings(root, release, environment, assets),
         "PYTHONDONTWRITEBYTECODE": "1",

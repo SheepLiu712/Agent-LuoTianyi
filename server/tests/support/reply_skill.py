@@ -17,5 +17,6 @@ def make_reply_skill(resources):
     if all(isinstance(resource, ReplyResources) for resource in resources.values()):
         skill = object.__new__(ReplySkill)
         skill._resources = dict(resources)
+        skill._count_tokens = len
         return skill
     return StubReplySkill(resources)

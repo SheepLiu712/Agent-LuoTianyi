@@ -33,10 +33,13 @@ class _PlanSink:
         self.ids: list[str] = []
         self.closed = False
 
+    def is_current(self) -> bool:
+        return not self.closed and self.stage._requests.get(self.request.request_id) is self.request
+
     async def emit(self, plan: d.ActionPlan) -> d.PlanReceipt:
         """接收当前请求产生的 plan，返回计划接收结果；过时或越界则拒绝。"""
         request, stage = self.request, self.stage
-        if self.closed or request.cancellation.is_cancelled:
+        if not self.is_current() or request.cancellation.is_cancelled:
             raise d.SinkRejectedError("request is stale", code=d.SinkRejectionCode.STALE_INTERACTION)
         if (
             plan.origin_request_id != request.request_id

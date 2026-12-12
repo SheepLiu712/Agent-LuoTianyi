@@ -1,11 +1,13 @@
 """隔离账号从真实 HTTP 迁移入口恢复 SQL、媒体和记忆；不使用现用数据。"""
 
-import copy
+import asyncio
 import io
 import json
 from datetime import datetime
+from hashlib import sha256
 from types import SimpleNamespace
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI
@@ -14,10 +16,13 @@ from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.agent.memory import Memory, MemorySearchConfig
+from src.agent.memory.contracts import MemoryAccess
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
 from src.domain.agent import MediaRef
 from src.infrastructure.data_transfer import decode_import, encode_archive
 from src.infrastructure.media import PermanentMediaStore, create_media_resolver
+from src.infrastructure.persistence.cognitive_maintenance import CognitiveMaintenanceBatchDraft
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.credential_service import CredentialService
@@ -27,53 +32,21 @@ from src.infrastructure.persistence.database.sql_database import (
     Base,
     Conversation,
     ConversationContext,
-    MemoryChunkRecord,
+    MemoryEventBatch,
     User,
 )
 from src.infrastructure.persistence.transfer_projections import TransferProjections
 from src.infrastructure.persistence.user_data_transfer import UserDataRepository
 from src.web.http import routes
 from src.web.http.user_interface import UserInterface
-
-
-class Vectors:
-    enabled = True
-
-    def __init__(self):
-        self.rows = {}
-        self.fail_once = False
-        self.embedding_calls = 0
-
-    def list_user_documents(self, user_id):
-        return copy.deepcopy([row for row in self.rows.values() if row["metadata"]["user_id"] == user_id])
-
-    async def prepare_embeddings(self, texts):
-        self.embedding_calls += 1
-        return [[float(len(text)), 1.0] for text in texts]
-
-    def upsert_documents(self, documents, ids, *, embeddings):
-        for document, identity, vector in zip(documents, ids, embeddings):
-            self.rows[identity] = {
-                "id": identity,
-                "content": document.content,
-                "metadata": document.metadata,
-                "embedding": vector,
-            }
-        if self.fail_once:
-            self.fail_once = False
-            raise OSError("controlled vector failure")
-        return ids
-
-    def delete_user_records_strict(self, user_id):
-        identities = [key for key, row in self.rows.items() if row["metadata"]["user_id"] == user_id]
-        for key in identities:
-            self.rows.pop(key)
-        return len(identities)
-
-    def delete_documents(self, identities):
-        for identity in identities:
-            self.rows.pop(identity, None)
-        return True
+from tests.integration.persistence.test_memory_v1_search import fact
+from tests.integration.persistence.test_memory_v1_write import (
+    CONFIG,
+    Embeddings,
+    build,
+    initialize_index,
+    initialize_schema,
+)
 
 
 class Interactions:
@@ -108,12 +81,23 @@ def transfer(tmp_path):
     )
     config = {"root": str(tmp_path / "media")}
     media, resolver = PermanentMediaStore(config), create_media_resolver(config)
-    vectors, interactions = Vectors(), Interactions()
+    memory_root = tmp_path / "personal-memory"
+    memory_root.mkdir()
+    memory_engine = create_engine(f"sqlite:///{memory_root / 'memory.sqlite'}")
+    initialize_schema(memory_engine)
+    initialize_index(memory_root / "index", CONFIG)
+    embedder = Embeddings()
+    memory = Memory(
+        store=build(memory_engine, embedder).record_store,
+        character_ids=frozenset({"luotianyi", "other-character"}),
+        search_config=MemorySearchConfig(count_tokens=len),
+    )
+    interactions = Interactions()
     repository = UserDataRepository(sessions)
     service = UserDataTransferService(
         repository=repository,
-        projections=TransferProjections(vectors, media, resolver),
-        vectors=vectors,
+        projections=TransferProjections(media, resolver),
+        memory_store=memory.record_store,
         interactions=interactions,
         redis=redis,
         workspace=TransferWorkspace(tmp_path / "transfers"),
@@ -152,18 +136,20 @@ def transfer(tmp_path):
             credentials=credentials,
             media=media,
             resolver=resolver,
-            vectors=vectors,
+            memory=memory,
+            embedder=embedder,
             interactions=interactions,
             repository=repository,
             service=service,
             client=client,
             headers=lambda user: {"Authorization": f"Bearer {credentials.generate_message_token(user)}"},
         )
+    memory_engine.dispose()
     engine.dispose()
 
 
 def seed_native(state):
-    media_id, text_id, image_id, memory_id = (str(uuid4()) for _ in range(4))
+    media_id, text_id, image_id = (str(uuid4()) for _ in range(3))
     image = io.BytesIO()
     Image.new("RGB", (2, 2), "blue").save(image, format="PNG")
     state.media.persist_image(
@@ -193,16 +179,6 @@ def seed_native(state):
                     content="蓝色图片",
                     meta_data=json.dumps({"media_id": media_id, "mime_type": "image/png"}),
                 ),
-                AgentMemoryRecord(
-                    id=memory_id,
-                    subject_user_id="alice",
-                    owner_character_id="luotianyi",
-                    memory_type="user_fact",
-                    visibility="private",
-                    source="chat",
-                    content="用户喜欢薄荷",
-                    created_at=stamp,
-                ),
                 ConversationContext(
                     user_id="alice",
                     character_id="luotianyi",
@@ -214,7 +190,52 @@ def seed_native(state):
             ]
         )
         db.commit()
+    asyncio.run(state.memory.write(MemoryAccess("luotianyi", "alice"), fact("mint", "用户喜欢薄荷", user="alice")))
     return media_id
+
+
+def native_chat_archive(state, content, *, source_user="alice"):
+    payload = state.repository.snapshot(source_user, "chat")
+    payload["conversations"] = [
+        {
+            "uuid": str(uuid4()),
+            "user_id": source_user,
+            "character_id": "luotianyi",
+            "source": "user",
+            "type": "text",
+            "content": content,
+            "meta_data": {},
+            "timestamp": "2026-01-02T12:00:00",
+        }
+    ]
+    payload["contexts"] = []
+    return encode_archive(payload, {})
+
+
+def v1_chat_archive(state, content, *, source_user="alice"):
+    with ZipFile(io.BytesIO(native_chat_archive(state, content, source_user=source_user))) as original:
+        manifest = json.loads(original.read("manifest.json"))
+        payload = json.loads(original.read("data.json"))
+    for key in (
+        "chat_rounds",
+        "chat_maintenance",
+        "call_sessions",
+        "call_maintenance",
+        "memory_objects",
+        "memory_acceptances",
+        "dynamic_posts",
+        "dynamic_comments",
+        "memory_maintenance",
+    ):
+        payload.pop(key)
+    payload.update(version=1, memory_edges=[])
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    manifest.update(version=1, files={"data.json": sha256(body).hexdigest()})
+    result = io.BytesIO()
+    with ZipFile(result, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("data.json", body)
+    return result.getvalue()
 
 
 def preview(state, data, user="bob", **params):
@@ -254,7 +275,8 @@ def test_http_native_cross_account_roundtrip_media_profile_and_repeat(transfer):
         image_row = next(row for row in rows if row.type == "image")
         image_identity = json.loads(image_row.meta_data)["media_id"]
         assert len(transfer.resolver.resolve(MediaRef(media_id=image_identity), owner_user_id="bob").data) > 0
-        assert db.query(AgentMemoryRecord).filter_by(subject_user_id="bob").count() == 1
+    bob_archive = transfer.client.get("/user/data/export?scope=memory", headers=transfer.headers("bob"))
+    assert [row["content"] for row in decode_import(bob_archive.content)[0]["memories"]] == ["用户喜欢薄荷"]
     image_response = transfer.client.post(
         "/get_image",
         json={"username": "bob", "token": transfer.credentials.generate_message_token("bob"), "uuid": image_row.uuid},
@@ -268,22 +290,22 @@ def test_replace_clears_cached_context_before_subsequent_chat(transfer):
     assert len(old["conversations"]) == 2
     transfer.redis.setex("user_context:alice:other-character", 3600, "another role")
     transfer.redis.setex("user_context:bob:alice", 3600, "other user")
-    view = preview(
-        transfer, b'[{"role":"user","content":"replacement history"}]', user="alice", source_format="generic"
-    )
+    archive = native_chat_archive(transfer, "replacement history", source_user="bob")
+    view = preview(transfer, archive, user="alice")
     result = commit(transfer, view, user="alice", mode="replace", confirm_replace=True)
     assert result.status_code == 200 and result.json()["success"]
     current = transfer.history.get_conversation_context_state("alice")
-    assert current["conversations"] == []  # 外部记录只进入历史，不进入角色上下文。
+    assert len(current["conversations"]) == 1
+    assert current["conversations"][0]["content"] == "replacement history"
     assert current["summary"] == ""
-    assert current["context_count"] == 0
+    assert current["context_count"] == 1
     assert transfer.redis.get("user_context:alice:other-character") is None
     assert transfer.redis.get("user_context:bob:alice") == "other user"
 
 
 def test_http_isolation_preview_backup_and_missing_auth(transfer):
     assert transfer.client.get("/user/data/export").status_code == 401
-    view = preview(transfer, b'[{"role":"user","content":"offline input"}]', source_format="generic")
+    view = preview(transfer, native_chat_archive(transfer, "offline input"))
     assert commit(transfer, view, user="alice").status_code == 404
     assert commit(transfer, view, mode="replace").status_code == 400
     done = commit(transfer, view, mode="replace", confirm_replace=True).json()
@@ -294,35 +316,148 @@ def test_http_isolation_preview_backup_and_missing_auth(transfer):
     assert commit(transfer, view, mode="replace", confirm_replace=True).json() == done
 
 
-def test_external_history_never_enters_automatic_context_and_optional_extraction_retries(transfer):
-    calls = []
+@pytest.mark.parametrize(
+    ("format", "data"),
+    [
+        (
+            "chatgpt",
+            json.dumps(
+                [
+                    {
+                        "title": "chat",
+                        "current_node": "message",
+                        "mapping": {
+                            "message": {
+                                "parent": None,
+                                "message": {
+                                    "author": {"role": "user"},
+                                    "content": {"content_type": "text", "parts": ["chat"]},
+                                },
+                            },
+                        },
+                    }
+                ]
+            ).encode(),
+        ),
+        ("sillytavern", b'{"user_name":"u","character_name":"c"}\n{"is_user":true,"mes":"chat"}'),
+        ("generic", b'[{"role":"user","content":"chat"}]'),
+    ],
+)
+def test_external_files_are_rejected_in_http_preview_and_old_pending_commit(transfer, format, data):
+    for params in ({}, {"source_format": "auto"}, {"source_format": format}):
+        response = transfer.client.post(
+            "/user/data/import/preview", content=data, headers=transfer.headers("bob"), params=params
+        )
+        assert response.status_code == 400, response.text
+        assert "native ZIP archive" in response.json()["detail"]["code"]
 
-    async def extract(owner, character, batch, rows):
-        calls.append((owner, character, batch, rows))
-        if len(calls) == 1:
-            raise OSError("offline model unavailable")
-        return 1
+    workspace = transfer.service._workspace
+    assert not list((workspace.root / "previews").glob("*"))
+    legacy_preview = workspace.put(
+        "previews", "bob", data, {"source_format": format, "character_id": "luotianyi", "scope": "chat"}
+    )
+    result = commit(transfer, {"preview_id": legacy_preview}, mode="replace", confirm_replace=True)
+    assert result.status_code == 400 and "native ZIP archive" in result.json()["detail"]["code"]
+    assert workspace.result(legacy_preview, "bob") is None
+    workspace.save_result(legacy_preview, "bob", {"committed": False, "failed_phase": "commit"})
+    failed = commit(transfer, {"preview_id": legacy_preview})
+    assert failed.status_code == 400 and "native ZIP archive" in failed.json()["detail"]["code"]
+    assert not list((workspace.root / "backups").glob("*"))
 
-    transfer.service._extract = extract
-    data = json.dumps(
-        [{"role": "user", "content": "我喜欢测试音乐", "timestamp": "2026-01-02T12:00:00"}], ensure_ascii=False
-    ).encode()
-    view = preview(transfer, data, source_format="generic")
-    first = commit(transfer, view).json()
-    assert first["success"] and calls == []
-    context = transfer.history.get_conversation_context_state("bob")
-    assert context["conversations"] == []
-    view = preview(transfer, data, source_format="generic")
-    failed = commit(transfer, view, extract_memories=True).json()
-    assert failed["success"] and failed["extraction"]["status"] == "failed"
-    retried = commit(transfer, view, extract_memories=True).json()
-    assert retried["success"] and retried["extraction"]["status"] == "succeeded"
-    assert calls[0][2] == calls[1][2]
+    archive = native_chat_archive(transfer, "替换前备份中的聊天", source_user="bob")
+    backup_id = workspace.put("backups", "bob", archive)
+    old_receipt = {"committed": False, "failed_phase": "commit", "backup_id": backup_id}
+    workspace.save_result(legacy_preview, "bob", old_receipt)
+    options = {"mode": "replace", "confirm_replace": True}
+    unauthorized = commit(transfer, {"preview_id": legacy_preview}, user="alice", **options)
+    assert unauthorized.status_code == 404, unauthorized.text
+    assert "backup_id" not in unauthorized.json()["detail"]
+    retried = commit(transfer, {"preview_id": legacy_preview}, **options)
+    assert retried.status_code == 400, retried.text
+    detail = retried.json()["detail"]
+    assert "native ZIP archive" in detail["code"]
+    assert detail["backup_id"] == backup_id
+    assert detail["committed"] is False
+    assert detail["failed_phase"] == old_receipt["failed_phase"]
+    backup = transfer.client.get(f"/user/data/backups/{backup_id}", headers=transfer.headers("bob"))
+    assert backup.status_code == 200, backup.text
+    assert backup.content == archive
+    assert [path.name for path in (workspace.root / "backups").iterdir()] == [backup_id]
     with transfer.sessions() as db:
-        assert db.query(Conversation).filter_by(user_id="bob").count() == 1
+        assert db.query(Conversation).count() == 0
+        assert db.query(AgentMemoryRecord).count() == 0
+        assert db.query(MemoryEventBatch).count() == 0
 
 
-def test_replace_projection_failure_rolls_back_and_backup_remains_downloadable(transfer):
+def test_commit_rejects_retired_fields(transfer):
+    view = preview(transfer, native_chat_archive(transfer, "archive"))
+    assert commit(transfer, view, extract_memories=True).status_code == 422
+    assert transfer.repository.receipt("bob", view["preview_id"]) is None
+    assert set(view) == {"preview_id", "scope", "counts", "warnings"}
+
+
+def test_restored_legacy_history_stays_visible_but_outside_chat_call_and_maintenance(transfer):
+    stamp = datetime(2026, 1, 2, 12, 0)
+    with transfer.sessions.begin() as db:
+        for content, metadata in [
+            ("active", {}),
+            ("legacy assistant", {"_transfer_external": True}),
+            ("display only", {"_transfer_history_only": True}),
+        ]:
+            db.add(
+                Conversation(
+                    uuid=str(uuid4()),
+                    user_id="alice",
+                    character_id="luotianyi",
+                    timestamp=stamp,
+                    source="agent",
+                    type="text",
+                    content=content,
+                    meta_data=json.dumps(metadata),
+                )
+            )
+    for source, target in [("alice", "bob"), ("bob", "alice")]:
+        exported = transfer.client.get("/user/data/export?scope=chat", headers=transfer.headers(source))
+        assert exported.status_code == 200, exported.text
+        payload, _ = decode_import(exported.content)
+        metadata = {row["content"]: row["meta_data"] for row in payload["conversations"]}
+        assert metadata["legacy assistant"]["_transfer_external"] is True
+        assert metadata["display only"]["_transfer_history_only"] is True
+        view = preview(transfer, exported.content, user=target)
+        response = commit(transfer, view, user=target, mode="replace", confirm_replace=True)
+        assert response.status_code == 200 and response.json()["success"]
+        visible = transfer.history.get_visible_history(target, 0, 10)
+        assert {item.content for item in visible} == {"active", "legacy assistant", "display only"}
+        chat = transfer.history.get_conversation_context_state(target)
+        assert [row["content"] for row in chat["conversations"]] == ["active"]
+        call = transfer.history.get_call_conversation_seed_state(
+            target,
+            character_id="luotianyi",
+            requested_at=stamp,
+        )
+        assert [row["content"] for row in call["conversations"]] == ["active"]
+        for record in visible:
+            if record.content == "active":
+                continue
+            draft = CognitiveMaintenanceBatchDraft(
+                target_entry_id=record.uuid,
+                covered_entry_ids=(record.uuid,),
+                maintained_entry_ids=(record.uuid,),
+                candidates=[],
+                proposed_profile=None,
+                input_digest="test-digest",
+                compaction_previous_summary="",
+                compaction_covered_entry_ids=(record.uuid,),
+                compaction_summary="invalid external summary",
+                compaction_expected_count=1,
+            )
+            with pytest.raises(ValueError, match="冻结压缩记录 basis 不匹配"):
+                transfer.history.create_or_load_cognitive_maintenance_batch(
+                    target, character_id="luotianyi", previous_progress=None, draft=draft
+                )
+
+
+def test_replace_media_failure_rolls_back_and_backup_remains_downloadable(transfer, monkeypatch):
     seed_native(transfer)
     exported = transfer.client.get("/user/data/export", headers=transfer.headers("alice")).content
     with transfer.sessions() as db:
@@ -338,14 +473,18 @@ def test_replace_projection_failure_rolls_back_and_backup_remains_downloadable(t
         )
         db.commit()
     view = preview(transfer, exported)
-    transfer.vectors.fail_once = True
+
+    def fail_publish(_item):
+        raise OSError("media publication failed")
+
+    monkeypatch.setattr(transfer.media, "publish_transfer", fail_publish)
     result = commit(transfer, view, mode="replace", confirm_replace=True).json()
     assert result["success"] is False and result["committed"] is False
     assert result["backup_id"]
     with transfer.sessions() as db:
         assert [row.content for row in db.query(Conversation).filter_by(user_id="bob")] == ["原先的测试记录"]
         assert db.query(AgentMemoryRecord).filter_by(subject_user_id="bob").count() == 0
-    backup = transfer.client.get(f'/user/data/backups/{result["backup_id"]}', headers=transfer.headers("bob"))
+    backup = transfer.client.get(f"/user/data/backups/{result['backup_id']}", headers=transfer.headers("bob"))
     assert backup.status_code == 200
     assert decode_import(backup.content)[0]["conversations"][0]["content"] == "原先的测试记录"
     assert commit(transfer, view, mode="replace", confirm_replace=True).json() == result
@@ -353,7 +492,7 @@ def test_replace_projection_failure_rolls_back_and_backup_remains_downloadable(t
 
 
 def test_busy_and_untrusted_native_paths_rejected_without_data_loss(transfer):
-    data = b'[{"role":"user","content":"test"}]'
+    data = native_chat_archive(transfer, "test")
     view = preview(transfer, data)
     transfer.interactions.busy = True
     assert commit(transfer, view).status_code == 409
@@ -370,71 +509,36 @@ def test_busy_and_untrusted_native_paths_rejected_without_data_loss(transfer):
             assert "image_server_path" not in json.loads(row.meta_data or "{}")
 
 
-def test_export_backfills_only_owner_legacy_and_readable_output(transfer):
-    transfer.vectors.rows = {
-        "old-a": {
-            "id": "old-a",
-            "content": "旧版测试偏好",
-            "metadata": {"user_id": "alice", "owner_character_id": "luotianyi", "memory_type": "user_memory"},
-            "embedding": [1.0, 0.0],
-        },
-        "old-b": {
-            "id": "old-b",
-            "content": "另一个账号测试",
-            "metadata": {"user_id": "bob", "owner_character_id": "luotianyi"},
-            "embedding": [0.0, 1.0],
-        },
-    }
+def test_export_uses_v2_facts_and_leaves_legacy_rows_for_offline_migration(transfer):
+    seed_native(transfer)
+    with transfer.sessions.begin() as db:
+        db.add(
+            AgentMemoryRecord(
+                id="legacy-fact",
+                owner_character_id="luotianyi",
+                subject_user_id="alice",
+                memory_type="user_fact",
+                visibility="private",
+                source="chat",
+                content="旧版测试偏好",
+            )
+        )
     response = transfer.client.get("/user/data/export?scope=memory", headers=transfer.headers("alice"))
     assert response.status_code == 200, response.text
-    again = transfer.client.get("/user/data/export?scope=memory&format=markdown", headers=transfer.headers("alice"))
-    assert again.status_code == 200 and "旧版测试偏好" in again.text
+    payload, _ = decode_import(response.content)
+    assert payload["version"] == 2 and [row["content"] for row in payload["memories"]] == ["用户喜欢薄荷"]
+    readable = transfer.client.get("/user/data/export?scope=memory&format=markdown", headers=transfer.headers("alice"))
+    assert readable.status_code == 200 and "用户喜欢薄荷" in readable.text and "旧版测试偏好" not in readable.text
     with transfer.sessions() as db:
-        assert db.query(AgentMemoryRecord).filter_by(subject_user_id="alice").count() == 1
-        assert db.query(AgentMemoryRecord).filter_by(subject_user_id="bob").count() == 0
-        assert db.query(MemoryChunkRecord).filter_by(embedding_id="old-a").count() == 1
+        assert db.get(AgentMemoryRecord, "legacy-fact").content == "旧版测试偏好"
+        assert db.query(AgentMemoryRecord).count() == 1
 
 
-def test_explicit_extraction_freezes_candidates_and_recovers_partial_memory_write(transfer):
-    from functools import partial
-
-    from src.agent.skills.adapters.memory.writer import MemoryWriter
-    from src.agent.skills.imported_memory import ImportedMemorySkill
-    from src.infrastructure.persistence.database.services.memory_store import MemoryStore
-
-    class OfflineModel:
-        calls = 0
-
-        async def generate_response(self, **kwargs):
-            self.calls += 1
-            assert "外部助手不是当前角色" in kwargs["history"]
-            return json.dumps({"user_memory": ["测试用户喜欢音乐"], "event_memory": ["外部助手在旅行"]})
-
-    model = OfflineModel()
-    writer = MemoryWriter({}, model)
-    store = MemoryStore({}, transfer.sessions, transfer.redis)
-    memory = SimpleNamespace(
-        extract_maintenance_candidates=writer.extract_maintenance_candidates,
-        write_maintenance_candidates=partial(
-            writer.write_maintenance_candidates,
-            vector_store=transfer.vectors,
-            memory_store=store,
-            owner_character_id="luotianyi",
-        ),
-    )
-    skill = ImportedMemorySkill(memories={"luotianyi": memory}, session_factory=transfer.sessions)
-    transfer.service._extract = skill.extract
-    view = preview(transfer, b'[{"role":"user","content":"music"}]')
-    transfer.vectors.fail_once = True
-    first = commit(transfer, view, extract_memories=True).json()
-    assert first["extraction"]["status"] == "failed"
-    second = commit(transfer, view, extract_memories=True).json()
-    assert second["extraction"] == {"status": "succeeded", "memories": 1}
-    assert model.calls == 1
-    with transfer.sessions() as db:
-        rows = db.query(AgentMemoryRecord).filter_by(subject_user_id="bob").all()
-        assert [row.content for row in rows] == ["测试用户喜欢音乐"]
-        assert db.query(MemoryChunkRecord).count() == 1
+def test_v2_export_requires_new_memory_store(transfer, monkeypatch):
+    monkeypatch.setattr(transfer.service, "_memory_store", None)
+    response = transfer.client.get("/user/data/export?scope=chat", headers=transfer.headers("alice"))
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "TRANSFER_MEMORY_STORE_UNAVAILABLE"
 
 
 def test_corrupt_archive_rejected_before_write_and_backup_failure_preserves_existing(transfer, monkeypatch):
@@ -498,9 +602,9 @@ def test_call_and_media_identities_survive_return_to_original_account(transfer):
             )
         )
         db.commit()
-    original = transfer.client.get("/user/data/export", headers=transfer.headers("alice")).content
+    original = transfer.client.get("/user/data/export?scope=chat", headers=transfer.headers("alice")).content
     assert commit(transfer, preview(transfer, original)).json()["success"]
-    returned = transfer.client.get("/user/data/export", headers=transfer.headers("bob")).content
+    returned = transfer.client.get("/user/data/export?scope=chat", headers=transfer.headers("bob")).content
     result = commit(transfer, preview(transfer, returned, user="alice"), user="alice").json()
     assert result["success"] and result["imported"] == {"conversations": 0, "memories": 0}
     with transfer.sessions() as db:
@@ -541,11 +645,11 @@ async def test_cancelled_preview_finishes_file_read_before_caller_cleanup(transf
         return result
 
     monkeypatch.setattr(service_module, "decode_import", blocked_decode)
-    data = FileBlob.from_bytes(b'[{"role":"user","content":"preview cancellation"}]')
+    data = FileBlob.from_bytes(native_chat_archive(transfer, "preview cancellation"))
 
     async def request():
         try:
-            return await transfer.service.preview("alice", data, scope="chat", source_format="generic")
+            return await transfer.service.preview("alice", data, scope="chat")
         finally:
             data.close()
 
@@ -559,3 +663,24 @@ async def test_cancelled_preview_finishes_file_read_before_caller_cleanup(transf
         await task
     assert observed == [True]
     assert not data.path.exists()
+
+
+def test_public_alias_library_is_instance_config_outside_user_archive(transfer, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTLUO_CONFIG_DIR", str(tmp_path))
+    alias_file = tmp_path / "public_term_aliases.json"
+    seed_native(transfer)
+    alias_file.write_text(
+        json.dumps([{"alias": "教主", "canonical_name": "ilem", "description": "实例术语"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    exported = transfer.client.get("/user/data/export", headers=transfer.headers("alice"))
+    assert exported.status_code == 200
+    payload, files = decode_import(exported.content)
+    assert "public_term_aliases" not in json.dumps(payload)
+    assert not any("public_term_aliases" in name for name in files)
+
+    edited = '[{"alias":"本实例称谓","canonical_name":"管理员已修改","description":""}]'
+    alias_file.write_text(edited, encoding="utf-8")
+    result = commit(transfer, preview(transfer, exported.content), mode="replace", confirm_replace=True)
+    assert result.json()["success"]
+    assert alias_file.read_text(encoding="utf-8") == edited

@@ -1110,3 +1110,29 @@ th {
   padding: 0;
   min-width: 0;
 }
+/* 统一模型接口：字段名称与输入纵向排列，长地址占满一行。 */
+section.interface-editor > .interface-card {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+section.interface-editor > .interface-card > label {
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+section.interface-editor > .interface-card input,
+section.interface-editor > .interface-card textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+section.interface-editor > .interface-card > label:nth-of-type(5),
+section.interface-editor > .interface-card > label:has(textarea),
+section.interface-editor > .interface-card > .interface-flags {
+  grid-column: 1 / -1;
+}
+section.interface-editor > .interface-card .danger-button {
+  grid-column: auto;
+  justify-self: start;
+}
+@media (max-width: 760px) {
+  section.interface-editor > .interface-card { grid-template-columns: minmax(0, 1fr); }
+}

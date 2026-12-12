@@ -1,11 +1,23 @@
+import sqlite3
 import uuid
+from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Dict
 
-from sqlalchemy import Column, String, Text, create_engine
+from sqlalchemy import JSON, URL, Column, String, Text, create_engine, select, update
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
-from src.utils.database_schema import guard_version, stamp
+from src.infrastructure.persistence.memory.batches import batch_identity, song_hash
+from src.infrastructure.persistence.memory.records import AcceptedSong, SongRecord
+from src.utils.database_schema import (
+    backup_database,
+    connect_read_only,
+    contract,
+    read_schema_snapshot,
+    require_song_schema,
+    stamp,
+)
 from src.utils.server_paths import resolve_server_path
 
 Base = declarative_base()
@@ -20,6 +32,14 @@ class Song(Base):
     uploader = Column(String, nullable=True)  # UP主
     singers = Column(String, nullable=True)  # 演唱
     introduction = Column(Text, nullable=False)  # short_summary
+    occurred_at = Column(String)
+    singer_names = Column(JSON)
+    aliases = Column(JSON)
+    lyric_keywords = Column(JSON)
+    input_hash = Column(String)
+    index_state = Column(String)
+    index_owner = Column(String)
+    memory_object_id = Column(String)
     lyrics = Column(Text, nullable=False)  # lyrics (cleaned)
 
 
@@ -31,22 +51,165 @@ def init_song_db(config: Dict):
     """Initialize database tables"""
     global engine, SessionLocal
 
-    db_folder: str = config.get("db_folder", None)
-    db_file: str = config.get("db_file", None)
-
-    schema_version = guard_version(Path(db_folder) / db_file, "songs")
-
-    # Ensure directory exists
-    Path(db_folder).mkdir(parents=True, exist_ok=True)
-
-    database_url = f"sqlite:///{Path(db_folder) / db_file}"
-
-    engine = create_engine(database_url, connect_args={"check_same_thread": False})
+    engine = open_song_database(config)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    if schema_version == 0:
-        Base.metadata.create_all(bind=engine)
-        with engine.begin() as connection:
-            stamp(connection.connection.driver_connection, "songs")
+
+
+def open_song_database(config: dict):
+    path = song_database_path(config)
+    database = create_engine(URL.create("sqlite", database=str(path)), connect_args={"check_same_thread": False})
+    if path.exists():
+        read_schema_snapshot(path, partial(require_song_schema, target_only=True))
+        return database
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with database.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(bind=connection, checkfirst=False)
+        raw = connection.connection.driver_connection
+        create_song_indexes(raw, contract()["databases"]["songs"])
+        stamp(raw, "songs")
+    return database
+
+
+def create_song_indexes(connection, requirement):
+    # The caller has checked any indexes already present against the contract.
+    for name, index in requirement["indexes"].items():
+        columns = ", ".join(index["columns"])
+        connection.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {index['table']} ({columns}) WHERE {index['where']}")
+
+
+def migrate_song_database(path: Path) -> tuple[int, int, Path | None]:
+    """Upgrade an existing offline song database and keep a verified snapshot of the old schema."""
+    path = path.resolve(strict=True)
+    requirement = contract()["databases"]["songs"]
+    target = requirement["version"]
+    version = read_schema_snapshot(path, require_song_schema)
+    if version == target:
+        return version, target, None
+
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        version = require_song_schema(connection)
+        if version == target:
+            return version, target, None
+        # Keep the write reservation while backing up through a separate SQLite reader.
+        with closing(connect_read_only(path)) as source:
+            backup = backup_database(source, path, version)
+        existing = {row[1] for row in connection.execute("PRAGMA table_info(songs)")}
+        for name, kind in requirement["tables"]["songs"].items():
+            if name not in existing:
+                connection.execute(f"ALTER TABLE songs ADD COLUMN {name} {kind}")
+        create_song_indexes(connection, requirement)
+        stamp(connection, "songs")
+    return version, target, backup
+
+
+def song_database_path(config: dict) -> Path:
+    if not isinstance(config, dict):
+        raise ValueError("song_database 必须是对象")
+    for key in ("db_folder", "db_file"):
+        if not isinstance(config.get(key), str) or not config[key].strip():
+            raise ValueError(f"song_database.{key} 必须是非空路径")
+    return resolve_server_path(config["db_folder"]) / config["db_file"]
+
+
+def safe_song_name(name: str) -> str:
+    return "".join(c for c in name if c.isalnum() or c in (" ", "-", "_")).strip()
+
+
+class SongRows:
+    """歌曲正本的接纳事务和索引状态，供统一记忆存储使用。"""
+
+    def __init__(self, database):
+        self._database = database
+
+    def accept(self, song: SongRecord, owner: str, occurred_at: str | None) -> tuple[AcceptedSong, bool]:
+        digest = song_hash(song)
+        with Session(self._database) as session, session.begin():
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            row = session.get(Song, song["uuid"])
+            if row is None:
+                row = self._new_row(song)
+                session.add(row)
+            elif row.input_hash is not None:
+                if row.input_hash != digest:
+                    raise SongContentConflict("same song_id has different content")
+                if row.singer_names is None:
+                    row.singer_names = list(song["singers"])
+                return self._accepted(row), False
+            else:
+                self._check_legacy_content(row, song)
+            row.occurred_at = occurred_at
+            row.aliases = list(song["aliases"])
+            row.singer_names = list(song["singers"])
+            row.lyric_keywords = list(song["lyric_keywords"])
+            row.input_hash = digest
+            row.index_state = "pending"
+            row.index_owner = owner
+            row.memory_object_id, _ = batch_identity(None, "song", row.uuid)
+            return self._accepted(row), True
+
+    @staticmethod
+    def _new_row(song: SongRecord) -> Song:
+        return Song(
+            uuid=song["uuid"],
+            name=song["name"],
+            safe_name=safe_song_name(song["name"]),
+            introduction=song["introduction"],
+            lyrics=song["lyrics"] or "",
+            uploader=song["uploader"],
+            singers=",".join(song["singers"]),
+        )
+
+    @staticmethod
+    def _accepted(row: Song) -> AcceptedSong:
+        singers = row.singer_names if row.singer_names is not None else (row.singers or "").split(",")
+        record: SongRecord = {
+            "uuid": row.uuid,
+            "name": row.name,
+            "aliases": tuple(row.aliases or ()),
+            "introduction": row.introduction,
+            "lyrics": row.lyrics or None,
+            "uploader": row.uploader or None,
+            "singers": tuple(singers) if singers != [""] else (),
+            "lyric_keywords": tuple(row.lyric_keywords or ()),
+        }
+        return AcceptedSong(record, row.index_owner, row.occurred_at, row.input_hash, row.memory_object_id)
+
+    def pending_songs(self) -> tuple[AcceptedSong, ...]:
+        with Session(self._database) as session:
+            rows = session.scalars(select(Song).where(Song.index_state == "pending").order_by(Song.uuid))
+            return tuple(self._accepted(row) for row in rows)
+
+    @staticmethod
+    def _check_legacy_content(row: Song, song) -> None:
+        original = (row.name, row.introduction, row.lyrics, row.uploader or "", row.singers or "")
+        supplied = (
+            song["name"],
+            song["introduction"],
+            song["lyrics"] or "",
+            song["uploader"] or "",
+            ",".join(song["singers"]),
+        )
+        if original != supplied:
+            raise SongContentConflict("song material differs from the existing authoritative row")
+
+    def mark_ready(self, song_id: str) -> None:
+        with Session(self._database) as session, session.begin():
+            session.execute(update(Song).where(Song.uuid == song_id).values(index_state="ready"))
+
+    def pending(self, song_id: str | None, object_id: str | None) -> bool:
+        with Session(self._database) as session:
+            query = select(Song.uuid).where(Song.index_state == "pending")
+            if song_id is not None:
+                query = query.where(Song.uuid == song_id)
+            if object_id is not None:
+                query = query.where(Song.memory_object_id == object_id)
+            return session.scalar(query.limit(1)) is not None
+
+
+class SongContentConflict(ValueError):
+    pass
 
 
 def get_song_db():

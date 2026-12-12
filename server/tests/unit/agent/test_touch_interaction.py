@@ -173,7 +173,7 @@ async def test_production_runtime_registers_touch_and_restore_without_chat_dupli
     import json
     import wave
 
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     audio = tmp_path / "touch.wav"
     with wave.open(str(audio), "wb") as output:
         output.setnchannels(1)
@@ -219,7 +219,7 @@ async def test_production_runtime_registers_touch_and_restore_without_chat_dupli
 
 
 def test_production_runtime_rejects_directory_only_touch_resources(runtime_dependencies, tmp_path):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     kwargs["config"]["skills"]["touch_reaction"] = {
         "characters": {
             "luotianyi": {

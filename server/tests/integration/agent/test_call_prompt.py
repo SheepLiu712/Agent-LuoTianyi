@@ -8,17 +8,18 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from support.call_memory import pooled
+from support.context_support import make_context_factory
 
 import src.domain.agent as d
-from src.agent.context import ContextFactory, ConversationMode
-from src.agent.context.memory_pool import CallMemory
+from src.agent.context import ConversationMode
 from src.agent.skills.expression.speaking.skill import SpeakingAudioChunk
 from src.agent_runtime.agent_runtime import AgentRuntime
 from src.domain.call import CallState
 
 
 class BackgroundDatabase:
-    def get_user_description(self, user_id):
+    def read_profile_description(self, user_id):
         return f"{user_id}的画像"
 
     def get_user_preferences(self, user_id):
@@ -61,10 +62,10 @@ class Sessions:
 
 async def context_for(character_id, user_id):
     call_id = uuid4()
-    context = await ContextFactory(character_id=character_id, database=BackgroundDatabase()).create(
+    context = await make_context_factory(character_id=character_id, database=BackgroundDatabase()).create(
         str(call_id), mode=ConversationMode.CALL, user_id=user_id, requested_at=datetime(2026, 11, 4)
     )
-    context.call_memory.remember(CallMemory(user_id, f"{user_id}的已召回记忆"))
+    context.call_memory.remember(pooled(user_id, f"{user_id}的已召回记忆"))
     return call_id, context
 
 
@@ -72,7 +73,7 @@ async def context_for(character_id, user_id):
 async def test_configured_prompt_is_loaded_when_agent_is_created_and_uses_each_session_background(
     runtime_dependencies, tmp_path, monkeypatch
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     config = kwargs["config"]
     source = Path(__file__).resolve().parents[3] / "res/agent/prompts/realtime_call_prompt.json"
     resource = json.loads(source.read_text(encoding="utf-8"))
@@ -91,6 +92,15 @@ async def test_configured_prompt_is_loaded_when_agent_is_created_and_uses_each_s
     config["character_registry"]["characters"]["miku"]["static_variables_file"] = str(miku)
     sessions = Sessions()
     runtime = AgentRuntime(**kwargs, omni_factory=sessions)
+
+    async def verify(invocation, batches, context, budget):
+        from src.agent.memory.contracts import SelectedMemories, SelectedMemory
+
+        assert batches[0].items[0].materials[0].content_ref.node_id == invocation.user_id
+        units = tuple(SelectedMemory(item.object, item.materials, False) for batch in batches for item in batch.items)
+        return SelectedMemories(units, (), 0, False)
+
+    monkeypatch.setattr(runtime.skills.memory_retrieval, "select_memory", verify)
     utc_times = iter(
         (datetime(2026, 11, 4, 15, 59, 59, tzinfo=timezone.utc), datetime(2026, 11, 4, 16, 0, 1, tzinfo=timezone.utc))
     )
@@ -157,7 +167,7 @@ class OutputSink:
 async def test_call_tone_uses_the_current_character_mapping_and_only_speaks_clean_text(
     runtime_dependencies, tmp_path, monkeypatch
 ):
-    kwargs, _ = runtime_dependencies
+    kwargs = runtime_dependencies
     for character_id, tone in (("luotianyi", "tender"), ("miku", "happy")):
         tones = tmp_path / f"{character_id}-tones.json"
         tones.write_text(

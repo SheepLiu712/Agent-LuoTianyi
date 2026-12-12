@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import src.domain.agent as d
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
 from src.agent.skills.expression.dynamic import DynamicGenerationError, DynamicSkill, DynamicWritingRequest
+from src.agent.skills.expression.singing.skill import SingingSkill
 from src.agent.skills.invocation import handling_invocation
-from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
-from src.agent.skills.memory_write import MemoryBasis, MemoryFact, MemoryScope, MemoryWriteSkill, MemoryWriteStatus
+from src.agent.skills.memory_write import MemoryBasis, MemoryFact, MemoryScope, MemoryWriteSkill
 from src.utils.logger import get_logger
 
 SONG_LEARNED_SOURCE_TYPE = "song_learned"
@@ -27,12 +28,12 @@ class SongLearnedHandler:
         character_id: str,
         experience: MemoryWriteSkill,
         publishing: DynamicSkill,
-        retrieval: MemoryRetrievalSkill,
+        singing: SingingSkill,
     ) -> None:
         self._character_id = character_id
         self._experience = experience
         self._publishing = publishing
-        self._retrieval = retrieval
+        self._singing = singing
         self._logger = get_logger(__name__)
 
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
@@ -42,9 +43,9 @@ class SongLearnedHandler:
             raise TypeError("SongLearnedHandler 只处理 SongLearned")
         invocation = handling_invocation(request, plans.context)
         await self._record_experience(invocation, stimulus)
-        song = await self._retrieval.get_song(invocation, song_id=stimulus.song_id)
-        segment_description = song.segments[0] if song.segments else ""
-        lyrics = song.lyrics
+        song = self._singing.song_information(invocation, song_id=stimulus.song_id)
+        _, segments, lyrics = song if song is not None else (stimulus.song_id, (), "")
+        segment_description = segments[0] if segments else ""
         try:
             draft = await self._publishing.generate(
                 invocation,
@@ -86,24 +87,17 @@ class SongLearnedHandler:
         )
 
     async def _record_experience(self, invocation, stimulus: d.SongLearned) -> None:
-        """写入角色经验；失败只记录，不撤销已经成立的新学会事实。"""
-        try:
-            result = await self._experience.commit_fact(
-                invocation,
-                fact=MemoryFact(
-                    source="song_learned",
-                    source_id=stimulus.learning_job_id,
-                    occurred_at=stimulus.completed_at,
-                    content=f"学会了新歌《{stimulus.song_id}》（学习任务 {stimulus.learning_job_id}）",
-                    scope=MemoryScope.CHARACTER,
-                    basis=MemoryBasis.CONFIRMED_FACT,
-                ),
-            )
-        except Exception:
-            self._logger.exception("学会经验写入失败 song=%s", stimulus.song_id)
-            return
-        if result.status is MemoryWriteStatus.DUPLICATE:
-            self._logger.info("学会经验已存在，跳过重复写入 song=%s", stimulus.song_id)
+        await self._experience.commit_fact(
+            invocation,
+            fact=MemoryFact(
+                source=SONG_LEARNED_SOURCE_TYPE,
+                source_id=json.dumps((stimulus.learning_job_id, stimulus.song_id), ensure_ascii=False),
+                occurred_at=stimulus.completed_at,
+                content=f"学会了新歌《{stimulus.song_id}》（学习任务 {stimulus.learning_job_id}）",
+                scope=MemoryScope.CHARACTER,
+                basis=MemoryBasis.CONFIRMED_FACT,
+            ),
+        )
 
     @staticmethod
     def _report(

@@ -140,7 +140,7 @@ journalctl -u agentluo.service -n 100 --no-pager
 
 九项 world 都关闭时，world 定时注册与执行集合为空，不构造这些任务。它不表示进程没有其他后台工作：节假日正本初始化、Stage 回收、心跳和观测仍按原契约运行。`crawler.activated=false`、把间隔设为 `0` 或很大都不能代替关闭任务。
 
-**城市漫步混合组合（M1-S）。** 若 `world.citywalk.enabled=true`，但向量库关闭，保留用户“请求开启”的配置和原任务周期，validator 发出 `citywalk.vector_projection` warning；整个城市漫步执行跳过，不生成报告、SQL travel 或观察事实，也没有可报告的向量写入成功数。该组合不是“城市漫步正常、只少索引”。AMAP 仍按 citywalk 请求开启进行校验；只有顶层明确设 `world.citywalk.enabled=false` 才解除 AMAP 核心要求。启用向量库并重启后恢复原城市任务，不补跑跳过轮次。
+**城市漫步启动。** `world.citywalk.enabled=true` 时，任务按配置周期保存报告及 SQL 旅行事件，并投递世界观察事实。角色在新版记忆中接纳经历后生成动态。旧向量库开关独立控制旧版长期记忆，关闭时城市漫步仍可运行。高德地图密钥 `AMAP_KEY` 仍是开启城市漫步的必需配置；显式设置 `world.citywalk.enabled=false` 后解除该要求。
 
 **旧索引与重置。** 向量关闭不删除已有数据。全新无索引隔离实例可正常重置；若磁盘有旧向量资料或无法确认目录为空，严格用户重置返回 `USER_DATA_RESET_FAILED`、`vectors.success=false`、`vectors.error="VectorDeletionUnavailable"`，表示向量步骤未清除。请先重新启用向量库并重启，再重试重置；不要手删共享目录或把删除数 `0` 当作清除完成。其他步骤可能已部分成功，不提供事务回滚保证。
 

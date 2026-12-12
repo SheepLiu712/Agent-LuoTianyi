@@ -10,11 +10,11 @@ import os
 import secrets
 import shutil
 import socket
-import sqlite3
 import sys
 import wave
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 SERVER_ROOT = Path(__file__).resolve().parents[2]
 WORLD_KEYS = (
@@ -44,6 +44,12 @@ def _copy_locked_bundle(resource_dir: Path) -> None:
         assert target.read_bytes() == before and source.read_bytes() == before
 
 
+def _write_prompt(prompts: Path, name: str) -> None:
+    variables = {"topic_reply_prompt": "{{ reply_topic }}", "singing_selection_prompt": "{{ planning_context }}"}
+    template = f"{name} {variables.get(name, '')}"
+    (prompts / f"{name}.json").write_text(json.dumps({"name": name, "template": template}), encoding="utf-8")
+
+
 def _rewrite_models(node, prompts: Path) -> None:
     if isinstance(node, dict):
         for name, value in node.items():
@@ -51,15 +57,12 @@ def _rewrite_models(node, prompts: Path) -> None:
                 node[name] = "offline-interface-placeholder"
             elif name == "client_model_type":
                 node[name] = ""
+            elif value == "$BAILIAN_DECISION_ENDPOINT":
+                node[name] = "https://offline.invalid/compatible-mode/v1/systemone"
             elif name == "base_url":
                 node[name] = "http://127.0.0.1:1/never-called"
             elif name == "prompt_name" and isinstance(value, str):
-                template = value
-                if "reply" in value:
-                    template += " {{ reply_topic }}"
-                (prompts / f"{value}.json").write_text(
-                    json.dumps({"name": value, "template": template}), encoding="utf-8"
-                )
+                _write_prompt(prompts, value)
             else:
                 _rewrite_models(value, prompts)
     elif isinstance(node, list):
@@ -69,6 +72,8 @@ def _rewrite_models(node, prompts: Path) -> None:
 
 def prepare_instance(root: Path) -> None:
     """所有路径在导入 server_main 前确定；仅生成测试实例的合法静态材料。"""
+    from src.infrastructure.persistence.song_knowledge import open_song_database
+
     root.mkdir(parents=True, exist_ok=True)
     paths = {
         name: root / directory
@@ -83,6 +88,9 @@ def prepare_instance(root: Path) -> None:
     for name, path in paths.items():
         path.mkdir(exist_ok=True)
         os.environ[f"AGENTLUO_{name}_DIR"] = str(path)
+    from support.dynamic_memory import seed_pending_dynamic
+    from support.offline_memory_models import EMBEDDING_DIMENSIONS, initialize_memory_before_seeding_history
+
     for name in ("AMAP_KEY", "QWEN_API_KEY", "SILICONFLOW_API_KEY", "OPENAI_API_KEY"):
         os.environ.pop(name, None)
     os.environ["JWT_SECRET"] = secrets.token_urlsafe(32)
@@ -98,9 +106,12 @@ def prepare_instance(root: Path) -> None:
     _rewrite_models(config, prompts)
     config["llm_service"]["prompt_manager"]["template_dir"] = str(prompts)
     agent = config["agent_runtime"]
+    agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
+    initialize_memory_before_seeding_history(config)
+    seed_pending_dynamic(paths["DATA"] / "database/isolated.sqlite", include_unavailable_reply=True)
+    agent["chat_memory"]["public_aliases_file"] = str(SERVER_ROOT / "config/public_term_aliases.json")
     agent["omni_prompt_file"] = None
     agent["skills"]["speaking"] = {"enabled": False}
-    agent["vector_store"] = {"enabled": False, "vector_store_path": str(paths["DATA"] / "not-created-vectors")}
     for key in WORLD_KEYS:
         config["world"][key] = {"enabled": False}
     persona = paths["RESOURCE"] / "persona.json"
@@ -123,14 +134,11 @@ def prepare_instance(root: Path) -> None:
     character.update(static_variables_file=str(persona), llm_tone_mapping_file=str(tones))
     knowledge = paths["DATA"] / "knowledge"
     knowledge.mkdir()
-    with sqlite3.connect(knowledge / "knowledge.sqlite") as connection:
-        connection.execute(
-            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
-            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
-        )
+    song_database = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
+    open_song_database(song_database).dispose()
     for filename in ("names.txt", "lyrics.txt"):
         (knowledge / filename).write_text("", encoding="utf-8")
-    agent["skills"]["knowledge"]["song_database"] = {"db_folder": str(knowledge), "db_file": "knowledge.sqlite"}
+    agent["chat_memory"]["song_database"] = song_database
     agent["skills"]["jargon_recognition"]["song_entity_linker"] = {
         "songname_file": str(knowledge / "names.txt"),
         "lyric_file": str(knowledge / "lyrics.txt"),
@@ -172,8 +180,8 @@ class OfflineInterface:
     def answer(self, prompt: str) -> str:
         name = prompt.split(" ", 1)[0]
         self.calls.append(name)
-        if "topic_extraction" in prompt:
-            return '{"memory_attempts":[],"sing_attempts":[]}'
+        if name == "singing_selection_prompt":
+            return '{"kind":"no_match"}'
         if "audio" in prompt:
             return '{"transcript":"离线语音测试","emotion":null,"sound_description":null}'
         if "user_profile" in prompt or "profile" in prompt:
@@ -196,12 +204,24 @@ class OfflineInterface:
 def install_external_interfaces() -> dict[str, int]:
     from src.agent.skills.expression.speaking import backend as speech_backend
     from src.infrastructure.models.audio.interface import AudioModelAPIFactory
+    from src.infrastructure.models.decision.interface import DecisionAPIFactory, DecisionResponse
+    from src.infrastructure.models.embedding.interface import EmbeddingAPIFactory
     from src.infrastructure.models.llm.interface import LLMAPIFactory
+    from src.infrastructure.models.rerank.interface import RerankAPIFactory
     from src.infrastructure.models.vlm.interface import VLMAPIFactory
     from src.infrastructure.persistence.database import vector_store
+    from support.offline_memory_models import OfflineMemoryEmbedding, OfflineMemoryReranker
 
     for factory in (LLMAPIFactory, VLMAPIFactory, AudioModelAPIFactory):
         factory.create_interface = staticmethod(lambda config: OfflineInterface())
+
+    class OfflineDecision:
+        async def choose(self, state, choices):
+            return DecisionResponse(1, "decision-model", "offline", 0, 0.0, 0.0)
+
+    DecisionAPIFactory.create_interface = staticmethod(lambda config: OfflineDecision())
+    EmbeddingAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryEmbedding(config["model"]))
+    RerankAPIFactory.create_interface = staticmethod(lambda config: OfflineMemoryReranker())
     forbidden = {"tts": 0, "chroma": 0, "embedding": 0, "vector_executor": 0}
 
     def trap(name):
@@ -212,7 +232,8 @@ def install_external_interfaces() -> dict[str, int]:
         return fail
 
     speech_backend.init_tts_module = trap("tts")
-    vector_store.chromadb.PersistentClient = trap("chroma")
+    # 仅拦截已关闭的旧向量库。新版记忆索引也使用 Chroma，需保留其真实初始化。
+    vector_store.chromadb = SimpleNamespace(PersistentClient=trap("chroma"))
     vector_store.SiliconFlowEmbeddings = trap("embedding")
     vector_store.ThreadPoolExecutor = trap("vector_executor")
     return forbidden
@@ -263,6 +284,8 @@ def main() -> None:
     observer.install()
     import server_main
     from src.application.server_lifecycle import ServerLifecycle
+    from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
+    from support.dynamic_memory import PENDING_POST_ID, UNAVAILABLE_REPLY_ID
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -277,6 +300,10 @@ def main() -> None:
         if runtime is None:
             return {"running": False}
         world = runtime.world
+        with runtime.database_manager.open_sql_session() as db:
+            count = sum(
+                db.query(model).filter_by(status="published").count() for model in (DynamicPost, DynamicComment)
+            )
         return {
             "running": True,
             "runtime_type": type(runtime).__name__,
@@ -288,7 +315,16 @@ def main() -> None:
             "world_daily_count": len(world.world_clock._daily_actions),
             "world_execution_count": len(world.world_clock.last_results),
             "speaking_enabled": runtime.agent_runtime.skills.speaking.enabled,
-            "vector_enabled": runtime.agent_runtime.vector_store.enabled,
+            "legacy_vector_directory_exists": (root / "data/database/vector_store").exists(),
+            "published_dynamic_memory_status": runtime.database_manager.dynamic_store.read_memory_status(
+                "post", PENDING_POST_ID
+            ),
+            "unavailable_reply_memory_status": runtime.database_manager.dynamic_store.read_memory_status(
+                "comment", UNAVAILABLE_REPLY_ID
+            ),
+            "published_dynamic_count": count,
+            "chat_memory_embedding_modules": sorted(runtime.llm_service.embedding_modules),
+            "chat_memory_rerank_modules": sorted(runtime.llm_service.rerank_modules),
             "resource_attempts": forbidden,
             "llm_module_names": sorted(runtime.llm_service.llm_modules),
             "prompt_count": len(runtime.llm_service.prompt_manager.templates),

@@ -6,12 +6,11 @@ import io
 import json
 import stat
 import zipfile
-from datetime import datetime, timezone
 
 import pytest
 
 from src.infrastructure import data_transfer as transfer
-from src.infrastructure.data_transfer import _archive, _external
+from src.infrastructure.data_transfer import _archive
 
 
 def _json(value):
@@ -31,38 +30,51 @@ def _conversation():
     }
 
 
-def _memory():
-    return {
-        "id": "memory-1",
-        "owner_character_id": "luotianyi",
-        "subject_user_id": "source-owner",
-        "memory_type": "user_fact",
-        "visibility": "private",
-        "source": "explicit_user",
-        "content": "喜欢音乐♪",
-        "summary": None,
-        "importance": 0.5,
-        "confidence": 1.0,
-        "emotional_valence": None,
-        "happened_at": None,
-        "created_at": "2020-01-02T03:04:05",
-        "last_accessed_at": None,
-        "meta_data": {},
-        "chunks": [{"chunk_text": "喜欢音乐♪", "chunk_type": "content"}],
-    }
-
-
 @pytest.fixture
 def payload():
-    """Native shape follows the approved SQL-column and portable chunk contract."""
+    stamp = "2020-01-02T03:04:05"
+    ownership = {
+        "owner_character_id": "luotianyi",
+        "subject_user_id": "source-owner",
+        "visibility": "user_private",
+        "occurred_at": stamp,
+        "created_at": stamp,
+    }
     return {
         "format": "agentluo-data",
-        "version": 1,
+        "version": 2,
         "scope": "all",
         "source_user_id": "source-owner",
         "exported_at": "2026-11-19T08:00:00+00:00",
         "conversations": [_conversation()],
-        "memories": [_memory()],
+        "memory_objects": [
+            {**ownership, "id": "object-1", "kind": "fact", "source_namespace": "fact", "source_record_id": "fact-1"},
+        ],
+        "memory_acceptances": [
+            {
+                "id": "acceptance-1",
+                "owner_character_id": "luotianyi",
+                "created_at": stamp,
+                "source_namespace": "fact",
+                "source_record_id": "fact-1",
+                "input_kind": "accepted_fact",
+                "object_id": "object-1",
+                "input_hash": "a" * 64,
+            },
+        ],
+        "memories": [
+            {
+                **ownership,
+                "id": "memory-1",
+                "object_id": "object-1",
+                "acceptance_id": "acceptance-1",
+                "content_kind": "fact",
+                "position": 0,
+                "content": "喜欢音乐♪",
+                "material_map": [],
+                "reply_to_content_id": None,
+            },
+        ],
         "contexts": [
             {
                 "character_id": "luotianyi",
@@ -75,11 +87,18 @@ def payload():
         "profile": {"description": "测试画像", "preferences": {"language": "中文"}},
         "media": [],
         "warnings": [],
-        "memory_edges": [],
+        "chat_rounds": [],
+        "chat_maintenance": [],
+        "call_sessions": [],
+        "call_maintenance": [],
+        "dynamic_posts": [],
+        "dynamic_comments": [],
+        "memory_maintenance": [],
     }
 
 
 def _with_media(payload):
+    payload["conversations"][0]["meta_data"]["media_id"] = "media-1"
     data = b"synthetic-media-not-real-user-data"
     path = "media/media-1/content.bin"
     payload["media"] = [
@@ -99,12 +118,14 @@ def _package(payload, files=None, *, manifest_changes=None, extra=None):
     members = {"data.json": _json(payload), **(files or {}), **(extra or {})}
     manifest = {
         "format": "agentluo-data",
-        "version": 1,
+        "version": 2,
         "scope": payload.get("scope", "all"),
         "warnings": payload.get("warnings", []),
         "files": {path: hashlib.sha256(data).hexdigest() for path, data in members.items()},
     }
     manifest.update(manifest_changes or {})
+    if manifest["version"] is _MISSING:
+        manifest.pop("version")
     members["manifest.json"] = _json(manifest)
     return _zip(members)
 
@@ -117,7 +138,7 @@ def _zip(members):
     return output.getvalue()
 
 
-def test_native_round_trip_keeps_unicode_metadata_contexts_edges_and_bytes(payload):
+def test_native_round_trip_keeps_unicode_metadata_contexts_memory_graph_and_bytes(payload):
     payload["source_format"] = "generic"
     files = _with_media(payload)
     original = copy.deepcopy(payload)
@@ -134,11 +155,9 @@ def test_native_round_trip_keeps_unicode_metadata_contexts_edges_and_bytes(paylo
 
 def test_native_metadata_json_and_profile_are_normalized_without_mutating_input(payload):
     payload["conversations"][0]["meta_data"] = '{"nested":{"字幕":"中文"}}'
-    payload["memories"][0]["meta_data"] = None
     payload["profile"] = {"description": None, "preferences": '{"回复":"简短"}'}
     result, _ = transfer.decode_import(_package(payload))
     assert result["conversations"][0]["meta_data"] == {"nested": {"字幕": "中文"}}
-    assert result["memories"][0]["meta_data"] == {}
     assert result["profile"] == {"description": "", "preferences": {"回复": "简短"}}
     assert isinstance(payload["conversations"][0]["meta_data"], str)
 
@@ -150,7 +169,11 @@ def test_native_scope_filters_only_after_whole_archive_validation(payload, scope
     assert decoded["scope"] == scope
     if scope == "chat":
         assert decoded["contexts"] and decoded["conversations"] and result_files == files
-        assert decoded["memories"] == [] and decoded["profile"] == {} and "memory_edges" not in decoded
+        assert (
+            decoded["memories"] == []
+            and decoded["profile"] == {}
+            and decoded["memory_objects"] == decoded["memory_acceptances"] == []
+        )
     else:
         assert decoded["memories"] and decoded["profile"]
         assert decoded["conversations"] == decoded["contexts"] == decoded["media"] == []
@@ -158,7 +181,7 @@ def test_native_scope_filters_only_after_whole_archive_validation(payload, scope
 
 
 def test_chat_native_allows_empty_profile_and_rejects_incompatible_scope(payload):
-    payload.update(scope="chat", memories=[], profile={})
+    payload.update(scope="chat", memories=[], memory_objects=[], memory_acceptances=[], profile={})
     archive = transfer.encode_archive(payload, {})
     assert transfer.decode_import(archive)[0]["scope"] == "chat"
     with pytest.raises(transfer.TransferFormatError, match="requested scope"):
@@ -176,11 +199,29 @@ def test_native_missing_media_is_explicit_and_never_gets_fabricated_bytes(payloa
         transfer.encode_archive(payload, {})
 
 
-@pytest.mark.parametrize("version", [0, 2, True, "1"])
-def test_rejects_unknown_and_coerced_native_version(payload, version):
+_MISSING = object()
+
+
+@pytest.mark.parametrize(
+    ("manifest_version", "data_version"),
+    [(1, 1), (1, 2), (2, 1)]
+    + [pair for value in (19, "2", 2.0, True, False, _MISSING) for pair in ((value, 2), (2, value))],
+)
+def test_rejects_unsupported_versions_in_both_archive_documents(payload, manifest_version, data_version):
+    payload["version"] = data_version
+    if data_version is _MISSING:
+        payload.pop("version")
+    data = _package(payload, manifest_changes={"version": manifest_version})
+    invalid_file = "manifest.json" if type(manifest_version) is not int or manifest_version != 2 else "data.json"
+    with pytest.raises(transfer.TransferFormatError, match=rf"{invalid_file}: only version 2 is supported"):
+        transfer.decode_import(data)
+
+
+@pytest.mark.parametrize("version", [1, "2", 2.0, True])
+def test_native_encoder_rejects_non_v2_payload(payload, version):
     payload["version"] = version
-    with pytest.raises(transfer.TransferFormatError):
-        transfer.decode_import(_package(payload))
+    with pytest.raises(transfer.TransferFormatError, match="only version 2 is supported"):
+        transfer.encode_archive(payload, {})
 
 
 @pytest.mark.parametrize("scope", ["unknown", "", None, [], 1])
@@ -201,8 +242,8 @@ def test_rejects_invalid_native_scope(payload, scope):
         ("conversations", "meta_data", "[]"),
         ("memories", "subject_user_id", None),
         ("memories", "subject_user_id", "other-owner"),
-        ("memories", "importance", True),
-        ("memories", "chunks", [{"chunk_text": "a"}]),
+        ("memories", "position", True),
+        ("memories", "object_id", "missing-object"),
         ("contexts", "context_memory_count", -1),
         ("contexts", "updated_at", "bad"),
     ],
@@ -247,8 +288,8 @@ def test_duplicate_record_id_and_embedding_projection_are_rejected(payload):
     with pytest.raises(transfer.TransferFormatError, match="Duplicate"):
         transfer.decode_import(_package(payload))
     payload["conversations"].pop()
-    payload["memories"][0]["chunks"][0]["embedding_id"] = "provider-specific"
-    with pytest.raises(transfer.TransferFormatError, match="Embedding"):
+    payload["conversations"][0]["meta_data"]["embedding"] = [1.0]
+    with pytest.raises(transfer.TransferFormatError, match="administrator public aliases"):
         transfer.decode_import(_package(payload))
 
 
@@ -294,9 +335,7 @@ def test_archive_rejects_manifest_payload_and_media_checksum_errors(payload):
         transfer.decode_import(_package(payload, files))
 
 
-@pytest.mark.parametrize(
-    "manifest_changes", [{"version": 2}, {"scope": "chat"}, {"warnings": ["inconsistent"]}, {"files": {}}]
-)
+@pytest.mark.parametrize("manifest_changes", [{"scope": "chat"}, {"warnings": ["inconsistent"]}, {"files": {}}])
 def test_archive_rejects_inconsistent_manifest(payload, manifest_changes):
     with pytest.raises(transfer.TransferFormatError):
         transfer.decode_import(_package(payload, manifest_changes=manifest_changes))
@@ -345,141 +384,6 @@ def test_native_json_is_not_mistaken_for_restoration_and_readable_is_not_importa
             transfer.decode_import(transfer.render_readable(payload, format))
 
 
-def _chatgpt_message(id, role, text, time=None):
-    return {
-        "id": id,
-        "author": {"role": role},
-        "content": {"content_type": "text", "parts": [text]},
-        "create_time": time,
-    }
-
-
-def _chatgpt():
-    return [
-        {
-            "id": "chat-1",
-            "current_node": "selected",
-            "mapping": {
-                "root": {"parent": None, "message": _chatgpt_message("system", "system", "系统提示")},
-                "user": {"parent": "root", "message": _chatgpt_message("user-1", "user", "用户中文🌟", 1234567890)},
-                "other": {"parent": "user", "message": _chatgpt_message("other-1", "assistant", "不能导入的旁枝")},
-                "selected": {"parent": "user", "message": _chatgpt_message("answer-1", "assistant", "选定的回答♪")},
-            },
-        }
-    ]
-
-
-def test_chatgpt_uses_current_node_ancestor_path_and_keeps_source_identity():
-    document = _chatgpt()
-    result, files = transfer.decode_import(_json(document), character_id="other-character")
-    assert files == {} and result["source_format"] == "chatgpt" and result["scope"] == "chat"
-    assert result["source_user_id"] == "external/chatgpt"
-    assert [row["content"] for row in result["conversations"]] == ["用户中文🌟", "选定的回答♪"]
-    assert [row["source"] for row in result["conversations"]] == ["user", "agent"]
-    assert all(row["character_id"] == "other-character" for row in result["conversations"])
-    assert result["conversations"][0]["timestamp"] == datetime.fromtimestamp(1234567890, timezone.utc).isoformat()
-    assert result["warnings"]
-    assert result == transfer.decode_import(_json(document), "chatgpt", "other-character")[0]
-
-
-@pytest.mark.parametrize("change", ["missing-current", "unknown-current", "missing-parent", "cycle"])
-def test_chatgpt_rejects_ambiguous_or_broken_current_branch(change):
-    document = _chatgpt()
-    conversation = document[0]
-    if change == "missing-current":
-        del conversation["current_node"]
-    elif change == "unknown-current":
-        conversation["current_node"] = "absent"
-    elif change == "missing-parent":
-        conversation["mapping"]["user"]["parent"] = "absent"
-    else:
-        conversation["mapping"]["user"]["parent"] = "selected"
-    with pytest.raises(transfer.TransferFormatError):
-        transfer.decode_import(_json(document))
-
-
-def test_chatgpt_skips_unsupported_media_but_keeps_adjacent_text():
-    document = _chatgpt()
-    document[0]["mapping"]["selected"]["message"]["content"] = {
-        "content_type": "multimodal_text",
-        "parts": ["回答", {"asset_pointer": "https://not-fetched.invalid/image"}],
-    }
-    result, files = transfer.decode_import(_json(document))
-    assert result["conversations"][-1]["content"] == "回答" and files == {}
-    assert any("媒体" in warning for warning in result["warnings"])
-
-
-def test_sillytavern_header_is_skipped_roles_unicode_and_dates_survive():
-    rows = [
-        {"user_name": "测试用户", "character_name": "天依", "chat_metadata": {}},
-        {"name": "用户", "is_user": True, "mes": "你好♪", "send_date": "2023-7-30 @18h 36m 51s 209ms"},
-        {"name": "天依", "is_user": False, "mes": "你好，星光", "send_date": "2023-07-30T18:37:00Z"},
-        {"is_user": False, "is_system": True, "mes": "系统事件"},
-    ]
-    data = b"\xef\xbb\xbf" + b"\n".join(_json(row) for row in rows)
-    result, _ = transfer.decode_import(data)
-    assert result["source_format"] == "sillytavern"
-    assert [row["content"] for row in result["conversations"]] == ["你好♪", "你好，星光"]
-    assert [row["source"] for row in result["conversations"]] == ["user", "agent"]
-    assert result["conversations"][0]["timestamp"] == "2023-07-30T18:36:51.209000+00:00"
-    assert result == transfer.decode_import(data, "sillytavern")[0]
-
-
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_generic_supports_arrays_and_messages_objects_with_deterministic_missing_times(wrapped, monkeypatch):
-    rows = [{"role": "user", "content": "早上好☀"}, {"role": "assistant", "content": "你好！"}]
-    document = {"messages": rows} if wrapped else rows
-    data = _json(document)
-    first, _ = transfer.decode_import(data)
-
-    class NoCurrentClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            raise AssertionError("Import must not read the current clock")
-
-        @classmethod
-        def utcnow(cls):
-            raise AssertionError("Import must not read the current clock")
-
-    monkeypatch.setattr(_external, "datetime", NoCurrentClock)
-    second, _ = transfer.decode_import(data, "generic")
-    assert first == second
-    assert first["source_format"] == "generic" and first["source_user_id"] == "external/generic"
-    assert [row["timestamp"] for row in first["conversations"]] == [
-        "1970-01-01T00:00:00+00:00",
-        "1970-01-01T00:00:01+00:00",
-    ]
-    assert len({row["uuid"] for row in first["conversations"]}) == 2
-
-
-def test_external_stable_ids_include_character_and_preserve_explicit_message_identity():
-    document = {"id": "conversation", "messages": [{"id": "message", "role": "user", "content": "原文"}]}
-    first, _ = transfer.decode_import(_json(document))
-    document["messages"][0]["content"] = "同来源身份但冲突的新内容"
-    second, _ = transfer.decode_import(_json(document))
-    another, _ = transfer.decode_import(_json(document), character_id="another-character")
-    assert first["conversations"][0]["uuid"] == second["conversations"][0]["uuid"]
-    assert another["conversations"][0]["uuid"] != first["conversations"][0]["uuid"]
-    assert transfer.decode_import(transfer.encode_archive(first, {}))[0]["conversations"] == first["conversations"]
-    with pytest.raises(transfer.TransferFormatError, match="requested scope"):
-        transfer.decode_import(_json(document), scope="memory")
-
-
-def test_generic_warns_for_system_and_media_and_preserves_only_text():
-    data = _json(
-        [
-            {"role": "system", "content": "不能成为用户消息"},
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "文字"}, {"type": "image_url", "image_url": "https://invalid"}],
-            },
-        ]
-    )
-    result, files = transfer.decode_import(data)
-    assert [row["content"] for row in result["conversations"]] == ["文字"]
-    assert len(result["warnings"]) >= 2 and files == {}
-
-
 @pytest.mark.parametrize("format", ["markdown", "txt"])
 def test_readable_copies_include_unicode_call_facts_memory_profile_and_missing_media(payload, format):
     _with_media(payload)
@@ -492,6 +396,7 @@ def test_readable_copies_include_unicode_call_facts_memory_profile_and_missing_m
         "call_duration_ms",
         "1234",
         "喜欢音乐♪",
+        " · fact · ",
         "测试画像",
         "中文",
         "原始媒体缺失",
@@ -505,31 +410,23 @@ def test_readable_copies_include_unicode_call_facts_memory_profile_and_missing_m
 def test_public_format_selectors_fail_explicitly(payload):
     with pytest.raises(transfer.TransferFormatError):
         transfer.render_readable(payload, "html")
-    for kwargs in (
-        {"source_format": "unknown"},
-        {"scope": "unknown"},
-        {"character_id": ""},
-        {"source_format": "native"},
-    ):
-        with pytest.raises(transfer.TransferFormatError):
-            transfer.decode_import(b"[]", **kwargs)
+    with pytest.raises(transfer.TransferFormatError):
+        transfer.decode_import(transfer.encode_archive(payload, {}), scope="unknown")
 
 
 @pytest.mark.parametrize(
-    "document",
+    "data",
     [
-        [{"role": "user", "content": "文字", "attachments": [{"url": "https://not-fetched.invalid/file"}]}],
-        [
-            {"user_name": "u", "character_name": "c"},
-            {"is_user": True, "mes": "文字", "extra": {"image": "https://not-fetched.invalid/image"}},
-        ],
+        b'[{"title":"chat","mapping":{"message":{"message":{"author":{"role":"user"},'
+        b'"content":{"content_type":"text","parts":["chat"]}}}},"current_node":"message"}]',
+        b'{"user_name":"u","character_name":"c"}\n{"is_user":true,"mes":"chat"}',
+        b'[{"role":"user","content":"chat"}]',
     ],
+    ids=["chatgpt", "sillytavern", "generic"],
 )
-def test_external_attachment_metadata_is_reported_without_fabricating_media(document):
-    result, files = transfer.decode_import(_json(document))
-    assert [row["content"] for row in result["conversations"]] == ["文字"]
-    assert files == {} and result["media"] == []
-    assert any("媒体附件" in warning for warning in result["warnings"])
+def test_native_decoder_rejects_third_party_history(data):
+    with pytest.raises(transfer.TransferFormatError, match="native ZIP archive"):
+        transfer.decode_import(data)
 
 
 def test_native_rejects_non_finite_metadata_numbers_and_surrogate_text(payload):
@@ -540,7 +437,7 @@ def test_native_rejects_non_finite_metadata_numbers_and_surrogate_text(payload):
     raw = _json(payload).replace("你好，世界".encode("utf-8"), b"\\ud800")
     manifest = {
         "format": "agentluo-data",
-        "version": 1,
+        "version": 2,
         "scope": "all",
         "warnings": [],
         "files": {"data.json": hashlib.sha256(raw).hexdigest()},

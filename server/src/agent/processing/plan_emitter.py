@@ -68,6 +68,13 @@ class PlanEmitter:
             raise RuntimeError("context is unavailable")
         return self._context
 
+    def check_active(self) -> None:
+        """在形成正式回复前检查当前请求的生命周期。"""
+        _check_cancellation(self._request.cancellation)
+        current = getattr(self._sink, "is_current", None)
+        if self._sink is None or (current is not None and not current()):
+            raise _DeliveryCancelled()
+
     def set_interruptible(self, interruptible: bool) -> None:
         """设置本次 handle 是否允许普通刺激打断；回复处理在首个 SAY 形成时设 False。已取消或关闭则拒绝。"""
         if type(interruptible) is not bool:

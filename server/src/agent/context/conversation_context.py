@@ -81,13 +81,13 @@ class ConversationContext:
             update(summary)
             self._snapshot = self._store.load()[0]
 
-    async def append(self, entries: tuple[ConversationEntry, ...]) -> None:
+    async def append(self, entries: tuple[ConversationEntry, ...], *, round_id: str | None = None) -> None:
         """追加 entries 后刷新窗口；与同一用户、角色的压缩操作顺序执行。"""
         if not isinstance(entries, tuple) or any(not isinstance(e, ConversationEntry) for e in entries):
             raise TypeError("entries 应为 ConversationEntry 元组")
         async with self._state.lock:
             self._require_store()
-            await _complete(self._append(entries))
+            await _complete(self._append(entries, round_id))
 
     async def refresh(self) -> None:
         """只读同步外部已提交的正式历史，不重建交互或重复追加条目。"""
@@ -181,9 +181,12 @@ class ConversationContext:
     def _close_store(self) -> None:
         self._store.close()
 
-    async def _append(self, entries: tuple[ConversationEntry, ...]) -> None:
+    async def _append(self, entries: tuple[ConversationEntry, ...], round_id: str | None) -> None:
         if entries:
-            await asyncio.to_thread(self._store.append, entries)
+            if round_id is None:
+                await asyncio.to_thread(self._store.append, entries)
+            else:
+                await asyncio.to_thread(self._store.append_round_reply, entries, round_id=round_id)
             self._snapshot, _ = await asyncio.to_thread(self._store.load)
 
     async def _compact(self, compaction: ConversationCompaction) -> None:

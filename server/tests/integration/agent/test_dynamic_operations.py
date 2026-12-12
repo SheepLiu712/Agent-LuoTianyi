@@ -5,11 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from support.users import seed_authenticated_user
 
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
 from src.infrastructure.media import create_media_resolver
 from src.infrastructure.persistence.database.database_service import DatabaseManager
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.web.http import UserInterface
 from src.web.http.types import (
     DynamicCommentCreateRequest,
@@ -500,7 +502,6 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
     auth = seed_authenticated_user(db_manager, "threaduser")
 
     db_manager.conversation_service.save_user_preferences(auth["user_uuid"], {"relationship": "朋友"})
-    db_manager.conversation_service.update_user_description(auth["user_uuid"], "用户最近在记录自己的日常状态。")
     ok, _, created = db_manager.dynamic_store.create_dynamic(
         author_type="user",
         author_id=auth["user_uuid"],
@@ -532,7 +533,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_posts = db_manager.dynamic_store.list_pending_dynamic_posts_for_reply()
     post_item = next(item for item in pending_posts if item["id"] == dynamic_id)
-    assert post_item["user_description"] == "用户最近在记录自己的日常状态。"
+    assert "user_description" not in post_item
     assert post_item["preferences"] == {"relationship": "朋友"}
     assert [item["content"] for item in post_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
@@ -541,6 +542,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_comments = db_manager.dynamic_store.list_pending_dynamic_comments_for_reply()
     comment_item = next(item for item in pending_comments if item["id"] == user_comment["id"])
+    assert "user_description" not in comment_item
     assert comment_item["dynamic"]["content"] == "今天路过海边，风很大。"
     assert [item["content"] for item in comment_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
@@ -562,7 +564,6 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         "author_type": "user",
         "author_name": "Dpon",
         "username": "Dpon",
-        "user_description": "用户喜欢散步。",
         "preferences": {"relationship": "朋友"},
         "content": "今天去了海边。",
         "thread_comments": [
@@ -581,7 +582,11 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         ],
     }
 
-    reply = asyncio.run(dynamic_operations.replier.generate_reply_for_post(item, character_name="洛天依"))
+    reply = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_post(
+            item, character_name="洛天依", user_description="用户喜欢散步。"
+        )
+    )
 
     assert "海边的风" in reply
     assert "海边听起来很舒服" in captured["message_list"]
@@ -630,7 +635,9 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
         ],
     }
 
-    decision = asyncio.run(dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依"))
+    decision = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依", user_description="")
+    )
 
     assert decision == {"should_reply": True, "reply": "我看到你的补充啦。"}
     message_list = captured["message_list"]
@@ -641,3 +648,51 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
     assert "内容：今天去海边散步啦" in message_list
     assert "内容：我也想去看看" in captured["target_message"]
     assert "消息 3" in captured["target_message"]
+
+
+def test_memory_permissions_check_only_requested_formal_nodes(db_manager):
+    dynamics = db_manager.dynamic_store
+    first = seed_authenticated_user(db_manager, "permission-first")["user_uuid"]
+    second = seed_authenticated_user(db_manager, "permission-second")["user_uuid"]
+    ok, _, post = dynamics.create_dynamic(
+        author_type="agent", author_id="luotianyi", visibility="global", content="公开正文"
+    )
+    assert ok
+    identifiers = []
+    for owner in (first, second):
+        ok, _, comment = dynamics.create_dynamic_comment(
+            dynamic_id=post["id"], owner_user_id=owner, author_type="user", author_id=owner, content="私有评论"
+        )
+        assert ok
+        identifiers.append(comment["id"])
+
+    with db_manager.open_sql_session() as db:
+        engine = db.get_bind()
+    queries = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set()) == ("global", {})
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert not any("dynamic_comments" in query for query in queries)
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "allowed", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, identifiers[0]).status = "deleted"
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "unavailable", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        root = db.get(DynamicPost, post["id"])
+        root.visibility, root.owner_user_id = "private", second
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == ("access_revoked", {})
+    assert dynamics.read_memory_permissions(second, "other", post["id"], set(identifiers)) == ("access_revoked", {})

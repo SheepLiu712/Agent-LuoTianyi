@@ -7,6 +7,7 @@ from uuid import UUID
 
 import src.domain.agent as d
 from src.agent.context import InteractionContext
+from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
 from src.agent.handlers.action.router import ActionHandler, ActionRouter
 from src.agent.handlers.stimulus.router import StimulusHandler, StimulusRouter
 from src.agent.proactive_timer import ProactivePolicy, ProactiveTimer
@@ -30,6 +31,7 @@ class Agent:
     __slots__ = (
         "_omni_factory",
         "_omni_prompt",
+        "_call_memory",
         "_narrative",
         "_character_id",
         "_accepting",
@@ -47,6 +49,7 @@ class Agent:
         omni_factory: OmniSessionFactory | None = None,
         narrative: CharacterNarrative | None = None,
         omni_prompt: CallSessionPrompt | None = None,
+        call_memory: LookupCallMemoryHandler | None = None,
         stimulus_router: StimulusRouter[StimulusHandler] | None = None,
         action_router: ActionRouter[ActionHandler] | None = None,
     ) -> None:
@@ -55,6 +58,7 @@ class Agent:
             raise ValueError("Agent requires a nonblank character_id")
         self._omni_factory = omni_factory
         self._omni_prompt = omni_prompt
+        self._call_memory = call_memory
         self._narrative = narrative
         self._character_id = character_id
         self._accepting = True
@@ -94,12 +98,20 @@ class Agent:
             raise ValueError("invalid omni interaction identity")
         if self._omni_factory is None or self._narrative is None or self._omni_prompt is None:
             raise RuntimeError("omni session factory is unavailable")
+        memories = await self._verified_call_memories(context)
         return await self._omni_factory.open(
             call_id,
-            self._omni_prompt.render(context, self._narrative),
+            self._omni_prompt.render(context, self._narrative, memories=memories),
             remaining_setup_time=remaining_setup_time,
             on_session_created=on_session_created,
         )
+
+    async def _verified_call_memories(self, context: InteractionContext) -> list[str]:
+        if not context.call_memory.snapshot():
+            return []
+        if self._call_memory is None:
+            raise RuntimeError("未配置通话记忆复核")
+        return await self._call_memory.reverify(context)
 
     async def handle_stimulus(
         self,

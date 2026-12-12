@@ -3,15 +3,13 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from support.context_support import entry
-from support.maintenance import make_maintenance
+from support.context_support import entry, make_context_factory
+from support.maintenance import ProfileMemory, make_maintenance
 from support.skill_support import invocation
 
-from src.agent.context import ContextFactory, ConversationCompaction, ConversationMode, ConversationSummary
+from src.agent.context import ConversationCompaction, ConversationMode, ConversationSummary
 from src.agent.skills.cognitive_maintenance import MaintenanceRequest
 from src.domain.agent.maintenance import (
-    MaintenanceCandidate,
-    MaintenanceMemoryType,
     MaintenanceReason,
     MaintenanceStatus,
 )
@@ -39,31 +37,21 @@ def database(tmp_path):
     engine.dispose()
 
 
-class RecordingMemory:
-    def __init__(self, *, fail_first_write: bool = False, append_during_first_write=None) -> None:
-        self.fail_first_write = fail_first_write
-        self.append_during_first_write = append_during_first_write
-        self.extracts: list[str] = []
-        self.writes: list[tuple[str, tuple[MaintenanceCandidate, ...]]] = []
-        self.profile_inputs: list[list[str]] = []
+class RecordingMemory(ProfileMemory):
+    def __init__(self, *, fail_first_commit=False, append_during_first_commit=None):
+        proposal = "新画像" if fail_first_commit or append_during_first_commit else None
+        super().__init__(proposal=proposal, failures=int(fail_first_commit))
+        self.append_during_first_commit = append_during_first_commit
 
-    async def extract_maintenance_candidates(self, *, history, current_dialogue):
-        self.extracts.append(current_dialogue)
-        return (MaintenanceCandidate(MaintenanceMemoryType.USER_FACT, current_dialogue),)
+    @property
+    def dialogues(self):
+        return ["\n".join(history.recent_conversation) for history in self.profile_inputs]
 
-    async def write_maintenance_candidates(self, *, user_id, maintenance_id, candidates):
-        if self.append_during_first_write is not None:
-            append = self.append_during_first_write
-            self.append_during_first_write = None
+    async def commit_user_profile(self, access, proposal):
+        if self.append_during_first_commit is not None:
+            append, self.append_during_first_commit = self.append_during_first_commit, None
             await append()
-        if self.fail_first_write:
-            self.fail_first_write = False
-            raise RuntimeError("projection failed")
-        self.writes.append((maintenance_id, candidates))
-
-    async def propose_user_profile(self, *, history, current_profile):
-        self.profile_inputs.append(history["recent_conversation"])
-        return None
+        return await super().commit_user_profile(access, proposal)
 
 
 class PrefixCompaction:
@@ -100,11 +88,11 @@ class AppendingPrefixCompaction(PrefixCompaction):
 
 
 def skill(memory):
-    return make_maintenance(memories={"luotianyi": memory}, compaction=PrefixCompaction())
+    return make_maintenance(memory=memory, compaction=PrefixCompaction())
 
 
 async def context_with(database, numbers):
-    context = await ContextFactory(character_id="luotianyi", database=database).create(
+    context = await make_context_factory(character_id="luotianyi", database=database).create(
         "interaction", mode=ConversationMode.CHAT, user_id="u"
     )
     await context.conversation.append(tuple(entry(number) for number in numbers))
@@ -131,8 +119,8 @@ async def test_second_short_interaction_covers_history_but_maintains_only_new_en
     assert second_report.new_progress == "4"
     assert second_report.covered_entry_ids == ("1", "2", "3", "4")
     assert second_report.maintained_entry_ids == ("3", "4")
-    assert memory.extracts[-1] == "user: 消息3\nuser: 消息4"
-    assert memory.profile_inputs[-1] == ["user: 消息3", "user: 消息4"]
+    assert memory.dialogues[-1] == "user: 消息3\nuser: 消息4"
+    assert memory.profile_inputs[-1].recent_conversation == ("user: 消息3", "user: 消息4")
     await second.close()
 
 
@@ -156,7 +144,7 @@ async def test_threshold_compacts_prefix_after_marker_without_reextracting_histo
     assert threshold.covered_entry_ids == tuple(str(index) for index in range(1, 32))
     assert threshold.maintained_entry_ids == ()
     assert threshold.new_progress == "60"
-    assert len(memory.extracts) == 1
+    assert len(memory.dialogues) == 1
     snapshot = resumed.conversation.read()
     assert snapshot.summary == ConversationSummary("压缩总结")
     assert tuple(item.entry_id for item in snapshot.entries) == tuple(str(index) for index in range(32, 62))
@@ -167,7 +155,7 @@ async def test_threshold_compacts_prefix_after_marker_without_reextracting_histo
     assert final.status is MaintenanceStatus.COMPLETED
     assert final.new_progress == "61"
     assert final.maintained_entry_ids == ("61",)
-    assert memory.extracts[-1] == "user: 消息61"
+    assert memory.dialogues[-1] == "user: 消息61"
     await resumed.close()
 
 
@@ -208,18 +196,18 @@ async def test_ending_maintains_long_snapshot_through_tail(database):
     assert report.status is MaintenanceStatus.COMPLETED
     assert report.new_progress == "61"
     assert await context.conversation.read_maintenance_progress() == "61"
-    assert len(memory.extracts) == 2
-    assert "消息31" in memory.extracts[0]
-    assert "消息32" in memory.extracts[1]
-    assert "消息61" in memory.extracts[1]
+    assert len(memory.dialogues) == 2
+    assert "消息31" in memory.dialogues[0]
+    assert "消息32" in memory.dialogues[1]
+    assert "消息61" in memory.dialogues[1]
     await context.close()
 
 
 @pytest.mark.asyncio
 async def test_ending_resumes_frozen_batch_then_maintains_next_interaction_tail(database):
-    memory = RecordingMemory(fail_first_write=True)
+    memory = RecordingMemory(fail_first_commit=True)
     first = await context_with(database, (1, 2))
-    with pytest.raises(RuntimeError, match="projection failed"):
+    with pytest.raises(RuntimeError, match="profile commit unavailable"):
         await skill(memory).maintain(
             invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=first)
         )
@@ -233,10 +221,10 @@ async def test_ending_resumes_frozen_batch_then_maintains_next_interaction_tail(
     assert report.status is MaintenanceStatus.COMPLETED
     assert report.new_progress == "4"
     assert await second.conversation.read_maintenance_progress() == "4"
-    assert len(memory.extracts) == 2
-    assert memory.extracts == ["user: 消息1\nuser: 消息2", "user: 消息3\nuser: 消息4"]
-    assert len(memory.writes) == 2
-    assert memory.writes[0][0] != memory.writes[1][0]
+    assert len(memory.dialogues) == 2
+    assert memory.dialogues == ["user: 消息1\nuser: 消息2", "user: 消息3\nuser: 消息4"]
+    assert len(memory.commits) == 3
+    assert memory.commits[0] == memory.commits[1]
     await second.close()
 
 
@@ -247,14 +235,14 @@ async def test_ending_uses_fixed_snapshot_boundary_when_new_entries_arrive(datab
     async def append_late_entry():
         await context.conversation.append((entry(62),))
 
-    memory = RecordingMemory(append_during_first_write=append_late_entry)
+    memory = RecordingMemory(append_during_first_commit=append_late_entry)
     report = await skill(memory).maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=context)
     )
 
     assert report.new_progress == "61"
     assert await context.conversation.read_maintenance_progress() == "61"
-    assert "消息62" not in "\n".join(memory.extracts)
+    assert "消息62" not in "\n".join(memory.dialogues)
     assert context.conversation.read().entries[-1].entry_id == "62"
     await context.close()
 
@@ -268,7 +256,7 @@ async def test_ending_compaction_freezes_model_input_and_defers_late_entries(dat
 
     compaction = AppendingPrefixCompaction(append_late_entries)
     memory = RecordingMemory()
-    maintenance = make_maintenance(memories={"luotianyi": memory}, compaction=compaction)
+    maintenance = make_maintenance(memory=memory, compaction=compaction)
 
     initial = await maintenance.maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=context)
@@ -281,8 +269,7 @@ async def test_ending_compaction_freezes_model_input_and_defers_late_entries(dat
     assert await context.conversation.read_maintenance_progress() == "61"
     assert len(compaction.calls) == 1
     assert tuple(item.entry_id for item in compaction.calls[0].entries) == tuple(str(number) for number in range(1, 62))
-    assert all("消息62" not in dialogue for dialogue in memory.extracts)
-    assert all("消息62" not in "\n".join(lines) for lines in memory.profile_inputs)
+    assert all("消息62" not in dialogue for dialogue in memory.dialogues)
 
     resumed = await maintenance.maintain(
         invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=context)
@@ -292,7 +279,7 @@ async def test_ending_compaction_freezes_model_input_and_defers_late_entries(dat
     assert resumed.previous_progress == "61"
     assert resumed.new_progress == "92"
     assert await context.conversation.read_maintenance_progress() == "92"
-    assert memory.extracts[-1].endswith("消息92")
+    assert memory.dialogues[-1].endswith("消息92")
     await context.close()
 
 
@@ -313,7 +300,6 @@ async def test_empty_ending_boundary_does_not_absorb_entries_appended_before_bat
 
     assert first.status is MaintenanceStatus.SKIPPED
     assert first.new_progress is None
-    assert memory.extracts == []
     assert memory.profile_inputs == []
     assert await context.conversation.read_maintenance_progress() is None
 
@@ -324,7 +310,7 @@ async def test_empty_ending_boundary_does_not_absorb_entries_appended_before_bat
 
     assert second.status is MaintenanceStatus.COMPLETED
     assert second.new_progress == "2"
-    assert memory.extracts == ["user: 消息1\nuser: 消息2"]
+    assert memory.dialogues == ["user: 消息1\nuser: 消息2"]
     await context.close()
 
 
@@ -332,8 +318,8 @@ async def test_empty_ending_boundary_does_not_absorb_entries_appended_before_bat
 async def test_empty_ending_boundary_does_not_resume_an_existing_frozen_batch(database):
     empty = await context_with(database, ())
     failed = await context_with(database, (1, 2))
-    with pytest.raises(RuntimeError, match="projection failed"):
-        await skill(RecordingMemory(fail_first_write=True)).maintain(
+    with pytest.raises(RuntimeError, match="profile commit unavailable"):
+        await skill(RecordingMemory(fail_first_commit=True)).maintain(
             invocation(), request=MaintenanceRequest(reason=MaintenanceReason.INTERACTION_ENDING, context=failed)
         )
     await failed.close()
@@ -345,9 +331,8 @@ async def test_empty_ending_boundary_does_not_resume_an_existing_frozen_batch(da
 
     assert report.status is MaintenanceStatus.SKIPPED
     assert report.new_progress is None
-    assert memory.extracts == []
     assert memory.profile_inputs == []
-    assert memory.writes == []
+    assert memory.commits == []
     assert await empty.conversation.read_maintenance_progress() is None
     await empty.close()
 
@@ -374,7 +359,6 @@ async def test_missing_ending_boundary_conflicts_without_processing_current_tail
 
     assert report.status is MaintenanceStatus.CONFLICT
     assert report.new_progress is None
-    assert memory.extracts == []
     assert memory.profile_inputs == []
     assert await concurrent.conversation.read_maintenance_progress() is None
     await context.close()

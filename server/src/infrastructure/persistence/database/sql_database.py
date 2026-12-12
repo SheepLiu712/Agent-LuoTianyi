@@ -161,6 +161,21 @@ class ChatSubmission(Base):
     fingerprint = Column(String, nullable=False)
 
 
+class ChatRound(Base):
+    """聊天轮次及其正式材料，结束后即为记忆写入的冻结输入。"""
+
+    __tablename__ = "chat_rounds"
+    round_id = Column(String, primary_key=True)
+    character_id = Column(String, nullable=False)
+    user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
+    kind = Column(String, nullable=False)
+    status = Column(String, nullable=False)
+    memory_write_state = Column(String, nullable=False)
+    occurred_at = Column(String, nullable=False)
+    materials_json = Column(Text, nullable=False)
+    __table_args__ = (Index("ix_chat_rounds_recovery", "character_id", "memory_write_state", "user_id"),)
+
+
 class ConversationContext(Base):
     __tablename__ = "conversation_contexts"
 
@@ -624,7 +639,7 @@ SessionLocal = None
 engine = None
 
 
-def init_sql_db(db_folder: str = None, db_file: str = None):
+def init_sql_db(db_folder: str = None, db_file: str = None) -> sessionmaker:
     """Initialize database tables"""
     global engine, SessionLocal
     DATABASE_URL = f"sqlite:///{os.path.join(db_folder, db_file)}"
@@ -662,7 +677,7 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
     # Additive tables must also be created for existing schema-1 installations.
     # 契约版本未变时仍要为既有库补加列；只跑本项加列迁移，避免重放其它一次性升级。
     _migrate_conversation_index_schema(engine)
-    # Agreement tables are additive to schema 1; old dev installations may not have them yet.
+    # 既有 schema 1 数据库也需要补建新增表。
     Base.metadata.create_all(
         bind=engine,
         tables=[
@@ -673,6 +688,7 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
             ChatHistoryState.__table__,
             ChatHistoryMessage.__table__,
             ChatSubmission.__table__,
+            ChatRound.__table__,
         ],
     )
     with engine.begin() as connection:
@@ -680,6 +696,7 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
     from src.infrastructure.persistence.chat_history import migrate_chat_history
 
     migrate_chat_history(SessionLocal)
+    return SessionLocal
 
 
 def _migrate_sqlite_schema(db_engine: Engine) -> None:

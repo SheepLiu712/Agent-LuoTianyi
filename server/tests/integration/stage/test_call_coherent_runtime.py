@@ -4,38 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+from datetime import datetime, timezone
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
+from support.aliyun_realtime_speech import FakeAliyunWebSocket
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
+from support.call_omni import factory, send_reply, wait_opening_ready
 from support.call_output import output_sink
 from support.call_protocol import ProtocolDriver, StageOutputDriver
-from support.call_omni import factory, send_reply, wait_opening_ready
-from support.aliyun_realtime_speech import FakeAliyunWebSocket
 from support.stage_lifecycle import wait_call_finished
 from support.stage_manager import make_stage_manager
 
 import src.agent.skills.expression.speaking.backend as speaking_backend
 import src.domain.agent as d
-from src.adapter.websocket.call_v1._audio_codec import BinaryAudioFrameCodec
 from src.adapter.websocket.chat import WebSocketAdapter
+from src.agent.skills.contracts import SkillInvocation
 from src.agent_runtime import agent_runtime as runtime_module
-from src.domain.call import CallAudioSemantic, CallEndReason, CallState
-from src.infrastructure.models.realtime_speech import (
-    SpeechStarted,
-    SpeechStopped,
-    TranscriptUpdated,
-    TurnCompleted,
-)
+from src.domain.call import CallEndReason, CallState
 from src.infrastructure.observability.call_metrics import CallMetrics
+from src.infrastructure.persistence.chat_rounds import FormalRoundMessage, FrozenRoundWrite
 from src.infrastructure.persistence.database import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import Conversation, User
 from src.stage import CallStage
@@ -78,10 +72,7 @@ def _completed(call_id, seq, stream):
 @pytest.mark.asyncio
 async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_call(monkeypatch, tmp_path):
     """Exercise production components; only paid/provider/vector/TTS ports are deterministic fakes."""
-    vector = DeterministicVectorStore()
     tts = DeterministicCallTTSModule()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config: tts)
 
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "coherent.sqlite"})
@@ -95,11 +86,25 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
             )
         )
         sql.commit()
-    llm = DeterministicLLMService()
+    llm = DeterministicLLMService(
+        {"available_embeddings": {"test": {"model": "test"}}, "available_rerankers": {"test": {}}}
+    )
+    config = runtime_config(tmp_path)
+    config["chat_memory"] = {
+        "index_directory": str(tmp_path / "chat-memory"),
+        "public_aliases_file": "config/public_term_aliases.json",
+        "song_database": {"db_folder": str(tmp_path), "db_file": "songs.sqlite"},
+        "index": {"dimensions": 2, "vector_collection": "call-coherent"},
+        "embedding": {"name": "test"},
+        "rerank": {"name": "test"},
+        "search": {},
+        "max_candidates": 3,
+        "budget": {"max_items": 10, "max_tokens": 16000},
+    }
     socket = FakeAliyunWebSocket()
     provider_factory = factory(socket)
     runtime = runtime_module.AgentRuntime(
-        runtime_config(tmp_path),
+        config,
         llm,
         database,
         media_resolver=NoopMediaResolver(),
@@ -163,6 +168,19 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
     binding.bind(stage=stage, session=session)
 
     try:
+        now = datetime.now(timezone.utc)
+        written = await runtime.skills.memory_write.write_round(
+            SkillInvocation("luotianyi", "user", "seed-chat", d.CancellationToken()),
+            FrozenRoundWrite(
+                "seed-chat",
+                "luotianyi",
+                "user",
+                "chat_round",
+                "interrupted",
+                now,
+                (FormalRoundMessage("seed-message", "user", "user", "用户喜欢音乐", now),),
+            ),
+        )
         await stage.start()
         await _eventually(lambda: stage.state is CallState.ACTIVE)
         await wait_opening_ready(stage, socket)
@@ -193,8 +211,11 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
         await socket.server_event({"type": "response.done", "response": {"id": "lookup", "status": "completed"}})
         await _eventually(lambda: "memory-1" in stage._tool_results)
         call_memory = stage.context.call_memory
-        assert tuple(item.content for item in call_memory.snapshot()) == ("用户喜欢音乐",)
-        assert len(vector.searches) == 1
+        assert tuple(item.content_ref.node_id for item in call_memory.snapshot()) == written.memory_ids
+        tool_result = next(
+            item["item"]["output"] for item in socket.sent if item.get("item", {}).get("call_id") == "memory-1"
+        )
+        assert json.loads(tool_result)["hits"] == [{"memory_id": written.memory_ids[0], "content": "用户喜欢音乐"}]
         await send_reply(
             socket, response_id="answer", text="我记得你喜欢音乐，我们继续聊吧。未播第二句。", item_id=None, done=False
         )

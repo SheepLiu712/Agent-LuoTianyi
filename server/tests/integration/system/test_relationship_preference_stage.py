@@ -5,12 +5,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from support.chat_connection import StubChatConnection
+from support.context_support import make_context_factory
 from support.stage_manager import make_stage_manager
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.agent import Agent
-from src.agent.context import ContextFactory
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.relationship import NewRelationshipProposeHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
@@ -24,7 +24,7 @@ class ConversationService:
     def __init__(self) -> None:
         self.preferences = {"relationship": "旧关系", "speaking_style": "温柔"}
 
-    def get_user_description(self, user_id: str) -> str:
+    def read_profile_description(self, user_id: str) -> str:
         assert user_id == "user-1"
         return "用户画像"
 
@@ -70,7 +70,7 @@ def make_runtime():
     manager = make_stage_manager(
         get_agent=get_agent,
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda character_id: ContextFactory(character_id=character_id, database=conversation),
+        get_context_factory=lambda character_id: make_context_factory(character_id=character_id, database=conversation),
         config={"offline_timeout": 10},
     )
     database = SimpleNamespace(

@@ -18,6 +18,7 @@ env:
   PYTHONUTF8: '1'
   # 仅满足配置解析，不授予任何真实服务权限。
   QWEN_API_KEY: offline-test-key
+  BAILIAN_DECISION_ENDPOINT: https://offline.invalid/compatible-mode/v1/systemone
   SILICONFLOW_API_KEY: offline-test-key
   AMAP_KEY: offline-test-key
   JWT_SECRET: offline-ci-secret-not-for-production

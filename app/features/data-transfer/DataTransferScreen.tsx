@@ -1,15 +1,15 @@
 import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
 import { SettingsHeader } from '../../shared/ui/SettingsHeader';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AppTheme } from '../../shared/ui/theme';
 import { usePageNotices } from '../../shell/notices/AppNotices';
 import type { AccountSession } from '../account/credentials';
 import {
   commitImport, DataTransferError, downloadBackup, downloadExport, pickImportFile, previewImport, shareTransferFile,
-  type ExportFormat, type ImportExtraction, type ImportMode, type ImportPreview, type ImportResult,
-  type SourceFormat, type TransferCounts, type TransferScope,
+  type ExportFormat, type ImportMode, type ImportPreview, type ImportResult,
+  type TransferCounts, type TransferScope,
 } from './dataTransferApi';
 
 const SCOPE_LABELS: Record<TransferScope, string> = { all: '全部', chat: '聊天', memory: '记忆' };
@@ -19,9 +19,6 @@ const SCOPE_CONTENT: Record<TransferScope, string> = {
   memory: '长期记忆、画像与聊天偏好',
 };
 const EXPORT_LABELS: Record<ExportFormat, string> = { zip: 'ZIP 恢复包', markdown: 'Markdown', txt: 'TXT' };
-const SOURCE_LABELS: Record<SourceFormat, string> = {
-  auto: '自动识别', native: '本项目 ZIP', chatgpt: 'ChatGPT', sillytavern: 'SillyTavern', generic: '通用 JSON',
-};
 
 const OPERATION_LABELS = {
   export: '正在导出文件…', preview: '正在选择或预览文件…', commit: '正在导入并恢复聊天…',
@@ -31,7 +28,6 @@ type Operation = keyof typeof OPERATION_LABELS;
 
 interface Props {
   session: AccountSession;
-  characterId: string;
   theme: AppTheme;
   onClose(): void;
   pauseChat(): boolean;
@@ -118,38 +114,24 @@ function countsText(counts: TransferCounts) {
   return `聊天 ${counts.conversations} 条，长期记忆 ${counts.memories} 条${media}`;
 }
 
-function extractionText(extraction: ImportExtraction) {
-  switch (extraction.status) {
-    case 'not_requested': return '本次未请求提取长期记忆。';
-    case 'succeeded': return `已提取 ${extraction.memories} 条长期记忆。`;
-    case 'failed': return `长期记忆提取失败。聊天导入结果见上方。${extraction.error ? `\n${extraction.error}` : ''}`;
-    case 'unavailable': return '此服务器当前无法提取长期记忆。聊天导入结果见上方。';
-  }
-}
-
-export function DataTransferScreen({ session, characterId, theme, onClose, pauseChat, resumeChat }: Props) {
+export function DataTransferScreen({ session, theme, onClose, pauseChat, resumeChat }: Props) {
   const insets = useSafeAreaInsets();
   const showNotice = usePageNotices('data-transfer');
   const [tab, setTab] = useState<'export' | 'import'>('export');
   const [exportScope, setExportScope] = useState<TransferScope>('all');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
   const [importScope, setImportScope] = useState<TransferScope>('all');
-  const [source, setSource] = useState<SourceFormat>('auto');
   const [preview, setPreview] = useState<{ fileName: string; data: ImportPreview }>();
-  const [extractMemories, setExtractMemories] = useState(false);
+  const [recovery, setRecovery] = useState<Pick<ImportPreview, 'preview_id' | 'scope'>>();
   const [result, setResult] = useState<ImportResult>();
-  const [retryPreviewId, setRetryPreviewId] = useState<string>();
   const [failureBackupId, setFailureBackupId] = useState<string>();
   const [operation, setOperation] = useState<Operation>();
   const [needsReconnect, setNeedsReconnect] = useState(false);
   const operationRef = useRef<Operation | 'confirm' | undefined>(undefined);
   const busy = operation !== undefined;
-  const externalSource = source !== 'auto' && source !== 'native';
-  const externalPreview = preview && preview.data.source_format !== 'native';
   const body = [styles.body, { color: theme.textSoft }];
   const imported = result?.imported ?? { conversations: 0, memories: 0, media: 0 };
   const skipped = result?.skipped ?? { conversations: 0, memories: 0, media: 0 };
-  const extraction = result?.extraction ?? { status: 'not_requested' as const, memories: 0 };
 
   const goBack = useCallback(() => {
     if (!operationRef.current) onClose();
@@ -160,11 +142,6 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
     return () => subscription.remove();
   }, [goBack]);
 
-  function resetPreview() {
-    setPreview(undefined);
-    setExtractMemories(false);
-  }
-
   async function run(kind: Operation, task: () => Promise<void>) {
     if (operationRef.current) return;
     operationRef.current = kind;
@@ -172,6 +149,12 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
     try {
       await task();
     } catch (error) {
+      if (error instanceof DataTransferError && error.pending) {
+        setRecovery(error.pending);
+        setResult(error.pending);
+        setTab('import');
+        return;
+      }
       const message = error instanceof DataTransferError ? error.message : '操作未完成，请检查网络或文件权限后重试。';
       const uncertain = kind === 'commit' && (!(error instanceof DataTransferError) || !error.status || error.status >= 500);
       if (error instanceof DataTransferError && error.backupId) setFailureBackupId(error.backupId);
@@ -211,6 +194,8 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
     }
   }
 
+  const indexPending = result?.committed === true && result.failed_phase === 'index';
+
   function exportData() {
     void run('export', async () => {
       const file = await withChatPaused(() => downloadExport(session, exportScope, exportFormat));
@@ -222,32 +207,26 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
     void run('preview', async () => {
       const file = await pickImportFile();
       if (!file) return;
-      resetPreview();
-      const data = await previewImport(session, file, source, externalSource ? 'chat' : importScope, characterId);
+      setPreview(undefined);
+      const data = await previewImport(session, file, importScope);
       setPreview({ fileName: file.name, data });
     });
   }
 
   function submit(mode: ImportMode, confirmed: boolean) {
-    if (!preview) return;
-    const { data } = preview;
+    const data = recovery ?? preview?.data;
+    if (!data) return;
     void run('commit', async () => {
       const committed = await withChatPaused(
-        () => commitImport(session, data.preview_id, mode, confirmed, Boolean(externalPreview && extractMemories)),
-        value => value.committed && data.scope !== 'memory',
+        () => commitImport(session, data.preview_id, mode, confirmed),
+        value => value.committed && data.scope !== 'memory' && (recovery ? value.success : !indexPending),
         data.scope !== 'memory',
       );
       setResult(committed);
-      setRetryPreviewId(committed.committed ? data.preview_id : undefined);
-      if (committed.success) resetPreview();
-    });
-  }
-
-  function retryExtraction() {
-    if (!retryPreviewId) return;
-    void run('commit', async () => {
-      const retried = await withChatPaused(() => commitImport(session, retryPreviewId, 'merge', false, true));
-      setResult(retried);
+      if (committed.success) {
+        setPreview(undefined);
+        setRecovery(undefined);
+      }
     });
   }
 
@@ -287,7 +266,7 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
       </Card>}
       <Pressable accessibilityRole="button" accessibilityLabel="使用须知" onPress={() => showNotice({
         theme, title: '使用须知', position: 'center', blocking: true, dimmed: true,
-        message: '1. 上传与下载上限 1 GiB，解压后上限 2 GiB、4096 项。\n\n2. 导入和导出时请暂停聊天，过程中服务器可能断开聊天连接。\n\n3. 外部聊天默认只进入历史，开启提取长期记忆后才会调用模型提取。',
+        message: '1. 上传与下载上限 1 GiB，解压后上限 2 GiB、4096 项。\n\n2. 导入和导出时请暂停聊天，过程中服务器可能断开聊天连接。\n\n3. 请选择本软件导出的 ZIP 恢复包。',
       })} style={styles.usage}>
         <Text style={[styles.label, { color: theme.accentText }]}>使用须知</Text>
       </Pressable>
@@ -304,7 +283,7 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
       </View>
       {tab === 'export' && <Card theme={theme}>
         <Text style={body}>导出 {SCOPE_LABELS[exportScope]} · {EXPORT_LABELS[exportFormat]}。</Text>
-        <Action label="导出并打开系统分享" onPress={exportData} disabled={busy} theme={theme} tone="primary" />
+        <Action label="导出并打开系统分享" onPress={exportData} disabled={busy || indexPending} theme={theme} tone="primary" />
         <Disclosure title="导出高级设置" theme={theme} inline>
           <Choices label="导出范围" labels={SCOPE_LABELS} value={exportScope} onChange={setExportScope} disabled={busy} theme={theme} />
           <Choices label="保存格式" labels={EXPORT_LABELS} value={exportFormat} onChange={setExportFormat} disabled={busy} theme={theme} />
@@ -312,47 +291,33 @@ export function DataTransferScreen({ session, characterId, theme, onClose, pause
         </Disclosure>
       </Card>}
       {tab === 'import' && <Card theme={theme}>
-        <Text style={body}>{externalSource ? '外部文件导入纯文字聊天。' : `恢复 ${SCOPE_LABELS[importScope]}。`}</Text>
-        <Action label="选择文件并预览" onPress={chooseFile} disabled={busy} theme={theme} tone="primary" />
+        <Text style={body}>从 ZIP 恢复{SCOPE_LABELS[importScope]}。</Text>
+        <Action label="选择文件并预览" onPress={chooseFile} disabled={busy || indexPending} theme={theme} tone="primary" />
         <Disclosure title="导入高级设置" theme={theme} inline>
-          <Choices label="文件来源" labels={SOURCE_LABELS} value={source} onChange={value => { setSource(value); resetPreview(); }} disabled={busy} theme={theme} />
-          {externalSource ? <Text style={body}>外部文件导入纯文字聊天。</Text> :
-            <Choices label="导入范围" labels={SCOPE_LABELS} value={importScope} onChange={value => { setImportScope(value); resetPreview(); }} disabled={busy} theme={theme} />}
-          <Text style={body}>请选择恢复 ZIP、ChatGPT 的 conversations.json、SillyTavern 的 JSONL 或通用 JSON。上传上限 1 GiB，ZIP 展开上限 2 GiB。</Text>
+          <Choices label="导入范围" labels={SCOPE_LABELS} value={importScope} disabled={busy || indexPending}
+            onChange={value => { setImportScope(value); setPreview(undefined); }} theme={theme} />
         </Disclosure>
-        {preview && <View style={[styles.preview, { backgroundColor: theme.surfaceAlt }]}>
+        {preview && !indexPending && <View style={[styles.preview, { backgroundColor: theme.surfaceAlt }]}>
           <Text accessibilityRole="header" style={[styles.label, { color: theme.text }]}>导入预览</Text>
           <Text style={body} accessibilityLiveRegion="polite">
-            {`${preview.fileName}\n${SOURCE_LABELS[preview.data.source_format]} · ${SCOPE_LABELS[preview.data.scope]}\n${countsText(preview.data.counts)}`}
+            {`${preview.fileName}\n${SCOPE_LABELS[preview.data.scope]}\n${countsText(preview.data.counts)}`}
           </Text>
           {preview.data.warnings.map((warning, index) => <Text key={index} style={body}>• {warning}</Text>)}
-          {externalPreview && <View style={styles.group}>
-            <View style={styles.switchRow}>
-              <Text style={[styles.label, styles.flexText, { color: theme.text }]}>提取长期记忆</Text>
-              <Switch accessibilityLabel="提取长期记忆" disabled={busy} value={extractMemories} onValueChange={setExtractMemories} />
-            </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="记忆提取说明" onPress={() => showNotice({
-              theme, title: '记忆提取说明', position: 'center', blocking: true,
-              message: '外部聊天默认仅进入历史。开启后，服务器会调用模型提取本批记录中的用户事实；外部助手不会被视为当前角色。模型提取失败不会撤销已导入的聊天。',
-            })}><Text style={[styles.body, { color: theme.accentText }]}>记忆提取说明</Text></Pressable>
-          </View>}
           <Action label="合并去重" onPress={() => submit('merge', false)} disabled={busy} theme={theme} tone="primary" />
           <Action label="备份后替换" onPress={confirmReplace} disabled={busy} theme={theme} tone="danger" />
         </View>}
       </Card>}
-      {tab === 'import' && result && <Card title={result.success ? '导入完成' : '导入未完成'} theme={theme}>
-        {!result.success && <Text style={body} accessibilityLiveRegion="polite">导入未完成，请查看详细信息后重试。</Text>}
-        {extraction.status === 'succeeded' && <Text style={body}>{`已提取 ${extraction.memories} 条长期记忆。`}</Text>}
-        {(extraction.status === 'failed' || extraction.status === 'unavailable') &&
-          <Text style={body}>长期记忆提取失败，可重试；已导入的聊天保留。</Text>}
-        {retryPreviewId && (extraction.status === 'failed' || extraction.status === 'unavailable') &&
-          <Action label="重试记忆提取" disabled={busy} theme={theme} onPress={retryExtraction} />}
+      {tab === 'import' && result && <Card
+        title={result.success ? '导入完成' : indexPending ? '数据已提交，索引恢复未完成' : '导入未完成'}
+        theme={theme}>
+        {!result.committed && <Text style={body} accessibilityLiveRegion="polite">数据尚未提交，请查看详细信息。</Text>}
+        {indexPending && <Action label="继续恢复索引" disabled={busy} theme={theme}
+          onPress={() => submit('merge', false)} tone="primary" />}
         {result.backup_id && <Action label="下载替换前的恢复备份" disabled={busy} theme={theme} onPress={() => {
           if (result.backup_id) saveBackup(result.backup_id);
         }} />}
         {Boolean(result.warnings?.length) && <Text style={body}>有提示，请查看详细信息。</Text>}
         <Disclosure title="详细信息" theme={theme}>
-          <Text style={body}>{extractionText(extraction)}</Text>
           {result.error && <Text style={body}>{result.error}</Text>}
           {result.rollback_error && <Text style={body}>恢复提示：{result.rollback_error}</Text>}
           <Text style={body}>{`导入 ${countsText(imported)}\n跳过 ${countsText(skipped)}`}</Text>
@@ -384,7 +349,6 @@ const styles = StyleSheet.create({
   buttonText: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
   preview: { borderRadius: 8, padding: 12, gap: 12 },
   progress: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 8 },
-  switchRow: { flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 8 },
   inlineDisclosureHeader: { paddingHorizontal: 0 },
   disclosureHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
 });

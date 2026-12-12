@@ -16,6 +16,7 @@ from src.application.user.agreement_service import AgreementService, prepare_agr
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
 from src.application.user.registration_service import RegistrationService
 from src.domain.stage import StageState
+from src.infrastructure.config.memory_cutover import require_chat_memory
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver, PermanentMediaStore, create_media_resolver
 from src.infrastructure.media.legacy_image import LegacyImageReader
@@ -86,6 +87,8 @@ class ServerRuntime:
         observability: ObservabilityService | None = None,
         host_context: ServerHostContext | None = None,
     ) -> ServerRuntime:
+        agent_config = require_chat_memory(config)
+        SkillsConfig.reject_legacy_summary(config)
         owns_observability = observability is None
         database_manager: DatabaseManager | None = None
         media_resolver: MediaResolver | None = None
@@ -159,8 +162,6 @@ class ServerRuntime:
                 else QwenOmniSessionFactory(None)
             )
             # 5. 初始化 Agent 运行时
-            SkillsConfig.reject_legacy_summary(config)
-            agent_config = dict(config.get("agent_runtime", {}))
             agent_runtime = AgentRuntime(
                 agent_config,
                 llm_service,
@@ -172,6 +173,7 @@ class ServerRuntime:
             # 7. 初始化箱庭世界运行时，并显式注入它需要的角色能力端口。
             world = WorldRuntime(
                 config.get("world", {}),
+                song_database=agent_config["chat_memory"]["song_database"],
                 singing_backend=agent_runtime.singing_backend,
             )
 
@@ -211,7 +213,6 @@ class ServerRuntime:
                 database_manager.call_sessions is None
                 or database_manager.call_maintenance_batches is None
                 or database_manager.conversation_service is None
-                or database_manager.memory_store is None
                 or database_manager.user_store is None
             ):
                 raise RuntimeError("Call runtime persistence dependencies are required")
@@ -255,9 +256,8 @@ class ServerRuntime:
             runtime.user_reset_service = UserResetService(
                 interactions=runtime.stage_manager,
                 conversation_service=database_manager.conversation_service,
-                memory_store=database_manager.memory_store,
+                memory_store=agent_runtime.memory_store,
                 user_store=database_manager.user_store,
-                vector_store=agent_runtime.vector_store,
                 redis_buffer=database_manager.redis,
                 media_store=media_store,
                 call_sessions=database_manager.call_sessions,
@@ -267,23 +267,23 @@ class ServerRuntime:
             runtime.user_data_transfer_service = UserDataTransferService(
                 repository=transfer_repository,
                 projections=TransferProjections(
-                    agent_runtime.vector_store,
                     media_store,
                     runtime.media_resolver,
                     legacy_image_reader=LegacyImageReader(
                         database_manager.conversation_service, resolve_server_path("data/images"), media_store.max_bytes
                     ),
                 ),
-                vectors=agent_runtime.vector_store,
+                memory_store=agent_runtime.memory_store,
                 interactions=runtime.stage_manager,
                 redis=database_manager.redis,
                 workspace=TransferWorkspace(
                     resolve_server_path(config.get("database", {}).get("sql_db_folder", "data/database")) / "transfers"
                 ),
                 characters=agent_runtime.character_ids,
-                extract=agent_runtime.extract_imported_memories,
             )
             runtime._wire_dependencies()
+            # 正式轮次与已发布动态的待索引记录先于交互和调度恢复。
+            await agent_runtime.recover_pending_memory_writes()
             # No new call admission until all previous-runtime candidates converge.
             await runtime.stage_manager.initialize()
             await runtime.user_data_transfer_service.start()

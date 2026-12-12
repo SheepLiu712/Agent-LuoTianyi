@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from support.call_protocol import bind_protocol_connection
 from support.call_session_repository import InMemoryCallSessionRepository
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSession, FakeRealtimeSpeechSessionFactory
 from support.stage_manager import make_call_adapter, make_stage_manager
 from support.stage_support import RecordingAgent, report
@@ -17,14 +18,13 @@ from src.adapter.websocket.call_v1._audio_codec import BinaryAudioFrameCodec, Wi
 from src.adapter.websocket.call_v1._binding import Binding
 from src.adapter.websocket.call_v1._protocol_translate import parse_message
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallAnswerDecision, CallEndingResult, CallState, CallSummarySource
 from src.domain.stage.lifecycle import StageEndReason
 
 
 class _ContextDatabase:
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -165,7 +165,9 @@ async def call():
     stages = make_stage_manager(
         get_agent=lambda _character: _CallAgent(),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _character: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _character: make_context_factory(
+            character_id="luotianyi", database=_ContextDatabase()
+        ),
         call_sessions=InMemoryCallSessionRepository(),
         realtime_speech_factory=speech,
         user_reset_fence=UserResetFence(),

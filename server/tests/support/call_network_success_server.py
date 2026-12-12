@@ -29,20 +29,22 @@ def _startup_phase(name: str) -> None:
 
 _startup_phase("module-entered")
 
-from fastapi import HTTPException  # noqa: E402
-
 import server_main  # noqa: E402
 import src.agent.skills.expression.speaking.backend as speaking_backend  # noqa: E402
 import src.agent_runtime.agent_runtime as agent_runtime_module  # noqa: E402
 import src.server_runtime as server_runtime_module  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
 from src.application.server_lifecycle import ServerLifecycle  # noqa: E402
 from src.domain.call import omni  # noqa: E402
 from src.infrastructure.models.realtime_speech import RealtimeSpeechConfig  # noqa: E402
+from src.infrastructure.persistence.song_knowledge import open_song_database  # noqa: E402
+
 from support.call_coherent_runtime import (  # noqa: E402
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
 )
+from support.dynamic_memory import PENDING_POST_ID, seed_pending_dynamic  # noqa: E402
+from support.offline_memory_models import EMBEDDING_DIMENSIONS, initialize_memory_before_seeding_history  # noqa: E402
 from support.realtime_speech import FakeRealtimeSpeechSession, FakeRealtimeSpeechSessionFactory  # noqa: E402
 
 _startup_phase("imports-complete")
@@ -136,7 +138,6 @@ def _runtime_config(root: Path) -> Path:
     resources = root / "resources"
     resources.mkdir(exist_ok=True)
     for name in (
-        "knowledge.db",
         "song_names.txt",
         "song_lyrics.txt",
         "lyrics.json",
@@ -150,10 +151,15 @@ def _runtime_config(root: Path) -> Path:
         (resources / name).mkdir(exist_ok=True)
     (resources / "songs" / "songs").mkdir(exist_ok=True)
     agent = config["agent_runtime"]
-    agent["skills"]["knowledge"]["song_database"] = {
+    agent["chat_memory"]["index_directory"] = str(root / "chat-memory")
+    agent["chat_memory"]["index"]["dimensions"] = EMBEDDING_DIMENSIONS
+    initialize_memory_before_seeding_history(config)
+    seed_pending_dynamic(root / "db/calls.sqlite")
+    agent["chat_memory"]["song_database"] = {
         "db_folder": str(resources),
         "db_file": "knowledge.db",
     }
+    open_song_database(agent["chat_memory"]["song_database"]).dispose()
     agent["skills"]["jargon_recognition"]["song_entity_linker"] = {
         "songname_file": str(resources / "song_names.txt"),
         "lyric_file": str(resources / "song_lyrics.txt"),
@@ -199,7 +205,11 @@ def _resolve_test_environment(value: object) -> None:
     if isinstance(value, dict):
         for key, child in tuple(value.items()):
             if isinstance(child, str) and child.startswith("$"):
-                value[key] = "offline-config-value"
+                value[key] = (
+                    "https://offline.invalid/compatible-mode/v1/systemone"
+                    if child == "$BAILIAN_DECISION_ENDPOINT"
+                    else "offline-config-value"
+                )
             else:
                 _resolve_test_environment(child)
     elif isinstance(value, list):
@@ -208,10 +218,6 @@ def _resolve_test_environment(value: object) -> None:
 
 
 def _install_external_seams() -> None:
-    vector = DeterministicVectorStore()
-    agent_runtime_module.init_vector_store = lambda _config: vector
-    agent_runtime_module.get_vector_store = lambda: vector
-    agent_runtime_module.clear_vector_store = lambda expected: expected is vector
     speaking_backend.init_tts_module = lambda _config: DeterministicCallTTSModule()
     server_runtime_module.LLMService = DeterministicLLMService
     server_runtime_module.QwenOmniSessionFactory = _DeterministicSpeechFactory
@@ -315,6 +321,11 @@ def main() -> None:  # noqa: C901 - production-loopback support exposes bounded 
         return {
             "call_transport_available": (runtime.call_transport_available if runtime is not None else False),
             "provider_audio": provider.evidence() if provider is not None else [],
+            "published_dynamic_memory_status": (
+                runtime.database_manager.dynamic_store.read_memory_status("post", PENDING_POST_ID)
+                if runtime is not None
+                else None
+            ),
         }
 
     @server_main.app.get("/test/call_state/{call_id}")

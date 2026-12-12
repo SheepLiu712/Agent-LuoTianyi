@@ -7,10 +7,10 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from support.retrieval import stub_retrieval
+from support.call_memory import pooled
+from support.context_support import make_context_factory
 
 from src.agent.context import (
-    ContextFactory,
     ConversationCompaction,
     ConversationEntry,
     ConversationMode,
@@ -47,8 +47,8 @@ def database(tmp_path):
     engine.dispose()
 
 
-def factory(database, **kwargs):
-    return ContextFactory(character_id="luotianyi", database=database, **kwargs)
+def factory(database):
+    return make_context_factory(character_id="luotianyi", database=database)
 
 
 def entry(number, content=None):
@@ -98,6 +98,7 @@ async def test_userless_context_never_accesses_database(database, monkeypatch):
         pytest.fail("world interaction accessed user database")
 
     monkeypatch.setattr(database, "get_user_description", forbidden)
+    monkeypatch.setattr(database.user_store, "read_profile_description", forbidden)
     monkeypatch.setattr(database, "get_conversation_context_state", forbidden)
     context = await factory(database).create("world", mode=ConversationMode.CHAT, user_id=None)
     assert context.conversation.read().entries == ()
@@ -153,7 +154,7 @@ async def test_history_round_trip_and_character_isolation(database):
     database._redis.delete("user_context:u:luotianyi")
     restored = await contexts.create("i", mode=ConversationMode.CHAT, user_id="u")
     assert restored.conversation.read().entries == entries
-    other = await ContextFactory(character_id="miku", database=database).create(
+    other = await make_context_factory(character_id="miku", database=database).create(
         "i", mode=ConversationMode.CHAT, user_id="u"
     )
     assert other.conversation.read().entries == ()
@@ -381,7 +382,7 @@ async def test_cancelled_creation_waits_and_closes_unclaimed_context(database, m
     from src.agent.context import InteractionContext
 
     started, proceed = threading.Event(), threading.Event()
-    original = database.get_user_description
+    original = database.user_store.read_profile_description
     closed = []
     close = InteractionContext.close
 
@@ -394,7 +395,7 @@ async def test_cancelled_creation_waits_and_closes_unclaimed_context(database, m
         assert proceed.wait(5)
         return original(*args)
 
-    monkeypatch.setattr(database, "get_user_description", load)
+    monkeypatch.setattr(database.user_store, "read_profile_description", load)
     monkeypatch.setattr(InteractionContext, "close", record_close)
     task = asyncio.create_task(factory(database).create("i", mode=ConversationMode.CHAT, user_id="u"))
     assert await asyncio.to_thread(started.wait, 5)
@@ -516,32 +517,18 @@ async def test_same_user_call_windows_are_independent_and_close_preserves_chat(d
 
 @pytest.mark.asyncio
 async def test_context_owns_call_memory_and_close_rejects_late_recall(database):
-    from types import SimpleNamespace
-
-    from src.agent.context.memory_pool import CallMemory
-
     contexts = factory(database)
     first = await contexts.create("a", mode=ConversationMode.CALL, user_id="u", requested_at=datetime(2026, 10, 10))
     second = await contexts.create("b", mode=ConversationMode.CALL, user_id="u", requested_at=datetime(2026, 10, 10))
     pool = first.call_memory
-    pool.remember(CallMemory("one", "private memory"))
+    pool.remember(pooled("one", "private memory"))
     assert second.call_memory.snapshot() == ()
     entered, release = asyncio.Event(), asyncio.Event()
 
-    class Memory:
-        async def search_memory_context_for_topic(self, user_id, queries):
-            entered.set()
-            await release.wait()
-            return SimpleNamespace(hits=(SimpleNamespace(rendered_text="late", memory_record_id="late"),))
-
-    skill = stub_retrieval({"luotianyi": Memory()})
-
     async def retrieve():
-        result = await skill.search(
-            SimpleNamespace(character_id="luotianyi", require_user_id=lambda: "u"),
-            query=SimpleNamespace(clues=("query",)),
-        )
-        pool.remember_hits(result.hits)
+        entered.set()
+        await release.wait()
+        pool.remember(pooled("late", "late private memory"))
 
     recall = asyncio.create_task(retrieve())
     await entered.wait()
@@ -708,8 +695,8 @@ async def test_cancelled_call_restores_same_chat_with_committed_history(database
         resumed._proactive_timer._expire(resumed._proactive_timer._generation)
         await _wait_for_agent_delivery(resumed, connection.websocket)
         assert any(item["type"] == "agent_message" for item in connection.websocket.events)
-        assert generation_calls["extract"]["conversation_history"].count(records[0].text) == 1
-        assert generation_calls["replier"]["conversation_history"].count(records[0].text) == 1
+        assert len(generation_calls) == 1
+        assert generation_calls[0]["conversation_history"].count(records[0].text) == 1
         assert all(provider.closed for provider in speech.sessions.values())
         assert len(speech.sessions) == 1
     finally:
@@ -740,7 +727,7 @@ def _reminder_agent():
             )
             return action_result(action)
 
-    composition, _, calls = pipeline(attempts=(), queries=())
+    composition, _, calls = pipeline(None, "[开心]好呀，我们继续聊。", choice=1)
     agent = Agent(
         character_id="luotianyi",
         stimulus_router=StimulusRouter(

@@ -78,7 +78,7 @@ async def test_sing_route_outputs_expression_audio_and_end():
 @pytest.mark.asyncio
 async def test_unavailable_segment_fails_with_empty_audio_terminal():
     singing = Singing(audio=None)
-    plan, context = sing_plan(expression=False)
+    plan, context = sing_plan(content="唱了《歌曲》")
     sink = Sink()
     report = await agent(singing).realize_action_plan(plan, context, sink)
     assert report.status is d.ExecutionStatus.FAILED
@@ -121,7 +121,7 @@ async def test_character_song_audio_and_learning_tasks_do_not_share_resources(mo
             self.requests = []
 
         def get_song_segment(self, song, segment):
-            return segment, self.audio
+            return self.audio
 
         def add_wished_song(self, song):
             self.requests.append(song)

@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from support.aliyun_realtime_speech import FakeAliyunConnector, FakeAliyunWebSocket
 from support.call_session_repository import InMemoryCallSessionRepository
+from support.context_support import make_context_factory
 from support.stage_manager import CallConversationStore
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
@@ -14,7 +15,6 @@ from websockets.http11 import Response
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.agent.facade import Agent
 from src.agent.handlers.action.call import AnswerCallHandler
 from src.agent.handlers.action.call_settlement import FinalizeCallHandler
@@ -36,7 +36,7 @@ from src.stage import StageManager
 class _ContextDatabase:
     """空用户资料/种子是存储端口替身；Context 与生命周期仍用真实实现。"""
 
-    def get_user_description(self, _user_id):
+    def read_profile_description(self, _user_id):
         return ""
 
     def get_user_preferences(self, _user_id):
@@ -104,7 +104,7 @@ async def test_model_ready_at_fifteen_seconds_uses_manager_total_budget(monkeypa
 
 
 def _manager_for(provider, loop, clock, began, setup_timeout):
-    maintenance = CognitiveMaintenanceSkill({}, llm_service=object(), memories={"luotianyi": object()})
+    maintenance = CognitiveMaintenanceSkill({}, llm_service=object(), memory=object())
     summary = CallSummarySkill({}, llm_service=object(), characters={})
     agent = Agent(
         character_id="luotianyi",
@@ -127,7 +127,7 @@ def _manager_for(provider, loop, clock, began, setup_timeout):
     repository = InMemoryCallSessionRepository()
     outputs = []
     adapter = WebSocketAdapter()
-    context_factory = ContextFactory(character_id="luotianyi", database=_ContextDatabase())
+    context_factory = make_context_factory(character_id="luotianyi", database=_ContextDatabase())
 
     async def receive(_call_id, output):
         outputs.append(output)

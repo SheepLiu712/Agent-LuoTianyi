@@ -11,7 +11,6 @@ import pytest
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
@@ -97,9 +96,6 @@ async def test_stage_handoff_uses_one_context_until_real_sqlite_settlement_finis
     monkeypatch, tmp_path, summary_mode, maintenance_failure
 ):
     """The Stage-owned Context remains readable and admission stays busy through the real SQL write."""
-    vector = DeterministicVectorStore()
-    monkeypatch.setattr(runtime_module, "get_vector_store", lambda: vector)
-    monkeypatch.setattr(runtime_module, "clear_vector_store", lambda expected: expected is vector)
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",

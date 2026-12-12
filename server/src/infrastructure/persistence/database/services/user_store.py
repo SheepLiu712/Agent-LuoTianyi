@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
@@ -131,10 +132,7 @@ class UserStore:
                     db.commit()
                 return True
 
-            updated = run_sql_write(_write)
-            if updated:
-                self.redis.setex(f"user_description:{user_id}", 3600, new_description)
-            return updated
+            return run_sql_write(_write)
         except Exception as e:
             logger.error(f"update_user_description error: {e}")
             db.rollback()
@@ -143,27 +141,40 @@ class UserStore:
             db.close()
 
     def get_user_description(self, user_id: str) -> Optional[str]:
-        redis_key = f"user_description:{user_id}"
-        description = self.redis.get(redis_key)
-        if description is not None:
-            return description
-
+        """读取 SQLite 画像；用户不存在时返回 None。"""
         db = self._get_session()
         try:
             user = db.query(User).filter(User.uuid == user_id).first()
-            if not user:
-                return None
-            description = user.description or ""
-            self.redis.setex(redis_key, 3600, description)
-            return description
+            return None if user is None else (user.description or "")
         finally:
             db.close()
 
-    def get_user_description_in_session(self, db: Session, user_id: str) -> str:
-        user = db.query(User).filter(User.uuid == user_id).first()
+    def read_profile_description(self, user_id: str) -> str:
+        description = self.get_user_description(user_id)
+        if description is None:
+            raise PermissionError("画像所属用户不存在")
+        return description
+
+    def replace_profile_description(
+        self, user_id: str, description: str
+    ) -> tuple[Literal["updated", "unchanged"], str]:
+        """在同一 SQLite 写事务内比较并替换画像。"""
+        with self._get_session() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            user = self._profile_user(db, user_id)
+            previous = user.description or ""
+            if previous == description:
+                return "unchanged", previous
+            user.description = description
+            db.commit()
+        return "updated", description
+
+    @staticmethod
+    def _profile_user(db: Session, user_id: str) -> User:
+        user = db.query(User).filter(User.uuid == user_id).one_or_none()
         if user is None:
-            return ""
-        return user.description or ""
+            raise PermissionError("画像所属用户不存在")
+        return user
 
     def reset_user_profile(self, user_id: str) -> int:
         """Clear learned profile fields while preserving account credentials and preferences."""
@@ -177,7 +188,6 @@ class UserStore:
             user.context_memory_count = 0
             user.all_memory_count = 0
             db.commit()
-            self.redis.delete(f"user_description:{user_id}")
             return 1
         except Exception:
             db.rollback()

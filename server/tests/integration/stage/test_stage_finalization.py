@@ -5,13 +5,13 @@ import threading
 
 import pytest
 from support.chat_connection import StubChatConnection
+from support.context_support import make_context_factory
 from support.realtime_speech import FakeRealtimeSpeechSessionFactory
 from support.stage_lifecycle import finish_call, wait_interaction_end
 from support.stage_manager import create_call_stage, make_stage_manager
 
 import src.domain.agent as d
 from src.adapter.websocket.chat import WebSocketAdapter
-from src.agent.context import ContextFactory
 from src.application.user.reset_fence import UserResetFence
 from src.domain.call import CallAnswerDecision, CallEndReason, CallState
 from src.domain.stage.lifecycle import StageEndReason, StageStartAborted
@@ -130,7 +130,7 @@ async def test_call_finalization_remains_busy_through_cleanup_and_shutdown(call_
     stages = make_stage_manager(
         get_agent=lambda _: _agent(_TurnHandler()),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         conversation_service=object(),
         call_maintenance_batches=object(),
@@ -225,7 +225,7 @@ async def test_call_termination_waiter_cancellation_keeps_one_owned_task_and_fir
     stages = make_stage_manager(
         get_agent=lambda _: _agent(_TurnHandler()),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         conversation_service=object(),
         call_maintenance_batches=object(),
@@ -321,7 +321,7 @@ async def test_terminate_during_context_initialization_prevents_late_resources(
         async def create(self, *args, **kwargs):
             create_entered.set()
             await create_release.wait()
-            context = await ContextFactory(character_id="luotianyi", database=_ContextDatabase()).create(
+            context = await make_context_factory(character_id="luotianyi", database=_ContextDatabase()).create(
                 *args, **kwargs
             )
             created_contexts.append(context)
@@ -378,7 +378,9 @@ class _RecordingContextFactory:
         self.contexts = contexts
 
     async def create(self, *args, **kwargs):
-        context = await ContextFactory(character_id="luotianyi", database=_ContextDatabase()).create(*args, **kwargs)
+        context = await make_context_factory(character_id="luotianyi", database=_ContextDatabase()).create(
+            *args, **kwargs
+        )
         original_close = context.close
 
         async def close():
@@ -520,7 +522,7 @@ async def test_full_termination_waits_for_real_thread_write_before_releasing_adm
     stages = make_stage_manager(
         get_agent=lambda _: _agent(_TurnHandler()),
         adapter=WebSocketAdapter(),
-        get_context_factory=lambda _: ContextFactory(character_id="luotianyi", database=_ContextDatabase()),
+        get_context_factory=lambda _: make_context_factory(character_id="luotianyi", database=_ContextDatabase()),
         call_sessions=repository,
         conversation_service=object(),
         call_maintenance_batches=object(),

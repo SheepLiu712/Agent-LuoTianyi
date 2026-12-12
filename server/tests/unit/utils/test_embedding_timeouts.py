@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from src.infrastructure.models.llm.embedding import EmbeddingUnavailable, SiliconFlowEmbeddings
+from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable, SiliconFlowEmbeddings
 
 
 def transport(monkeypatch, handler):
@@ -19,7 +19,7 @@ def transport(monkeypatch, handler):
 
 @pytest.fixture
 def advance_retry_wait(monkeypatch):
-    from src.infrastructure.models.llm import embedding
+    from src.infrastructure.models.embedding import siliconflow as embedding
 
     async def elapsed(_delay):
         await asyncio.sleep(0)

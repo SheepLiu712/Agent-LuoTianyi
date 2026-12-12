@@ -1,14 +1,16 @@
 import os
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from sqlalchemy import inspect, text
+
 from src.infrastructure.persistence.call_maintenance import SqlCallMaintenanceBatchRepository
 from src.infrastructure.persistence.call_sessions import SqlCallSessionRepository
+from src.infrastructure.persistence.chat_rounds import ChatRoundStore
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, get_redis_buffer, init_redis_buffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.credential_service import JWT_SECRET_ENV, CredentialService
 from src.infrastructure.persistence.database.services.dynamic_store import DynamicStore
 from src.infrastructure.persistence.database.services.event_store import EventStore
-from src.infrastructure.persistence.database.services.memory_store import MemoryStore
 from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.database.sql_database import SessionLocal, get_sql_session, init_sql_db
 from src.infrastructure.persistence.database.utils import (
@@ -47,11 +49,11 @@ class DatabaseManager:
         )
         self._redis: Optional[RedisBuffer] = None
         self.event_store: Optional[EventStore] = None
-        self.memory_store: Optional[MemoryStore] = None
         self.dynamic_store: Optional[DynamicStore] = None
         self.user_store: Optional[UserStore] = None
         self.credential_service: Optional[CredentialService] = None
         self.conversation_service: Optional[ConversationService] = None
+        self.chat_rounds: Optional[ChatRoundStore] = None
         self.call_sessions: Optional[SqlCallSessionRepository] = None
         self.call_maintenance_batches: Optional[SqlCallMaintenanceBatchRepository] = None
         self.init_all_databases()
@@ -59,7 +61,7 @@ class DatabaseManager:
     def init_all_databases(self) -> None:
         """初始化所有数据库组件（SQL/Redis 缓存）。"""
         try:
-            init_sql_db(
+            sql_sessions = init_sql_db(
                 str(resolve_server_path(self.config.get("sql_db_folder", "data/database"))),
                 self.config.get("sql_db_file", "luotianyi.db"),
             )
@@ -72,11 +74,6 @@ class DatabaseManager:
             )
             self.event_store = EventStore(
                 config=self.config.get("event_store", {}),
-                sql_session_factory=self.open_sql_session,
-                redis_buffer=self._ensure_redis(),
-            )
-            self.memory_store = MemoryStore(
-                config=self.config.get("memory_store", {}),
                 sql_session_factory=self.open_sql_session,
                 redis_buffer=self._ensure_redis(),
             )
@@ -97,6 +94,7 @@ class DatabaseManager:
                 redis_buffer=self._ensure_redis(),
                 user_store=self.user_store,
             )
+            self.chat_rounds = ChatRoundStore(sql_sessions)
             self.call_sessions = SqlCallSessionRepository(self.open_sql_session)
             self.call_maintenance_batches = SqlCallMaintenanceBatchRepository(self.open_sql_session)
             logger.info("Main database initialized successfully.")
@@ -107,8 +105,31 @@ class DatabaseManager:
     def create_llm_modules(self, llm_service: "LLMService") -> None:
         if self.event_store is not None:
             self.event_store.create_llm_module(llm_service)
-        if self.memory_store is not None:
-            self.memory_store.create_llm_module(llm_service)
+
+    def has_memory_source_data(self) -> bool:
+        """判断业务库中是否已有需要保留的历史或迁移来源。"""
+        sources = (
+            "chat_rounds",
+            "conversations",
+            "chat_history_messages",
+            "call_sessions",
+            "agent_memory_records",
+            "memory_records",
+            "memory_update_records",
+            "memory_chunks",
+            "memory_edges",
+            "memory_event_batches",
+            "citywalk_reports",
+            "dynamic_posts",
+            "dynamic_comments",
+        )
+        with self.open_sql_session() as session:
+            tables = set(inspect(session.connection()).get_table_names())
+            return any(
+                session.execute(text(f"SELECT 1 FROM {table} LIMIT 1")).first() is not None
+                for table in sources
+                if table in tables
+            )
 
     def wire_dependencies(self, *, llm_service: "LLMService") -> None:
         """向数据库子模块派发外部依赖。"""
@@ -121,10 +142,10 @@ class DatabaseManager:
             "redis": self._ensure_redis(),
             "user_store": self.user_store,
             "event_store": self.event_store,
-            "memory_store": self.memory_store,
             "dynamic_store": self.dynamic_store,
             "credential_service": self.credential_service,
             "conversation_service": self.conversation_service,
+            "chat_rounds": self.chat_rounds,
             "call_sessions": self.call_sessions,
             "call_maintenance_batches": self.call_maintenance_batches,
         }

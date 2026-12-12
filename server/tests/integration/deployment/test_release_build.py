@@ -1,9 +1,13 @@
 import hashlib
+import io
 import json
+import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,7 +25,7 @@ def repo(tmp_path):
     return create_release_repo(tmp_path)
 
 
-def create_release_repo(tmp_path):
+def create_release_repo(tmp_path, *, full_source=False, legacy_schema=False):
     server = tmp_path / "server"
     shutil.copytree(CLI.parent, server / "scripts/deploy", ignore=shutil.ignore_patterns("__pycache__"))
     for path in ("server_main.py", "README.md", "pyproject.toml", "src/server_runtime.py"):
@@ -29,15 +33,31 @@ def create_release_repo(tmp_path):
         shutil.copyfile(SERVER / path, server / path)
     for path in (
         "config/config.json.template",
+        "config/public_term_aliases.json",
+        "scripts/rebuild_memory_v1.py",
+        "scripts/migrate_memory_v1.py",
         "src/utils/database_schema.json",
         "src/utils/database_schema.py",
         "src/utils/server_paths.py",
         "src/infrastructure/persistence/database/sql_database.py",
         "src/infrastructure/persistence/chat_history.py",
         "src/infrastructure/persistence/song_knowledge.py",
+        "src/infrastructure/persistence/memory/__init__.py",
+        "src/infrastructure/persistence/memory/batches.py",
+        "src/infrastructure/persistence/memory/chunking.py",
+        "src/infrastructure/persistence/memory/records.py",
     ):
         (server / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(SERVER / path, server / path)
+    if full_source:
+        shutil.copytree(
+            SERVER / "src", server / "src", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__")
+        )
+    if legacy_schema:
+        path = server / "src/utils/database_schema.json"
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["databases"]["songs"] = {"version": 1, "tables": schema["databases"]["songs"]["legacy_tables"]}
+        path.write_text(json.dumps(schema), encoding="utf-8")
     resource = "res/agent/prompts/example.txt"
     (server / resource).parent.mkdir(parents=True)
     (server / resource).write_bytes(b"original")
@@ -91,7 +111,18 @@ def test_build_from_commit_with_dirty_worktree_and_existing_package(repo):
         assert json.loads(archive.extractfile("config/config.json").read()) == json.loads(
             (SERVER / "config/config.json.template").read_text()
         )
+        rebuild_path = "scripts/rebuild_memory_v1.py"
+        assert archive.extractfile(rebuild_path).read() == (SERVER / rebuild_path).read_bytes()
+        alias_path = "config/public_term_aliases.json"
+        assert archive.extractfile(alias_path).read() == (SERVER / alias_path).read_bytes()
         assert manifest["databases"]["main"]["version"] == 1
+        assert manifest["databases"]["songs"]["version"] == 2
+        assert [
+            (item["kind"], item["from"], item["to"], item["entrypoint"]) for item in manifest["database_migrations"]
+        ] == [
+            (kind, source, target, "scripts/deploy/release/migrate_database.py")
+            for kind, source, target in (("main", 0, 1), ("songs", 0, 2), ("songs", 1, 2))
+        ]
         assert not {"data/music.wav", "res/tts/model.bin", "src/untracked.py"} & set(files)
         assert not any(path.startswith("app/") for path in files)
         for path, row in files.items():
@@ -125,6 +156,81 @@ def test_release_preserves_call_availability_and_maintenance_budget(repo):
     assert call["realtime_speech"]["endpoint"] == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
     assert config["agent_runtime"]["omni_prompt_file"]
     assert config["stage_manager"]["stage"]["termination_timeout"] == 90
+
+
+def test_release_package_can_run_all_memory_migration_commands(tmp_path):
+    repo = create_release_repo(tmp_path / "repo", full_source=True)
+    result = build(repo, "HEAD")
+    assert result.returncode == 0, result.stderr
+    instance = tmp_path / "package"
+    with tarfile.open(json.loads(result.stdout)["package"]) as archive:
+        for member in archive.getmembers():
+            assert member.isfile()
+            destination = instance / member.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.extractfile(member).read())
+    business, songs = tmp_path / "business.sqlite", tmp_path / "songs.sqlite"
+    with closing(sqlite3.connect(business)) as db, db:
+        db.execute("CREATE TABLE users (uuid TEXT)")
+        db.execute("CREATE TABLE conversations (uuid, user_id, character_id, source, type, content, timestamp)")
+    with closing(sqlite3.connect(songs)) as db, db:
+        db.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+    manifest = tmp_path / "index.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "embedding_model": "offline-release-test",
+                "dimensions": 2,
+                "vector_collection": "release-migration",
+                "chunker_version": "memory-v1-song-window-v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    paths = [
+        "--database",
+        str(business),
+        "--song-database",
+        str(songs),
+        "--manifest",
+        str(manifest),
+        "--work",
+        str(tmp_path / "report"),
+    ]
+    target = tmp_path / "target"
+    env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8", "MIGRATION_RELEASE_TEST_KEY": "local-test"}
+    commands = {
+        "preflight": [],
+        "build": [
+            "--target",
+            str(target),
+            "--offline",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--key-env",
+            "MIGRATION_RELEASE_TEST_KEY",
+        ],
+        "verify": ["--target", str(target)],
+    }
+    for action, options in commands.items():
+        command = [sys.executable, "scripts/migrate_memory_v1.py", action, *paths, *options]
+        executed = subprocess.run(command, cwd=instance, env=env, capture_output=True, check=False, timeout=60)
+        assert executed.returncode == 0, (executed.stdout, executed.stderr)
+    assert (target / "memory.sqlite").is_file() and (target / "index.json").is_file()
+    with closing(sqlite3.connect(target / "songs.sqlite")) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert [row[2] for row in db.execute("PRAGMA index_info(songs_pending_index)")] == [
+            "index_state",
+            "memory_object_id",
+        ]
+        assert (
+            db.execute("SELECT sql FROM sqlite_schema WHERE name='songs_pending_index'")
+            .fetchone()[0]
+            .endswith("WHERE index_state = 'pending'")
+        )
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["changed", "missing"])
@@ -163,3 +269,127 @@ def test_release_contains_current_and_historical_agreement_documents(repo):
         for filename in manifest["files"].values():
             content = archive.extractfile(f"res/user_agreements/{filename}").read()
             assert json.loads(content)
+
+
+def test_seed_public_aliases_preserves_instance_file(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER / "scripts/deploy/release"))
+    from release_contract import seed_public_aliases
+
+    release = repo / "server"
+    config = repo / "instance-config"
+    config.mkdir()
+    seed_public_aliases(release, config)
+    filename = config / "public_term_aliases.json"
+    assert filename.read_bytes() == (release / "config" / filename.name).read_bytes()
+    filename.write_text("[]", encoding="utf-8")
+    seed_public_aliases(release, config)
+    assert filename.read_text(encoding="utf-8") == "[]"
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_packaged_song_migration_preserves_legacy_data(repo, version):
+    built = build(repo, "HEAD")
+    assert built.returncode == 0, built.stderr
+    installed = repo / "installed"
+    with tarfile.open(json.loads(built.stdout)["package"]) as archive:
+        archive.extractall(installed)
+    database = repo / "old-songs.sqlite"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE songs (uuid VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, safe_name VARCHAR NOT NULL, "
+            "uploader VARCHAR, singers VARCHAR, introduction TEXT NOT NULL, lyrics TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO songs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("kept", "旧歌", "旧歌", None, None, "旧简介", "旧歌词"),
+        )
+        connection.execute(f"PRAGMA user_version={version}")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(installed / "scripts/deploy/release/migrate_database.py"),
+            "--kind",
+            "songs",
+            "--database",
+            str(database),
+        ],
+        cwd=installed,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    (backup,) = repo.glob(f"old-songs.sqlite.schema-{version}-backup-*")
+    assert f"songs schema {version} -> 2".encode() in result.stdout
+    assert os.fsencode(backup).replace(b"\\", b"/") in result.stdout.replace(b"\\", b"/")
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("SELECT uuid, lyrics, index_state FROM songs").fetchall() == [
+            ("kept", "旧歌词", None)
+        ]
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (version,)
+        assert connection.execute("SELECT uuid, lyrics FROM songs").fetchall() == [("kept", "旧歌词")]
+
+
+def rewrite_release(original, target, edit):
+    with tarfile.open(original, "r:gz") as archive:
+        files = {name: archive.extractfile(name).read() for name in archive.getnames()}
+    manifest = json.loads(files["release.json"])
+    edit(manifest, files)
+    for entry in manifest["files"]:
+        data = files[entry["path"]]
+        entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    files["release.json"] = json.dumps(manifest).encode()
+    with tarfile.open(target, "w:gz") as archive:
+        for name, data in files.items():
+            header = tarfile.TarInfo(name)
+            header.size = len(data)
+            archive.addfile(header, io.BytesIO(data))
+
+
+def test_read_package_rejects_declaration_different_from_schema_json(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent / "release"))
+    from plan import read_package
+
+    original = json.loads(build(repo, "HEAD").stdout)["package"]
+    altered = repo / "altered.tar.gz"
+
+    def edit(manifest, files):
+        manifest["databases"]["songs"]["version"] = 1
+
+    rewrite_release(original, altered, edit)
+    with pytest.raises(ValueError, match="发布声明与文件不一致：databases"):
+        read_package(altered)
+
+
+def test_build_historical_ref_and_read_dual_v1_with_generic_migration(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent / "release"))
+    from plan import read_package
+    from plan_database import inspect_databases
+
+    repo = create_release_repo(tmp_path, legacy_schema=True)
+    ref = git(repo, "rev-parse", "HEAD")
+    # A newer worktree schema must not affect rebuilding the historical commit.
+    schema_path = "src/utils/database_schema.json"
+    shutil.copyfile(SERVER / schema_path, repo / "server" / schema_path)
+    result = build(repo, ref)
+    assert result.returncode == 0, result.stderr
+    historical = Path(json.loads(result.stdout)["package"])
+    generic = {"from": 0, "to": 1, "entrypoint": "scripts/deploy/release/migrate_database.py"}
+
+    manifest, _, _ = read_package(historical)
+    assert [item["version"] for item in manifest["databases"].values()] == [1, 1]
+    assert manifest["database_migrations"] == [generic]
+    for kind, item in manifest["databases"].items():
+        path = repo / item["path"]
+        path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(f"CREATE TABLE {'users' if kind == 'main' else 'songs'} (uuid VARCHAR)")
+    result = {"blockers": []}
+    inspect_databases(repo, manifest, result)
+    assert not result["blockers"]
+    assert [(item["kind"], item["from"], item["to"]) for item in result["migrations"]] == [
+        ("main", 0, 1),
+        ("songs", 0, 1),
+    ]

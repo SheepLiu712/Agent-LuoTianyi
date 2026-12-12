@@ -39,7 +39,6 @@ from src.world import WorldRuntime
 from support.call_coherent_runtime import (
     DeterministicCallTTSModule,
     DeterministicLLMService,
-    DeterministicVectorStore,
     NoopMediaResolver,
     runtime_config,
 )
@@ -48,9 +47,6 @@ from support.stage_manager import make_call_adapter, make_stage_manager
 
 def make_runtime(root: Path, *, host_context: ServerHostContext) -> ServerRuntime:
     os.environ["JWT_SECRET"] = "call-network-e2e-isolated-secret"
-    vector = DeterministicVectorStore()
-    agent_runtime_module.get_vector_store = lambda: vector
-    agent_runtime_module.clear_vector_store = lambda expected: expected is vector
     speaking_backend.init_tts_module = lambda _config: DeterministicCallTTSModule()
 
     database = DatabaseManager({"sql_db_folder": str(root / "db"), "sql_db_file": "calls.sqlite"})

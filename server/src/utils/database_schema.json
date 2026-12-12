@@ -250,8 +250,8 @@
       }
     },
     "songs": {
-      "version": 1,
-      "tables": {
+      "version": 2,
+      "legacy_tables": {
         "songs": {
           "uuid": "VARCHAR",
           "name": "VARCHAR",
@@ -260,6 +260,32 @@
           "singers": "VARCHAR",
           "introduction": "TEXT",
           "lyrics": "TEXT"
+        }
+      },
+      "tables": {
+        "songs": {
+          "uuid": "VARCHAR",
+          "name": "VARCHAR",
+          "safe_name": "VARCHAR",
+          "uploader": "VARCHAR",
+          "singers": "VARCHAR",
+          "introduction": "TEXT",
+          "lyrics": "TEXT",
+          "occurred_at": "VARCHAR",
+          "input_hash": "VARCHAR",
+          "index_state": "VARCHAR",
+          "index_owner": "VARCHAR",
+          "memory_object_id": "VARCHAR",
+          "singer_names": "JSON",
+          "aliases": "JSON",
+          "lyric_keywords": "JSON"
+        }
+      },
+      "indexes": {
+        "songs_pending_index": {
+          "table": "songs",
+          "columns": ["index_state", "memory_object_id"],
+          "where": "index_state = 'pending'"
         }
       }
     }
