@@ -1,0 +1,104 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/agreement_dialog.gd" id="script"]
+[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="window_system"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
+
+[sub_resource type="StyleBoxFlat" id="AgreementShell"]
+content_margin_left = 20.0
+content_margin_top = 18.0
+content_margin_right = 20.0
+content_margin_bottom = 18.0
+bg_color = Color(0.94902, 0.972549, 0.988235, 1)
+
+[node name="AgreementDialog" type="Window"]
+title = "用户协议"
+size = Vector2i(720, 620)
+visible = false
+transient = false
+exclusive = false
+min_size = Vector2i(520, 440)
+force_native = true
+theme = ExtResource("theme")
+script = ExtResource("script")
+window_system = ExtResource("window_system")
+
+[node name="Panel" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("AgreementShell")
+
+[node name="Column" type="VBoxContainer" parent="Panel"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="AgreementTitle" type="Label" parent="Panel/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsDialogTitle"
+text = "用户协议"
+autowrap_mode = 3
+
+[node name="Version" type="Label" parent="Panel/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+autowrap_mode = 3
+
+[node name="Notice" type="Label" parent="Panel/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.65, 0.16, 0.12, 1)
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 3
+
+[node name="Body" type="RichTextLabel" parent="Panel/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/line_separation = 6
+autowrap_mode = 1
+context_menu_enabled = false
+selection_enabled = true
+
+[node name="Divider" type="HSeparator" parent="Panel/Column"]
+layout_mode = 2
+
+[node name="Hint" type="Label" parent="Panel/Column"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 20)
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+
+[node name="Actions" type="HFlowContainer" parent="Panel/Column"]
+layout_mode = 2
+alignment = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+
+[node name="Retry" type="Button" parent="Panel/Column/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(72, 40)
+theme_type_variation = &"SettingsButton"
+text = "重试"
+
+[node name="Close" type="Button" parent="Panel/Column/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(72, 40)
+theme_type_variation = &"SettingsButton"
+text = "关闭"
+
+[node name="Confirm" type="Button" parent="Panel/Column/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(0, 40)
+theme_type_variation = &"SettingsPrimaryButton"
+theme_override_font_sizes/font_size = 14
+text = "我已阅读并同意用户协议"

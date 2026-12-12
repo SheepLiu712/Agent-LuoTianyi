@@ -1,0 +1,80 @@
+[gd_resource type="Resource" load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_config.gd" id="1_config"]
+[ext_resource type="Resource" path="res://theme/palettes/tianyi.tres" id="2_tianyi"]
+[ext_resource type="Resource" path="res://theme/palettes/aling.tres" id="3_aling"]
+[ext_resource type="Resource" path="res://theme/palettes/yanhe.tres" id="4_yanhe"]
+[ext_resource type="Resource" path="res://theme/palettes/longya.tres" id="5_longya"]
+[ext_resource type="Resource" path="res://theme/palettes/moke.tres" id="6_moke"]
+[ext_resource type="Resource" path="res://theme/palettes/qingxian.tres" id="7_qingxian"]
+[ext_resource type="Resource" path="res://theme/palettes/night.tres" id="8_night"]
+
+[resource]
+script = ExtResource("1_config")
+accent_palettes = {
+"tianyi": ExtResource("2_tianyi"),
+"aling": ExtResource("3_aling"),
+"yanhe": ExtResource("4_yanhe"),
+"longya": ExtResource("5_longya"),
+"moke": ExtResource("6_moke"),
+"qingxian": ExtResource("7_qingxian"),
+"night": ExtResource("8_night")
+}
+light_roles = {
+"text": Color(0.12156863, 0.2, 0.25098039, 1.0), "muted": Color(0.32156863, 0.39215686, 0.43921569, 1.0), "disabled": Color(0.42745098, 0.49803922, 0.54117647, 1.0),
+"surface": Color(1, 1, 1, 1.0), "surface_tint": Color(0.90980392, 0.94901961, 0.97254902, 1.0), "border": Color(0.85882353, 0.90588235, 0.94117647, 1.0),
+"selection_ink": Color(0.04313725, 0.10196078, 0.14117647, 1.0), "error": Color(0.70588235, 0.1372549, 0.09411765, 1.0), "success": Color(0.11372549, 0.47843137, 0.27843137, 1.0),
+"warning": Color(0.47843137, 0.29411765, 0, 1.0), "accent_ink": Color(0.04313725, 0.10196078, 0.14117647, 1.0)
+}
+dark_roles = {
+"text": Color(0.94901961, 0.95294118, 0.95686275, 1.0), "muted": Color(0.64313725, 0.65882353, 0.6745098, 1.0), "disabled": Color(0.45098039, 0.46666667, 0.48235294, 1.0),
+"surface": Color(0.11764706, 0.12941176, 0.14117647, 1.0), "surface_tint": Color(0.16470588, 0.17647059, 0.18823529, 1.0), "border": Color(0.20392157, 0.21568627, 0.22745098, 1.0),
+"selection_ink": Color(0.94901961, 0.95294118, 0.95686275, 1.0), "error": Color(1, 0.56078431, 0.52156863, 1.0), "success": Color(0.56862745, 0.85882353, 0.6745098, 1.0), "warning": Color(0.96078431, 0.83137255, 0.58039216, 1.0),
+"accent_ink": Color(0.04313725, 0.10196078, 0.14117647, 1.0)
+}
+slot_roles = {
+"font_color": "text", "default_color": "text", "font_disabled_color": "disabled",
+"font_hover_color": "text", "font_pressed_color": "text", "font_focus_color": "text",
+"font_hover_pressed_color": "text",
+"font_placeholder_color": "muted", "font_uneditable_color": "muted", "font_readonly_color": "muted",
+"caret_color": "accent", "selection_color": "accent_soft", "font_selected_color": "selection_ink",
+"checkbox_checked_color": "accent", "checkbox_unchecked_color": "muted",
+"icon_normal_color": "text", "icon_disabled_color": "disabled", "icon_focus_color": "accent",
+"icon_hover_color": "accent", "icon_pressed_color": "accent", "icon_hover_pressed_color": "accent",
+"delivery_status": "muted", "delivery_failed": "error"
+}
+slot_overrides = {
+"SettingsHelpText.font_color": "muted", "AccountNotice.font_color": "error",
+"InlineLinkButton.font_color": "accent_link", "InlineLinkButton.font_focus_color": "accent_link",
+"InlineLinkButton.font_hover_color": "accent_link", "InlineLinkButton.font_pressed_color": "accent_link",
+"LoginLink.font_color": "accent_link", "LoginLink.font_hover_color": "accent_link",
+"NavigationButton.font_focus_color": "accent_link", "NavigationButton.font_hover_color": "accent_link",
+"NavigationButton.font_pressed_color": "accent_link", "NavigationButton.font_hover_pressed_color": "accent_link",
+"NavigationButton.icon_focus_color": "accent_link", "NavigationButton.icon_hover_color": "accent_link",
+"NavigationButton.icon_pressed_color": "accent_link", "NavigationButton.icon_hover_pressed_color": "accent_link",
+"MessageBubble.delivery_failed": "error", "MessageBubble.delivery_status": "muted",
+"SettingsDangerButton.font_color": "error", "SettingsDangerButton.font_focus_color": "error",
+"SettingsDangerButton.font_hover_color": "error", "SettingsDangerButton.font_pressed_color": "error",
+"DropdownItemSelected.font_color": "accent_link", "DropdownItemSelected.font_focus_color": "accent_link",
+"DropdownItemSelected.font_hover_color": "accent_link", "DropdownItemSelected.font_pressed_color": "accent_link",
+"PrimaryButton.font_color": "accent_ink", "PrimaryButton.font_focus_color": "accent_ink",
+"PrimaryButton.font_hover_color": "accent_ink", "PrimaryButton.font_pressed_color": "accent_ink",
+"PrimaryButton.font_hover_pressed_color": "accent_ink",
+"SettingsPrimaryButton.font_color": "accent_ink", "SettingsPrimaryButton.font_focus_color": "accent_ink",
+"SettingsPrimaryButton.font_hover_color": "accent_ink", "SettingsPrimaryButton.font_pressed_color": "accent_ink",
+"SettingsPrimaryButton.font_hover_pressed_color": "accent_ink"
+}
+outlined_accents = PackedStringArray("qingxian")
+outlined_accent_color = Color(0.43137255, 0.36078432, 0, 1)
+surface_mix = {"window": 0.04, "card": 0.02, "sidebar": 0.08}
+surface_mix_slots = {
+"window": PackedStringArray("ChatSurface.panel", "DynamicsSurface.panel", "DynamicsDetailSurface.panel"),
+"card": PackedStringArray("SettingsCard.panel", "ModelCard.panel", "SettingsCardSurface.panel", "AvatarHeadingSurface.panel"),
+"sidebar": PackedStringArray("NavigationRail.panel")
+}
+transparent_style_slots = PackedStringArray(
+"ChatSurface.panel", "DynamicsSurface.panel", "DynamicsDetailSurface.panel", "NavigationRail.panel",
+"AvatarHeadingSurface.panel", "SettingsCard.panel", "ModelCard.panel"
+)
+transition_duration = 0.45
+system_theme_poll_seconds = 0.5
