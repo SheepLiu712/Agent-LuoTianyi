@@ -550,7 +550,8 @@ async def test_normal_chat_can_quote_lyrics_but_cannot_schedule_a_song(library):
     assert not any(isinstance(a, d.Sing) for a in actions)
 
 
-async def test_singing_rejects_spoken_lyrics_from_another_segment(tmp_path):
+@pytest.mark.parametrize("speech", ["另一段，里的歌词！", "那句是另一段里的哦！", "另一段[开心]里的歌词！"])
+async def test_singing_rejects_spoken_lyrics_from_another_segment(tmp_path, speech):
     config = write_song(tmp_path, "歌曲甲", [])
     data = json.loads(config.read_text(encoding="utf-8"))
     second = dict(data["segments"][0], description="主歌", start_time=1, end_time=2)
@@ -558,7 +559,7 @@ async def test_singing_rejects_spoken_lyrics_from_another_segment(tmp_path):
     data["segments"].append(second)
     config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     skills, _, _ = pipeline(singing(tmp_path, EmotionModels()), structured({"kind": "sing", "song_id": "歌曲甲"}))
-    skills.reply._resources["luotianyi"].llm = module(CharacterStream("[开心]另一段，里的歌词！\n<sing/>"))
+    skills.reply._resources["luotianyi"].llm = module(CharacterStream(f"[开心]{speech}\n<sing/>"))
     assert await run_handler(skills) == (d.HandlingRequestStatus.FAILED, [], [])
 
 

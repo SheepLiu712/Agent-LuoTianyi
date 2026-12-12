@@ -12,6 +12,10 @@ def _normalized(text):
     return "".join(char for char in text.casefold() if char.isalnum())
 
 
+def _fragments(text):
+    return {text[i : i + 5] for i in range(len(text) - 4)}
+
+
 class _SingingProtocol:
     """只在已验真的演唱轮次允许一个独立控制行，歌词仅用于校验。"""
 
@@ -19,15 +23,18 @@ class _SingingProtocol:
         self.required = segment is not None
         self.seen = False
         self.lines = set()
-        self.verses = ""
+        self.pending = []
+        self.tail = ""
         if segment:
             self.lines = {
                 _normalized(build_sound_content(line)) for line in (*segment.song_lines, *segment.lyrics.splitlines())
             }
             self.lines.discard("")
-            self.lines.discard(_normalized(build_sound_content(segment.title)))
-            # 也匹配跨行复述的短句，单独出现的短词不做子串匹配。
-            self.verses = _normalized(build_sound_content("".join(segment.song_lines) or segment.lyrics))
+            title = _normalized(build_sound_content(segment.title))
+            self.lines.discard(title)
+            verses = _normalized(build_sound_content("".join(segment.song_lines) or segment.lyrics))
+            self.fragments = _fragments(verses) - _fragments(title)
+            self.prefixes = {part[:size] for part in self.fragments for size in range(1, 5)}
 
     def cue(self):
         if not self.required or self.seen:
@@ -35,18 +42,33 @@ class _SingingProtocol:
         self.seen = True
         return SingingCue()
 
-    def check(self, draft):
+    def drain(self):
+        drafts, self.pending = self.pending, []
+        self.tail = ""
+        return tuple(item for item, _ in drafts)
+
+    def accept(self, draft):
         if not self.required:
-            return
+            return (draft,)
         text = _normalized(draft.sound_content)
         if re.search(r"唱了\s*《[^》]+》", draft.content):
             raise ValueError("普通文字不得伪造演唱记录")
-        if (
-            text in self.lines
-            or (len(text) >= 5 and text in self.verses)
-            or any(len(line) >= 5 and line in text for line in self.lines)
-        ):
+        combined = self.tail + text
+        if text in self.lines or not self.fragments.isdisjoint(_fragments(combined)):
             raise ValueError("演唱回复的普通文字包含歌曲歌词")
+
+        # 情绪标签可能把歌词切为多条草稿。只暂存与潜在歌词前缀重叠的草稿。
+        self.tail = next(
+            (combined[-n:] for n in range(min(4, len(combined)), 0, -1) if combined[-n:] in self.prefixes), ""
+        )
+        self.pending.append((draft, len(text)))
+        keep = len(self.tail)
+        split = len(self.pending)
+        while keep > 0:
+            split -= 1
+            keep -= self.pending[split][1]
+        ready, self.pending = self.pending[:split], self.pending[split:]
+        return tuple(item for item, _ in ready)
 
 
 class StreamingReplyParser:
@@ -91,7 +113,7 @@ class StreamingReplyParser:
             if self._angle.strip() != "<sing/>" or not self._line_start or self._tag is not None or self._parentheses:
                 raise ValueError("演唱占位符必须独占一行且不带参数")
             self._angle = ""
-            return (*self._flush_text(), self._singing.cue())
+            return (*self._flush_text(), *self._singing.drain(), self._singing.cue())
         pending, self._angle = self._angle, ""
         return tuple(draft for item in pending for draft in self._ordinary(item))
 
@@ -160,8 +182,7 @@ class StreamingReplyParser:
         draft = self._parser._parse_tone_line(self._sentence_tone, text)
         if draft is None:
             return ()
-        self._singing.check(draft)
-        return (draft,)
+        return self._singing.accept(draft)
 
     def finish(self):
         tail = self._control("\n") if self._angle else ()
@@ -173,4 +194,4 @@ class StreamingReplyParser:
             raise ValueError("回复以未闭合的动作描述结束")
         if not self._started:
             raise ValueError("回复缺少情绪标识符")
-        return (*tail, *self._flush_text())
+        return (*tail, *self._flush_text(), *self._singing.drain())
