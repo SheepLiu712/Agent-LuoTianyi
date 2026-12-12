@@ -3,7 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -25,11 +25,12 @@ from src.agent.context import (
     SongContent,
     UserContextSnapshot,
 )
+from src.agent.context.models import ConversationEntry, TextContent
 from src.agent.handlers.action.call_memory import LookupCallMemoryHandler
 from src.agent.handlers.action.call_settlement import FinalizeCallHandler
 from src.agent.handlers.action.dynamic_reply import ReplyDynamicHandler
 from src.agent.handlers.action.router import ActionRouter
-from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer
+from src.agent.handlers.chat_memory import ChatMemoryPipeline, PreprocessedMemoryBuffer, build_chat_search_text
 from src.agent.handlers.reply_skills import ReplySkills
 from src.agent.handlers.stimulus.chat import ChatPreprocessingHandler, ChatReplyHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
@@ -81,6 +82,7 @@ from src.infrastructure.persistence.database.sql_database import (
 from src.infrastructure.persistence.memory.schema import chunks, contents, objects
 from src.stage.call._call_history import CallHistory
 from src.stage.world_stage import WorldStage
+from src.utils.enum_type import ConversationSource
 from src.world.dynamic_interaction.task import DynamicInteractionTask
 from src.world.world_settlements import WorldSettlementRouter
 from tests.integration.agent.test_streaming_reply import generator
@@ -1184,6 +1186,87 @@ async def test_chat_followup_query_preserves_current_input_with_bounded_recent_d
     assert "过早的其他话题" not in recent
 
 
+async def _write_dated_chat_fact(env, key, text, when):
+    item = fact(key, text)
+    dated = replace(item, occurred_at=when, materials=(replace(item.materials[0], occurred_at=when),))
+    await env.memory.write(MemoryAccess(CHARACTER, USER), dated)
+
+
+@pytest.mark.parametrize(
+    "question",
+    (
+        "复查是哪天",
+        "周五答辩要带什么",
+        "我之前说的复查医院叫什么",
+        "那家复查医院叫什么",
+        "你起个头，复查是哪天？",
+        "你起个头（复查是哪天）",
+    ),
+)
+async def test_independent_chat_question_recalls_long_term_fact_without_recent_topics(setup, question):
+    configure, _ = setup
+    env, _ = configure(maximum=1)
+    earlier = datetime(2026, 8, 1, tzinfo=timezone.utc)
+    stored = "复查医院叫市中心医院，复查是11月26号。周五答辩要带打印稿。"
+    await _write_dated_chat_fact(env, "review", stored, earlier)
+    await _write_dated_chat_fact(env, "weather", "昨晚下雨了，适合泡茶听音乐。", earlier)
+    ctx = await env.context()
+    try:
+        await env.batch(ctx, "音乐会结束后我们去喝茶", "周六下雨还去跑步吗")
+        request = await env.batch(ctx, question)
+        assert env.search.call_args.kwargs["query"].text == question
+
+        await env.deliver(request, ctx)
+        assert stored in env.model.prompts[-1]["extra_knowledge"]
+    finally:
+        await ctx.close()
+
+
+@pytest.mark.parametrize(
+    ("question", "topic_ending"),
+    (
+        (" 你起个头！ ", "周五答辩"),
+        ("那就这个吧", "周五答辩"),
+        ("那件事后来怎么样了？", "周五答辩"),
+        ("你起个头，我负责听 (￣▽￣)", "讲一个武侠故事"),
+        ("你起个头，我负责听 (・ω・)", "讲一个武侠故事"),
+    ),
+)
+@pytest.mark.parametrize("source", (ConversationSource.USER, ConversationSource.AGENT))
+async def test_chat_followup_uses_latest_user_or_character_text(setup, question, topic_ending, source):
+    configure, _ = setup
+    env, _ = configure()
+    topic = "很早的细节" * 30 + topic_ending
+    ctx = await env.context()
+    try:
+        now = base_request(ctx).interaction.now.astimezone().replace(tzinfo=None)
+        await ctx.conversation.append(
+            (
+                ConversationEntry("unrelated", now - timedelta(minutes=2), source.value, TextContent("无关话题")),
+                ConversationEntry("topic", now - timedelta(minutes=1), source.value, TextContent(topic)),
+            )
+        )
+        await env.batch(ctx, question)
+        assert env.search.call_args.kwargs["query"].text == f"{question}\n{topic[-120:]}"
+    finally:
+        await ctx.close()
+
+
+def test_pure_continuation_pairs_only_adjacent_user_history_questions():
+    older = ("user", "昨天聊过什么数学题")
+    first = ("user", "昨天我们聊过什么" + "论文细节" * 35)
+    second = ("user", "今天早上见到了什么" + "路边植物" * 35)
+    reply = ("character", "早上见到了浅黄色的桂花。")
+    question = "那后来呢？"
+
+    assert (
+        build_chat_search_text(question, [older, first, second]) == f"{question}\n{first[1][-120:]}\n{second[1][-120:]}"
+    )
+    assert build_chat_search_text(question, [first, reply, second]) == f"{question}\n{second[1][-120:]}"
+    assert build_chat_search_text(question, [first, ("user", "明天打算去哪里")]) == f"{question}\n明天打算去哪里"
+    assert build_chat_search_text(question, []) == question
+
+
 async def test_a28_a31_candidate_capacity_association_and_independent_selection_limit(setup):
     configure, _ = setup
     env, _ = configure(limits={"max_returned_tokens": 30_000})
@@ -1362,6 +1445,159 @@ async def test_a12_a17_call_only_reads_rounds_and_maintenance_progress_does_not_
             assert all(value not in hit for hit in texts(await search(reopened, check, value, 10)))
     finally:
         await check.close()
+
+
+@pytest.fixture
+def recall_clock(monkeypatch):
+    original = base_request
+    now = datetime(2026, 11, 26, 16, 30, tzinfo=timezone.utc)
+
+    def fixed_request(context):
+        req = original(context)
+        return replace(req, interaction=replace(req.interaction, now=now, timezone=ZoneInfo("Asia/Shanghai")))
+
+    monkeypatch.setitem(globals(), "base_request", fixed_request)
+    return now
+
+
+@pytest.mark.parametrize(
+    ("question", "stored"),
+    (
+        ("今天下午排到我去档案室待半天", "档案室的钥匙在门卫处。"),
+        ("明天打算去花店", "花店周五下午营业。"),
+        ("复查是11月26号吧", "复查预约在11月26号。"),
+        ("你记得复查是11月26号吗", "复查预约在11月26号。"),
+        ("昨天之前聊过什么复查安排？", "复查要带上检查报告。"),
+        ("昨天以前聊过什么复查安排？", "复查要带上检查报告。"),
+        ("昨天前聊过什么复查安排？", "复查要带上检查报告。"),
+        ("截至昨天我们聊过哪些复查安排？", "复查要带上检查报告。"),
+        ("我昨天收到了复查通知，现在要带哪些材料？", "复查要带检查报告和转诊单。"),
+        ("我昨天收到了复查通知，帮我回忆一下复查要带的材料。", "复查要带检查报告和转诊单。"),
+        ("昨天是复查日，之前聊过什么复查安排", "复查要带上检查报告。"),
+        ("昨天和今天聊过什么复查安排", "复查要带上检查报告。"),
+        ("11月31号聊过哪些档案室钥匙的事？", "档案室的钥匙在门卫处。"),
+        ("2026年11月28日发生了什么", "档案室的钥匙在门卫处。"),
+    ),
+)
+async def test_unqualified_dates_leave_older_history_available(setup, recall_clock, question, stored):
+    configure, _ = setup
+    env, _ = configure()
+    await _write_dated_chat_fact(env, "older-history", stored, recall_clock - timedelta(days=3))
+    ctx = await env.context()
+    try:
+        request = await env.batch(ctx, question)
+        query = env.search.call_args.kwargs["query"]
+        assert query.text == question and query.date_from is None and query.date_to is None
+
+        await env.deliver(request, ctx)
+        assert stored in env.model.prompts[-1]["extra_knowledge"]
+    finally:
+        await ctx.close()
+
+
+@pytest.mark.parametrize(
+    ("question", "day"),
+    (
+        ("昨天我们聊过什么复查安排", date(2026, 11, 26)),
+        ("昨天，我们聊了什么？", date(2026, 11, 26)),
+        ("昨天聊过的复查安排是什么", date(2026, 11, 26)),
+        ("昨天你跟我聊了什么复查安排？", date(2026, 11, 26)),
+        ("昨天你都跟我聊了些什么？", date(2026, 11, 26)),
+        ("昨天你又跟我说过什么？", date(2026, 11, 26)),
+        ("2026.11.26发生了什么", date(2026, 11, 26)),
+        ("今天记得什么？", date(2026, 11, 27)),
+    ),
+)
+async def test_explicit_history_question_recalls_only_the_requested_local_day(setup, recall_clock, question, day):
+    configure, _ = setup
+    env, _ = configure()
+    hospital = "聊过复查安排，记得去中心医院。"
+    report = "聊过复查安排，记得带纸质报告。"
+    await _write_dated_chat_fact(env, "hospital", hospital, recall_clock - timedelta(hours=1))
+    await _write_dated_chat_fact(env, "report", report, recall_clock)
+    ctx = await env.context()
+    try:
+        request = await env.batch(ctx, question)
+        query = env.search.call_args.kwargs["query"]
+        assert query.date_from == query.date_to == day
+
+        await env.deliver(request, ctx)
+        materials = env.model.prompts[-1]["extra_knowledge"]
+        expected, excluded = (report, hospital) if day.day == 27 else (hospital, report)
+        assert expected in materials and excluded not in materials
+    finally:
+        await ctx.close()
+
+
+async def test_pure_continuation_keeps_two_natural_history_questions_without_inheriting_their_dates(
+    setup, recall_clock
+):
+    configure, _ = setup
+    env, _ = configure()
+    first = "昨天你跟我聊了什么复查安排？"
+    second = "昨天你都跟我聊了些什么？"
+    followup = "那后来呢"
+    ctx = await env.context()
+    try:
+        await env.batch(ctx, "更早的用户问题", first, second, followup)
+        queries = tuple(call.kwargs["query"] for call in env.search.await_args_list[-3:])
+        assert tuple(query.text for query in queries) == (first, second, f"{followup}\n{first}\n{second}")
+        assert tuple((query.date_from, query.date_to) for query in queries) == (
+            (date(2026, 11, 26),) * 2,
+            (date(2026, 11, 26),) * 2,
+            (None, None),
+        )
+    finally:
+        await ctx.close()
+
+
+@pytest.mark.parametrize("question", ("花店昨天买了什么？", "在花店，昨天买了什么？", "花店，昨天买了什么？"))
+async def test_citywalk_detail_with_place_before_date_isolates_the_matching_walk(setup, recall_clock, question):
+    configure, _ = setup
+    env, _ = configure()
+    when = recall_clock - timedelta(hours=1)
+    access = MemoryAccess(CHARACTER, USER)
+    flower_text, book_text = "春晓花店\n买了浅黄桂花", "新华书店\n买了绘本"
+    flower = await env.memory.write(
+        access, citywalk_input("flower", "flower", walk_material("flower", flower_text, when), when=when)
+    )
+    await env.memory.write(access, citywalk_input("book", "book", walk_material("book", book_text, when), when=when))
+    ctx = await env.context()
+    try:
+        request = await env.batch(ctx, question)
+        query = env.search.call_args.kwargs["query"]
+        assert query.text == question and query.date_from == query.date_to == date(2026, 11, 26)
+        assert query.object_ref == flower.object_ref
+
+        await env.deliver(request, ctx)
+        materials = env.model.prompts[-1]["extra_knowledge"]
+        assert "买了浅黄桂花" in materials and "买了绘本" not in materials
+    finally:
+        await ctx.close()
+
+
+@pytest.mark.parametrize("question", ("明天打算去花店买花", "今天打算去花店买花", "今天打算聊聊花店买了什么"))
+async def test_flower_shop_plan_does_not_locate_a_citywalk(setup, recall_clock, question):
+    configure, _ = setup
+    env, _ = configure()
+    when = recall_clock - timedelta(days=2)
+    observation = "花店\n买了浅黄桂花"
+    access = MemoryAccess(CHARACTER, USER)
+    await env.memory.write(
+        access, citywalk_input("flower", "flower", walk_material("flower", observation, when), when=when)
+    )
+    locate = env.retrieval.locate_citywalk = AsyncMock(wraps=env.retrieval.locate_citywalk)
+    ctx = await env.context()
+    try:
+        request = await env.batch(ctx, question)
+        query = env.search.call_args.kwargs["query"]
+        assert query.text == question and query.date_from is None and query.date_to is None
+
+        await env.deliver(request, ctx)
+        locate.assert_not_awaited()
+        assert "买了浅黄桂花" in env.model.prompts[-1]["extra_knowledge"]
+    finally:
+        await ctx.close()
 
 
 async def test_a08_chat_date_is_current_only_and_complete_experience_uses_one_batch(setup, monkeypatch):
