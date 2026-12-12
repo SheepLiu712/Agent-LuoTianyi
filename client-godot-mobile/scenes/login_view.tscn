@@ -1,0 +1,165 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Theme" path="res://theme/mobile_theme.tres" id="theme_mobile"]
+
+[node name="LoginView" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("theme_mobile")
+
+[node name="LoginScroll" type="ScrollContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+horizontal_scroll_mode = 0
+follow_focus = true
+
+[node name="PageMargin" type="MarginContainer" parent="LoginScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 24
+theme_override_constants/margin_right = 24
+theme_override_constants/margin_bottom = 24
+
+[node name="Content" type="VBoxContainer" parent="LoginScroll/PageMargin"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 24
+
+[node name="TopSpacer" type="Control" parent="LoginScroll/PageMargin/Content"]
+custom_minimum_size = Vector2(0, 16)
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+
+[node name="Brand" type="VBoxContainer" parent="LoginScroll/PageMargin/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 6
+
+[node name="BrandTitle" type="Label" parent="LoginScroll/PageMargin/Content/Brand"]
+layout_mode = 2
+theme_type_variation = &"TitleLabel"
+text = "洛天依"
+horizontal_alignment = 1
+
+[node name="BrandSubtitle" type="Label" parent="LoginScroll/PageMargin/Content/Brand"]
+layout_mode = 2
+theme_type_variation = &"SubtitleLabel"
+text = "登录以继续对话"
+horizontal_alignment = 1
+
+[node name="LoginCard" type="PanelContainer" parent="LoginScroll/PageMargin/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"CardPanel"
+
+[node name="Form" type="VBoxContainer" parent="LoginScroll/PageMargin/Content/LoginCard"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="ServerGroup" type="VBoxContainer" parent="LoginScroll/PageMargin/Content/LoginCard/Form"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ServerLabel" type="Label" parent="LoginScroll/PageMargin/Content/LoginCard/Form/ServerGroup"]
+layout_mode = 2
+theme_type_variation = &"FieldLabel"
+text = "服务器地址"
+
+[node name="ServerField" type="LineEdit" parent="LoginScroll/PageMargin/Content/LoginCard/Form/ServerGroup"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+placeholder_text = "https://"
+tooltip_text = "服务器地址"
+accessibility_name = "服务器地址"
+accessibility_description = "填写服务端地址，例如 https://example.com"
+virtual_keyboard_type = 7
+
+[node name="UsernameGroup" type="VBoxContainer" parent="LoginScroll/PageMargin/Content/LoginCard/Form"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="UsernameLabel" type="Label" parent="LoginScroll/PageMargin/Content/LoginCard/Form/UsernameGroup"]
+layout_mode = 2
+theme_type_variation = &"FieldLabel"
+text = "用户名"
+
+[node name="UsernameField" type="LineEdit" parent="LoginScroll/PageMargin/Content/LoginCard/Form/UsernameGroup"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+placeholder_text = "请输入用户名"
+tooltip_text = "用户名"
+accessibility_name = "用户名"
+
+[node name="PasswordGroup" type="VBoxContainer" parent="LoginScroll/PageMargin/Content/LoginCard/Form"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="PasswordLabel" type="Label" parent="LoginScroll/PageMargin/Content/LoginCard/Form/PasswordGroup"]
+layout_mode = 2
+theme_type_variation = &"FieldLabel"
+text = "密码"
+
+[node name="PasswordField" type="LineEdit" parent="LoginScroll/PageMargin/Content/LoginCard/Form/PasswordGroup"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+placeholder_text = "请输入密码"
+tooltip_text = "密码"
+accessibility_name = "密码"
+secret = true
+
+[node name="LoginButton" type="Button" parent="LoginScroll/PageMargin/Content/LoginCard/Form"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 52)
+layout_mode = 2
+tooltip_text = "登录"
+accessibility_name = "登录"
+accessibility_description = "使用填写的服务器地址、用户名和密码登录"
+theme_type_variation = &"PrimaryButton"
+text = "登录"
+
+[node name="StatusBox" type="VBoxContainer" parent="LoginScroll/PageMargin/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="LoginStatusLabel" type="Label" parent="LoginScroll/PageMargin/Content/StatusBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"StatusText"
+text = "填写服务器地址、用户名和密码后登录"
+horizontal_alignment = 1
+autowrap_mode = 3
+accessibility_name = "登录状态"
+accessibility_live = 1
+
+[node name="LoginErrorLabel" type="Label" parent="LoginScroll/PageMargin/Content/StatusBox"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"ErrorText"
+horizontal_alignment = 1
+autowrap_mode = 3
+accessibility_name = "登录错误"
+accessibility_live = 2
+
+[node name="BottomSpacer" type="Control" parent="LoginScroll/PageMargin/Content"]
+custom_minimum_size = Vector2(0, 16)
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2

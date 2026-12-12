@@ -1,0 +1,46 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Theme" path="res://theme/mobile_theme.tres" id="theme_mobile"]
+[ext_resource type="PackedScene" path="res://scenes/login_view.tscn" id="scene_login"]
+[ext_resource type="PackedScene" path="res://scenes/chat_view.tscn" id="scene_chat"]
+
+[node name="MobileRoot" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("theme_mobile")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.95686275, 0.9764706, 0.99215686, 1)
+
+[node name="SafeArea" type="MarginContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ViewStack" type="Control" parent="SafeArea"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="LoginView" parent="SafeArea/ViewStack" instance=ExtResource("scene_login")]
+unique_name_in_owner = true
+layout_mode = 1
+
+[node name="ChatView" parent="SafeArea/ViewStack" instance=ExtResource("scene_chat")]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
