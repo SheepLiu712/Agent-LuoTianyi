@@ -48,6 +48,34 @@ func _check_window_position() -> void:
 	_eq(DesktopHost.frame_position(screen, frame, false), Vector2i(-1416, 80), "辅助窗口越界时移回屏幕")
 
 
+func _check_pointer_follow(avatar: Control, prefs: Preferences) -> void:
+	var driver := avatar.get_node("%Driver")
+	var stage := (avatar.get_node("%Stage") as Control).get_global_rect()
+	var motion := InputEventMouseMotion.new()
+	motion.position = stage.position + stage.size * Vector2(0.6, 0.25)
+	avatar._input(motion)
+	for frame in 30:
+		driver._process(1.0 / 60.0)
+	var eye: float = driver._get_parameter_value("ParamEyeBallX")
+	var head: float = driver._get_parameter_value("ParamAngleX")
+	var body: float = driver._get_parameter_value("ParamBodyAngleX")
+	_check(absf(eye - 0.2) < 0.01 and absf(head - 6.0) < 0.1 and absf(body - 2.0) < 0.1,
+		"默认小幅右移时眼睛、头部和身体同步跟随且不累积角度")
+	_check(driver._get_parameter_value("ParamAngleY") > 14.0, "鼠标上移时抬头")
+	motion.position = stage.end + Vector2.ONE
+	avatar._input(motion)
+	for frame in 30:
+		driver._process(1.0 / 60.0)
+	_check(absf(driver._get_parameter_value("ParamAngleX")) < 0.1, "移出角色区后平滑回正")
+	prefs.save_values({"avatar_eye_follow": false, "avatar_mouse_bounce": true})
+	motion.position = stage.position + stage.size * 0.1
+	avatar._input(motion)
+	for frame in 30:
+		driver._process(1.0 / 60.0)
+	_check(absf(driver._get_parameter_value("ParamEyeBallX")) < 0.01, "关闭跟随后Q弹模式不会重新启用跟随")
+	prefs.save_values({"avatar_eye_follow": true, "avatar_mouse_bounce": false})
+
+
 func _run_all() -> void:
 	_check_window_position()
 	var directory := _temp_dir("workspace")
@@ -81,6 +109,7 @@ func _run_all() -> void:
 	var avatar := workspace.get_node("%AvatarPanel") as Control
 	_eq(avatar.size, Vector2(651, 868), "角色显示区按高度取 3:4")
 	_eq(avatar.get_framing_state().zoom, 1.5, "默认模型放大至 1.5 倍")
+	_check_pointer_follow(avatar, prefs)
 	var input := workspace.get_node("%ChatView").get_node("%Input") as TextEdit
 	input.text = "尚未发送"
 	workspace.get_node("%NavSettings").pressed.emit()

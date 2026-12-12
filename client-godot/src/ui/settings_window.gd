@@ -79,7 +79,7 @@ const NAV_KEYWORDS: Dictionary[String, String] = {
 	PAGE_STYLE: "外观与主题 主题 日间 夜间 1d2a35 清透 扁平 强调色 壁纸 背景 模糊 遮罩 字体 字号 密度 缩略图 动效",
 	PAGE_CHAT: "聊天与输入 发送 快捷键 enter ctrl 粘贴 图片 预览 时间戳 分组 滚动 回到最新 快捷语 开场白",
 	PAGE_VOICE: "语音播放 语音 自动播报 静音 音量 输出设备 耳机 倍速 暂停 试听",
-	PAGE_AVATAR: "角色与 live2d 眼神 跟随 触摸 上报 未读 卡片 背景 称呼 标题 帧率 fps 省电 缩放 偏移",
+	PAGE_AVATAR: "角色与 live2d 眼神 眼睛 头部 身体 鼠标 跟随 触摸 上报 未读 卡片 背景 称呼 标题 帧率 fps 省电 缩放 偏移",
 	PAGE_WINDOW: "窗口与布局 布局 左右 互换 专注 置顶 关闭 托盘 退出 缩放 dpi 窗口 分栏",
 	PAGE_STORAGE: "存储与缓存 缓存 容量 上限 目录 磁盘 清理 导入 python",
 	PAGE_ADVANCED: "高级 调试 日志 弱网 超时 分页 保留 恢复默认 实验 Q弹 聊天与记忆 迁移 导出 导入 ChatGPT SillyTavern 恢复包",

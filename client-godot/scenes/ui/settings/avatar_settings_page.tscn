@@ -164,7 +164,7 @@ theme_override_constants/separation = 2
 layout_mode = 2
 theme_type_variation = &"SettingsFieldLabel"
 theme_override_font_sizes/font_size = 14
-text = "眼神跟随鼠标"
+text = "眼睛、头部和身体跟随鼠标"
 metadata/ps_title_label = true
 
 [node name="EyeFollowToggle" type="BaseButton" parent="InteractionCard/Body/EyeFollowRow/Row"]

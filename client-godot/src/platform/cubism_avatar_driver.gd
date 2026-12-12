@@ -49,10 +49,10 @@ var _character_id: String = ""
 var _resource_id: String = ""
 var _expression_eyes: Dictionary[String, Vector2] = {}
 var _eye_base: Vector2 = Vector2.ONE
-var _gaze_target: Vector2 = Vector2.ZERO
 var _gaze: Vector2 = Vector2.ZERO
 var _mouse_follow_target: Vector2 = Vector2.ZERO
-var _mouse_follow_enabled := false
+var _mouse_follow_enabled := true
+var _mouse_bounce := false
 var _mouse_follow_head: Vector2 = Vector2.ZERO
 var _mouse_follow_head_velocity: Vector2 = Vector2.ZERO
 var _mouse_follow_body := 0.0
@@ -178,7 +178,6 @@ func _install_avatar(
 	_frame_phase = 0.0
 	_since_update = 0.0
 	_gaze = Vector2.ZERO
-	_gaze_target = Vector2.ZERO
 	_mouse_follow_target = Vector2.ZERO
 	_reset_mouse_follow_state()
 	add_child(candidate)
@@ -225,26 +224,23 @@ func set_mouth_openness(value: float) -> void:
 		_mouth_override = NO_MOUTH_OVERRIDE if value < 0.0 else clampf(value, 0.0, 1.0)
 
 
-func set_gaze(target: Vector2) -> void:
-	if target.is_finite():
-		_gaze_target = target.clamp(-Vector2.ONE, Vector2.ONE)
-
-
 func set_mouse_follow_target(target: Vector2) -> void:
-	if target.is_finite():
+	if _mouse_follow_enabled and target.is_finite():
 		_mouse_follow_target = target.clamp(-Vector2.ONE, Vector2.ONE)
 
 
-func set_mouse_follow_enabled(enabled: bool) -> void:
-	if _mouse_follow_enabled == enabled:
+func configure_mouse_follow(enabled: bool, bounce: bool) -> void:
+	if enabled == _mouse_follow_enabled and bounce == _mouse_bounce:
 		return
 	_mouse_follow_enabled = enabled
-	if enabled:
-		return
+	_mouse_bounce = bounce
 	_reset_mouse_follow_state()
-	for id: String in HEAD_ANGLE_PARAMETERS:
-		_set_parameter_value(id, 0.0)
-	_set_parameter_value(BODY_ANGLE_PARAMETER, 0.0)
+	if not enabled:
+		_mouse_follow_target = Vector2.ZERO
+		_write_follow_angles()
+	elif bounce:
+		_mouse_follow_head = _gaze * MOUSE_FOLLOW_HEAD_MAX
+		_mouse_follow_body = _gaze.x * MOUSE_FOLLOW_BODY_MAX
 
 
 func hit_test(local_position: Vector2) -> Array[String]:
@@ -326,7 +322,7 @@ func _set_parameter_value(id: String, value: float) -> void:
 
 func _on_cubism_process(_source: Object, delta: float) -> void:
 	_elapsed += delta
-	_gaze = _gaze.lerp(_gaze_target, 1.0 - pow(GAZE_RETAIN_PER_FRAME, delta * GAZE_REFERENCE_FPS))
+	_gaze = _gaze.lerp(_mouse_follow_target, 1.0 - pow(GAZE_RETAIN_PER_FRAME, delta * GAZE_REFERENCE_FPS))
 	for index in EYE_PARAMETERS.size():
 		_set_parameter_value(EYE_PARAMETERS[index], _gaze[index])
 	# 随包模型没有 EyeBlink 组，只能用实际的睁眼参数做眨眼。
@@ -345,6 +341,20 @@ func _on_cubism_process(_source: Object, delta: float) -> void:
 func _update_mouse_follow(delta: float) -> void:
 	if not _mouse_follow_enabled:
 		return
+	if _mouse_bounce:
+		_update_bounce(delta)
+	else:
+		# 复用旧桌面端的视线插值，避免将上一帧的跟随角度重复叠加。
+		if _mouse_follow_target == Vector2.ZERO and _gaze.length_squared() < 0.000001:
+			if _mouse_follow_head == Vector2.ZERO:
+				return
+			_gaze = Vector2.ZERO
+		_mouse_follow_head = _gaze * MOUSE_FOLLOW_HEAD_MAX
+		_mouse_follow_body = _gaze.x * MOUSE_FOLLOW_BODY_MAX
+	_write_follow_angles()
+
+
+func _update_bounce(delta: float) -> void:
 	var step := clampf(delta, 0.0, MOUSE_FOLLOW_MAX_STEP)
 	if step <= 0.0:
 		return
@@ -373,6 +383,9 @@ func _update_mouse_follow(delta: float) -> void:
 	if absf(_mouse_follow_body) > body_limit:
 		_mouse_follow_body = clampf(_mouse_follow_body, -body_limit, body_limit)
 		_mouse_follow_body_velocity = 0.0
+
+
+func _write_follow_angles() -> void:
 	_set_parameter_value(
 		HEAD_ANGLE_PARAMETERS[0],
 		clampf(_mouse_follow_head.x, -MOUSE_FOLLOW_HEAD_MAX, MOUSE_FOLLOW_HEAD_MAX)
