@@ -16,6 +16,7 @@ from support.call_omni import (
     send_reply,
 )
 from support.call_output import output_sink
+from support.proactive_clock import ProactiveClock
 from support.stage_lifecycle import finish_call, observe_release, wait_call_finished
 
 import src.domain.agent as d
@@ -676,6 +677,75 @@ async def test_anonymous_failed_done_retains_provider_error():
         assert "event-error" in str(caught.value.__cause__)
     finally:
         await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "segments", "playback_seconds"),
+    [
+        pytest.param("听到了。", 1, 0, id="immediate"),
+        pytest.param("听到了。", 1, 3, id="short-playback"),
+        pytest.param("听到了。", 1, 20, id="long-playback"),
+        pytest.param("第一句。第二句。", 2, 20, id="last-segment-still-playing"),
+    ],
+)
+async def test_call_proactive_waits_full_silence_after_last_playback(
+    call_setup,  # noqa: F811
+    monkeypatch,
+    text,
+    segments,
+    playback_seconds,
+):
+    clock = ProactiveClock()
+    due = []
+    create_timer = Agent.create_proactive_timer
+
+    def timed(self, *, on_due, monotonic, **options):
+        def notify(stimulus):
+            due.append(clock.now)
+            on_due(stimulus)
+
+        return create_timer(self, on_due=notify, monotonic=lambda: clock.now, schedule=clock.schedule, **options)
+
+    monkeypatch.setattr(Agent, "create_proactive_timer", timed)
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 5})
+
+    def final_packets():
+        return [
+            item[1:3]
+            for item in transport.items
+            if isinstance(item, tuple) and item[0] == "pcm" and item[1].startswith("answer-") and item[-1]
+        ]
+
+    try:
+        await send_reply(socket, response_id="answer", text=text, item_id="user")
+        await _eventually(
+            lambda: len(final_packets()) == segments and not stage._generating and stage._realize_task.done()
+        )
+        await stage._on_omni_event(TranscriptFinal("user", "你听到了吗？"))
+        *earlier, last = final_packets()
+        for stream in earlier:
+            stage.playback_completed(*stream)
+
+        def requested_speech():
+            return sum(e["type"] == "response.create" for e in socket.sent) > 1  # 排除开场白
+
+        # 服务端已发完，客户端仍在播放最后一段。
+        for _ in range(playback_seconds):
+            clock.advance(1)
+        if due:
+            await _eventually(requested_speech)
+            pytest.fail(f"最后一段尚未播完，第 {due[0]:g} 秒已触发主动发言")
+
+        stage.playback_completed(*last)
+        for _ in range(4):
+            clock.advance(1)
+        assert not due, "播放结束后未等待完整沉默期"
+        clock.advance(1)
+        assert due == [playback_seconds + 5]
+        await _eventually(requested_speech)
+    finally:
+        await finish_call(stage)
 
 
 @pytest.mark.asyncio
