@@ -70,6 +70,7 @@ var _messages: Array[Dictionary] = []
 var _by_id: Dictionary[String, Dictionary] = {}
 var _replies: Dictionary[String, Dictionary] = {}
 var _finished: Dictionary[String, bool] = {}
+var _interrupted_before_tail: Dictionary[String, bool] = {}
 var _logged_replies: Dictionary[String, bool] = {}
 var _deferred_committed: Dictionary[String, Dictionary] = {}
 var _state: Dictionary = _initial_state()
@@ -415,6 +416,7 @@ func stop() -> void:
 	_by_id.clear()
 	_replies.clear()
 	_finished.clear()
+	_interrupted_before_tail.clear()
 	_logged_replies.clear()
 	_deferred_committed.clear()
 	_state = _initial_state()
@@ -776,6 +778,7 @@ func _on_transport_state_changed(connection: Dictionary) -> void:
 			if _history != null and not _by_id.has(id):
 				_history.revisit_unshown(int(_replies[id].get("skipped_index", -1)))
 		_replies.clear()
+		_interrupted_before_tail.clear()
 		_deferred_committed.clear()
 		_media.reset()
 	else:
@@ -923,6 +926,12 @@ func _receive_reply(payload: Dictionary, event_timestamp: Variant = null) -> voi
 	if not id is String or id.is_empty() or (payload.get("text") != null and not payload.get("text", "") is String):
 		_on_system_error_reported(CODE_INVALID_RESPONSE, "", "agent_message is missing a valid uuid or text")
 		return
+	if _interrupted_before_tail.has(id):
+		if payload.get("is_final_package") == true:
+			_interrupted_before_tail.erase(id)
+			if _requires_playback(payload):
+				_transport.report_playback(id, "stopped")
+		return
 	if _finished.has(id):
 		return
 	if not _replies.has(id):
@@ -933,6 +942,7 @@ func _receive_reply(payload: Dictionary, event_timestamp: Variant = null) -> voi
 	reply["ephemeral"] = reply.get("ephemeral", false) or payload.get("is_ephemeral", false) == true
 	if reply.get("final", false):
 		return
+	reply["playback_required"] = _requires_playback(payload)
 	_update_reply(reply, payload)
 	(
 		_media
@@ -961,17 +971,30 @@ func _track_reply_audio(reply: Dictionary, payload: Dictionary) -> void:
 	reply["received_audio_chars"] = int(reply.get("received_audio_chars", 0)) + chars
 
 
+static func _requires_playback(payload: Dictionary) -> bool:
+	return (
+		payload.get("is_final_package") == true and payload.get("playback_required") == true
+		and not payload.get("audio_error", false)
+	)
+
+
 func _on_media_playback_finished(id: String, code: String) -> void:
-	if not _replies.has(id):
+	if not _replies.has(id) or _replies[id].played:
 		return
 	_replies[id]["played"] = true
 	var detail := str(_media.get_message_audio(id).get("detail", ""))
 	if not detail.is_empty():
 		_replies[id]["audio_detail"] = detail
-	if not code.is_empty() and code != CODE_STOPPED:
+	if not code.is_empty() and code not in [CODE_STOPPED, ReplyAudio.SKIPPED]:
 		_replies[id]["audio_error"] = true
 		_replies[id]["audio_code"] = CODE_REMOTE_AUDIO_ERROR if code == CODE_REMOTE_AUDIO_ERROR else CODE_AUDIO_ERROR
 	_present_replies.call_deferred()
+	# 解码失败和用户中断可能早于服务端的尾包。此时必须等到尾包明确要求回执。
+	if not _replies[id].final:
+		_interrupted_before_tail[id] = true
+	elif _replies[id].playback_required:
+		var outcome := "completed" if code.is_empty() else "stopped"
+		_transport.report_playback(id, "skipped" if code == ReplyAudio.SKIPPED else outcome)
 
 
 func _present_replies() -> void:

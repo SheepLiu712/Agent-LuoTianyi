@@ -47,8 +47,46 @@ func _run_all() -> void:
 	_transport.stop()
 	_transport.queue_free()
 	await _frames(2)
+	await _playback()
 	await _control("reset")
 	_logger.finish()
+
+
+func _playback() -> void:
+	const Chat = preload("res://src/session/chat_session.gd")
+	const Media = preload("res://src/media/reply_audio.gd")
+	var factory = preload("res://src/platform/native_decoder_factory.gd").new()
+	var media := Media.new(_logger, Callable(), null, factory)
+	_transport = Transport.new(Callable(), _logger)
+	var chat := Chat.new(_transport, _logger, media)
+	root.add_child(chat)
+	_transport.event_received.connect(func(event: Dictionary) -> void: _events.append(event))
+	for mode in ["completed", "skipped", "stopped", "legacy"]:
+		_events.clear()
+		chat.set_auto_play(mode != "skipped")
+		var scenario := "legacy_playback" if mode == "legacy" else "playback"
+		await _control("config", {"ws_scenario": scenario, "ws_fragment_bytes": 0})
+		_eq(chat.start(_session().merged({"user_id": "tester"})), OK, "connect for " + mode)
+		await _wait(func() -> bool: return not chat.get_messages().is_empty(), "spoken message")
+		if mode != "skipped":
+			await _wait(func() -> bool: return media.get_state().is_playing, "playback starts")
+			_check(_event("fixture.received").is_empty(), "no feedback at audio tail")
+		if mode == "stopped":
+			chat.stop_voice()
+		if mode == "legacy":
+			await _wait(func() -> bool: return not media.get_state().is_playing, "legacy audio ends")
+			await create_timer(0.1).timeout
+			_check(_event("fixture.received").is_empty(), "new connection did not negotiate feedback")
+		else:
+			await _wait(func() -> bool: return not _event("fixture.received").is_empty(), mode)
+			var packet: Dictionary = _event("fixture.received").get("payload", {})
+			_eq(packet.get("type"), "playback." + mode, "online playback outcome")
+			_eq(packet.get("payload"), {"message_id": "spoken"}, "tail message identity")
+			_check(not packet.has("client_msg_id"), "feedback needs no ACK")
+			_check(not media.get_state().is_playing, "playback has ended")
+		chat.stop()
+	chat.queue_free()
+	await _frames(2)
 
 
 func _session() -> Dictionary:
