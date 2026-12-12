@@ -1,7 +1,7 @@
 extends ScrollContainer
 ## 虚拟化聊天时间线：管理可见消息、测量高度、稳定阅读锚点与翻页请求。
 
-signal avatar_edit_requested(side: String)
+signal avatar_edit_requested
 signal visible_messages_changed(ids: Array[String])
 signal at_latest_changed(at_latest: bool)
 signal older_history_requested

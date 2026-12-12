@@ -10,6 +10,33 @@ const SETTINGS = preload("res://scenes/ui/windows/settings_window.tscn")
 const DYNAMICS = preload("res://scenes/ui/windows/dynamics_window.tscn")
 
 
+class Feed extends "res://src/network/dynamics_api.gd":
+	var requests := 0
+	var pending := 0
+	var read_at := ""
+	var posts: Array[Dictionary] = []
+
+	func unread_async(_session: Dictionary) -> Dictionary:
+		await get_tree().process_frame
+		return {"ok": true, "data": {"unread_count": pending, "last_read_dynamic_at": read_at}}
+
+	func fetch_page_async(_session: Dictionary, _cursor: String, _comments := false, _id := "") -> Dictionary:
+		requests += 1
+		await get_tree().process_frame
+		return {"ok": true, "code": "OK", "items": posts, "has_more": false, "cursor": ""}
+
+	func mark_read_async(_session: Dictionary) -> Dictionary:
+		pending = 0
+		read_at = str(posts[0].created_at)
+		return {"ok": true, "code": "OK"}
+
+	func add_post(id: String, seconds_ago: int) -> void:
+		var stamp := Time.get_datetime_string_from_unix_time(int(Time.get_unix_time_from_system()) - seconds_ago, true)
+		posts.push_front({"id": id, "created_at": stamp, "author_type": "agent", "content": id,
+			"last_activity_at": stamp, "read_activity_at": ""})
+		pending += 1
+
+
 func _check_window_position() -> void:
 	var screen := Rect2i(0, 0, 2560, 1392)
 	var frame := Rect2i(3, 26, 1416, 939)
@@ -33,8 +60,11 @@ func _run_all() -> void:
 	workspace.size = Vector2(Coordinator.EXPANDED_LAYOUT.size)
 	workspace.set_personalization(prefs)
 	var logger := preload("res://src/logging/client_log.gd").new(directory.path_join("logs"))
-	var controller := Dynamics.new(logger)
+	var feed := Feed.new(logger)
+	feed.add_post("old", 120)
+	var controller := Dynamics.new(logger, null, 3.0, feed)
 	workspace.add_child(controller)
+	await controller.start_async({"server": "https://example.test", "username": "test", "user_id": "test"})
 	var settings := SETTINGS.instantiate()
 	settings.setup(null, null, null, Callable(), null, "", "", store)
 	settings.set_personalization_context({"preferences": prefs})
@@ -62,6 +92,9 @@ func _run_all() -> void:
 	await _frames(2)
 	_check(dynamics.is_visible_in_tree() and dynamics.get_window() == root, "动态页留在主窗口")
 	_check(not settings.is_visible_in_tree(), "切到动态后隐藏设置")
+	_eq(feed.requests, 1, "首次打开动态只拉取一次列表")
+	_check(dynamics.get_node("%List").has_node("Post_old"), "显示首次同步的动态")
+	feed.add_post("new", 30)
 	dynamics.get_node("%Publish").pressed.emit()
 	var draft := dynamics.find_child("PublishDraft", true, false) as TextEdit
 	draft.text = "动态草稿"
@@ -76,9 +109,38 @@ func _run_all() -> void:
 	workspace.get_node("%NavDynamics").pressed.emit()
 	_check(draft.is_visible_in_tree() and draft.text == "动态草稿", "切回动态保留发布草稿")
 	workspace.get_node("%NavChat").pressed.emit()
-	workspace.avatar_edit_requested.emit("agent")
+	workspace.get_node("%NavDynamics").pressed.emit()
+	await _frames(5)
+	_eq(feed.requests, 2, "旧帖仍未读时也能补取新帖，快速切换不会重复拉取")
+	_check(dynamics.get_node("%List").has_node("Post_new"), "补取的新动态出现在列表")
+	await controller.mark_post_read_async("old")
+	await controller.mark_post_read_async("new")
+	workspace.get_node("%NavChat").pressed.emit()
+	workspace.get_node("%NavDynamics").pressed.emit()
+	await _frames(4)
+	_eq(feed.requests, 2, "没有未同步动态时不重拉已缓存列表")
+	workspace.get_node("%NavChat").pressed.emit()
+	feed.add_post("latest", 5)
+	await controller.refresh_unread_async()
+	workspace.get_node("%NavDynamics").pressed.emit()
+	await _frames(4)
+	_eq(feed.requests, 3, "轮询已发现新动态时，打开页面只补取一次")
+	_check(dynamics.get_node("%List").has_node("Post_latest"), "已提示的未同步动态出现在列表")
+	workspace.get_node("%NavChat").pressed.emit()
+	var icon := workspace.get_node("%NavAvatar") as TextureRect
+	_eq(icon.texture, preload("res://assets/ui/user_icon.png"), "未设置头像时显示用户占位图")
+	var chat := preload("res://src/session/chat_session.gd").new(preload("res://tests/support/fake_transport.gd").new(), logger)
+	workspace.add_child(chat)
+	workspace.setup(chat, controller, store, {}, null, logger)
+	var mine := ImageTexture.create_from_image(Image.create(16, 16, false, Image.FORMAT_RGB8))
+	chat.user_avatar_changed.emit(mine)
+	chat.agent_avatar_changed.emit(preload("res://assets/ui/tianyi_icon.png"))
+	_eq(icon.texture, mine, "天依头像变化不会覆盖左下角本人头像")
+	chat.user_avatar_changed.emit(null)
+	_eq(icon.texture, preload("res://assets/ui/user_icon.png"), "重置头像后恢复用户占位图")
+	workspace.get_node("%NavAvatarButton").pressed.emit()
 	var profile := settings.get_node("%ProfilePage")
-	_check(profile.is_visible_in_tree() and profile.get_node("%AgentAvatar").button_pressed, "气泡头像进入设置中对应的编辑页")
+	_check(profile.is_visible_in_tree(), "点击左下角本人头像直达设置中的个人资料")
 	workspace.get_node("%NavChat").pressed.emit()
 	workspace.size = Vector2(1440, 880)
 	await _frames(4)

@@ -1,14 +1,12 @@
 extends Resource
-## 本地个性化图片存储：聊天壁纸、头像背景与本地角色头像。
+## 本地个性化图片存储：聊天壁纸与角色区背景。
 ## 只向界面返回已校验的图片或纹理，所有写入都走原子文件。
 
 const Attachment = preload("res://src/media/image_attachment.gd")
-const AvatarImageFraming = preload("res://src/media/avatar_image_framing.gd")
 const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
 
 const SLOT_AVATAR_BG := "avatar_bg"
-const SLOT_LOCAL_AGENT_AVATAR := "local_agent_avatar"
-const SLOTS: Array[String] = ["chat_wallpaper", SLOT_AVATAR_BG, SLOT_LOCAL_AGENT_AVATAR]
+const SLOTS: Array[String] = ["chat_wallpaper", SLOT_AVATAR_BG]
 const EXTENSIONS: Array[String] = ["png", "jpg", "jpeg", "webp"]
 const MIME_EXTENSIONS: Dictionary = {
 	"image/png": "png",
@@ -48,9 +46,6 @@ func import_image(slot: String, source_path: String) -> Dictionary:
 	var result := _read_image(source_path)
 	if not bool(result.get("ok", false)):
 		return result
-	if slot == SLOT_LOCAL_AGENT_AVATAR:
-		var image: Image = result.get("image")
-		return save_cropped_image(slot, AvatarImageFraming.fit_square(image))
 	var mime := str(result.get("mime", ""))
 	return _save_bytes(
 		slot,

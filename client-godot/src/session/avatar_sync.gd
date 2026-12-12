@@ -70,7 +70,7 @@ func _ready() -> void:
 	add_child(_retry_timer)
 
 
-# 主窗口与独立的设置窗口之间切换焦点，应用仍处于前台。
+# 主窗口与日志窗口之间切换焦点，应用仍处于前台。
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		set_foreground(true)
@@ -177,8 +177,8 @@ func set_foreground(is_foreground: bool) -> void:
 func apply_bytes(bytes: PackedByteArray, side: String = SIDE_USER) -> Dictionary:
 	if not _is_active:
 		return _failure(CODE_NO_ACCOUNT, "no active account scope")
-	if side not in SIDES:
-		return _failure(CODE_INVALID_INPUT, "unknown avatar side")
+	if side != SIDE_USER:
+		return _failure(CODE_INVALID_INPUT, "only the user avatar is editable")
 	return _commit_local(side, _store.prepare_side(side, bytes))
 
 
@@ -210,12 +210,12 @@ func open_image(path: String) -> Dictionary:
 	)
 
 
-## 保存裁剪后的图片；side 明确指定双方头像中的一侧。
+## 仅允许提交本人的头像；天依头像只从服务端快照读取。
 func apply_image(image: Image, side: String = SIDE_USER) -> Dictionary:
 	if not _is_active:
 		return _failure(CODE_NO_ACCOUNT, "no active account scope")
-	if side not in SIDES:
-		return _failure(CODE_INVALID_INPUT, "unknown avatar side")
+	if side != SIDE_USER:
+		return _failure(CODE_INVALID_INPUT, "only the user avatar is editable")
 	if image == null:
 		return _failure(CODE_IMAGE_FORMAT, "image is unavailable")
 	return _commit_local(side, _store.prepare_image_side(side, image))
@@ -224,8 +224,8 @@ func apply_image(image: Image, side: String = SIDE_USER) -> Dictionary:
 func reset(side: String = SIDE_USER) -> Dictionary:
 	if not _is_active:
 		return _failure(CODE_NO_ACCOUNT, "no active account scope")
-	if side not in SIDES:
-		return _failure(CODE_INVALID_INPUT, "unknown avatar side")
+	if side != SIDE_USER:
+		return _failure(CODE_INVALID_INPUT, "only the user avatar is editable")
 	return _commit_local(side, {"ok": true, "texture": null})
 
 

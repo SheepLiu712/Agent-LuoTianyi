@@ -13,7 +13,6 @@ const UiStyleController = preload("res://src/application/ui_style_controller.gd"
 const ImageCropWindow = preload("res://src/ui/image_crop_window.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const USER_ICON := preload("res://assets/ui/user_icon.png")
-const DEFAULT_ICON := preload("res://assets/ui/tianyi_icon.png")
 const CROP_SCENE = preload("res://scenes/ui/windows/image_crop_window.tscn")
 const AVATAR_DIALOG_RATIO := 0.6
 const CONNECTION_HELP := "仅支持 HTTPS 或本机回环地址"
@@ -33,8 +32,6 @@ var _account_session: AccountSession
 var _ui_style: UiStyleController
 var _crop: ImageCropWindow
 var _crop_source: AvatarSync
-var _side := AvatarSync.SIDE_USER
-var _crop_side := ""
 var _crop_username := ""
 var _is_ui_ready := false
 var _has_pending_palette := false
@@ -70,8 +67,6 @@ func _ready() -> void:
 
 
 func _connect_signals() -> void:
-	%MyAvatar.pressed.connect(select_avatar.bind(AvatarSync.SIDE_USER))
-	%AgentAvatar.pressed.connect(select_avatar.bind(AvatarSync.SIDE_AGENT))
 	_pick.pressed.connect(_on_pick_avatar_pressed)
 	_reset.pressed.connect(_on_reset_avatar_pressed)
 	%LogoutButton.pressed.connect(_on_logout_button_pressed)
@@ -247,28 +242,16 @@ func _on_account_state_changed(_state: Dictionary) -> void:
 		_sync_account_connection()
 
 
-func select_avatar(side: String) -> void:
-	if side not in AvatarSync.SIDES:
-		return
-	_side = side
-	%MyAvatar.set_pressed_no_signal(side == AvatarSync.SIDE_USER)
-	%AgentAvatar.set_pressed_no_signal(side == AvatarSync.SIDE_AGENT)
-	_set_result_status("", StatusBanner.StatusKind.MUTED)
-	_refresh_avatar()
-	if _source != null:
-		_source.refresh()
-
-
 func _refresh_avatar() -> void:
 	_on_avatar_source_changed(
-		_side, _source.get_texture(_side) if _source != null else null
+		AvatarSync.SIDE_USER, _source.get_texture() if _source != null else null
 	)
 
 
 func _on_avatar_source_changed(side: String, texture: Texture2D) -> void:
-	if side != _side or _preview == null:
+	if side != AvatarSync.SIDE_USER or _preview == null:
 		return
-	_preview.texture = texture if texture != null else (USER_ICON if side == AvatarSync.SIDE_USER else DEFAULT_ICON)
+	_preview.texture = texture if texture != null else USER_ICON
 	var username := _source.get_username() if _source != null else ""
 	_account.text = username if not username.is_empty() else "—"
 	var is_enabled := _source != null and not username.is_empty()
@@ -280,12 +263,11 @@ func _on_avatar_source_changed(side: String, texture: Texture2D) -> void:
 
 
 func _on_avatar_upload_rejected(side: String) -> void:
-	if side == _side and is_node_ready():
+	if side == AvatarSync.SIDE_USER and is_node_ready():
 		_set_result_status(REJECTED_TEXT, StatusBanner.StatusKind.ERROR)
 
 
 func _on_pick_avatar_pressed() -> void:
-	_crop_side = _side
 	_dialog.popup_centered_ratio(AVATAR_DIALOG_RATIO)
 
 
@@ -307,7 +289,7 @@ func _on_avatar_file_selected(path: String) -> void:
 	if not _crop.present(
 		image,
 		{
-			"title": "设置天依的头像" if _crop_side == AvatarSync.SIDE_AGENT else "设置我的头像",
+			"title": "设置我的头像",
 			"description": "拖动图片选择头像区域，滚轮或滑杆缩放。",
 			"aspect": 1.0,
 			"target": Vector2i(256, 256),
@@ -320,12 +302,12 @@ func _on_avatar_file_selected(path: String) -> void:
 func _on_crop_dialog_saved(image: Image) -> void:
 	if _source == null or _crop_source != _source or _crop_username != _source.get_username():
 		return
-	_finish(_source.apply_image(image, _crop_side), OK_TEXT)
+	_finish(_source.apply_image(image), OK_TEXT)
 
 
 func _on_reset_avatar_pressed() -> void:
 	if _source != null:
-		_finish(_source.reset(_side), RESET_TEXT)
+		_finish(_source.reset(), RESET_TEXT)
 
 
 func _finish(result: Dictionary, ok_text: String) -> void:

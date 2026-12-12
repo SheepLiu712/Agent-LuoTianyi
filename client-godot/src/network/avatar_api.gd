@@ -111,8 +111,8 @@ func _put_async(
 		or _text(session, "message_token").is_empty()
 	):
 		return _failure("INVALID_RESPONSE", 0, "avatar session is incomplete")
-	if side not in SIDES:
-		return _failure("INVALID_RESPONSE", 0, "avatar side is invalid")
+	if side != "user":
+		return _failure("INVALID_INPUT", 0, "only the user avatar is editable")
 	if image != null and not image is String:
 		return _failure(
 			"INVALID_RESPONSE", 0, "avatar image must be base64 text or null"

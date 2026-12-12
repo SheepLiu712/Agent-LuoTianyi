@@ -1,7 +1,7 @@
 extends Control
 ## 主聊天工作区壳：组合导航、角色与聊天视图，协调作用域、分栏、主题与语音表情。
 
-signal avatar_edit_requested(side: String)
+signal avatar_edit_requested
 signal chat_requested
 signal dynamics_requested
 signal settings_requested
@@ -29,7 +29,7 @@ const ExpressionFallback = preload("res://src/avatar/expression_fallback.gd")
 const UiMotion = preload("res://src/ui/ui_motion.gd")
 const Tokens = preload("res://src/ui/design_tokens.gd")
 const SplitLayout = preload("res://src/ui/workspace_split_layout.gd")
-const TIANYI_AVATAR := preload("res://assets/ui/tianyi_icon.png")
+const USER_AVATAR := preload("res://assets/ui/user_icon.png")
 const MAX_UNREAD_BADGE := 99
 const LOG_MODULE := "app"
 const NAV_ICONS := {
@@ -211,7 +211,7 @@ func _bind_navigation() -> void:
 	_nav_settings.pressed.connect(_on_nav_settings_pressed)
 	_nav_theme.pressed.connect(_on_theme_toggle_pressed)
 	_nav_logs.pressed.connect(_on_nav_logs_pressed)
-	_nav_avatar_button.pressed.connect(_on_nav_settings_pressed)
+	_nav_avatar_button.pressed.connect(avatar_edit_requested.emit)
 
 
 func _bind_view_events() -> void:
@@ -495,7 +495,7 @@ func _on_unread_changed(count: int) -> void:
 
 
 func _on_user_avatar_changed(texture: Texture2D) -> void:
-	_nav_avatar.texture = texture if texture != null else TIANYI_AVATAR
+	_nav_avatar.texture = texture if texture != null else USER_AVATAR
 
 
 func _on_latest_unread_changed(post: Dictionary) -> void:

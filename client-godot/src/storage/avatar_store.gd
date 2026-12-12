@@ -190,8 +190,7 @@ func has_pending(side: String) -> bool:
 
 
 func first_pending_side() -> String:
-	var sides := _pending_sides()
-	return str(sides[0]) if not sides.is_empty() else ""
+	return "user" if has_pending("user") else ""
 
 
 ## 返回 String 或 null；调用方先用 has_pending 区分「没有待办」与「待上传 null」。
@@ -202,7 +201,7 @@ func pending_image(side: String) -> Variant:
 
 ## 图片与待办一起生效。未发布的编辑不应在回到前台时上传。
 func commit_edit(side: String, png: PackedByteArray, payload: Variant, updated_at: int) -> Error:
-	if side not in SIDES or (payload == null) != png.is_empty():
+	if side != "user" or (payload == null) != png.is_empty():
 		return ERR_INVALID_PARAMETER
 	var next := _state.duplicate(true)
 	next.pending[side] = {"image": payload, "updated_at": updated_at}
@@ -255,15 +254,6 @@ func _restore(previous: Dictionary) -> void:
 			push_error("无法恢复头像文件：" + side)
 
 
-func _pending_sides() -> Array[String]:
-	var result: Array[String] = []
-	var pending: Dictionary = _state.get("pending", {})
-	for side in SIDES:
-		if pending.has(side):
-			result.append(side)
-	return result
-
-
 func _read_pending(side: String) -> Dictionary:
 	var pending: Dictionary = _state.get("pending", {})
 	if not pending.has(side) or not pending[side] is Dictionary:
@@ -288,22 +278,22 @@ func _read_state() -> Dictionary:
 		data.erase("sync_token")
 		if _write_json(_state_path(), data, "avatar_state") != OK:
 			push_error("未能移除头像状态文件中的旧凭据。")
-	var pending: Dictionary = {}
 	var stored_pending: Variant = data.get("pending")
 	if stored_pending is Dictionary:
-		for side in SIDES:
-			var entry: Variant = stored_pending.get(side)
-			if not entry is Dictionary or not entry.has("image"):
-				continue
-			var image: Variant = entry.get("image")
-			if image != null and not image is String:
-				continue
-			pending[side] = {
-				"image": image,
-				"updated_at": int(entry.get("updated_at", 0)),
-			}
-	result["pending"] = pending
+		_restore_user_pending(result, stored_pending)
 	return result
+
+
+# 旧版可能同时留有双方的离线编辑。仅恢复本人待办，并在下次同步重新拉取天依头像。
+func _restore_user_pending(result: Dictionary, pending: Dictionary) -> void:
+	if pending.has("agent"):
+		result.revision = ""
+	var entry: Variant = pending.get("user")
+	if not entry is Dictionary or not entry.has("image"):
+		return
+	var image: Variant = entry.image
+	if image == null or image is String:
+		result.pending["user"] = {"image": image, "updated_at": int(entry.get("updated_at", 0))}
 
 
 func _read_json(target: String) -> Dictionary:

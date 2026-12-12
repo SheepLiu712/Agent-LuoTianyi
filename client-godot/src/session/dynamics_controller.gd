@@ -3,6 +3,7 @@ extends Node
 ## 未读使用每条动态独立的「活动水位 / 已读水位」，不再依赖全局发布时间。
 
 signal dynamics_changed
+signal unread_check_finished
 signal unread_changed(count: int)
 signal latest_unread_changed(post: Dictionary)
 
@@ -197,6 +198,7 @@ func stop() -> void:
 	if _persistence != null:
 		_persistence.invalidate_session()
 	_state = _initial_state()
+	unread_check_finished.emit()
 	_last_notification.clear()
 	_notify()
 
@@ -245,6 +247,33 @@ func get_comments(id: String) -> Dictionary:
 	return _ensure_comments(id).duplicate(true)
 
 
+## 打开动态时复用轮询结果。已有缓存但没有提示时，再检查一次服务端摘要。
+func needs_refresh_on_open_async() -> bool:
+	if _session.is_empty() or _auth_paused or _state.busy or _is_writing:
+		return false
+	if not _has_feed_loaded or _state.unread_hint:
+		return true
+	var generation := _generation
+	if _is_unread_busy:
+		await unread_check_finished
+	else:
+		await refresh_unread_async()
+	if generation != _generation or _auth_paused or _state.busy:
+		return false
+	return _state.unread_hint
+
+
+# 本地可能仍有上次同步后没有点开的旧帖，不能用它们抵消服务端新发的动态。
+func _missing_server_posts() -> bool:
+	if _server_unread == 0:
+		return false
+	var cached := 0
+	for post in _posts:
+		if post.get("author_type") != "user" and str(post.get("created_at", "")) > _state.last_read:
+			cached += 1
+	return _server_unread > cached
+
+
 func refresh_async() -> void:
 	if _session.is_empty() or _state.get("busy", false) or _is_writing:
 		return
@@ -263,6 +292,8 @@ func refresh_async() -> void:
 	_notify()
 	if result.get("ok", false):
 		await sync_server_read_async()
+		if generation == _generation and _state.unread_hint:
+			await _schedule_comment_sync_async()
 
 
 func load_more_async() -> void:
@@ -379,9 +410,11 @@ func refresh_unread_async() -> void:
 	_is_unread_busy = false
 	if _pause_after_auth_rejected(result):
 		_notify()
+		unread_check_finished.emit()
 		return
 	_state["unread_code"] = str(result.get("code", ""))
 	_notify()
+	unread_check_finished.emit()
 	_log(_phase() if bool(result.get("ok", false)) else PHASE_FAILED, str(result.get("code", "")))
 
 
@@ -690,7 +723,7 @@ func _apply_summary(data: Dictionary) -> void:
 	_local_unread = local_unread
 	_state["local_unread_comments"] = local_comments
 	_state["unread"] = _badge_count(_local_unread)
-	_state["unread_hint"] = _server_unread > local_unread or _server_comment_unread > local_comments
+	_state["unread_hint"] = _missing_server_posts() or _server_comment_unread > local_comments
 	var latest := _dictionary(data.get("latest_unread"))
 	_latest_unread = {} if str(latest.get("id", "")) == _preview_dismissed else latest.duplicate(true)
 
@@ -783,7 +816,7 @@ func _recompute_memory_unread() -> void:
 	_local_unread = count
 	_state["unread"] = _badge_count(count)
 	_state["unread_hint"] = (
-		_server_unread > count or _server_comment_unread > int(_state.get("local_unread_comments", 0))
+		_missing_server_posts() or _server_comment_unread > int(_state.get("local_unread_comments", 0))
 	)
 	if not _latest_unread.is_empty() and str(_latest_unread.get("id", "")) == _preview_dismissed:
 		_latest_unread.clear()

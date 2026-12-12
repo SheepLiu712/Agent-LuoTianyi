@@ -83,11 +83,11 @@ func _check_snapshot_failure() -> void:
 
 
 func _check_failed_edits() -> void:
-	_lock("avatar-state.json", true)
-	_check(not _sync.apply_image(_image(Color.RED), "agent").ok, "state failure rejects edit")
+	_check(not _sync.apply_image(_image(Color.RED), "agent").ok, "天依头像不可修改")
 	_color("agent", Color.BLUE, "failed edit does not replace avatar")
-	_check(not _sync.reset("agent").ok, "state failure rejects reset")
+	_check(not _sync.reset("agent").ok, "天依头像不可重置")
 	_color("agent", Color.BLUE, "failed reset restores avatar")
+	_lock("avatar-state.json", true)
 	_check(not _sync.apply_bytes(_image(Color.RED).save_png_to_buffer(), "user").ok, "reject new avatar")
 	_check(not _sync.has_custom("user") and not _store.has_avatar("user"), "rejected new image stays absent")
 	_lock("avatar-state.json", false)
@@ -99,19 +99,19 @@ func _check_failed_edits() -> void:
 
 func _check_pending_restart() -> void:
 	_sync.set_foreground(false)
-	_check(_sync.apply_image(_image(Color.GREEN), "agent").ok, "queue offline edit")
+	_check(_sync.apply_image(_image(Color.GREEN), "user").ok, "queue offline edit")
 	_lock("avatar-state.json", true)
-	_check(not _sync.reset("agent").ok, "cannot replace queued edit with failed reset")
-	_color("agent", Color.GREEN, "previous offline edit kept")
+	_check(not _sync.reset("user").ok, "cannot replace queued edit with failed reset")
+	_color("user", Color.GREEN, "previous offline edit kept")
 	_sync.set_foreground(true)
-	_check(_store.has_pending("agent"), "failed acknowledgement leaves durable pending edit")
+	_check(_store.has_pending("user"), "failed acknowledgement leaves durable pending edit")
 	_lock("avatar-state.json", false)
 	_sync.stop()
 	_sync.start(SESSION)
 	await _frames(2)
-	_check(not _store.has_pending("agent"), "acknowledgement saved on retry")
+	_check(not _store.has_pending("user"), "acknowledgement saved on retry")
 	var image := Image.new()
-	_eq(image.load_png_from_buffer(Api.decode_image(str(_server.snapshot.agent))), OK, "remote avatar readable")
+	_eq(image.load_png_from_buffer(Api.decode_image(str(_server.snapshot.user))), OK, "remote avatar readable")
 	if not image.is_empty():
 		_eq(image.get_pixel(0, 0), Color.GREEN, "other device sees only successful edit")
 

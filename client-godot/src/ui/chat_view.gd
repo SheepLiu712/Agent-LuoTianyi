@@ -1,7 +1,7 @@
 extends MarginContainer
 ## 聊天主视图：将消息、附件、草稿、阅读定位和主题展示绑定到聊天会话。
 
-signal avatar_edit_requested(side: String)
+signal avatar_edit_requested
 signal image_requested(provider: Callable)
 signal attachment_requested(provider: Callable, confirm: Callable)
 signal attachment_cleared
@@ -376,7 +376,7 @@ func _apply_changed_pref_keys(keys: Array[String]) -> void:
 	if keys.has("send_shortcut"):
 		_sync_send_shortcut()
 		_update_density()
-	if keys.has("local_chat_title") or keys.has("local_agent_avatar_path"):
+	if keys.has("local_chat_title"):
 		_sync_local_identity()
 	if _has_any_key(keys, ["quick_prompts", "show_quick_prompts_empty", "show_quick_prompts_composer"]):
 		_sync_quick_prompts()
@@ -461,19 +461,8 @@ func _sync_local_identity() -> void:
 	if _prefs != null:
 		var custom_title := str(_prefs.get_value("local_chat_title")).strip_edges()
 		_title.text = custom_title if not custom_title.is_empty() else "和天依聊聊"
-	var resolved_avatar := _resolved_agent_avatar()
-	_avatar.texture = resolved_avatar if resolved_avatar != null else DefaultChatAvatar
-	_scroll.set_agent_avatar(resolved_avatar)
-
-
-func _resolved_agent_avatar() -> Texture2D:
-	if _prefs != null and _local_assets != null:
-		var path := str(_prefs.get_value("local_agent_avatar_path"))
-		if not path.is_empty():
-			var local_texture: Texture2D = _local_assets.load_texture(path)
-			if local_texture != null:
-				return local_texture
-	return _server_agent_avatar
+	_avatar.texture = _server_agent_avatar if _server_agent_avatar != null else DefaultChatAvatar
+	_scroll.set_agent_avatar(_server_agent_avatar)
 
 
 func _sync_quick_prompts() -> void:

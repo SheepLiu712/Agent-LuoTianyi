@@ -169,11 +169,12 @@ func bind_workspace(workspace: ChatWorkspace) -> void:
 	workspace.avatar_edit_requested.connect(open_avatar)
 
 
-func open_avatar(side: String) -> void:
+func open_avatar() -> void:
+	if _disposed:
+		return
+	var settings := _ensure_page(KIND_SETTINGS) as SettingsWindow
+	settings.edit_avatar()
 	open_tab(KIND_SETTINGS)
-	var settings := _pages.get(KIND_SETTINGS) as SettingsWindow
-	if is_instance_valid(settings) and settings.visible:
-		settings.edit_avatar(side)
 
 
 func show_chat() -> void:

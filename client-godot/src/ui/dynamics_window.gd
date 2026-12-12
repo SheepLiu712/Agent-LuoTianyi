@@ -1,5 +1,7 @@
 extends "res://src/ui/workspace_page.gd"
 
+signal refresh_finished(did_refresh: bool)
+
 const SettingsStore = preload("res://src/storage/settings_store.gd")
 const DynamicsController = preload("res://src/session/dynamics_controller.gd")
 const AvatarSync = preload("res://src/session/avatar_sync.gd")
@@ -81,6 +83,8 @@ func open() -> void:
 	show()
 	_update()
 	_resize_split.call_deferred()
+	if _controller != null:
+		_refresh_async(true)
 
 
 func _ready() -> void:
@@ -172,23 +176,24 @@ func reset_layout_visuals() -> void:
 
 
 func open_post_async(post: Dictionary) -> bool:
-	var opened := false
-	if _controller != null and not post.is_empty():
-		var id := str(post.get("id", ""))
-		if not id.is_empty():
-			opened = select_post(id)
-			if not opened:
-				await _controller.refresh_async()
-				if is_instance_valid(self) and is_inside_tree():
-					opened = select_post(id)
-					if not opened:
-						var state: Dictionary = _controller.get_state()
-						var code := str(state.get("code", ""))
-						if code not in ["", DynamicsController.CODE_OK]:
-							await _controller.accept_post_async(post)
-							if is_instance_valid(self) and is_inside_tree():
-								opened = select_post(id)
-	return opened
+	var id := str(post.get("id", ""))
+	if _controller == null or id.is_empty():
+		return false
+	if select_post(id):
+		return true
+	var fetched := false
+	if _is_refreshing:
+		fetched = await refresh_finished
+	if not fetched:
+		await _controller.refresh_async()
+	if not is_inside_tree() or not visible:
+		return false
+	if select_post(id):
+		return true
+	if _controller.get_state().get("code", "") in ["", DynamicsController.CODE_OK]:
+		return false
+	await _controller.accept_post_async(post)
+	return is_visible_in_tree() and select_post(id)
 
 
 func is_dirty() -> bool:
@@ -265,9 +270,6 @@ func _initialize() -> void:
 	_controller.unread_changed.connect(_on_unread_changed)
 	_update()
 	_resize_split.call_deferred()
-	var state: Dictionary = _controller.get_state()
-	if str(state.get("code", "")).is_empty():
-		_refresh_async()
 
 
 func _sync_avatar(side: String, texture: Texture2D) -> void:
@@ -538,7 +540,7 @@ func _update_unread(state: Dictionary) -> void:
 	if hint and not _had_unread_hint:
 		_is_notice_dismissed = false
 	_had_unread_hint = hint
-	var text := "有新的评论尚未同步到本地列表。" if hint else ""
+	var text := "有新的动态或评论尚未同步到本地列表。" if hint else ""
 	_notice.text = text
 	_notice_wrap.visible = not text.is_empty() and not _is_notice_dismissed
 
@@ -798,12 +800,20 @@ func _refresh_selected_comments_async(id: String) -> void:
 		_comments_refreshing.erase(id)
 
 
-func _refresh_async() -> void:
+func _refresh_async(only_if_needed: bool = false) -> void:
 	if _is_refreshing:
 		return
 	_is_refreshing = true
 	_is_notice_dismissed = false
 	var generation := _refresh_generation
+	if only_if_needed:
+		var needed := await _controller.needs_refresh_on_open_async()
+		if not is_inside_tree() or generation != _refresh_generation:
+			return
+		if not needed:
+			_is_refreshing = false
+			refresh_finished.emit(false)
+			return
 	await _controller.refresh_async()
 	if not is_instance_valid(self) or not is_inside_tree() or generation != _refresh_generation:
 		return
@@ -812,6 +822,7 @@ func _refresh_async() -> void:
 	if not is_instance_valid(self) or not is_inside_tree() or generation != _refresh_generation:
 		return
 	_is_refreshing = false
+	refresh_finished.emit(true)
 
 
 func _open_publisher() -> void:
