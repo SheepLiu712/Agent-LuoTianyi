@@ -138,6 +138,7 @@ class VerifiedSingingSegment:
     segment_id: str
     title: str
     lyrics: str
+    song_lines: tuple[str, ...] = ()
 
 
 _RESOLUTION_TYPES = {
@@ -191,3 +192,8 @@ class ReplyDraft:
     sound_content: str
     tone: str
     expression: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SingingCue:
+    """模型仅指定演唱位置，不能携带资源或行动参数。"""

@@ -111,7 +111,11 @@ class SingingSkill:
     @staticmethod
     def _verified_segment(metadata, segment) -> VerifiedSingingSegment:
         return VerifiedSingingSegment(
-            metadata.song_name, segment.description, metadata.title, "\n".join(line.content for line in segment.lyrics)
+            metadata.song_name,
+            segment.description,
+            metadata.title,
+            "\n".join(line.content for line in segment.lyrics),
+            song_lines=tuple(line.content for part in metadata.segments for line in part.lyrics),
         )
 
     def matching_song_ids(self, invocation: SkillInvocation, song_name: str) -> tuple[str, ...]:
