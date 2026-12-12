@@ -60,7 +60,8 @@ class CallPlaybackCoordinator:
     def complete_playback(self, response_id: str, stream_id: int) -> PlaybackCompletion:
         if not self._streams.complete(self._identity(response_id, stream_id)):
             return PlaybackCompletion(True, True, self._silence_started_at)
-        self._has_completion_qualification = not self.pending_streams
+        # 新轮已播完的事实不能被旧轮尚未收到的停播回执覆盖。待播集合只决定何时起算。
+        self._has_completion_qualification = True
         return PlaybackCompletion(True, False, self._refresh_silence())
 
     def set_pending_send_count(self, count: int) -> None:

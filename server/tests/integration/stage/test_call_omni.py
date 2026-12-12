@@ -493,6 +493,39 @@ async def test_resume_before_last_playback_keeps_waiting_for_the_client(call_set
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("old_stop_first", [True, False])
+async def test_interrupted_turn_stop_preserves_new_playback_in_either_order(call_setup, old_stop_first):  # noqa: F811
+    stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.1})
+
+    def requests():
+        return sum(event["type"] == "response.create" for event in socket.sent)
+
+    try:
+        await send_reply(socket, response_id="old", text="第一轮。", item_id="one")
+        old = await _sent_segment(transport, "old")
+        await stage._on_omni_event(TranscriptFinal("one", "之前的问题。"))
+        await send_reply(socket, response_id="new", text="第二轮。", item_id="two")
+        new = await _sent_segment(transport, "new")
+        await stage._on_omni_event(TranscriptFinal("two", "换个话题。"))
+
+        if old_stop_first:
+            stage.playback_stopped(*old)
+        else:
+            stage.playback_completed(*new)
+        await asyncio.sleep(0.2)
+        assert requests() == 1  # 仅开场白，旧轮停播和新轮播完都确认后才允许计时。
+
+        if old_stop_first:
+            stage.playback_completed(*new)
+        else:
+            stage.playback_stopped(*old)
+        assert stage.playback_completed(*old).duplicate
+        await _eventually(lambda: requests() == 2)
+    finally:
+        await finish_call(stage)
+
+
+@pytest.mark.asyncio
 async def test_stopped_last_segment_and_late_completion_cannot_arm_silence(call_setup):  # noqa: F811
     stage, socket, transport, _ = await create_stage(call_setup, config={"proactive_idle_seconds": 0.1})
     try:
