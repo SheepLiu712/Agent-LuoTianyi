@@ -139,12 +139,21 @@ def verify(sources, config, work, target, *, character_id=None):
     paths = check_outputs(sources, work, target)
     plan = compile_plan(sources, config, character_id)
     check_reports(plan, work)
+    receipt = json.loads(paths["receipt"].read_text(encoding="utf-8"))
+    require(
+        receipt == {"plan_hash": digest(plan.manifest), "rule_version": plan.manifest["rule_version"]},
+        "audit_mismatch",
+        "迁移登记与当前计划不符",
+    )
+    paths["verified"].unlink(missing_ok=True)
     with read_sql(paths["memory"]) as db:
         nodes = canonical_snapshot(db, plan)
         ordered_contents(nodes)
         fragments = check_fragments(db, nodes, config)
     check_vectors(paths["index"], config, nodes, fragments)
     check_business(sources, paths, plan)
+    with paths["verified"].open("x", encoding="utf-8") as marker:
+        marker.write(receipt["plan_hash"])
     return {
         "unresolved_records": 0,
         "objects": len(plan.objects),

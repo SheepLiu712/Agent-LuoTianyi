@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from src.infrastructure.persistence.user_data_transfer import PendingRestore
 from src.utils.owned_operation import complete_owned
 
 
@@ -96,6 +97,8 @@ class UserResetService:
     async def _count(name: str, operation: Callable[[str], int], user_id: str) -> UserResetStep:
         try:
             count = await complete_owned(asyncio.to_thread(operation, user_id))
+        except PendingRestore:
+            raise
         except Exception as error:
             return UserResetStep(name, False, error=type(error).__name__)
         return UserResetStep(name, True, count)

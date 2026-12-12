@@ -173,10 +173,10 @@ class UserDataRepository:
 
     def require_no_pending(self, user_id, preview_id=None):
         with self._sessions() as db:
-            self._require_no_pending(db, user_id, preview_id)
+            self.require_no_pending_in_transaction(db, user_id, preview_id)
 
     @staticmethod
-    def _require_no_pending(db, user_id, preview_id=None):
+    def require_no_pending_in_transaction(db, user_id, preview_id=None):
         pending = (
             db.query(MemoryEventBatch)
             .filter(
@@ -262,7 +262,7 @@ class UserDataRepository:
             raise ValueError("INVALID_TRANSFER_MODE_OR_SCOPE")
         with self._sessions() as db, db.begin():
             begin_write(db)
-            self._require_no_pending(db, user_id)
+            self.require_no_pending_in_transaction(db, user_id)
             user = db.get(User, user_id)
             if user is None:
                 raise ValueError("USER_NOT_FOUND")

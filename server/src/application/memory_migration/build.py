@@ -27,6 +27,7 @@ def target_files(target):
         "memory": target / "memory.sqlite",
         "index": target,
         "receipt": target / "migration.json",
+        "verified": target / "migration.verified",
     }
 
 
@@ -176,6 +177,7 @@ async def build(sources, config, work, target, embeddings, *, character_id=None,
     if embeddings.model != config.embedding_model:
         raise ValueError("嵌入模型与目标索引清单不一致")
     claim_target(plan, target, paths)
+    paths["verified"].unlink(missing_ok=True)
     prepare_target(plan, sources, paths)
     engine = create_engine(URL.create("sqlite", database=str(paths["memory"].resolve())))
     try:

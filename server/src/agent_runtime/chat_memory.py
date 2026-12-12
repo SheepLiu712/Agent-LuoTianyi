@@ -1,5 +1,7 @@
 """从运行配置装配统一记忆及独立索引。"""
 
+import json
+
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 
@@ -79,6 +81,13 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
     canonical = directory / "memory.sqlite"
     if directory.exists() and not directory.is_dir():
         raise IndexConfigurationConflict("新版记忆索引路径必须是目录")
+    receipt, verified = directory / "migration.json", directory / "migration.verified"
+    if receipt.exists() or verified.exists():
+        if not receipt.is_file() or not verified.is_file():
+            raise IndexConfigurationConflict("记忆迁移未完成，请离线执行迁移核验")
+        plan_hash = json.loads(receipt.read_text(encoding="utf-8"))["plan_hash"]
+        if not plan_hash or verified.read_text(encoding="utf-8") != plan_hash:
+            raise IndexConfigurationConflict("记忆迁移核验结果与计划不符")
     empty = not directory.exists() or not any(directory.iterdir())
     if empty and create:
         if database is not None and database.has_memory_source_data():

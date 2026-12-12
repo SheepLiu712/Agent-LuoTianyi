@@ -32,6 +32,7 @@ from src.application.memory_migration.sources import (
 )
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig
 from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
+from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.infrastructure.persistence.song_knowledge import SongRows, migrate_song_database, open_song_database
 from tests.integration.persistence.test_memory_v1_write import NOW, round_input, song_input
@@ -627,6 +628,8 @@ async def test_index_failure_and_offline_repair(source_snapshot, tmp_path, monke
     with pytest.raises(RuntimeError, match="embedding interrupted"):
         await build(sources, CONFIG, work, target, Embeddings(fail_at=2), offline=True, **options)
     memory_path, index_path, song_path = target / "memory.sqlite", target, target / "songs.sqlite"
+    with pytest.raises(IndexConfigurationConflict, match="迁移未完成"):
+        open_runtime_memory(target, song_path)
     original = stable_nodes(memory_path)
     assert len(original) > 10
     song_engine = open_song_database({"db_folder": str(target), "db_file": song_path.name})
@@ -644,6 +647,8 @@ async def test_index_failure_and_offline_repair(source_snapshot, tmp_path, monke
             await memory.search(ACCESS, query, max_candidates=3)
         await asyncio.to_thread(invoke_rebuild, monkeypatch, memory_path, index_path, song_path)
         assert stable_nodes(memory_path) == original
+        with pytest.raises(IndexConfigurationConflict, match="迁移未完成"):
+            open_runtime_memory(target, song_path)
         assert verify(sources, CONFIG, work, target, **options)["replies"] == 2
         await asyncio.to_thread(check_restarted_runtime, target)
     finally:

@@ -27,18 +27,22 @@ from src.infrastructure.persistence.cognitive_maintenance import (
 from src.infrastructure.persistence.conversation_order import conversation_order_columns, conversation_row_key
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer, WatchError
 from src.infrastructure.persistence.database.sql_database import (
+    AgentMemoryRecord,
     ChatHistoryMessage,
     ChatRound,
     Conversation,
     ConversationContext,
     DynamicComment,
     DynamicPost,
+    MemoryEventBatch,
+    MemoryUpdateRecord,
     User,
 )
 from src.infrastructure.persistence.database.sql_database import (
     CognitiveMaintenanceBatch as CognitiveMaintenanceBatchRecord,
 )
 from src.infrastructure.persistence.database.sql_writer import run_sql_write
+from src.infrastructure.persistence.user_data_transfer import UserDataRepository
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -1104,6 +1108,15 @@ class ConversationService:
                 .filter(ConversationContext.user_id == user_id)
                 .all()
             ]
+            UserDataRepository.require_no_pending_in_transaction(db, user_id)
+            # 历史业务库仍有旧版材料。保留提交回执，防止重复导入已重置的内容。
+            for record in db.query(AgentMemoryRecord).filter_by(subject_user_id=user_id).all():
+                db.delete(record)
+            db.query(MemoryEventBatch).filter(
+                MemoryEventBatch.subject_user_id == user_id,
+                ~MemoryEventBatch.identity.startswith("data-transfer-commit:"),
+            ).delete(synchronize_session=False)
+            db.query(MemoryUpdateRecord).filter_by(user_id=user_id).delete(synchronize_session=False)
             reset_history(db, user_id)
             deleted = db.query(Conversation).filter(Conversation.user_id == user_id).delete(synchronize_session=False)
             db.query(ChatRound).filter(ChatRound.user_id == user_id).delete(synchronize_session=False)

@@ -17,6 +17,7 @@ from src.application.user.registration_service import AGREEMENT_UPGRADE_DETAIL, 
 from src.application.user.user_conversation_helper import UserConversationHelper
 from src.domain.agent import MediaRef
 from src.infrastructure.media import MediaResolutionError, MediaResolver
+from src.infrastructure.persistence.user_data_transfer import PendingRestore
 from src.web.http.errors import agreement_error_response
 from src.web.http.rate_limits import enforce_rate_limit
 from src.web.http.types import (
@@ -195,6 +196,10 @@ class UserInterface:
             raise RuntimeError("UserResetService is required for user data reset")
         try:
             report = await reset_service.reset(user_id)
+        except PendingRestore as error:
+            raise HTTPException(
+                status_code=409, detail={"code": str(error), "retryable": True, **error.details}
+            ) from error
         except RuntimeError as error:
             if str(error) in {"USER_DATA_RESET_IN_PROGRESS", "USER_INTERACTION_BUSY"}:
                 raise HTTPException(status_code=409, detail={"code": str(error), "retryable": True}) from error

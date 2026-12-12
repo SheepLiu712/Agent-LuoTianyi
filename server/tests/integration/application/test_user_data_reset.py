@@ -31,10 +31,13 @@ from src.infrastructure.persistence.database.services.credential_service import 
 from src.infrastructure.persistence.database.services.dynamic_store import DynamicStore
 from src.infrastructure.persistence.database.services.user_store import UserStore
 from src.infrastructure.persistence.database.sql_database import (
+    AgentMemoryRecord,
     Base,
     Conversation,
     DynamicComment,
     DynamicPost,
+    MemoryEventBatch,
+    MemoryUpdateRecord,
     User,
 )
 from src.infrastructure.persistence.database.sql_database import (
@@ -43,6 +46,7 @@ from src.infrastructure.persistence.database.sql_database import (
 from src.infrastructure.persistence.database.sql_database import (
     CallSession as CallSessionRow,
 )
+from src.infrastructure.persistence.user_data_transfer import PendingRestore, UserDataRepository
 from src.server_runtime import CallCapabilityStatus
 from src.web.http import routes
 from src.web.http.user_interface import UserInterface
@@ -195,6 +199,29 @@ def test_reset_rejects_busy_user_then_deletes_owner_graph_and_is_retryable(tmp_p
         call_maintenance_batches=batches,
     )
 
+    with sessions.begin() as db:
+        for uid in ("owner", "other"):
+            db.add(MemoryEventBatch(identity="old-" + uid, subject_user_id=uid, envelope="{}", candidates="[]"))
+            db.add(MemoryUpdateRecord(user_id=uid, update_command="{}"))
+            db.add(
+                AgentMemoryRecord(
+                    owner_character_id="luotianyi",
+                    subject_user_id=uid,
+                    memory_type="fact",
+                    visibility="private",
+                    source="chat",
+                    content="个人材料",
+                )
+            )
+        db.add(
+            MemoryEventBatch(
+                identity="data-transfer-commit:pending",
+                subject_user_id="owner",
+                envelope='{"kind":"data_transfer_commit","preview_id":"pending"}',
+                candidates='{"success":false,"committed":true,"scope":"all","failed_phase":"index","backup_id":null}',
+            )
+        )
+
     async def scenario():
         fence.busy = True
         with pytest.raises(RuntimeError, match="USER_INTERACTION_BUSY"):
@@ -203,11 +230,22 @@ def test_reset_rejects_busy_user_then_deletes_owner_graph_and_is_retryable(tmp_p
         with sessions() as session:
             assert session.query(Conversation).filter_by(user_id="owner").count() == 1
         fence.busy = False
+        with pytest.raises(PendingRestore):
+            await service.reset("owner")
+        with sessions.begin() as db:
+            assert db.query(Conversation).filter_by(user_id="owner").count() == 1
+            db.get(MemoryEventBatch, "data-transfer-commit:pending").candidates = '{"success":true,"committed":true}'
         return await service.reset("owner")
 
     first = asyncio.run(scenario())
     assert first.success
+    repository = UserDataRepository(sessions)
+    assert repository.snapshot("owner", "memory")["memory_maintenance"] == []
+    assert repository.receipt("owner", "pending")["success"]
+    assert repository.snapshot("other", "memory")["memory_maintenance"][0]["identity"] == "old-other"
     with sessions() as session:
+        assert [row.user_id for row in session.query(MemoryUpdateRecord)] == ["other"]
+        assert [row.subject_user_id for row in session.query(AgentMemoryRecord)] == ["other"]
         assert session.query(Conversation).filter_by(user_id="owner").count() == 0
         assert session.query(Conversation).filter_by(user_id="other").count() == 1
         assert session.query(User).filter_by(uuid="owner").one().description == ""
