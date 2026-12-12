@@ -150,9 +150,20 @@ describe('production Live2D call mouth bridge', () => {
     lastSources[0].onended?.();
     expect(parameterWrites.at(-1)).toBeCloseTo(chatValue!);
     context.resetCallMouth();
-    await context.feedAudioChunk(pcm, false);
-    await context.feedAudioChunk('', true);
+    await context.feedAudioChunk(pcm, false, 'song');
+    await context.feedAudioChunk('', true, 'song');
+    const finished = JSON.stringify({ type: 'audio_finished', uuid: 'song' });
+    expect(context.ReactNativeWebView.postMessage).not.toHaveBeenCalledWith(finished);
     lastSources.at(-1)?.onended?.();
+    expect(context.ReactNativeWebView.postMessage).toHaveBeenCalledWith(finished);
+    await context.feedAudioChunk('AA==', false, 'bad-pcm');
+    await context.feedAudioChunk('', true, 'bad-pcm');
+    expect(context.ReactNativeWebView.postMessage).toHaveBeenCalledWith(JSON.stringify({
+      type: 'audio_stopped', uuid: 'bad-pcm',
+    }));
+    expect(context.ReactNativeWebView.postMessage).not.toHaveBeenCalledWith(JSON.stringify({
+      type: 'audio_finished', uuid: 'bad-pcm',
+    }));
     expect(parameterWrites.at(-1)).toBe(-1);
     const mouthBridgeSource = context.setCallMouthRms.toString();
     expect(mouthBridgeSource).not.toContain('feedAudioChunk');

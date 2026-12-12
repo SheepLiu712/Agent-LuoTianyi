@@ -383,10 +383,28 @@
     // 最后一段已排队的音频源，用于精确感知播放结束（Bug#7）
     let lastSource = null;
 
-    window.feedAudioChunk = async (base64Audio, isFinal) => {
+    let chatUuid = null;
+    let stoppedUuid = null;
+    let feedQueue = Promise.resolve();
+    window.feedAudioChunk = (base64Audio, isFinal, uuid) => {
+      if (uuid && stoppedUuid === uuid) return;
+      if (chatUuid && chatUuid !== uuid) window.stopServerAudio();
+      chatUuid = uuid;
       const generation = chatGeneration;
+      // resume 可能异步完成，不能让尾包越过尚未解码的音频。
+      feedQueue = feedQueue.then(() => enqueueAudio(base64Audio, isFinal, generation)).catch((error) => {
+        if (generation !== chatGeneration) return;
+        console.error('Chat playback failed', error);
+        window.stopServerAudio();
+      });
+      return feedQueue;
+    };
+
+    async function enqueueAudio(base64Audio, isFinal, generation) {
+      if (generation !== chatGeneration) return;
       if (audioCtx.state === 'suspended') await audioCtx.resume();
       if (generation !== chatGeneration) return;
+      if (audioCtx.state === 'closed') throw new Error('AudioContext closed');
       
       if (base64Audio) {
         // 1. Base64 转 Uint8Array
@@ -423,6 +441,7 @@
         
         // 4. 将 16-bit PCM 转换为 WebAudio 需要的 Float32 [-1.0, 1.0]
         const numSamples = pcm16.length / streamState.channels;
+        if (!Number.isInteger(numSamples) || numSamples <= 0) throw new Error('Invalid PCM frame count');
         const audioBuffer = audioCtx.createBuffer(streamState.channels, numSamples, streamState.sampleRate);
         
         for (let channel = 0; channel < streamState.channels; channel++) {
@@ -471,6 +490,9 @@
 
     // 停止并清空所有已排队的音频（用于音频播放互斥）
     window.stopServerAudio = () => {
+      stoppedUuid = chatUuid;
+      chatUuid = null;
+      feedQueue = Promise.resolve();
       resetMouth(chatGeneration++);
       for (const src of activeSources.slice()) {
         try {
@@ -486,7 +508,7 @@
       lastSource = null;
       // 通知 RN 服务端音频已停止（用于同步 serverAudioPlaying 状态）
       if (window.ReactNativeWebView) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'audio_stopped' }));
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'audio_stopped', uuid: stoppedUuid }));
       }
     };
 
@@ -511,13 +533,15 @@
       console.log('Audio playback finished');
       // 重置时间轴，防止下一次对话错乱
       nextStartTime = 0;
+      const hadAudio = !!lastSource;
       // 保留 lastSource 的 onended（负责从 activeSources 移除），仅解除引用
       lastSource = null;
       resetMouth(chatGeneration++);
-      // 通知 RN 播放完成
-      if (window.ReactNativeWebView) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'audio_finished' }));
+      // 没有排入任何有效音频时（纯文字等）不发播完回执。
+      if (window.ReactNativeWebView && hadAudio) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'audio_finished', uuid: chatUuid }));
       }
+      chatUuid = null;
     }
     // 浏览器原生的 60FPS 渲染循环
     const renderLoop = () => {
