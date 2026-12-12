@@ -1,11 +1,8 @@
 [gd_scene format=3]
 
-[ext_resource type="Resource" path="res://resources/platform/platform_window_system.tres" id="isolation_window_system"]
 [ext_resource type="Resource" path="res://resources/settings/dynamics_window_settings.tres" id="isolation_settings"]
 [ext_resource type="Script" path="res://src/ui/dynamics_window.gd" id="1_script"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
-[ext_resource type="Script" path="res://src/ui/window_host_adapter.gd" id="window_host_adapter"]
-[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="Discard"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_check_all.svg" id="check_all_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_refresh.svg" id="refresh_icon"]
 [ext_resource type="Texture2D" path="res://assets/ui/icons/action_edit.svg" id="edit_icon"]
@@ -91,16 +88,16 @@ corner_radius_top_right = 36
 corner_radius_bottom_right = 36
 corner_radius_bottom_left = 36
 
-[node name="DynamicsWindow" type="Window"]
-title = "天依的动态"
-size = Vector2i(1000, 780)
+[node name="DynamicsWindow" type="Control"]
 visible = false
-min_size = Vector2i(900, 640)
-force_native = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 theme = ExtResource("2_theme")
 script = ExtResource("1_script")
 settings = ExtResource("isolation_settings")
-window_system = ExtResource("isolation_window_system")
 
 [node name="Panel" type="PanelContainer" parent="."]
 anchors_preset = 15
@@ -390,13 +387,3 @@ theme_override_font_sizes/font_size = 13
 text = "选择左侧的一条动态查看详情"
 horizontal_alignment = 1
 vertical_alignment = 1
-
-[node name="Chrome" type="Control" parent="."]
-unique_name_in_owner = true
-visible = false
-mouse_filter = 2
-script = ExtResource("window_host_adapter")
-
-[node name="DiscardDialog" parent="." instance=ExtResource("Discard")]
-unique_name_in_owner = true
-is_destructive = true

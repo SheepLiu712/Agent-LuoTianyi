@@ -90,7 +90,7 @@ func _exit_tree() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not event is InputEventMouseButton or not event.pressed:
+	if not is_visible_in_tree() or not event is InputEventMouseButton or not event.pressed:
 		return
 	if event.button_index not in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		return

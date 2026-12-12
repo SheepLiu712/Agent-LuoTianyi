@@ -193,14 +193,14 @@ func get_avatar_background_aspect_ratio() -> float:
 	var panel := _avatar_panel()
 	if panel != null and panel.size.x > 0.0 and panel.size.y > 0.0:
 		return panel.size.x / panel.size.y
-	return 0.56
+	return SplitLayout.AVATAR_ASPECT
 
 
-## 恢复默认尺寸与分栏比例，但保留窗口当前位置。
+## 恢复默认尺寸与分栏比例，并将主窗口居中。
 func reset_window_layout() -> void:
 	_report_layout_reset(
 		_geometry.resize_layout(
-			"expanded", WindowCoordinator.EXPANDED_LAYOUT.get("size", Vector2i.ZERO),
+			WindowCoordinator.WORKSPACE_KEY, WindowCoordinator.EXPANDED_LAYOUT.get("size", Vector2i.ZERO),
 			WindowCoordinator.EXPANDED_LAYOUT.get("minimum", Vector2i.ZERO)
 		)
 	)
@@ -224,7 +224,7 @@ func reset_window_layout() -> void:
 	_coordinator.reset_window_layouts()
 	_reset_auxiliary_window_layouts()
 	var layout: Dictionary = WindowCoordinator.EXPANDED_LAYOUT if _is_expanded else WindowCoordinator.LOGIN_LAYOUT
-	_chrome.reset_layout_preserving_position(
+	_chrome.reset_layout(
 		layout.get("size", Vector2i.ZERO), layout.get("minimum", Vector2i.ZERO)
 	)
 
@@ -263,8 +263,8 @@ func _saved_login_server() -> String:
 func _enter_preview_mode() -> void:
 	_exit_dialog.queue_free()
 	_resize_window(
-		WindowCoordinator.PREVIEW_LAYOUT.get("size", Vector2i.ZERO),
-		WindowCoordinator.PREVIEW_LAYOUT.get("minimum", Vector2i.ZERO)
+		WindowCoordinator.EXPANDED_LAYOUT.get("size", Vector2i.ZERO),
+		WindowCoordinator.EXPANDED_LAYOUT.get("minimum", Vector2i.ZERO)
 	)
 	var preview := CHAT_PREVIEW_SCENE.instantiate() as ChatPreview
 	_page_slot.add_child(preview)
@@ -341,12 +341,12 @@ func _init_window_coordinator() -> void:
 	get_tree().auto_accept_quit = false
 	get_window().close_requested.connect(func() -> void: _request_close(WindowCoordinator.ACTION_EXIT))
 
-	var window_factories: Dictionary[String, Callable] = {
-		"settings": _services.create_settings_window,
-		"dynamics": _services.create_dynamics_window,
+	var page_factories: Dictionary[String, Callable] = {
+		"settings": _services.create_settings_page,
+		"dynamics": _services.create_dynamics_page,
 	}
 	_coordinator = (
-		WindowCoordinator.create(self, _exit_dialog, _images_presenter, _geometry, window_factories, _log)
+		WindowCoordinator.create(self, _exit_dialog, _images_presenter, page_factories, _log)
 		as WindowCoordinator
 	)
 	_coordinator.set_chat_draft_probes(
@@ -496,7 +496,7 @@ func _show_signed_in() -> void:
 		return
 	if _services.data_transfer != null:
 		_services.data_transfer.start(_services.account.get_session())
-	_coordinator.prewarm(WindowCoordinator.KIND_SETTINGS)
+	_coordinator.prewarm_settings()
 
 
 func _mount_workspace() -> void:
@@ -515,10 +515,7 @@ func _mount_workspace() -> void:
 		_services.drafts
 	)
 	_workspace.set_personalization(_services.client_preferences, _services.local_assets)
-	_workspace.chat_requested.connect(func() -> void: _log_ui("chat", _chrome.open_window))
-	_workspace.dynamics_requested.connect(func() -> void: _open_settings_async(WindowCoordinator.KIND_DYNAMICS))
-	_workspace.avatar_edit_requested.connect(_coordinator.open_avatar_async)
-	_workspace.settings_requested.connect(func() -> void: _open_settings_async(WindowCoordinator.KIND_SETTINGS))
+	_coordinator.bind_workspace(_workspace)
 	_workspace.logs_requested.connect(func() -> void: _log_ui(WindowCoordinator.KIND_LOGS, _log_window.open))
 	_workspace.dynamic_post_requested.connect(_open_dynamic_post_async)
 	_workspace.image_requested.connect(
@@ -533,15 +530,11 @@ func _mount_workspace() -> void:
 
 
 func _resize_window(target: Vector2i, minimum: Vector2i) -> void:
-	var is_expanded: bool = _is_expanded or ARG_PREVIEW in runtime.get_user_arguments()
-	_chrome.set_login_mode(not is_expanded)
-	_chrome.select_layout("expanded" if is_expanded else "login", target, minimum)
-
-
-func _open_settings_async(kind: String) -> void:
-	if not is_inside_tree():
-		return
-	await _coordinator.open_async(kind)
+	var key := WindowCoordinator.WORKSPACE_KEY if _is_expanded else "login"
+	if ARG_PREVIEW in runtime.get_user_arguments():
+		key = "preview"
+	_chrome.set_login_mode(key == "login")
+	_chrome.select_layout(key, target, minimum)
 
 
 func _open_dynamic_post_async(post: Dictionary) -> void:
@@ -615,8 +608,6 @@ func _remember_window_defaults(window: Window) -> void:
 func _reset_auxiliary_window_layouts() -> void:
 	for window: Window in _window_layout_defaults:
 		if not is_instance_valid(window):
-			continue
-		if _coordinator != null and _coordinator.manages_window(window):
 			continue
 		if window.transient:
 			continue

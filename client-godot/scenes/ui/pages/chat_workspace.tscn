@@ -124,6 +124,7 @@ custom_minimum_size = Vector2(60, 60)
 layout_mode = 2
 size_flags_horizontal = 4
 theme_type_variation = &"NavigationButton"
+toggle_mode = true
 text = "动态"
 icon = ExtResource("icon_nav_at")
 clip_text = true
@@ -160,6 +161,7 @@ custom_minimum_size = Vector2(60, 60)
 layout_mode = 2
 size_flags_horizontal = 4
 theme_type_variation = &"NavigationButton"
+toggle_mode = true
 text = "设置"
 icon = ExtResource("icon_nav_settings")
 clip_text = true
@@ -238,7 +240,7 @@ theme_override_styles/hover = SubResource("NavAvatarBtnHover")
 theme_override_styles/pressed = SubResource("NavAvatarBtnHover")
 theme_override_styles/focus = SubResource("NavAvatarBtnHover")
 
-[node name="Split" type="HSplitContainer" parent="."]
+[node name="Content" type="Control" parent="."]
 unique_name_in_owner = true
 layout_mode = 1
 anchors_preset = 15
@@ -250,14 +252,23 @@ offset_right = -16.0
 offset_bottom = -16.0
 grow_horizontal = 2
 grow_vertical = 2
+
+[node name="Split" type="HSplitContainer" parent="Content"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 theme_override_constants/separation = 14
 
-[node name="AvatarPanel" parent="Split" instance=ExtResource("3_avatar")]
+[node name="AvatarPanel" parent="Content/Split" instance=ExtResource("3_avatar")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(290, 0)
 layout_mode = 2
 
-[node name="ChatView" parent="Split" instance=ExtResource("4_chat")]
+[node name="ChatView" parent="Content/Split" instance=ExtResource("4_chat")]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(440, 0)
 layout_mode = 2

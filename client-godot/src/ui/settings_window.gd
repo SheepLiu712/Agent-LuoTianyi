@@ -1,6 +1,5 @@
-extends Window
-
-## 顶层设置窗口：装配设置页、汇总脏状态并串行保存本地设置。
+extends "res://src/ui/workspace_page.gd"
+## 设置标签页：装配设置页、汇总脏状态并串行保存本地设置。
 
 signal flush_finished(ok: bool)
 signal logout_requested
@@ -150,10 +149,9 @@ var _search_panel_style: StyleBoxFlat
 @onready var _content_scroll: ScrollContainer = %Content
 
 
-## 将设置日志器转发给存储页、高级页和窗口宿主适配器。
+## 将设置日志器转发给存储页、高级页。
 func set_logger(logger: ClientLog) -> void:
 	_log = logger
-	%Chrome.set_logger(_log)
 	if is_node_ready():
 		_storage_page.set_logger(_log)
 		if _advanced_page != null:
@@ -208,8 +206,6 @@ func set_ui_style(ui_style: UiStyleController) -> void:
 	if _ui_style != null:
 		if not _ui_style.style_changed.is_connected(_apply_window_theme):
 			_ui_style.style_changed.connect(_apply_window_theme)
-		if not _ui_style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
-			_ui_style.appearance_transition_starting.connect(_on_theme_transition_starting)
 	if is_node_ready() and _ui_style != null:
 		_forward_ui_style()
 		_apply_window_theme()
@@ -227,15 +223,6 @@ func _disconnect_ui_style(style: UiStyleController) -> void:
 		return
 	if style.style_changed.is_connected(_apply_window_theme):
 		style.style_changed.disconnect(_apply_window_theme)
-	if style.appearance_transition_starting.is_connected(_on_theme_transition_starting):
-		style.appearance_transition_starting.disconnect(_on_theme_transition_starting)
-
-
-func _on_theme_transition_starting(expand_new: bool, origin_vp: Viewport, origin_pos: Vector2) -> void:
-	if not visible:
-		return
-	var origin := origin_pos if origin_vp == self else UiStyleController.NO_TRANSITION_ORIGIN
-	_ui_style.begin_appearance_transition(self, expand_new, origin)
 
 
 ## 注入本机偏好、会话与设置子页需要的个性化服务。
@@ -284,7 +271,6 @@ func setup(
 
 
 func _ready() -> void:
-	%Chrome.set_logger(_log)
 	if _cache_controller != null:
 		_storage_page.set_cache_controller(_cache_controller)
 	_init_version_labels()
@@ -397,7 +383,6 @@ func _bind_footer_and_dialogs() -> void:
 	%SidebarToggle.pressed.connect(_on_sidebar_toggle_pressed)
 	%UserAgreement.disabled = not _agreement_loader.is_valid()
 	%UserAgreement.pressed.connect(_open_agreement)
-	close_requested.connect(_request_close)
 	for page: Node in [
 		_appearance_page, _chat_page, _voice_page, _avatar_page, _window_page, _advanced_page
 	]:
@@ -682,6 +667,8 @@ func _apply_tab_compact_state(tab: Button, compact: bool) -> void:
 
 
 func edit_avatar(side: String) -> void:
+	_search_input.clear()
+	_on_search_changed("")
 	select_page(PAGE_PROFILE)
 	_profile_page.select_avatar(side)
 
@@ -726,18 +713,15 @@ func _apply_tab_visual(tab: Button, selected: bool, active_ink: Color, normal_in
 	(row.get_node("Text") as Label).add_theme_color_override("font_color", tint)
 
 
-## 显示预热或复用的设置窗口并刷新动态页面数据。
+## 显示预热或复用的设置页并刷新动态页面数据。
 func open() -> void:
-	if is_node_ready() and _search_input != null:
-		_search_input.clear()
-		_on_search_changed("")
 	if is_node_ready():
 		_advanced_page.refresh_transfer_session()
 		if _avatar_page != null:
 			_avatar_page.refresh_framing()
 		if _advanced_page != null:
 			_advanced_page.refresh_log_stats()
-	%Chrome.open_window()
+	show()
 	if _current_page_key == PAGE_PROFILE and _avatar_source != null:
 		_avatar_source.refresh()
 
@@ -792,12 +776,7 @@ func is_saving() -> bool:
 	return _is_flushing
 
 
-## 返回偏好和模型页的首次加载是否都已结束。
-func is_data_settled() -> bool:
-	return is_node_ready() and _preferences_page.is_data_settled() and _model_page.is_data_settled()
-
-
-func _request_close() -> void:
+func leave_tab() -> void:
 	if is_instance_valid(_agreement_dialog):
 		_agreement_dialog.request_close()
 	get_viewport().gui_release_focus()
@@ -847,7 +826,7 @@ func _notify(text: String, kind: String) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if visible and event.is_action_pressed("ui_cancel"):
+	if is_visible_in_tree() and event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
-		_request_close()
+		back_requested.emit()
 		return

@@ -1,5 +1,5 @@
 extends RefCounted
-## Window factory and lifecycle coordinator; managed windows must expose a unique-name %Chrome adapter.
+## 协调主窗口、登录后的工作区标签页及退出前的保存流程。
 
 signal exit_requested
 signal logout_requested
@@ -9,7 +9,8 @@ const DynamicsWindow = preload("res://src/ui/dynamics_window.gd")
 const ImagePresenter = preload("res://src/ui/image_presenter.gd")
 const SettingsWindow = preload("res://src/ui/settings_window.gd")
 const WindowHostAdapter = preload("res://src/ui/window_host_adapter.gd")
-const WindowGeometryStore = preload("res://src/storage/window_geometry_store.gd")
+const ChatWorkspace = preload("res://src/ui/chat_workspace.gd")
+const WorkspacePage = preload("res://src/ui/workspace_page.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const ClientPreferences = preload("res://src/application/client_preferences.gd")
 const WindowSystem = preload("res://src/platform/window_system.gd")
@@ -17,10 +18,8 @@ const SystemTrayService = preload("res://src/platform/system_tray_service.gd")
 const LogEvents = preload("res://src/logging/log_events.gd")
 
 const LOGIN_LAYOUT := {"size": Vector2i(480, 690), "minimum": Vector2i(360, 480)}
-const EXPANDED_LAYOUT := {"size": Vector2i(1280, 800), "minimum": Vector2i(960, 640)}
-const PREVIEW_LAYOUT := {"size": Vector2i(1200, 800), "minimum": Vector2i(960, 640)}
-const SETTINGS_LAYOUT := {"size": Vector2i(960, 780), "minimum": Vector2i(720, 620)}
-const DYNAMICS_LAYOUT := {"size": Vector2i(1000, 780), "minimum": Vector2i(900, 640)}
+const EXPANDED_LAYOUT := {"size": Vector2i(1400, 900), "minimum": Vector2i(960, 640)}
+const WORKSPACE_KEY := "workspace"
 const LOGS_LAYOUT := {"size": Vector2i(960, 620), "minimum": Vector2i(760, 480)}
 const KIND_SETTINGS := "settings"
 const KIND_DYNAMICS := "dynamics"
@@ -28,9 +27,8 @@ const KIND_LOGS := "logs"
 const MANAGED_KINDS: Array[String] = [KIND_SETTINGS, KIND_DYNAMICS]
 const ACTION_EXIT := "exit"
 const ACTION_LOGOUT := "logout"
-const FACTORY_WINDOW := "window"
+const FACTORY_PAGE := "page"
 const FACTORY_START := "start"
-const SETTINGS_SETTLE_TIMEOUT_MS := 20_000
 const EVENT_WINDOW_STATE_CHANGED := "window_state_changed"
 const LOG_KIND_ACCESS := "access"
 const LOG_KIND_RUNTIME := "runtime"
@@ -38,16 +36,13 @@ const LOG_KIND_RUNTIME := "runtime"
 var _host: Control
 var _dialog: DecisionDialog
 var _images: ImagePresenter
-var _geometry: WindowGeometryStore
+var _workspace: ChatWorkspace
 var _factories: Dictionary[String, Callable] = {}
 var _chat_dirty: Callable
 var _chat_flush: Callable
 var _chat_losses: Callable
 var _logger: ClientLog
-var _windows: Dictionary[String, Window] = {}
-var _starters: Dictionary[String, Callable] = {}
-var _started_windows: Dictionary[String, bool] = {}
-var _window_defaults: Dictionary[String, Dictionary] = {}
+var _pages: Dictionary[String, WorkspacePage] = {}
 var _action := ""
 var _waiting_save := false
 var _waiting_settings: SettingsWindow
@@ -65,12 +60,11 @@ static func create(
 	host: Control,
 	dialog: DecisionDialog,
 	images: ImagePresenter,
-	geometry: WindowGeometryStore,
 	factories: Dictionary[String, Callable],
 	logger: ClientLog
 ) -> RefCounted:
 	var coordinator = new()
-	coordinator._initialize(host, dialog, images, geometry, factories, logger)
+	coordinator._initialize(host, dialog, images, factories, logger)
 	return coordinator
 
 
@@ -78,14 +72,12 @@ func _initialize(
 	host: Control,
 	dialog: DecisionDialog,
 	images: ImagePresenter,
-	geometry: WindowGeometryStore,
 	factories: Dictionary[String, Callable],
 	logger: ClientLog
 ) -> void:
 	_host = host
 	_dialog = dialog
 	_images = images
-	_geometry = geometry
 	_factories = factories.duplicate()
 	_logger = logger
 	if is_instance_valid(_dialog):
@@ -164,179 +156,77 @@ func _on_system_tray_quit_requested() -> void:
 
 
 func reset_window_layouts() -> void:
-	if _disposed:
-		return
-	for kind: String in MANAGED_KINDS:
-		var defaults: Dictionary = _window_defaults.get(kind, {})
-		if defaults.is_empty():
-			defaults = SETTINGS_LAYOUT.duplicate(true) if kind == KIND_SETTINGS else DYNAMICS_LAYOUT.duplicate(true)
-		if _geometry != null:
-			_geometry.resize_layout(
-				kind, defaults.get("size", Vector2i.ZERO), defaults.get("minimum", Vector2i.ZERO)
-			)
-		var window: Window = _windows.get(kind)
-		if not is_instance_valid(window):
-			continue
-		var chrome := window.get_node_or_null("%Chrome") as WindowHostAdapter
-		if chrome != null:
-			chrome.reset_layout_preserving_position(
-				defaults.get("size", Vector2i.ZERO), defaults.get("minimum", Vector2i.ZERO)
-			)
-		if kind == KIND_DYNAMICS:
-			var dynamics := window as DynamicsWindow
-			if dynamics != null:
-				dynamics.reset_layout_visuals()
+	var dynamics := _pages.get(KIND_DYNAMICS) as DynamicsWindow
+	if is_instance_valid(dynamics):
+		dynamics.reset_layout_visuals()
 
 
-func open_avatar_async(side: String) -> void:
-	await open_async(KIND_SETTINGS)
-	var settings := _windows.get(KIND_SETTINGS) as SettingsWindow
-	if not _disposed and is_instance_valid(settings) and settings.visible:
+func bind_workspace(workspace: ChatWorkspace) -> void:
+	_workspace = workspace
+	workspace.chat_requested.connect(show_chat)
+	workspace.settings_requested.connect(open_tab.bind(KIND_SETTINGS))
+	workspace.dynamics_requested.connect(open_tab.bind(KIND_DYNAMICS))
+	workspace.avatar_edit_requested.connect(open_avatar)
+
+
+func open_avatar(side: String) -> void:
+	open_tab(KIND_SETTINGS)
+	var settings := _pages.get(KIND_SETTINGS) as SettingsWindow
+	if is_instance_valid(settings) and settings.visible:
 		settings.edit_avatar(side)
 
 
-func open_async(kind: String) -> void:
+func show_chat() -> void:
+	_select_tab("chat", null)
+	_log(LOG_KIND_ACCESS, "chat", "open", "success", 0)
+
+
+func open_tab(kind: String) -> void:
 	if _disposed or not MANAGED_KINDS.has(kind):
 		return
-	var existing: Window = _windows.get(kind)
-	if is_instance_valid(existing) and existing.visible:
-		existing.open()
-		return
-	var window := _ensure_window(kind)
-	if _disposed or not is_instance_valid(window):
-		return
-	_start_window(kind)
-	if kind == KIND_SETTINGS:
-		if not await _settings_ready_async(window as SettingsWindow):
-			return
-	if _disposed or not is_instance_valid(window) or not window.is_inside_tree():
-		return
-	window.open()
+	_select_tab(kind, _ensure_page(kind))
 	_log(LOG_KIND_ACCESS, kind, "open", "success", 0)
-	_log(LOG_KIND_RUNTIME, kind, "open", "success", 0)
 
 
-func _settings_ready_async(settings: SettingsWindow) -> bool:
-	if settings == null or settings.is_data_settled():
-		return true
-	if not await _wait_for_settings_async(settings):
-		return false
-	return not _disposed and is_instance_valid(settings) and settings.is_inside_tree()
+func _select_tab(kind: String, target: WorkspacePage) -> void:
+	for page: WorkspacePage in _pages.values():
+		if page != target and page.visible:
+			page.leave_tab()
+	_workspace.select_tab(kind)
+	if target != null and not target.visible:
+		target.open()
 
 
-## 登录成功后预先构建设置窗并启动偏好加载；用户打开时只负责显示。
-func prewarm(kind: String) -> void:
-	if _disposed or kind != KIND_SETTINGS:
-		return
-	if is_instance_valid(_windows.get(kind)):
-		return
-	var window := _ensure_window(kind)
-	if is_instance_valid(window):
-		_start_window(kind)
+func prewarm_settings() -> void:
+	_ensure_page(KIND_SETTINGS)
 
 
-func manages_window(window: Window) -> bool:
-	return not _disposed and window in _windows.values()
-
-
-func _ensure_window(kind: String) -> Window:
-	var existing: Window = _windows.get(kind)
+func _ensure_page(kind: String) -> WorkspacePage:
+	var existing := _pages.get(kind) as WorkspacePage
 	if is_instance_valid(existing):
 		return existing
-	if _disposed or not is_instance_valid(_host) or not _host.is_inside_tree():
-		return null
-	var built := _build_window(kind)
-	if built.is_empty():
-		return null
-	return _install_window(kind, built)
-
-
-func _build_window(kind: String) -> Dictionary:
-	var factory: Callable = _factories.get(kind, Callable())
-	if not factory.is_valid():
-		return {}
-	var built: Variant = factory.call()
-	if not built is Dictionary:
-		return {}
-	var window := built.get(FACTORY_WINDOW) as Window
-	var start: Variant = built.get(FACTORY_START, Callable())
-	if not is_instance_valid(window) or (not start is Callable):
-		return {}
-	var chrome := window.get_node_or_null("%Chrome") as WindowHostAdapter
-	if chrome == null:
-		push_warning("Managed window is missing its WindowHostAdapter: %s" % kind)
-		return {}
-	return {"window": window, "start": start, "chrome": chrome}
-
-
-func _install_window(kind: String, built: Dictionary) -> Window:
-	var window: Window = built["window"]
-	var start: Callable = built["start"]
-	var chrome: WindowHostAdapter = built["chrome"]
-	if not is_instance_valid(window):
-		return null
-	_window_defaults[kind] = SETTINGS_LAYOUT.duplicate(true) if kind == KIND_SETTINGS else DYNAMICS_LAYOUT.duplicate(true)
-	_windows[kind] = window
-	_starters[kind] = start
+	var built: Dictionary = _factories[kind].call()
+	var page: WorkspacePage = built[FACTORY_PAGE]
+	var start: Callable = built[FACTORY_START]
+	_pages[kind] = page
+	page.back_requested.connect(show_chat)
 	if kind == KIND_SETTINGS:
-		var settings := window as SettingsWindow
-		if settings != null:
-			settings.logout_requested.connect(func(): request_close(ACTION_LOGOUT))
-	_host.add_child(window)
-	if _disposed or not is_instance_valid(window):
-		return null
-	if _window_system != null and _preferences != null:
-		_window_system.set_ui_scale(window, float(_preferences.get_value("ui_scale")))
-	chrome.configure(_geometry, kind)
-	window.tree_exited.connect(_on_managed_window_tree_exited.bind(kind, window))
-	return window
-
-
-func _on_managed_window_tree_exited(kind: String, window: Window) -> void:
-	if _disposed:
-		return
-	if _windows.get(kind) != window:
-		return
-	_windows.erase(kind)
-	_started_windows.erase(kind)
-	_starters.erase(kind)
-	_window_defaults.erase(kind)
-
-
-func _start_window(kind: String) -> void:
-	if _disposed or bool(_started_windows.get(kind, false)):
-		return
-	_started_windows[kind] = true
-	var start: Callable = _starters.get(kind, Callable())
+		var settings := page as SettingsWindow
+		settings.logout_requested.connect(func(): request_close(ACTION_LOGOUT))
+	_workspace.mount_page(page)
 	if start.is_valid():
-		start.call() # Fire-and-forget; settings pages report their own load failures.
+		start.call()
+	return page
 
 
-func _wait_for_settings_async(window: SettingsWindow) -> bool:
-	var deadline := Time.get_ticks_msec() + SETTINGS_SETTLE_TIMEOUT_MS
-	while not _disposed and is_instance_valid(window) and window.is_inside_tree() and not window.is_data_settled():
-		if Time.get_ticks_msec() >= deadline:
-			push_warning("Settings data did not settle before the window open timeout.")
-			return false
-		if not is_instance_valid(_host) or not _host.is_inside_tree():
-			return false
-		var tree := _host.get_tree()
-		if tree == null:
-			return false
-		await tree.process_frame
-		if _disposed or not is_instance_valid(window) or not window.is_inside_tree():
-			return false
-	return not _disposed and is_instance_valid(window) and window.is_inside_tree() and window.is_data_settled()
-
-
-## 打开动态窗口并选中角色卡片对应的动态。
+## 切换至动态页并选中角色卡片对应的动态。
 func open_post_async(post: Dictionary) -> bool:
 	if _disposed or post.is_empty() or str(post.get("id", "")).is_empty():
 		return false
-	await open_async(KIND_DYNAMICS)
+	open_tab(KIND_DYNAMICS)
 	if _disposed:
 		return false
-	var window: DynamicsWindow = _windows.get(KIND_DYNAMICS) as DynamicsWindow
+	var window: DynamicsWindow = _pages.get(KIND_DYNAMICS) as DynamicsWindow
 	if not is_instance_valid(window) or not window.is_inside_tree():
 		return false
 	var opened := await window.open_post_async(post)
@@ -349,22 +239,22 @@ func request_close(action: String) -> void:
 	if _disposed or action not in [ACTION_EXIT, ACTION_LOGOUT]:
 		return
 	_log(LOG_KIND_RUNTIME, "main", "close", "success", 0, action)
-	var settings := _windows.get(KIND_SETTINGS) as SettingsWindow
+	var settings := _pages.get(KIND_SETTINGS) as SettingsWindow
 	if is_instance_valid(settings) and (settings.is_dirty() or settings.is_saving()):
 		_action = action
 		_wait_for_settings_flush(settings)
 		return
-	_finish_request_close(action, settings)
+	_finish_request_close(action)
 
 
-func _finish_request_close(action: String, settings: SettingsWindow) -> void:
+func _finish_request_close(action: String) -> void:
 	_flush_drafts()
 	var drafts := _collect_losses()
 	_action = action
 	if drafts.is_empty() and action != ACTION_LOGOUT:
 		_on_close_dialog_confirmed()
 		return
-	_show_close_dialog(action, settings, drafts)
+	_show_close_dialog(action, drafts)
 
 
 func _on_close_dialog_confirmed() -> void:
@@ -402,6 +292,7 @@ func _on_waiting_settings_flush_finished(is_successful: bool) -> void:
 		request_close(_action)
 	else:
 		_action = ""
+		open_tab(KIND_SETTINGS)
 
 
 func _on_waiting_settings_tree_exited() -> void:
@@ -437,16 +328,11 @@ func close_all() -> void:
 	if is_instance_valid(_images):
 		_images.close_image_window()
 	_log(LOG_KIND_RUNTIME, "all", "close", "success", 0, "close_all")
-	for kind: String in _windows:
-		var window: Window = _windows.get(kind)
-		if is_instance_valid(window):
-			_disconnect_managed_window_tree_exited(kind, window)
-			window.hide()
-			window.queue_free()
-	_windows.clear()
-	_starters.clear()
-	_started_windows.clear()
-	_window_defaults.clear()
+	for page: WorkspacePage in _pages.values():
+		page.hide()
+		page.queue_free()
+	_pages.clear()
+	_workspace = null
 
 
 func _return_dialog() -> void:
@@ -455,12 +341,6 @@ func _return_dialog() -> void:
 	_dialog.hide()
 	if is_instance_valid(_host) and _dialog.get_parent() != _host:
 		_dialog.reparent(_host)
-
-
-func _disconnect_managed_window_tree_exited(kind: String, window: Window) -> void:
-	var callback := _on_managed_window_tree_exited.bind(kind, window)
-	if window.tree_exited.is_connected(callback):
-		window.tree_exited.disconnect(callback)
 
 
 func dispose() -> void:
@@ -482,36 +362,32 @@ func dispose() -> void:
 			_system_tray.quit_requested.disconnect(_on_system_tray_quit_requested)
 		_system_tray.set_active(false)
 		_system_tray.detach()
-	for kind: String in _windows:
-		var window: Window = _windows.get(kind)
-		if is_instance_valid(window):
-			_disconnect_managed_window_tree_exited(kind, window)
+	_workspace = null
 	_tray_attached = false
 	_factories.clear()
 	_chat_dirty = Callable()
 	_chat_flush = Callable()
 	_chat_losses = Callable()
-	_windows.clear()
-	_starters.clear()
-	_started_windows.clear()
-	_window_defaults.clear()
+	_pages.clear()
 
 
 func _flush_drafts() -> void:
 	if _chat_flush.is_valid():
 		_chat_flush.call()
-	for window: Window in _windows.values():
-		if is_instance_valid(window) and window.has_method("flush_drafts"):
-			window.call("flush_drafts")
+	var dynamics := _pages.get(KIND_DYNAMICS) as DynamicsWindow
+	if is_instance_valid(dynamics):
+		dynamics.flush_drafts()
 
 
 func _collect_losses() -> Array[String]:
 	var drafts: Array[String] = []
 	_append_chat_losses(drafts)
-	for kind: String in _windows:
-		var window: Window = _windows.get(kind)
-		if is_instance_valid(window):
-			_append_window_losses(drafts, kind, window)
+	var dynamics := _pages.get(KIND_DYNAMICS) as DynamicsWindow
+	if is_instance_valid(dynamics):
+		drafts.append_array(dynamics.loss_warnings())
+	var settings := _pages.get(KIND_SETTINGS) as SettingsWindow
+	if is_instance_valid(settings) and settings.is_dirty():
+		drafts.append("设置中的未保存修改")
 	return drafts
 
 
@@ -525,25 +401,12 @@ func _append_chat_losses(drafts: Array[String]) -> void:
 		drafts.append("聊天输入中的未发送文字或图片")
 
 
-func _append_window_losses(drafts: Array[String], kind: String, window: Window) -> void:
-	if window.has_method("loss_warnings"):
-		var warnings: Variant = window.call("loss_warnings")
-		if warnings is Array:
-			for item: Variant in warnings:
-				drafts.append(str(item))
-	elif window.has_method("is_dirty") and bool(window.call("is_dirty")):
-		drafts.append("设置中的未保存修改" if kind == KIND_SETTINGS else "动态发布或评论草稿")
-
-
-func _show_close_dialog(action: String, settings: SettingsWindow, drafts: Array[String]) -> void:
+func _show_close_dialog(action: String, drafts: Array[String]) -> void:
 	if not is_instance_valid(_dialog):
 		return
 	_log(LOG_KIND_RUNTIME, "main", "close_dialog", "success", 0, action)
 	_dialog.hide()
 	_dialog.should_show_save = false
-	var owner: Node = settings if action == ACTION_LOGOUT and is_instance_valid(settings) else _host
-	if is_instance_valid(owner) and _dialog.get_parent() != owner:
-		_dialog.reparent(owner)
 	if action == ACTION_LOGOUT:
 		_dialog.title = "退出登录"
 		_dialog.ok_button_text = "是"

@@ -303,10 +303,7 @@ func _on_avatar_file_selected(path: String) -> void:
 	if not is_instance_valid(_crop):
 		_crop = CROP_SCENE.instantiate() as ImageCropWindow
 		_crop.saved.connect(_on_crop_dialog_saved)
-		var host: Node = get_window()
-		if host == null:
-			host = self
-		host.add_child(_crop)
+		add_child(_crop)
 	if not _crop.present(
 		image,
 		{
