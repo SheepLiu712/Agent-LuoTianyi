@@ -121,6 +121,10 @@ class Binding:
             and self.stage.stimulus_input_sink.can_accept(stimulus)
         )
 
+    def settle_playback(self, message_id: str, *, stopped: bool) -> None:
+        if self.accepting and not self.is_closed and self.stage is not None:
+            self._delivery.settle_playback(message_id, stopped=stopped)
+
     def submit(self, stimulus: d.Stimulus) -> bool:
         """重新检查准入并向绑定的 Stage 提交刺激。"""
         return self.can_accept(stimulus) and self.stage.stimulus_input_sink.submit(stimulus)

@@ -8,6 +8,7 @@ import { buildChatCompletionsPayload, callLlmProvider } from '../../shared/clien
 import { getLlmModulesConfig, getModuleConfig } from '../../shared/client-model/llm_key_storage';
 import { validateClientModelRequirements, validateJsonResponse } from '../../shared/client-model/llm_requirements';
 import { NetworkClient } from './connection/network_client';
+import type { PlaybackReceipt } from './connection/ws_transport';
 
 export interface ChatFeedback {
   emitAgentMessage(payload: AgentMessagePayload): void;
@@ -141,7 +142,7 @@ export class MessageProcessor {
   cache:MobileCache|null=null;
   private readonly networkClient: NetworkClient;
   private readonly feedback: ChatFeedback;
-  private readonly feedServerAudioChunk: (base64Audio: string, isFinal: boolean) => void;
+  private readonly feedServerAudioChunk: (base64Audio: string, isFinal: boolean, uuid: string) => void;
   private readonly stopServerAudio: () => void;
   private readonly onVoiceFinalized?: (uploadId: string, messageUuid: string, durationMs?: number) => void;
   private sendQueue: SendItem[] = [];
@@ -151,6 +152,8 @@ export class MessageProcessor {
   private localPlayingUuid: string | null = null;
   private localPlaybackRequestId = 0;
   private serverAudioPlaying = false;
+  private playingUuid: string | null = null;
+  private completedUuid: string | null = null;
   private recordingActive = false;
   private readonly openServerMessages = new Set<string>();
   private readonly mutedServerMessages = new Set<string>();
@@ -168,7 +171,7 @@ export class MessageProcessor {
   constructor(
     networkClient: NetworkClient,
     feedback: ChatFeedback,
-    feedServerAudioChunk: (base64Audio: string, isFinal: boolean) => void,
+    feedServerAudioChunk: (base64Audio: string, isFinal: boolean, uuid: string) => void,
     stopServerAudio?: () => void,
     onVoiceFinalized?: (uploadId: string, messageUuid: string, durationMs?: number) => void,
     private readonly stopUserVoicePlayback: () => Promise<void> = async () => {},
@@ -184,6 +187,7 @@ export class MessageProcessor {
     this.stopRequested = true;
     this.sendQueue = [];
     this.stopServerAudio();
+    this.onServerAudioFinished(undefined, false);
     void this.stopLocalTts();
   }
 
@@ -441,7 +445,7 @@ export class MessageProcessor {
     if (!active) return;
     for (const uuid of this.openServerMessages) this.mutedServerMessages.add(uuid);
     this.stopServerAudio();
-    this.onServerAudioFinished();
+    this.onServerAudioFinished(undefined, false);
     await this.stopLocalTts();
   }
 
@@ -464,7 +468,7 @@ export class MessageProcessor {
     this.feedback.emitAgentThinking(state === 'thinking');
   }
 
-  onAgentMessage(payload: AgentMessagePayload) {
+  onAgentMessage(payload: AgentMessagePayload, receipt?: PlaybackReceipt) {
     // 消息级幂等：服务端 at-least-once 重发的重复分片在入口直接跳过，
     // 展示与音频两条路径都不再处理（若只在展示路径去重，重复音频仍会被串行链消费）。
     if (this.isDuplicatePacket(payload.uuid || `agent-${Date.now()}`, payload)) {
@@ -486,16 +490,25 @@ export class MessageProcessor {
     const audioPersistence = this.persistAgentAudioOnArrival(payload);
     // 展示和音频作为同一个串行单元处理：第一句话在空闲链上立即显示并开始播放；
     // 后续句话则等待上一句话播放完成后，才显示文字/表情并开始播放自己的音频。
-    this.incomingMessageChain = this.incomingMessageChain
-      .then(async () => {
+    this.incomingMessageChain = this.incomingMessageChain.then(async () => {
+      try {
         this.handleAgentMessageDisplay(payload);
-        await this.handleAgentMessageAudio(payload, serverAudioPreemption, audioPersistence, claimsPlayback);
-      })
-      .catch((error) => {
-        addDebugTrace('agent', 'handleAgentMessage failed', {
-          error: getErrorMessage(error),
-        });
-      });
+        await this.handleAgentMessageAudio(payload, serverAudioPreemption, audioPersistence);
+      } catch (error) {
+        this.mutedServerMessages.add(uuid);
+        this.onServerAudioFinished(uuid, false);
+        addDebugTrace('agent', 'handleAgentMessage failed', { error: getErrorMessage(error) });
+      } finally {
+        if (claimsPlayback) this.pendingServerAudioChunks -= 1;
+      }
+      if (!payload.is_final_package) return;
+      // 录音抢占、页面故障或等待超时都不能冒充播完。当前聊天没有关闭自动播放的用户设置。
+      const completed = !payload.audio_error && this.completedUuid === uuid && !this.mutedServerMessages.has(uuid);
+      this.completedUuid = null;
+      this.openServerMessages.delete(uuid);
+      this.mutedServerMessages.delete(uuid);
+      receipt?.(completed ? 'completed' : 'stopped');
+    });
   }
 
   async processLlmRequest(
@@ -654,7 +667,6 @@ export class MessageProcessor {
     payload: AgentMessagePayload,
     serverAudioPreemption: Promise<void>,
     audioPersistence: Promise<string | null>,
-    claimsPlayback: boolean,
   ) {
     const convUuid = payload.uuid || `agent-${Date.now()}`;
     const audioChunk = payload.audio || '';
@@ -664,14 +676,19 @@ export class MessageProcessor {
     if (audioChunk && mayPlay() && (this.localPlayingUuid || this.localSound)) {
       await this.stopLocalTtsNow();
     }
-    if (claimsPlayback) this.pendingServerAudioChunks = Math.max(0, this.pendingServerAudioChunks - 1);
     if (audioChunk && mayPlay()) {
+      if (this.playingUuid && this.playingUuid !== convUuid) {
+        // 断线时旧句可能没有尾包，不能将它的后续播放回调交给新句。
+        this.stopServerAudio();
+        this.onServerAudioFinished(undefined, false);
+      }
+      this.playingUuid = convUuid;
       this.serverAudioPlaying = true;
-      this.feedServerAudioChunk(audioChunk, false);
+      this.feedServerAudioChunk(audioChunk, false, convUuid);
     }
 
     if (payload.is_final_package) {
-      if (mayPlay()) this.feedServerAudioChunk('', true);
+      if (mayPlay()) this.feedServerAudioChunk('', true, convUuid);
       const isTransient = this.transientMessageUuids.has(convUuid);
       if (payload.audio_error) {
         addDebugTrace('audio', 'server audio stream ended with error', {
@@ -693,8 +710,6 @@ export class MessageProcessor {
       // 尾包仅表示数据收齐；前后台都须等本地播放结束，才能释放回放权限。
       // 结束回执丢失时沿用超时兜底，回放入口不通过强制停播掩盖状态失步。
       if (mayPlay()) await this.waitForServerAudioFinished();
-      this.openServerMessages.delete(payload.uuid || '');
-      this.mutedServerMessages.delete(payload.uuid || '');
     }
   }
 
@@ -725,7 +740,11 @@ export class MessageProcessor {
     return this.saveAudioToLocal(convUuid, completedChunks);
   }
 
-  onServerAudioFinished() {
+  onServerAudioFinished(uuid = this.playingUuid, completed = true) {
+    if (uuid !== this.playingUuid) return;
+    if (uuid && !completed) this.mutedServerMessages.add(uuid);
+    this.completedUuid = completed ? uuid : null;
+    this.playingUuid = null;
     this.serverAudioPlaying = false;
     const waiters = this.serverAudioFinishWaiters.splice(0);
     for (const resolve of waiters) {
@@ -752,7 +771,7 @@ export class MessageProcessor {
         addDebugTrace('audio', 'waitForServerAudioFinished timeout', {
           timeoutMs,
         });
-        this.onServerAudioFinished();
+        this.onServerAudioFinished(undefined, false);
       }, timeoutMs);
 
       this.serverAudioFinishWaiters.push(onFinished);

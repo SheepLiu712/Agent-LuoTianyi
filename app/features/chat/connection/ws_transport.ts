@@ -8,7 +8,10 @@ import { AckResult, normalizeServerAck } from './ws_ack';
 export type { AckResult } from './ws_ack';
 export { normalizeServerAck } from './ws_ack';
 
-export const WS_CLIENT_CAPABILITIES = ['negative_ack_v1'] as const;
+const PLAYBACK_CAPABILITY = 'chat_playback_v1';
+export const WS_CLIENT_CAPABILITIES = ['negative_ack_v1', PLAYBACK_CAPABILITY] as const;
+
+export type PlaybackReceipt = (status: 'completed' | 'stopped' | 'skipped') => void;
 
 interface ServerEnvelope {
   type?: string;
@@ -29,7 +32,7 @@ interface WebSocketTransportOptions {
 }
 
 export interface WsCallbacks {
-  onAgentMessage: (payload: AgentMessagePayload) => void;
+  onAgentMessage: (payload: AgentMessagePayload, receipt?: PlaybackReceipt) => void;
   onAgentStateChanged: (state: string) => void;
   onHistoryEvent?: (type:string,payload:Record<string,unknown>) => void;
   prepareOutgoing?: (type:string,id:string,payload:Record<string,unknown>) => Promise<void>;
@@ -76,6 +79,7 @@ export class WebSocketTransport {
   private ownershipRejected = false;
   private ownershipRetryDeadlineMs: number | null = null;
   private socketEpoch = 0;
+  private playbackEpoch: number | null = null;
   private clientMode = { types: [] as string[] }; // 服务端当前客户端委托类型列表（随连接重置）
 
   constructor(
@@ -661,6 +665,8 @@ export class WebSocketTransport {
       }
 
       if (eventType === WSEventType.AUTH_OK) {
+        this.playbackEpoch = Array.isArray(payload.capabilities) && payload.capabilities.includes(PLAYBACK_CAPABILITY)
+          ? socketEpoch : null;
         this.authRejected = false;
         this.isAuthed = true;
         this.reconnectAttempts = 0;
@@ -738,7 +744,20 @@ export class WebSocketTransport {
       }
 
       if (eventType === WSEventType.AGENT_MESSAGE) {
-        this.callbacks.onAgentMessage(payload as AgentMessagePayload);
+        const message = payload as AgentMessagePayload;
+        const id = message.uuid;
+        if (this.playbackEpoch === socketEpoch && message.is_final_package === true
+          && message.playback_required === true && typeof id === 'string' && id.trim()) {
+          // 缓存落盘、播放完成均可能跨过重连。旧回执只属于接收尾包的连接。
+          let settled = false;
+          this.callbacks.onAgentMessage(message, (status) => {
+            if (settled || this.isStopped || !this.isAuthed || this.socketEpoch !== socketEpoch) return;
+            settled = true;
+            this.sendRaw({ type: `playback.${status}`, payload: { message_id: id } });
+          });
+        } else {
+          this.callbacks.onAgentMessage(message);
+        }
         return;
       }
 

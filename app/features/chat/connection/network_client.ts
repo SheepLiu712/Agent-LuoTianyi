@@ -2,7 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { AgentMessagePayload } from '../../../types/chat';
 import { addDebugTrace } from '../../../utils/debug_trace';
 import { compressImageForUpload, MAX_IMAGE_FILE_SIZE_BYTES } from '../image_compression';
-import { WebSocketTransport } from './ws_transport';
+import { WebSocketTransport, type PlaybackReceipt } from './ws_transport';
 
 interface SendResult {
   ok: boolean;
@@ -15,7 +15,7 @@ interface SendResult {
 
 export interface ConnectCallbacks {
   onChatReady?: (payload: {characterId:string;interactionId:string}) => void;
-  onAgentMessage: (payload: AgentMessagePayload) => void;
+  onAgentMessage: (payload: AgentMessagePayload, receipt?: PlaybackReceipt) => void;
   onAgentStateChanged: (state: string) => void;
   onHistoryEvent?: (type:string,payload:Record<string,unknown>) => void;
   prepareOutgoing?: (type:string,id:string,payload:Record<string,unknown>) => Promise<void>;

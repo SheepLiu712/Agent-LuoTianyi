@@ -41,6 +41,7 @@ from .._config import _StageConfig
 from .._lifecycle import StageLifetime
 from ._maintenance import ThresholdMaintenance
 from ._models import _InputStatus, _PendingInput, _ReplyAttempt
+from ._playback import ChatPlayback
 from ._sinks import StimulusInputSink, _AgentOutputSink, _NoOutputSink, _PlanSink, _TerminationPlanSink
 
 if TYPE_CHECKING:
@@ -120,6 +121,7 @@ class ChatStage:
             monotonic=monotonic,
         )
         self._proactive_reply_ready = False
+        self._playback: ChatPlayback | None = None
         self._timezone = ZoneInfo(timezone_name)
         self._state = StageState.OFFLINE
         self._connection_state = d.ConnectionState.DISCONNECTED
@@ -408,6 +410,7 @@ class ChatStage:
             self._refresh_deadline()
             return
         if isinstance(stimulus, _CONTENT):
+            self._clear_playback()
             self._proactive_timer.get_user_stimulus()
             self._proactive_reply_ready = False
             for request in tuple(self._requests.values()):
@@ -444,6 +447,23 @@ class ChatStage:
         attempt = _ReplyAttempt(request, ())
         self._attempts[request.request_id] = attempt
         self._launch_handle(request, self._on_reply_finished)
+
+    def _clear_playback(self) -> None:
+        if self._playback is not None:
+            if not self._playback.ready:
+                self._proactive_reply_ready = False
+            self._playback.cancel()
+            self._playback = None
+
+    def playback_for(self, generation: int, *, registering: bool = False) -> ChatPlayback | None:
+        """仅允许当前连接回传播放事实；登记必须来自当前用户输入对应的回复计划。"""
+        if generation != self._connection_generation or self._state is not StageState.ONLINE:
+            return None
+        if registering:
+            plan = self._executing_plan
+            if plan is None or self._playback is None or plan.origin_request_id != self._playback.request_id:
+                return None
+        return self._playback
 
     def _maybe_start_proactive(self) -> None:
         if self._proactive_reply_ready and self._can_dispatch_proactive():
@@ -613,6 +633,10 @@ class ChatStage:
         )
         for entry in entries:
             entry.status = _InputStatus.REPLYING
+        self._clear_playback()
+        self._playback = ChatPlayback(
+            request.request_id, self._config.playback_ack_timeout, self._maybe_start_proactive
+        )
         self._reply = _ReplyAttempt(request, tuple(e.stimulus.stimulus_id for e in entries))
         self._reply.timing = ChatReplyTiming(
             request.request_id,
@@ -655,7 +679,13 @@ class ChatStage:
             )
         if attempt.interrupted or attempt.report.request_status is not d.HandlingRequestStatus.COMPLETED:
             return
-        if attempt.has_reply_plan and not self._pending and not attempt.execution_failed:
+        if (
+            attempt.has_reply_plan
+            and not self._pending
+            and not attempt.execution_failed
+            and self._playback is not None
+            and attempt.request.request_id == self._playback.request_id
+        ):
             self._proactive_reply_ready = True
 
     def _on_execution_finished(self, plan: d.ActionPlan, report: d.ExecutionReport | None) -> None:
@@ -845,7 +875,8 @@ class ChatStage:
 
     def _can_dispatch_proactive(self) -> bool:
         if (
-            self._state is not StageState.ONLINE
+            (self._playback is not None and not self._playback.ready)
+            or self._state is not StageState.ONLINE
             or self._input_suspended
             or self.lifecycle_state is not StageLifecycleState.RUNNING
         ):
@@ -882,6 +913,7 @@ class ChatStage:
                 attempt.timing.finish("cancelled")
 
     async def _stop_work(self, *, require_safe_cleanup: bool = False) -> None:
+        self._clear_playback()
         self._proactive_reply_ready |= self._proactive_timer.running
         self._proactive_timer.stop_timer()
         self._scheduling = False

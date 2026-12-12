@@ -96,7 +96,8 @@ async def test_websocket_auth_succeeds_within_attempt_limit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_auth_negotiates_negative_ack_capability():
+@pytest.mark.parametrize("offered", [["negative_ack_v1"], ["chat_playback_v1", "negative_ack_v1"]])
+async def test_auth_negotiates_chat_capabilities(offered):
     service = WebSocketService()
     websocket = FakeWebSocket()
     connection = WebSocketConnection(websocket, user_uuid=None, user_name=None)
@@ -110,14 +111,14 @@ async def test_auth_negotiates_negative_ack_capability():
         payload={
             "username": "alice",
             "token": "valid-token",
-            "capabilities": ["negative_ack_v1", "unknown"],
+            "capabilities": [*offered, "unknown", {}],
         },
         client_msg_id="auth-1",
     )
 
     assert await service._authenticate_message(connection, database, event) is True
-    assert connection.capabilities == {"negative_ack_v1"}
-    assert websocket.sent[-1]["payload"]["capabilities"] == ["negative_ack_v1"]
+    assert connection.capabilities == set(offered)
+    assert websocket.sent[-1]["payload"]["capabilities"] == sorted(offered)
 
 
 @pytest.mark.asyncio

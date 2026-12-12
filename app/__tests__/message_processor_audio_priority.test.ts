@@ -157,7 +157,7 @@ describe('replay permission follows local server-audio completion', () => {
       processor.setLocalAudioPath('saved', 'file://saved.wav');
       processor.onAgentMessage({ uuid: 'online', audio: 'YXVkaW8=', is_final_package: true });
       await jest.advanceTimersByTimeAsync(0);
-      expect(feed).toHaveBeenCalledWith('', true);
+      expect(feed).toHaveBeenCalledWith('', true, 'online');
       expect(processor.isServerAudioActive()).toBe(true);
       mockAppState.currentState = 'active';
       for (let click = 0; click < 3; click += 1) {

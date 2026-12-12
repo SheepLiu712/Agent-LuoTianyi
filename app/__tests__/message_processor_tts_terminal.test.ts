@@ -62,7 +62,7 @@ describe('MessageProcessor TTS terminal contract', () => {
     await flushAsyncWork();
     processor.onServerAudioFinished();
     await drainIncoming(processor);
-    expect(feed.mock.calls).toEqual([['YXVkaW8=', false], ['YXVkaW8=', false], ['', true]]);
+    expect(feed.mock.calls).toEqual([['YXVkaW8=', false, 'same-audio'], ['YXVkaW8=', false, 'same-audio'], ['', true, 'same-audio']]);
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled();
   });
 
@@ -86,7 +86,7 @@ describe('MessageProcessor TTS terminal contract', () => {
     await drainIncoming(processor);
 
     expect(feedServerAudioChunk).toHaveBeenCalledTimes(1);
-    expect(feedServerAudioChunk).toHaveBeenCalledWith('', true);
+    expect(feedServerAudioChunk).toHaveBeenCalledWith('', true, 'reply-1');
     expect(binder.emitAgentMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         uuid: 'reply-1',
@@ -129,7 +129,7 @@ describe('MessageProcessor TTS terminal contract', () => {
     await drainIncoming(processor);
 
     expect(feedServerAudioChunk.mock.calls.filter((call) => call[1] === true)).toHaveLength(1);
-    expect(feedServerAudioChunk).toHaveBeenLastCalledWith('', true);
+    expect(feedServerAudioChunk).toHaveBeenLastCalledWith('', true, 'reply-2');
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled();
     expect(binder.emitAgentMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -139,6 +139,46 @@ describe('MessageProcessor TTS terminal contract', () => {
         error_code: 'TTS_STREAM_ERROR',
       }),
     );
+  });
+
+  it('reports the matching playback only, including when the next sentence is already saved in background', async () => {
+    mockAppState.currentState = 'background';
+    const first = jest.fn();
+    const second = jest.fn();
+    const processor = new MessageProcessor({} as NetworkClient, fakeBinder(), jest.fn());
+    const audio = { audio: 'YXVkaW8=', is_final_package: true, playback_required: true };
+    processor.onAgentMessage({ ...audio, uuid: 'one' }, first);
+    processor.onAgentMessage({ ...audio, uuid: 'two' }, second);
+    await flushAsyncWork();
+    expect(first).not.toHaveBeenCalled();
+    processor.onServerAudioFinished('one');
+    await flushAsyncWork();
+    expect(first.mock.calls).toEqual([['completed']]);
+    processor.onServerAudioFinished('one');
+    await flushAsyncWork();
+    expect(second).not.toHaveBeenCalled();
+    processor.onServerAudioFinished('two');
+    await drainIncoming(processor);
+    expect(second.mock.calls).toEqual([['completed']]);
+  });
+
+  it.each(['recording', 'error', 'timeout'])('does not report playback success after %s', async (cause) => {
+    jest.useFakeTimers();
+    try {
+      const receipt = jest.fn();
+      const processor = new MessageProcessor({} as NetworkClient, fakeBinder(), jest.fn());
+      processor.onAgentMessage({ uuid: 'song', audio: 'YXVkaW8=', is_final_package: true, playback_required: true }, receipt);
+      await jest.advanceTimersByTimeAsync(0);
+      if (cause === 'recording') await processor.setRecordingActive(true);
+      if (cause === 'error') processor.onServerAudioFinished('song', false);
+      if (cause === 'timeout') await jest.advanceTimersByTimeAsync(90_000);
+      processor.onServerAudioFinished('song');
+      await drainIncoming(processor);
+      expect(receipt.mock.calls).toEqual([['stopped']]);
+      expect(processor.isServerAudioActive()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('clears the global audio-playing flag when playback completion times out', async () => {
@@ -205,8 +245,8 @@ describe('MessageProcessor TTS terminal contract', () => {
     processor.onServerAudioFinished();
     await drainIncoming(processor);
 
-    expect(feedServerAudioChunk).toHaveBeenCalledWith('dG91Y2gtYXVkaW8=', false);
-    expect(feedServerAudioChunk).toHaveBeenCalledWith('', true);
+    expect(feedServerAudioChunk).toHaveBeenCalledWith('dG91Y2gtYXVkaW8=', false, 'touch-fast-reply');
+    expect(feedServerAudioChunk).toHaveBeenCalledWith('', true, 'touch-fast-reply');
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled();
   });
 
@@ -235,7 +275,7 @@ describe('MessageProcessor TTS terminal contract', () => {
         expression: '开心',
       }),
     );
-    expect(feedServerAudioChunk).toHaveBeenCalledWith('YXVkaW8tMQ==', false);
+    expect(feedServerAudioChunk).toHaveBeenCalledWith('YXVkaW8tMQ==', false, 'sentence-1');
 
     processor.onAgentMessage({
       uuid: 'sentence-1',
@@ -271,7 +311,7 @@ describe('MessageProcessor TTS terminal contract', () => {
         expression: '期待',
       }),
     );
-    expect(feedServerAudioChunk).toHaveBeenCalledWith('YXVkaW8tMw==', false);
+    expect(feedServerAudioChunk).toHaveBeenCalledWith('YXVkaW8tMw==', false, 'sentence-2');
 
     processor.onServerAudioFinished();
     await drainIncoming(processor);

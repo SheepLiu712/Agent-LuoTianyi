@@ -20,7 +20,21 @@ from .event_types import (
     parse_server_message,
 )
 
-WS_CLIENT_CAPABILITIES = ("negative_ack_v1",)
+_CHAT_PLAYBACK = "chat_playback_v1"
+WS_CLIENT_CAPABILITIES = ("negative_ack_v1", _CHAT_PLAYBACK)
+
+
+def _skip_playback(payload: dict, pending: set[str]) -> bool:
+    """CLI 只缓存音频。仅本连接收到音频且成功收齐时确认跳过自动播放。"""
+    message_id = payload.get("uuid")
+    if not isinstance(message_id, str) or not message_id.strip():
+        return False
+    if payload.get("audio"):
+        pending.add(message_id)
+    if payload.get("is_final_package") is not True or message_id not in pending:
+        return False
+    pending.remove(message_id)
+    return payload.get("playback_required") is True and not payload.get("audio_error")
 
 
 def normalize_server_ack(payload: dict) -> dict:
@@ -407,11 +421,11 @@ class WsTransport:
                     self._ready_event.clear()
                     self._chat_ready_event.clear()
 
-                    await self._authenticate(ws)
+                    playback_feedback = await self._authenticate(ws)
                     if self._is_auth_rejected():
                         await ws.close()
                         return
-                    recv_task = asyncio.create_task(self._recv_loop(ws))
+                    recv_task = asyncio.create_task(self._recv_loop(ws, playback_feedback))
                     hb_task = asyncio.create_task(self._heartbeat_loop(ws))
                     reconnect_delay = 2
                     done, pending = await asyncio.wait(
@@ -447,7 +461,8 @@ class WsTransport:
                 self._ready_event.clear()
                 self._chat_ready_event.clear()
 
-    async def _authenticate(self, ws) -> None:
+    async def _authenticate(self, ws) -> bool:
+        """返回当前连接是否已双向协商播放回执。"""
         # 服务端首次会发 system_ready；如未发也继续鉴权流程
         self.logger.debug("Waiting for WebSocket auth response...")
         try:
@@ -456,12 +471,12 @@ class WsTransport:
             if msg and msg.event_type == WSEventType.AUTH_OK:
                 self._auth_rejected_credentials = None
                 self._ready_event.set()
-                return
+                return False
             if msg and msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
         except Exception as e:
             self.logger.error(f"Error occurred while waiting for auth response: {e}")
             pass
@@ -471,7 +486,7 @@ class WsTransport:
         if not username or not token:
             self.logger.error("WebSocket auth failed: missing username or token")
             self._mark_auth_rejected()
-            return
+            return False
 
         auth_event = build_event(
             WSEventType.USER_AUTH,
@@ -493,20 +508,23 @@ class WsTransport:
                 self.logger.debug("WebSocket auth successful")
                 self._auth_rejected_credentials = None
                 self._ready_event.set()
-                return
+                capabilities = msg.payload.get("capabilities")
+                return isinstance(capabilities, list) and _CHAT_PLAYBACK in capabilities
             if msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
                 self.logger.error(f"WebSocket auth failed: {msg.payload.get('message')}")
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
             if msg.event_type == WSEventType.SERVER_ERROR:
                 self.logger.error(f"WebSocket auth failed: {msg.payload.get('message')}")
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
+        return False
 
-    async def _recv_loop(self, ws) -> None:
+    async def _recv_loop(self, ws, playback_feedback: bool) -> None:
+        pending_audio: set[str] = set()
         while not self._stop_event.is_set():
             raw = await ws.recv()
             msg = parse_server_message(raw)
@@ -542,6 +560,8 @@ class WsTransport:
             if event_type == WSEventType.AGENT_MESSAGE:
                 agent_msg = normalize_agent_message(msg)
                 self._emit_agent_message(agent_msg)
+                if playback_feedback and _skip_playback(msg.payload, pending_audio):
+                    await ws.send(json.dumps({"type": "playback.skipped", "payload": {"message_id": agent_msg.uuid}}))
                 continue
 
             if event_type == WSEventType.HB_PONG:

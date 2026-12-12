@@ -92,13 +92,38 @@ describe('WebSocketTransport readiness failures', () => {
       (ws as any).sendAuth();
 
       const envelope = JSON.parse(send.mock.calls[0][0]);
-      expect(envelope.payload.capabilities).toEqual(['negative_ack_v1']);
+      expect(envelope.payload.capabilities).toEqual(['negative_ack_v1', 'chat_playback_v1']);
     } finally {
       Object.defineProperty(globalThis, 'WebSocket', {
         configurable: true,
         value: originalWebSocket,
       });
     }
+  });
+
+  it('sends a single playback receipt only for negotiated, requested finals on the receiving socket', () => {
+    const ws = transport();
+    const send = jest.fn();
+    const onAgentMessage = jest.fn();
+    Object.assign(ws, { isStopped: false, socketEpoch: 1, sendRaw: send, callbacks: { onAgentMessage } });
+    const receive = (type: string, payload: object) => (ws as any).handleServerMessage(JSON.stringify({ type, payload }));
+    const final = { uuid: 'reply', is_final_package: true, playback_required: true };
+    receive('auth_ok', { capabilities: ['negative_ack_v1'] });
+    receive('agent_message', final);
+    receive('auth_ok', { capabilities: ['chat_playback_v1'] });
+    receive('agent_message', { ...final, is_final_package: false });
+    receive('agent_message', { ...final, playback_required: false });
+    expect(onAgentMessage.mock.calls.every(([, receipt]) => !receipt)).toBe(true);
+    receive('agent_message', final);
+    const complete = onAgentMessage.mock.calls[3][1];
+    complete('completed');
+    complete('stopped');
+    expect(send.mock.calls).toEqual([[{ type: 'playback.completed', payload: { message_id: 'reply' } }]]);
+    receive('agent_message', { ...final, uuid: 'late' });
+    Object.assign(ws, { socketEpoch: 2 });
+    receive('auth_ok', { capabilities: ['chat_playback_v1'] });
+    onAgentMessage.mock.calls[4][1]('completed');
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('suppresses reconnect after AUTH_ERROR and resets backoff only on AUTH_OK', () => {

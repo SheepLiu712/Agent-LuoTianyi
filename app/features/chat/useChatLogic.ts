@@ -187,9 +187,16 @@ export const useChatLogic = (
     const processor = new MessageProcessor(
       networkClient,
       feedback,
-      (base64Audio, isFinal) => {
-        const jsCode = `window.feedAudioChunk(${JSON.stringify(base64Audio)}, ${isFinal ? 'true' : 'false'}); true;`;
-        webviewRef.current?.injectJavaScript(jsCode);
+      (base64Audio, isFinal, uuid) => {
+        const view = webviewRef.current;
+        if (!view) throw new Error('播放页面未就绪');
+        const id = JSON.stringify(uuid);
+        const jsCode = `if (window.feedAudioChunk) {
+          window.feedAudioChunk(${JSON.stringify(base64Audio)}, ${isFinal}, ${id});
+        } else {
+          window.ReactNativeWebView.postMessage(JSON.stringify({type: 'audio_stopped', uuid: ${id}}));
+        } true;`;
+        view.injectJavaScript(jsCode);
       },
       () => {
         const jsCode = `window.stopServerAudio(); true;`;
@@ -266,8 +273,8 @@ export const useChatLogic = (
       onHistoryEvent: (type,payload) => { void cache.event(type,payload).catch(error=>feedback.emitErrorText(String(error))); },
       prepareOutgoing: (type,id,payload)=>cache.prepare(type,id,payload),
       confirmOutgoing: (id,payload)=>cache.confirm(id,payload),
-      onAgentMessage: (payload) => {
-        processor.onAgentMessage(payload);
+      onAgentMessage: (payload, receipt) => {
+        processor.onAgentMessage(payload, receipt);
       },
       onAgentStateChanged: (state) => {
         processor.onAgentStateChanged(state);
@@ -305,7 +312,9 @@ export const useChatLogic = (
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (data.type === 'audio_finished' || data.type === 'audio_stopped') {
-        messageProcessorRef.current?.onServerAudioFinished();
+        if (typeof data.uuid === 'string') {
+          messageProcessorRef.current?.onServerAudioFinished(data.uuid, data.type === 'audio_finished');
+        }
         return;
       }
       if (data.type === 'touch') {
@@ -571,7 +580,7 @@ export const useChatLogic = (
     networkClientRef.current?.disconnectWs();
     setThinking(false);
     webviewRef.current?.injectJavaScript('window.stopServerAudio(); true;');
-    messageProcessorRef.current?.onServerAudioFinished();
+    messageProcessorRef.current?.onServerAudioFinished(undefined, false);
     void messageProcessorRef.current?.stopLocalTts().catch(() => undefined);
     void stopUserVoicePlayback().catch(() => undefined);
     return true;

@@ -51,6 +51,8 @@ class PreparedAgentMessage:
 
 
 class MessageProcessor:
+    _playing_uuid: str | None = None
+    _playback_failed = False
     server_audio_started: Callable[[], None] | None = None
     def __init__(self,
                 network_client: "NetworkClient",
@@ -248,7 +250,11 @@ class MessageProcessor:
 
     def process_transport_message(self, response: AgentMessage, audio_saved: bool = False): # 展示和播放消息
         display_in_chat = getattr(response, "display_in_chat", True)
-
+        # 旧连接可能在尾包前断开。换句时不能把新音频当作旧流的 PCM 续片。
+        if self._playing_uuid is not None and self._playing_uuid != response.uuid:
+            self.multimedia_stream.finish_one_sentense()
+            self._playback_failed = False
+        self._playing_uuid = response.uuid
         try:
             if display_in_chat and response.text:
                 self.response_signal(response.uuid, response.text)
@@ -266,10 +272,19 @@ class MessageProcessor:
                         self.update_bubble_signal(response.uuid, "has_audio")
                     except Exception as exc:
                         self.logger.error(f"Failed to emit update_bubble_signal for audio (uuid={response.uuid}): {exc}")
+        except Exception:
+            self._playback_failed = True
+            raise
         finally:
             if is_audio_terminal(response):
-                # 终止包即使播放失败也必须释放在线语音占用；异常仍交给线程边界记录。
-                self.multimedia_stream.finish_one_sentense()
+                completed = False
+                try:
+                    completed = self.multimedia_stream.finish_one_sentense() and not self._playback_failed
+                finally:
+                    self._playing_uuid = None
+                    self._playback_failed = False
+                    if response.report_playback:
+                        response.report_playback(bool(completed))
 
     def _prepare_agent_message(self, response: AgentMessage) -> PreparedAgentMessage:
         """在收包线程中聚合并落盘，不等待该句话展示或播放。"""
@@ -293,7 +308,11 @@ class MessageProcessor:
                     f"Audio stream ended with error (uuid={response.uuid}, code={response.error_code or 'UNKNOWN'})"
                 )
             elif completed_audio:
-                audio_saved = bool(self._save_audio_to_temp(completed_audio, response.uuid, ".wav"))
+                try:
+                    audio_saved = bool(self._save_audio_to_temp(completed_audio, response.uuid, ".wav"))
+                except Exception:
+                    # 缓存写入失败不能丢弃播放尾包。
+                    self.logger.exception(f"缓存音频失败 (uuid={response.uuid})")
 
         return PreparedAgentMessage(response=response, audio_saved=audio_saved)
 

@@ -1,7 +1,7 @@
 import json
 import time
 import uuid
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 from enum import Enum
 from dataclasses import dataclass
 
@@ -67,6 +67,7 @@ class AgentMessage:
     error_code: str | None = None
     display_in_chat: bool = True
     is_ephemeral: bool = False
+    report_playback: Callable[[bool], None] | None = None
 
 @dataclass
 class AgentStateMessage:

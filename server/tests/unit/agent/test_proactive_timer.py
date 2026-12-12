@@ -1,36 +1,14 @@
 """按用户确认的半衰期、单次发言和取消语义验证公开计时接口。"""
 
 import pytest
+from support.proactive_clock import ProactiveClock
 
 from src.agent.facade import Agent
 from src.agent.proactive_timer import ProactivePolicy
 
 
-class Clock:
-    def __init__(self):
-        self.now = 0.0
-        self.pending = []
-
-    def schedule(self, delay, callback, generation):
-        from unittest.mock import Mock
-
-        handle = Mock()
-        self.pending.append((self.now + delay, callback, generation, handle))
-        return handle
-
-    def advance(self, seconds):
-        self.now += seconds
-        pending, self.pending = self.pending, []
-        for deadline, callback, generation, handle in pending:
-            if deadline <= self.now:
-                if not handle.cancel.called:
-                    callback(generation)
-            else:
-                self.pending.append((deadline, callback, generation, handle))
-
-
 def timer(policy=ProactivePolicy(), initial=False):
-    clock, received = Clock(), []
+    clock, received = ProactiveClock(), []
     value = Agent(character_id="luotianyi").create_proactive_timer(
         user_id="user",
         on_due=received.append,
