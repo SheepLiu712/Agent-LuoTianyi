@@ -1,6 +1,7 @@
 """从运行配置装配统一记忆及独立索引。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
@@ -103,9 +104,17 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
     if empty:
         initialize_schema(engine)
     songs = SongRows(open_song_database(song_database)) if song_database is not None else None
-    store = MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs)
-    if create:
-        vector_index.prewarm()
+
+    def load_store():
+        return MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs)
+
+    if not create or empty:
+        return load_store()
+    # 已有向量图的磁盘预热与 SQLite 关键词索引构建相互独立。
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-prewarm") as pool:
+        ready = pool.submit(vector_index.prewarm)
+        store = load_store()
+        ready.result()
     return store
 
 

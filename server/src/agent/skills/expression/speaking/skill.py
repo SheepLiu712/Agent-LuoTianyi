@@ -52,19 +52,27 @@ class SpeakingDisabledError(RuntimeError):
 class SpeakingSkill:
     """角色共享的语音生成技能，不处理表情、输出身份或消息终止。"""
 
-    def __init__(self, config: dict[str, Any], tts_engine: AsyncTTS | None = None) -> None:
+    def __init__(
+        self, config: dict[str, Any], tts_engine: AsyncTTS | None = None, *, defer_ready: bool = False
+    ) -> None:
         """构造角色 TTS worker；测试可注入已初始化的 tts_engine。"""
         self._config = _SpeakingConfig.from_dict(config)
         self._backend = None
         self._tts = None
         if self.enabled:
-            self._backend = None if tts_engine is not None else SpeechBackend(self._config.characters)
+            self._backend = (
+                None if tts_engine is not None else SpeechBackend(self._config.characters, defer_ready=defer_ready)
+            )
             self._tts = tts_engine if tts_engine is not None else AsyncTTS(self._backend)
 
     @property
     def enabled(self) -> bool:
         """是否配置启用语音；禁用不拥有后端或音频流资源。"""
         return self._config.enabled
+
+    def wait_ready(self) -> None:
+        if self._backend is not None:
+            self._backend.wait_ready()
 
     async def stop(self) -> None:
         """停止该 Skill 拥有的所有共享 TTS worker。"""

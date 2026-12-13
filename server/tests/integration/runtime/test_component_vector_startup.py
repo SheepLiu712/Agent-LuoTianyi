@@ -103,3 +103,22 @@ def test_existing_index_rejects_invalid_manifest(tmp_path, damage):
     with pytest.raises(IndexConfigurationConflict, match=r"索引清单缺失|index manifest mismatch"):
         open_chat_memory_store(config, Embeddings(), create=True)
     assert manifest.exists() is (damage != "missing_manifest")
+
+
+def test_existing_memory_cannot_be_published_if_background_vector_warmup_fails(tmp_path, monkeypatch):
+    from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
+
+    config = {
+        "index_directory": str(tmp_path / "chat-memory"),
+        "index": {"dimensions": 2, "vector_collection": "chat-memory-v1"},
+    }
+    embeddings = Embeddings()
+    open_chat_memory_store(config, embeddings, create=True)
+
+    def fail(self):
+        raise OSError("vector graph unreadable")
+
+    monkeypatch.setattr(ChromaMemoryIndex, "prewarm", fail)
+    with pytest.raises(OSError, match="vector graph unreadable"):
+        open_chat_memory_store(config, embeddings, create=True)
+    assert embeddings.calls == []

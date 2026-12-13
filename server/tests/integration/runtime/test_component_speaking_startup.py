@@ -1,6 +1,7 @@
 """通过公开配置与真实共享技能装配验证语音开关，不替换技能选择接缝。"""
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -102,3 +103,84 @@ async def test_shared_skills_disabled_speaking_never_constructs_tts_resources(tm
         if skills is not None:
             await skills.stop()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "memory", "speech", "library"])
+async def test_runtime_starts_speech_before_memory_and_publishes_only_after_readiness(tmp_path, monkeypatch, failure):
+    from support.call_coherent_runtime import DeterministicLLMService, NoopMediaResolver
+    from support.call_coherent_runtime import runtime_config as call_config
+
+    from src.agent.skills.expression.speaking import backend
+    from src.agent_runtime import agent_runtime
+    from src.infrastructure.persistence.database import DatabaseManager
+
+    events = []
+
+    class Worker:
+        def wait_ready(self):
+            with pytest.raises(ValueError, match="not been initialized"):
+                agent_runtime.get_agent_runtime()
+            events.append("ready")
+            if failure == "speech":
+                raise RuntimeError("speech failed")
+
+        def stop(self):
+            events.append("stop")
+
+    def launch(config, *, defer_ready):
+        assert defer_ready
+        events.append("launch")
+        return SimpleNamespace(tts_server=Worker())
+
+    original = agent_runtime.build_chat_memory
+    load_library = agent_runtime.SingingBackend
+    library_started = threading.Event()
+    memory_started = threading.Event()
+
+    def scan(*args, **kwargs):
+        library_started.set()
+        assert memory_started.wait(5)
+        if failure == "library":
+            raise RuntimeError("library failed")
+        return load_library(*args, **kwargs)
+
+    def load(*args, **kwargs):
+        assert events == ["launch"]
+        memory_started.set()
+        assert library_started.wait(5)
+        events.append("memory")
+        if failure == "memory":
+            raise RuntimeError("memory failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, "init_tts_module", launch)
+    monkeypatch.setattr(agent_runtime, "build_chat_memory", load)
+    monkeypatch.setattr(agent_runtime, "SingingBackend", scan)
+    monkeypatch.setattr(agent_runtime, "_agent_runtime", None)
+    database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "startup.sqlite"})
+    config = call_config(tmp_path)
+
+    def start():
+        return agent_runtime.AgentRuntime(
+            config, DeterministicLLMService(), database, media_resolver=NoopMediaResolver()
+        )
+
+    try:
+        if failure:
+            with pytest.raises(RuntimeError, match=f"{failure} failed"):
+                start()
+            with pytest.raises(ValueError, match="not been initialized"):
+                agent_runtime.get_agent_runtime()
+        else:
+            runtime = start()
+            try:
+                assert agent_runtime.get_agent_runtime() is runtime
+            finally:
+                await runtime.shutdown()
+        expected = ["launch", "memory"]
+        if failure not in ("memory", "library"):
+            expected.append("ready")
+        assert events == [*expected, "stop"]
+    finally:
+        await database.shutdown()

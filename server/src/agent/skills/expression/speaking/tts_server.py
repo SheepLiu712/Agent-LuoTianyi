@@ -156,6 +156,7 @@ def _run_gsv_worker(  # noqa: C901
     suppress_output: bool,
     trim_startup_memory: bool,
     metrics_queue=None,
+    ready_deadline: float | None = None,
 ):
     devnull = _silence_worker_output() if suppress_output else None
     logger = get_logger("TTSServerWorker")
@@ -207,6 +208,8 @@ def _run_gsv_worker(  # noqa: C901
         if trim_startup_memory:
             _release_worker_startup_memory()
 
+        if ready_deadline is not None and time.monotonic() > ready_deadline:
+            raise TimeoutError("gsv_tts worker exceeded its startup deadline")
         ready_event.set()
         logger.info("gsv_tts worker is ready")
 
@@ -373,6 +376,7 @@ def _run_gsv_worker(  # noqa: C901
             )
         except Exception:
             pass
+        stop_event.set()
         ready_event.set()
     finally:
         if devnull is not None:
@@ -394,6 +398,7 @@ class TTSServer:
     ):
         self.config_path = config_path
         self.timeout = timeout
+        self._ready_deadline: float | None = None
         self.suppress_worker_output = suppress_worker_output
         self.quiet_logs = suppress_worker_output
         self.trim_startup_memory = trim_startup_memory
@@ -420,9 +425,19 @@ class TTSServer:
 
     def start(self):
         """Starts the gsv_tts worker process if not already running."""
+        self._startup_step(self._start)
+
+    def launch(self) -> None:
+        """启动独立进程，调用者必须在开放服务前执行 wait_ready。"""
+        self._startup_step(self._launch)
+
+    def wait_ready(self) -> None:
+        self._startup_step(self._await_ready)
+
+    def _startup_step(self, step) -> None:
         with self._lifecycle_lock:
             try:
-                self._start()
+                step()
             except BaseException:
                 try:
                     self._stop(force=True)
@@ -431,6 +446,10 @@ class TTSServer:
                 raise
 
     def _start(self) -> None:
+        self._launch()
+        self._await_ready()
+
+    def _launch(self) -> None:
         if self.server_process and self.server_process.is_alive():
             if self._stopping:
                 raise RuntimeError("gsv_tts worker is still stopping")
@@ -454,6 +473,8 @@ class TTSServer:
 
         self._info("Starting gsv_tts worker in a separate process...")
 
+        # 父进程可能仍在加载索引，子进程也要在就绪时检查同一截止时间。
+        self._ready_deadline = time.monotonic() + self.timeout
         self.server_process = multiprocessing.Process(
             target=_run_gsv_worker,
             args=(
@@ -465,6 +486,7 @@ class TTSServer:
                 self.suppress_worker_output,
                 self.trim_startup_memory,
                 self.metrics_queue,
+                self._ready_deadline,
             ),
             daemon=True,
         )
@@ -481,17 +503,22 @@ class TTSServer:
         )
         self._metrics_thread.start()
 
-        if not self._wait_for_worker_ready(self.timeout):
-            self.logger.error("Failed to start gsv_tts worker.")
-            self.stop(force=True)
-            raise RuntimeError("Failed to start gsv_tts worker")
-
-        self._info("gsv_tts worker started successfully")
-
         # Ensure cleanup on main process exit without retaining stopped servers.
         if not self._atexit_registered:
             atexit.register(self.stop)
             self._atexit_registered = True
+
+    def _await_ready(self) -> None:
+        if self._ready_deadline is None:
+            if self.server_process and self.server_process.is_alive() and not self._stopping:
+                return
+            raise RuntimeError("gsv_tts worker has not been launched")
+        remaining = max(0.0, self._ready_deadline - time.monotonic())
+        if not self._wait_for_worker_ready(remaining):
+            self.logger.error("Failed to start gsv_tts worker.")
+            raise RuntimeError("Failed to start gsv_tts worker")
+        self._ready_deadline = None
+        self._info("gsv_tts worker started successfully")
 
     def request_stop(self) -> None:
         """Reject new requests and wake in-flight response waiters."""
@@ -591,6 +618,7 @@ class TTSServer:
             raise RuntimeError("Failed to close gsv_tts queues: " + "; ".join(cleanup_errors))
 
         self.ready_event = None
+        self._ready_deadline = None
         self.stop_event = None
         if self._atexit_registered:
             atexit.unregister(self.stop)
@@ -779,15 +807,15 @@ class TTSServer:
         finally:
             self._synthesize_lock.release()
 
-    def _wait_for_worker_ready(self, timeout: int) -> bool:
+    def _wait_for_worker_ready(self, timeout: float) -> bool:
         if not self.ready_event:
             return False
 
-        if not self.ready_event.wait(timeout=timeout):
-            return False
-
-        if self.server_process and not self.server_process.is_alive():
-            return False
+        deadline = time.monotonic() + timeout
+        while not self.ready_event.wait(timeout=min(0.2, timeout)):
+            timeout = deadline - time.monotonic()
+            if timeout <= 0 or not self.server_process or not self.server_process.is_alive():
+                return False
 
         if self.response_queue:
             try:
@@ -799,7 +827,12 @@ class TTSServer:
             except Empty:
                 pass
 
-        return True
+        return (
+            self.server_process is not None
+            and self.server_process.is_alive()
+            and not self._stopping
+            and not self.stop_event.is_set()
+        )
 
     def _wait_for_response(
         self, request_id: str, timeout: int, cancel_event: threading.Event | None = None

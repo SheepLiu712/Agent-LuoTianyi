@@ -237,7 +237,7 @@ class TTSModule:
         self.tts_server.stop()
 
 
-def init_tts_module(tts_config: Dict[str, Any]) -> TTSModule:
+def init_tts_module(tts_config: Dict[str, Any], *, defer_ready: bool = False) -> TTSModule:
     server_config_path = tts_config.get("server_config_path", "res/tts/luotianyi/tts_infer.yaml")
     tts_server = TTSServer(
         config_path=server_config_path,
@@ -245,7 +245,10 @@ def init_tts_module(tts_config: Dict[str, Any]) -> TTSModule:
         trim_startup_memory=tts_config.get("trim_startup_memory", True),
     )
     try:
-        tts_server.start()
+        if defer_ready:
+            tts_server.launch()
+        else:
+            tts_server.start()
         return TTSModule(tts_config=tts_config, tts_server=tts_server)
     except BaseException:
         try:

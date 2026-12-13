@@ -15,7 +15,7 @@ from src.agent.skills.cognitive_maintenance import CognitiveMaintenanceSkill
 from src.agent.skills.expression.diary import DiarySkill
 from src.agent.skills.expression.dynamic import DynamicSkill
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
-from src.agent.skills.expression.singing import SingingSkill
+from src.agent.skills.expression.singing import SingingBackend, SingingSkill
 from src.agent.skills.expression.speaking import SpeakingSkill
 from src.agent.skills.expression.touch import TouchReactionSkill
 from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
@@ -32,7 +32,14 @@ class SharedSkills:
     运行时服务定位和不完整装配。
     """
 
-    def __init__(self, config: SkillsConfig, *, resources: SkillResources) -> None:
+    def __init__(
+        self,
+        config: SkillsConfig,
+        *,
+        resources: SkillResources,
+        speaking: SpeakingSkill | None = None,
+        singing_backend: SingingBackend | None = None,
+    ) -> None:
         llm_service = resources.llm_service
         database_manager = resources.database
         media_resolver = resources.media_resolver
@@ -46,8 +53,9 @@ class SharedSkills:
         narratives = self.reply.narratives()
         prepared_speech = PreparedSpeechCatalog(config.get("prepared_speech").get("characters", {}))
         touch_configs = config.get("touch_reaction").get("characters", {})
-        # 先完成所有可能失败的配置与模型装配，最后创建拥有进程的语音技能。
-        self.singing = SingingSkill(config.get("singing"), llm_service)
+        if singing_backend is not None:
+            singing_backend.register_emotion_tagger(llm_service)
+        self.singing = SingingSkill(config.get("singing"), llm_service, backend=singing_backend)
         self.singing_planner = SingingPlanner(
             config.get("singing_selection"),
             llm_service=llm_service,
@@ -101,7 +109,9 @@ class SharedSkills:
         self.song_learning_tasks = self.singing.learning_tasks()
         self.prepared_speech = prepared_speech
         self.touch_reaction = TouchReactionSkill(touch_configs, prepared_speech)
-        self.speaking = SpeakingSkill(config.get("speaking"))
+        self.speaking = speaking if speaking is not None else SpeakingSkill(config.get("speaking"))
+        if speaking is not None:
+            speaking.wait_ready()
 
     async def stop(self) -> None:
         """关闭由共享 Skill 拥有的长生命周期资源。"""

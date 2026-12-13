@@ -218,7 +218,7 @@ def _resolve_test_environment(value: object) -> None:
 
 
 def _install_external_seams() -> None:
-    speaking_backend.init_tts_module = lambda _config: DeterministicCallTTSModule()
+    speaking_backend.init_tts_module = lambda _config, **kwargs: DeterministicCallTTSModule()
     server_runtime_module.LLMService = DeterministicLLMService
     server_runtime_module.QwenOmniSessionFactory = _DeterministicSpeechFactory
 

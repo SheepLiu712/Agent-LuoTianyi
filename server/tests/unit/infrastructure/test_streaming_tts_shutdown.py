@@ -93,7 +93,7 @@ def test_partial_speech_construction_stops_already_started_tts(monkeypatch):
 
     calls = 0
 
-    def init_module(_config):
+    def init_module(_config, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 2:
@@ -154,3 +154,38 @@ def test_tts_module_factory_rolls_back_server_start_failure(monkeypatch):
         tts_module_module.init_tts_module({})
 
     assert events == ["server_start_attempted", "server_stopped"]
+
+
+def _boot_worker(config_path, requests, responses, ready, stopping, *args):
+    if Path(config_path).stem == "exit":
+        return
+    if Path(config_path).stem == "failed":
+        stopping.set()
+        ready.set()
+        stopping.wait(1)
+        return
+    if requests.get(timeout=10) == "finish loading":
+        ready.set()
+        stopping.wait(15)
+
+
+@pytest.mark.parametrize("outcome", ["ok", "failed", "exit"])
+def test_deferred_speech_start_handles_worker_readiness_and_early_exit(tmp_path, monkeypatch, outcome):
+    from src.agent.skills.expression.speaking import tts_server
+
+    config = tmp_path / f"{outcome}.yaml"
+    config.touch()
+    monkeypatch.setattr(tts_server, "_run_gsv_worker", _boot_worker)
+    server = TTSServer(str(config), timeout=15)
+    try:
+        server.launch()
+        if outcome == "ok":
+            server.request_queue.put("finish loading")
+            server.wait_ready()
+            assert server.server_process.is_alive()
+        else:
+            with pytest.raises(RuntimeError, match="Failed to start"):
+                server.wait_ready()
+            assert server.server_process is None
+    finally:
+        server.stop()
