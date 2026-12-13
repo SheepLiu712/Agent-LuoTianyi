@@ -568,8 +568,9 @@ async def test_citywalk_exact_event_and_related_summary_respect_scope(setup):
 async def test_exact_event_remains_accessible_without_matching_content(setup):
     memory, _, _ = setup
     await memory.write(ACCESS, write_cases.citywalk_input("walk", "r1", write_cases.walk_material("flower", "花店")))
-    search = query("花店", event_id="walk", date_from=date(2027, 1, 1))
-    assert not (await reader(memory).search(ACCESS, search, max_candidates=1)).items
+    for filters in ({"date_from": date(2027, 1, 1)}, {"kinds": ("song",)}):
+        search = query("花店", event_id="walk", **filters)
+        assert not (await reader(memory).search(ACCESS, search, max_candidates=1)).items
 
 
 async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_targets(setup):
@@ -608,6 +609,7 @@ async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_ta
         {"kinds": ("song",)},
         {"object_ref": MemoryNodeRef("content", saved.memory_ids[0])},
         {"object_ref": visible_kind.object_ref},
+        {"object_ref": visible_kind.object_ref, "kinds": ("citywalk",)},
         {"object_ref": None},
     ):
         with pytest.raises(ValueError):

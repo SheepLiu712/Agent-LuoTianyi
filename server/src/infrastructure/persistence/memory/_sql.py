@@ -69,7 +69,8 @@ def _objects_in_scope(scope: SearchScope, *, static=False):
     condition = _visible(o, scope, None if static else o.kind == "dynamic_thread")
     if scope.object_id is not None:
         condition &= o.id == scope.object_id
-    if scope.kinds:
+    # 精确事件与对象先判断可访问性，类型不符仍由上层按原契约处理。
+    if scope.kinds and scope.object_id is None and scope.event_id is None:
         condition &= o.kind.in_(scope.kinds)
     if scope.song_id is not None:
         condition &= (o.kind == "song") & (o.source_record_id == scope.song_id)
