@@ -1,16 +1,35 @@
 """以 SQL 就绪片段构建关键词索引；评分与基准 QwenRAG 使用相同公式。"""
 
 import hashlib
-import json
 import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from heapq import nsmallest
 from sys import intern
 
-from ._projection import tokens
+from pydantic import ConfigDict, PositiveInt, TypeAdapter, ValidationError
+
+from ._projection import RUN_RE, tokens
 from .errors import IndexConfigurationConflict
 from .records import KeywordHit, ReadyChunk
+
+_COUNTS = TypeAdapter(dict[str, PositiveInt], config=ConfigDict(strict=True))
+
+
+def _read_counts(row: ReadyChunk, *, verify_text: bool) -> dict[str, int]:
+    """首载沿用写入时的词频。外部变更或增量更新仍逐行核对正文。"""
+    try:
+        counts = _COUNTS.validate_json(row.raw_terms)
+    except ValidationError as error:
+        raise IndexConfigurationConflict("invalid keyword projection; explicit rebuild required") from error
+    if (
+        "" in counts
+        or row.token_count != sum(counts.values())
+        or (not counts and RUN_RE.search(row.chunk_text.lower()))
+        or (verify_text and counts != Counter(tokens(row.chunk_text)))
+    ):
+        raise IndexConfigurationConflict("keyword projection inconsistent; explicit rebuild required")
+    return counts
 
 
 class BM25Index:
@@ -24,7 +43,7 @@ class BM25Index:
         self._total_length = 0
         self.replace_snapshot(rows)
 
-    def replace_snapshot(self, rows: Iterable[ReadyChunk]) -> None:
+    def replace_snapshot(self, rows: Iterable[ReadyChunk], *, verify_text: bool = True) -> None:
         """先验证所有变化，再移除已删除的片段。校验失败不能使用旧分数。"""
         remaining = set(self.lengths)
         batch = []
@@ -32,9 +51,9 @@ class BM25Index:
             remaining.discard(row.id)
             batch.append(row)
             if len(batch) == 4096:
-                self.update(batch)
+                self.update(batch, verify_text=verify_text)
                 batch.clear()
-        self.update(batch)
+        self.update(batch, verify_text=verify_text)
         self.discard(remaining)
 
     def discard(self, ids: Iterable[str]) -> None:
@@ -42,7 +61,7 @@ class BM25Index:
             if key in self.lengths:
                 self._remove(key)
 
-    def update(self, rows: list[ReadyChunk]) -> None:
+    def update(self, rows: list[ReadyChunk], *, verify_text: bool = True) -> None:
         """按片段身份幂等更新。相同 ID 的正文或词频被改写时仍须核验。"""
         changed = []
         for row in rows:
@@ -53,9 +72,7 @@ class BM25Index:
             )
             if self._fingerprints.get(row.id) == fingerprint:
                 continue
-            counts = Counter(tokens(row.chunk_text))
-            if row.token_count != sum(counts.values()) or json.loads(row.raw_terms) != dict(counts):
-                raise IndexConfigurationConflict("keyword projection inconsistent; explicit rebuild required")
+            counts = _read_counts(row, verify_text=verify_text)
             changed.append((row, fingerprint, counts))
         for row, fingerprint, counts in changed:
             if row.id in self.lengths:

@@ -30,8 +30,7 @@ def _decode_duration(path: Path) -> float:
     return duration
 
 
-def _restore_duration(metadata: dict | None, identity: dict) -> float | None:
-    record = (metadata or {}).get("audio_duration")
+def _restore_duration(record: Any, identity: dict) -> float | None:
     if not isinstance(record, dict) or any(record.get(key) != value for key, value in identity.items()):
         return None
     try:
@@ -56,17 +55,25 @@ def audio_duration_seconds(audio_path: str | Path, *, exact: bool = False, metad
         raise ValueError(f"Audio file is empty: {path}")
     identity = {"file": path.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
     state = _duration_state(str(path.resolve()), stat.st_size, stat.st_mtime_ns)
-    restored = _restore_duration(metadata, identity)
-    if restored is not None:
-        state.update(seconds=restored, verified=True)
+    if not state.get("verified") and metadata is not None:
+        restored = _restore_duration(metadata.get("audio_duration"), identity)
+        if restored is not None:
+            state.update(seconds=restored, verified=True)
+        elif not state and not exact:
+            estimate = _restore_duration(metadata.get("audio_duration_estimate"), identity)
+            if estimate is not None:
+                state.update(seconds=estimate, verified=False)
     if not state and not exact:
         estimated = _probe_duration(path)
         if estimated is not None:
             state.update(seconds=estimated, verified=False)
     if not state or (exact and not state["verified"]):
         state.update(seconds=_decode_duration(path), verified=True)
-    if metadata is not None and state["verified"]:
-        metadata["audio_duration"] = {**identity, "seconds": state["seconds"]}
+    if metadata is not None:
+        # 旧版本把 audio_duration 视为已解码值，估计值必须独立保存。
+        key = "audio_duration" if state["verified"] else "audio_duration_estimate"
+        metadata.pop("audio_duration_estimate" if state["verified"] else "audio_duration", None)
+        metadata[key] = {**identity, "seconds": state["seconds"]}
     return state["seconds"]
 
 

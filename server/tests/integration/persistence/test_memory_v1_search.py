@@ -470,6 +470,28 @@ async def test_concurrent_keyword_search_keeps_users_isolated(setup, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_keyword_ranking_survives_restart_with_repeated_words_and_punctuation(setup):
+    memory, engine, embedder = setup
+    for key, text in (("a", "答辩 答辩 ZXQ904"), ("b", "答辩 会议"), ("c", "……")):
+        await memory.write(ACCESS, fact(key, text))
+    before = await reader(memory).search(ACCESS, query("答辩 ZXQ904"), max_candidates=3)
+    after = await reader(write_cases.build(engine, embedder)).search(ACCESS, query("答辩 ZXQ904"), max_candidates=3)
+    assert texts(before) == texts(after)
+    assert texts(after)[0] == "答辩 答辩 ZXQ904"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("counts,total", [({}, 0), ({"答": -1, "辩": 2}, 1), ({"答": True}, 1), ({"答": 1}, 2)])
+async def test_startup_rejects_invalid_stored_keyword_counts(setup, counts, total):
+    memory, engine, embedder = setup
+    await memory.write(ACCESS, fact("fact", "答辩"))
+    with engine.begin() as db:
+        db.execute(update(chunks).values(term_counts=counts, token_count=total))
+    with pytest.raises(IndexConfigurationConflict, match="keyword projection"):
+        write_cases.build(engine, embedder)
+
+
+@pytest.mark.asyncio
 async def test_keyword_corruption_is_not_silently_single_channel(setup):
     memory, engine, _ = setup
     await memory.write(ACCESS, fact("fact", "答辩"))

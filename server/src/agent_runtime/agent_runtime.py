@@ -70,6 +70,7 @@ from src.utils.asyncio_helpers import (
     DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS,
 )
 from src.utils.logger import get_logger
+from src.utils.startup_timing import startup_phase
 
 if TYPE_CHECKING:
     from src.infrastructure.models.service import LLMService
@@ -110,6 +111,7 @@ class AgentRuntime:
             if self.skills.call_summary.supports_character(character_id)
         )
 
+    @startup_phase("agent.runtime")
     def __init__(
         self,
         config: dict[str, Any],

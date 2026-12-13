@@ -27,6 +27,7 @@ from src.infrastructure.observability.tts_metrics import (
 )
 from src.utils.logger import get_logger
 from src.utils.server_paths import resolve_server_path
+from src.utils.startup_timing import record_phase, startup_phase
 
 from .call_pcm import normalize_clip_to_pcm16_mono
 from .errors import TTSStreamCancelled
@@ -157,6 +158,7 @@ def _run_gsv_worker(  # noqa: C901
     trim_startup_memory: bool,
     metrics_queue=None,
     ready_deadline: float | None = None,
+    ready_time=None,
 ):
     devnull = _silence_worker_output() if suppress_output else None
     logger = get_logger("TTSServerWorker")
@@ -210,6 +212,8 @@ def _run_gsv_worker(  # noqa: C901
 
         if ready_deadline is not None and time.monotonic() > ready_deadline:
             raise TimeoutError("gsv_tts worker exceeded its startup deadline")
+        if ready_time is not None:
+            ready_time.value = time.monotonic()
         ready_event.set()
         logger.info("gsv_tts worker is ready")
 
@@ -474,6 +478,7 @@ class TTSServer:
         self._info("Starting gsv_tts worker in a separate process...")
 
         # 父进程可能仍在加载索引，子进程也要在就绪时检查同一截止时间。
+        self._ready_time = multiprocessing.RawValue("d", 0.0)
         self._ready_deadline = time.monotonic() + self.timeout
         self.server_process = multiprocessing.Process(
             target=_run_gsv_worker,
@@ -487,6 +492,7 @@ class TTSServer:
                 self.trim_startup_memory,
                 self.metrics_queue,
                 self._ready_deadline,
+                self._ready_time,
             ),
             daemon=True,
         )
@@ -508,6 +514,7 @@ class TTSServer:
             atexit.register(self.stop)
             self._atexit_registered = True
 
+    @startup_phase("tts.wait")
     def _await_ready(self) -> None:
         if self._ready_deadline is None:
             if self.server_process and self.server_process.is_alive() and not self._stopping:
@@ -517,6 +524,8 @@ class TTSServer:
         if not self._wait_for_worker_ready(remaining):
             self.logger.error("Failed to start gsv_tts worker.")
             raise RuntimeError("Failed to start gsv_tts worker")
+        if self._ready_time.value:
+            record_phase("tts.worker", self._ready_deadline - self.timeout, self._ready_time.value)
         self._ready_deadline = None
         self._info("gsv_tts worker started successfully")
 

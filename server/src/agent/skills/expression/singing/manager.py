@@ -12,6 +12,7 @@ from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment, WishE
 from src.infrastructure.media.song_asset_validation import playable_segments, segment_milliseconds
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
+from src.utils.startup_timing import startup_phase
 
 from .errors import EmptySongAudioError
 from .wishlist import WishlistManager
@@ -30,7 +31,8 @@ class SingingManager:
             self.logger,
         )
         self._catalog_lock = RLock()
-        self.reload_songs()
+        with startup_phase("songs.catalog"):
+            self.reload_songs()
 
     @staticmethod
     def get_unified_song_name(song_name: str) -> str:
@@ -103,7 +105,7 @@ class SingingManager:
         title = song_config.get("title", song)
         emotion_tags = self._emotion_tags(song_config.get("emotion_tags"))
         raw_segments = song_config.get("segments", [])
-        previous_duration = song_config.get("audio_duration")
+        previous_duration = (song_config.get("audio_duration"), song_config.get("audio_duration_estimate"))
         segments = playable_segments(raw_segments, audio_file, metadata=song_config)
         if persist_duration:
             self._save_audio_duration(config_file, song_config, previous_duration)
@@ -134,14 +136,14 @@ class SingingManager:
         return [metadata.title, metadata.song_name, *extras]
 
     def _save_audio_duration(self, config_file: pathlib.Path, song_config: dict, previous_duration: Any) -> None:
-        if song_config.get("audio_duration") == previous_duration:
+        if (song_config.get("audio_duration"), song_config.get("audio_duration_estimate")) == previous_duration:
             return
         temporary = config_file.with_suffix(".duration.tmp")
         try:
             temporary.write_text(json.dumps(song_config, ensure_ascii=False, indent=2), encoding="utf-8")
             temporary.replace(config_file)
         except OSError as exc:
-            self.logger.warning(f"Cannot persist verified song duration: {config_file}: {exc}")
+            self.logger.warning(f"Cannot persist song duration: {config_file}: {exc}")
         finally:
             with suppress(OSError):
                 temporary.unlink(missing_ok=True)

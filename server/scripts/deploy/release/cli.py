@@ -156,6 +156,10 @@ def environment(files):
 def release(commit):
     entries = tree_entries(commit)
     files = read_files(entries, FIXED_FILES)
+    # 旧提交还没有记忆库离线复制工具。
+    copier = DEPLOY + "release/copy_memory_index.py"
+    if copier in entries:
+        files.update(read_files(entries, {copier}))
     resources = locked_files(json.loads(files[RESOURCES]), RESOURCE_PREFIXES)
     assets = json.loads(files[ASSETS])
     locked_files(assets, ("tts/", "song_learner/"))
