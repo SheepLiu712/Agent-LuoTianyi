@@ -174,6 +174,15 @@ def test_init_agreements_accepts_packaged_agreement_resources(session):
     assert stored[current.version].content_json == current.content_json
     assert stored[current.version].content_sha256 == current.sha256
 
+    # 生产库按版本核对归档正文。覆盖同一版本会导致已有实例无法启动。
+    archived = {
+        "terms-2026-12-v1": "9b77edd540bc7cc9f489e1bc0afcd9c64f319d9bae32f5db6313bc9fd634279e",
+        "terms-2026-12-v2": "155f0097627f9dd47fd5b8eb14e4708e6f8acf1945995c5b924512e54ae70446",
+    }
+    for version, digest in archived.items():
+        assert stored[version].content_sha256 == digest
+    assert current.version == "terms-2026-12-v2"
+
 
 def test_publish_agreements_is_idempotent_across_concurrent_sessions(tmp_path):
     agreement_path = tmp_path / "agreement_v1.json"

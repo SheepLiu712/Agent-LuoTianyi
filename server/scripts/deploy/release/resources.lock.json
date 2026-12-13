@@ -283,8 +283,8 @@
     },
     {
       "path": "res/user_agreements/manifest.json",
-      "size": 279,
-      "sha256": "91e2a6c549be27f351dca22488eeffa6c5d8a5c2f20b9acffaaca8fb2f2b7059"
+      "size": 332,
+      "sha256": "391f36628ebe6f1ac8b4c8303deaac221445daad07a154ffdc2f01ac98be38fd"
     },
     {
       "path": "res/user_agreements/terms-2026-10-v1.json",
@@ -303,8 +303,13 @@
     },
     {
       "path": "res/user_agreements/terms-2026-12-v1.json",
+      "size": 34191,
+      "sha256": "5245a6772768610467b0e33ed769df0f7c4dddcb09942d63310532b5886c76b9"
+    },
+    {
+      "path": "res/user_agreements/terms-2026-12-v2.json",
       "size": 46263,
-      "sha256": "877a13043b9dc09af464dbb01b0d188c7d745b8de95728a4084c8b2fe7480f51"
+      "sha256": "13493a41a2205e12682efda1b35960736bfff9e8667f913d193163b084295a96"
     }
   ]
 }
