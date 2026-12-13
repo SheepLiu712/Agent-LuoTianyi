@@ -137,6 +137,15 @@ class ChromaMemoryIndex:
             if actual.get(row["id"]) != (row["chunk_text"], self._metadata(by_id[row["content_id"]])):
                 raise IndexConfigurationConflict("Chroma projection missing or inconsistent; explicit rebuild required")
 
+    def prewarm(self) -> None:
+        """装配服务时加载非空向量图。仅使用本地单位向量，不读取正文或调用模型。"""
+        if self.collection.count():
+            self.collection.query(
+                query_embeddings=[[1.0] + [0.0] * (self.config.dimensions - 1)],
+                n_results=1,
+                include=["distances"],
+            )
+
     def query(self, query_vector: list[float], allowed_chunk_ids: set[str], limit: int) -> list[VectorHit]:
         """按明确片段集合限制检索，禁止先全库 Top-K 再过滤。"""
         self._check_manifest()

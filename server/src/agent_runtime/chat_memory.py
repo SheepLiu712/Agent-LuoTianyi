@@ -103,7 +103,10 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
     if empty:
         initialize_schema(engine)
     songs = SongRows(open_song_database(song_database)) if song_database is not None else None
-    return MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs)
+    store = MemoryStore(engine=engine, embeddings=embeddings, vector_index=vector_index, songs=songs)
+    if create:
+        vector_index.prewarm()
+    return store
 
 
 def _open_existing_index(directory, canonical, index_config):
