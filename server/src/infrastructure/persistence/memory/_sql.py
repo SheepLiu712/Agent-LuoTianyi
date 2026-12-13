@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from typing import cast
 from weakref import finalize
 
-from sqlalchemy import Connection, Engine, LargeBinary, case, event, select, update
+from sqlalchemy import Connection, Engine, LargeBinary, case, event, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from .errors import AcceptanceConflict, IndexConfigurationConflict
@@ -17,6 +17,7 @@ from .records import (
     MemorySnapshot,
     ObjectRow,
     ReadyChunk,
+    SearchScope,
     SearchSnapshot,
 )
 from .schema import acceptances, check_schema, chunks, contents, enable_foreign_keys, objects
@@ -43,6 +44,38 @@ def _ready_chunks(db: Connection, ids: set[str] | None = None) -> Iterator[Ready
     # 关键词统计按片段标识更新，最终同分由评分器按标识排序。
     for row in db.execute(statement):
         yield ReadyChunk(*row)
+
+
+def _visible(columns, scope: SearchScope, dynamic):
+    terms = [dynamic]
+    if "public" in scope.scopes:
+        terms.append(columns.visibility == "public")
+    owner = columns.owner_character_id == scope.character_id
+    if "character" in scope.scopes:
+        terms.append((columns.visibility == "character_private") & owner)
+    if "user" in scope.scopes and scope.user_id is not None:
+        subject = columns.subject_user_id == scope.user_id
+        terms.extend(
+            (
+                (columns.visibility == "user_private") & subject,
+                (columns.visibility == "user_character_private") & subject & owner,
+            )
+        )
+    return or_(*terms)
+
+
+def _objects_in_scope(scope: SearchScope):
+    o = objects.c
+    condition = _visible(o, scope, o.kind == "dynamic_thread")
+    if scope.object_id is not None:
+        condition &= o.id == scope.object_id
+    if scope.kinds:
+        condition &= o.kind.in_(scope.kinds)
+    if scope.song_id is not None:
+        condition &= (o.kind == "song") & (o.source_record_id == scope.song_id)
+    if scope.event_id is not None:
+        condition &= (o.kind == "citywalk") & (o.source_record_id == scope.event_id)
+    return condition
 
 
 class KeywordWriter:
@@ -213,7 +246,7 @@ class SqlMemoryStore:
             db.exec_driver_sql("BEGIN")
             yield db
 
-    def search_snapshot(self) -> SearchSnapshot:
+    def search_snapshot(self, scope: SearchScope, full: bool) -> SearchSnapshot:
         """只在歌名、歌词匹配时取正文，动态授权和漫步排序保留材料映射。"""
         o, c, f = objects.c, contents.c, chunks.c
         owners = select(o.id, o.kind, o.source_record_id, o.owner_character_id, o.subject_user_id, o.visibility)
@@ -230,7 +263,14 @@ class SqlMemoryStore:
             case((c.content_kind.in_(("song_identity", "lyrics")), c.content)).label("content"),
             case((c.content_kind.in_(("comment", "summary", "observation")), c.material_map)).label("material_map"),
         )
-        fragments = select(f.id, f.content_id, f.index_state)
+        if full:
+            owners, nodes = select(objects), select(contents)
+        owners = owners.where(_objects_in_scope(scope))
+        # 动态帖子保留到业务授权阶段；普通节点按正本可见性缩小范围。
+        nodes = nodes.where(
+            c.object_id.in_(owners.with_only_columns(o.id)), _visible(c, scope, c.content_kind == "post")
+        )
+        fragments = select(f.id, f.content_id, f.index_state).where(f.content_id.in_(nodes.with_only_columns(c.id)))
         with self._read() as db:
 
             def read(statement):

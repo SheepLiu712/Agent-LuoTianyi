@@ -29,6 +29,7 @@ from .records import (
     MemorySnapshot,
     MemoryWriteBatch,
     ObjectRow,
+    SearchScope,
     SearchSnapshot,
     SongRecord,
     StoredWriteResult,
@@ -207,9 +208,9 @@ class MemoryStore:
             self._version = previous
             return result
 
-    async def search_snapshot(self) -> SearchSnapshot:
+    async def search_snapshot(self, scope: SearchScope, *, full: bool = False) -> SearchSnapshot:
         """初筛不读取聊天正文、消息映射和关键词投影；命中后另开事务复核。"""
-        return await asyncio.to_thread(self._sql.search_snapshot)
+        return await asyncio.to_thread(self._sql.search_snapshot, scope, full)
 
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""

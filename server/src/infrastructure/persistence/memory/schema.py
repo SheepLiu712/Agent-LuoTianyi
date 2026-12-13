@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     MetaData,
     String,
@@ -30,6 +31,10 @@ objects = Table(
     Column("occurred_at", String),
     Column("created_at", String, nullable=False),
     UniqueConstraint("owner_character_id", "source_namespace", "source_record_id"),
+)
+search_indexes = (
+    Index("ix_memory_objects_visibility", objects.c.visibility, objects.c.subject_user_id),
+    Index("ix_memory_objects_dynamic", objects.c.kind, sqlite_where=objects.c.kind == "dynamic_thread"),
 )
 acceptances = Table(
     "memory_acceptances",
@@ -121,3 +126,5 @@ def initialize_schema(engine):
     enable_foreign_keys(engine)
     check_schema(engine, allow_missing=True)
     metadata.create_all(engine)
+    for index in search_indexes:
+        index.create(engine, checkfirst=True)
