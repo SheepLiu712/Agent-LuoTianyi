@@ -77,7 +77,8 @@ def delete_personal(engine, user_id, delete_vectors):
         if {key for key, _ in current} != targets or any(state != "pending" for _, state in current):
             raise RuntimeError("personal memory changed during deletion; retry deletion")
         acceptance_ids = list(db.execute(select(contents.c.acceptance_id).where(subject).distinct()).scalars())
-        delete_vectors(user_id, list(db.execute(select(chunks.c.id).where(fragments)).scalars()))
+        removed_ids = list(db.execute(select(chunks.c.id).where(fragments)).scalars())
+        delete_vectors(user_id, removed_ids)
 
         db.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
         db.execute(delete(chunks).where(fragments))
@@ -95,7 +96,7 @@ def delete_personal(engine, user_id, delete_vectors):
                 ~select(acceptances.c.id).where(acceptances.c.object_id == objects.c.id).exists(),
             )
         )
-        return deleted
+        return deleted, removed_ids
 
 
 def owned_contents(user_id):
@@ -124,7 +125,7 @@ def apply(engine, user_id, preview_id, payload, removed, fragments):
         rows = ordered_parents(payload["memories"], "id", "reply_to_content_id")
         recorded = db.execute(select(applied).where(applied.c.preview_id == preview_id)).mappings().one_or_none()
         if recorded is None:
-            _remove(db, user_id, removed)
+            deleted = _remove(db, user_id, removed)
             for key in ("memory_objects", "memory_acceptances"):
                 _insert_rows(db, TABLES[key], payload[key])
             imported = _insert_rows(db, contents, rows)
@@ -133,13 +134,16 @@ def apply(engine, user_id, preview_id, payload, removed, fragments):
         else:
             if recorded["user_id"] != user_id:
                 raise ValueError("TRANSFER_MEMORY_RECEIPT_OWNER_MISMATCH")
+            deleted = []
             imported = recorded["imported_count"]
-        return (*_projection(db, [row["id"] for row in rows]), imported)
+        return (*_projection(db, [row["id"] for row in rows]), imported, deleted)
 
 
 def _remove(db, user_id, removed):
+    deleted = []
     for batch in batches(removed.get("memories", ())):
         ids = select(contents.c.id).where(contents.c.id.in_(batch), owned(contents, user_id))
+        deleted.extend(db.execute(select(chunks.c.id).where(chunks.c.content_id.in_(ids))).scalars())
         db.execute(delete(chunks).where(chunks.c.content_id.in_(ids)))
     # SQLite checks the self-reference after each statement. Deferral permits cross-batch parent chains.
     db.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
@@ -151,6 +155,8 @@ def _remove(db, user_id, removed):
                 else table.c.object_id.in_(select(objects.c.id).where(owned(objects, user_id)))
             )
             db.execute(delete(table).where(table.c.id.in_(batch), ownership))
+
+    return deleted
 
 
 def _insert_rows(db, table, rows):

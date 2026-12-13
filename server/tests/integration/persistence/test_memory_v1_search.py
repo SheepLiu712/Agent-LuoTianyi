@@ -1,6 +1,8 @@
 """公开写入／检索、权限、容量和显式恢复的真实 SQLite／Chroma 验证。"""
 
+import asyncio
 from dataclasses import replace
+from threading import Barrier
 from datetime import date, timedelta
 
 import pytest
@@ -18,7 +20,7 @@ from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
-from src.infrastructure.persistence.memory.rebuild import rebuild_index, verify_index
+from src.infrastructure.persistence.memory.rebuild import pending_counts, rebuild_index, verify_index
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from src.infrastructure.persistence.memory.store import MemoryStore
 from support.users import seed_authenticated_user
@@ -133,6 +135,22 @@ async def test_four_visibility_modes_and_topk_with_invisible_neighbors(setup):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("table", [objects, contents])
+async def test_warm_visibility_revocation_blocks_recall_before_embedding(setup, table):
+    memory, engine, embedder = setup
+    await memory.write(ACCESS, fact("hit", "答辩"))
+    view = reader(memory)
+    assert texts(await view.search(ACCESS, query(), max_candidates=1)) == ["答辩"]
+    calls = len(embedder.calls)
+    with engine.begin() as db:
+        db.execute(update(table).values(subject_user_id="user-2"))
+    for user in ("user-1", "user-2"):
+        result = await view.search(MemoryAccess("luotianyi", user), query(), max_candidates=1)
+        assert not result.items
+    assert len(embedder.calls) == calls
+
+
+@pytest.mark.asyncio
 async def test_capacity_marks_only_truncated_content_and_keeps_prefix(setup):
     memory, _, _ = setup
     await memory.write(ACCESS, round_input())
@@ -176,6 +194,24 @@ async def test_max_candidates_five_and_forty(setup):
         result = await memory.search(ACCESS, query(), max_candidates=limit, association="none")
         assert len(result.items) == limit
         assert not result.truncated
+
+
+@pytest.mark.asyncio
+async def test_maintenance_reports_pending_and_checks_sample_against_global_count(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, round_input())
+    index = memory._store._vector_index
+    args = dict(engine=engine, directory=index.directory, config=CONFIG, offline=True, sample_size=1)
+    assert verify_index(**args) == 1
+    assert not any(pending_counts(engine).values())
+    index.collection.delete(ids=index.collection.get()["ids"][:1])
+    with pytest.raises(IndexConfigurationConflict, match="Chroma projection"):
+        verify_index(**args)
+    with engine.begin() as db:
+        db.execute(update(chunks).values(index_state="pending"))
+    assert pending_counts(engine)["memory_chunks"] == 2
+    with pytest.raises(IndexConfigurationConflict, match="pending"):
+        verify_index(**args)
 
 
 @pytest.mark.asyncio
@@ -273,6 +309,7 @@ async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup)
     [
         ("missing", "content or projection missing"),
         ("pending", "content or projection pending"),
+        ("config", "index configuration mismatch"),
     ],
 )
 async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatch, damage, error):
@@ -288,6 +325,7 @@ async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatc
             statement = {
                 "missing": delete(chunks),
                 "pending": update(chunks).values(index_state="pending"),
+                "config": update(chunks).values(index_config_hash="wrong"),
             }[damage]
             db.execute(statement.where(chunks.c.content_id == related_id))
         await verify(content_ids)
@@ -345,6 +383,21 @@ async def test_keyword_snapshot_addition_and_deletion_changes_results(setup):
 
 
 @pytest.mark.asyncio
+async def test_deleted_user_cannot_recall_reused_fragment_positions(setup):
+    memory, _, embedder = setup
+    other = MemoryAccess("luotianyi", "user-2")
+    view = reader(memory)
+    await memory.write(ACCESS, fact("old", "答辩甲"))
+    assert texts(await view.search(ACCESS, query(), max_candidates=1)) == ["答辩甲"]
+    await memory._store.delete_personal_memory(ACCESS.user_id)
+    await memory.write(other, fact("new", "答辩乙", user=other.user_id))
+    calls = len(embedder.calls)
+    assert not (await view.search(ACCESS, query(), max_candidates=1)).items
+    assert len(embedder.calls) == calls
+    assert texts(await view.search(other, query(), max_candidates=1)) == ["答辩乙"]
+
+
+@pytest.mark.asyncio
 async def test_foreign_pending_does_not_block_authorized_scope(setup):
     memory, engine, _ = setup
     await memory.write(ACCESS, round_input())
@@ -397,6 +450,26 @@ async def test_keyword_ranking_follows_other_writer_and_user_deletion(setup):
 
 
 @pytest.mark.asyncio
+async def test_concurrent_keyword_search_keeps_users_isolated(setup, monkeypatch):
+    memory, _, _ = setup
+    accesses = [ACCESS, MemoryAccess("luotianyi", "user-2")]
+    for access in accesses:
+        await memory.write(access, fact(access.user_id, "答辩" + access.user_id, user=access.user_id))
+    view = reader(memory)
+    index = memory._store._keywords
+    search = index.search
+    both = Barrier(2, timeout=5)
+
+    def simultaneous(*args):
+        both.wait()
+        return search(*args)
+
+    monkeypatch.setattr(index, "search", simultaneous)
+    results = await asyncio.gather(*(view.search(a, query(), max_candidates=1) for a in accesses))
+    assert [texts(r) for r in results] == [["答辩" + a.user_id] for a in accesses]
+
+
+@pytest.mark.asyncio
 async def test_keyword_corruption_is_not_silently_single_channel(setup):
     memory, engine, _ = setup
     await memory.write(ACCESS, fact("fact", "答辩"))
@@ -404,6 +477,20 @@ async def test_keyword_corruption_is_not_silently_single_channel(setup):
         db.execute(update(chunks).values(term_counts={}, token_count=0))
     with pytest.raises(MemoryIndexNotReadyError, match="keyword projection"):
         await reader(memory).search(ACCESS, query(), max_candidates=1)
+
+
+async def test_warm_song_candidates_follow_writes_and_external_pending_state(songs_backend):
+    memory, engine, _, _ = songs_backend
+    public = query("纸飞机", kinds=("song",))
+    assert not (await memory.search(ACCESS, public, max_candidates=1)).items
+    await memory.write(ACCESS, song_input())
+    assert (await memory.search(ACCESS, public, max_candidates=1)).items
+    private = replace(public, scopes=("user",))
+    assert not (await memory.search(ACCESS, private, max_candidates=1)).items
+    with engine.begin() as db:
+        db.execute(update(chunks).values(index_state="pending"))
+    with pytest.raises(MemoryIndexNotReadyError, match="pending"):
+        await memory.search(ACCESS, public, max_candidates=1)
 
 
 async def test_song_exact_priority_lyrics_expansion_and_rebuild(songs_backend):
@@ -548,8 +635,9 @@ async def test_citywalk_exact_event_and_related_summary_respect_scope(setup):
 async def test_exact_event_remains_accessible_without_matching_content(setup):
     memory, _, _ = setup
     await memory.write(ACCESS, write_cases.citywalk_input("walk", "r1", write_cases.walk_material("flower", "花店")))
-    search = query("花店", event_id="walk", date_from=date(2027, 1, 1))
-    assert not (await reader(memory).search(ACCESS, search, max_candidates=1)).items
+    for filters in ({"date_from": date(2027, 1, 1)}, {"kinds": ("song",)}):
+        search = query("花店", event_id="walk", **filters)
+        assert not (await reader(memory).search(ACCESS, search, max_candidates=1)).items
 
 
 async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_targets(setup):
@@ -588,6 +676,7 @@ async def test_complete_citywalk_orders_reports_and_rejects_invalid_or_hidden_ta
         {"kinds": ("song",)},
         {"object_ref": MemoryNodeRef("content", saved.memory_ids[0])},
         {"object_ref": visible_kind.object_ref},
+        {"object_ref": visible_kind.object_ref, "kinds": ("citywalk",)},
         {"object_ref": None},
     ):
         with pytest.raises(ValueError):

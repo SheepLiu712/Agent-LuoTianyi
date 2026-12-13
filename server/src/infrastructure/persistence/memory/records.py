@@ -151,12 +151,27 @@ class StoredWriteResult:
 
 
 @dataclass(frozen=True)
+class SearchScope:
+    """检索初筛参数。动态权限和用户时区日期仍由业务层判断。"""
+
+    character_id: str
+    user_id: str | None
+    scopes: tuple[str, ...]
+    kinds: tuple[str, ...]
+    object_id: str | None
+    song_id: str | None
+    event_id: str | None
+    ranked_without_date: bool
+
+
+@dataclass(frozen=True)
 class SearchSnapshot:
     """初筛专用，只包含权限、定位、就绪检查和曲目匹配所需字段。"""
 
     objects: list[dict]
     contents: list[dict]
     chunks: list[dict]
+    static_hits: set[str]
 
 
 @dataclass(frozen=True)

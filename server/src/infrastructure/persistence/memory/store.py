@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
-from threading import Lock
+from threading import Condition
 from weakref import WeakValueDictionary
 
 from sqlalchemy import Engine
@@ -15,7 +15,7 @@ from src.utils.owned_operation import complete_owned
 
 from . import _transfer
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
-from ._sql import SqlMemoryStore
+from ._sql import PinnedConnection, SqlMemoryStore
 from .batches import song_batch
 from .bm25_index import BM25Index
 from .chroma_index import ChromaMemoryIndex
@@ -29,6 +29,7 @@ from .records import (
     MemorySnapshot,
     MemoryWriteBatch,
     ObjectRow,
+    SearchScope,
     SearchSnapshot,
     SongRecord,
     StoredWriteResult,
@@ -76,8 +77,13 @@ class MemoryStore:
         if embeddings.model != config.embedding_model:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
         self._sql = SqlMemoryStore(engine, config.config_hash)
-        self._keyword_lock = Lock()
-        self._keywords = BM25Index(self._sql.ready_chunks())
+        # 同步与写入共用一条 SQL 连接。评分登记后释放入口锁，可并行读取同一代倒排表。
+        self._keyword_lock = self._sql.index_lock
+        self._scores_done = Condition()
+        self._scoring = 0
+        self._sql.writer = PinnedConnection(engine)
+        self._keywords = BM25Index([])
+        self._version = self._sql.sync_keywords(self._keywords, None)
         self._embeddings = embeddings
         self._vector_index = vector_index
         self._config = config
@@ -142,7 +148,7 @@ class MemoryStore:
         try:
             fragments = self._fragment_rows(batch)
             created, nodes, fragments = await asyncio.to_thread(
-                self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments, batch.dynamic_reply
+                self._accept, batch.obj, batch.acceptance, batch.nodes, fragments, batch.dynamic_reply
             )
             await self._ensure_index(nodes, fragments)
             return StoredWriteResult(batch.acceptance["object_id"], tuple(n["id"] for n in nodes), created)
@@ -186,18 +192,36 @@ class MemoryStore:
             await asyncio.to_thread(self._vector_index.upsert, batch, vectors, [by_id[key] for key in ids])
             await asyncio.to_thread(self._finish_index, ids, lexical_rows(batch))
 
+    def _accept(self, *args):
+        with self._keyword_lock:
+            return self._sql.accept(*args)
+
+    def _wait_for_scores(self):
+        # 调用方持有入口锁，等待期间新读者不能插队，已有读者可独立退出。
+        with self._scores_done:
+            self._scores_done.wait_for(lambda: self._scoring == 0)
+
     def _finish_index(self, ids: set[str], projections: list[LexicalProjection]) -> None:
         with self._keyword_lock:
+            self._wait_for_scores()
+            previous, self._version = self._version, None
             committed = self._sql.finish_index(ids, projections)
             self._keywords.update(committed)
+            self._version = previous
 
-    def _refresh_keywords(self) -> None:
+    def _transfer_and_discard(self, operation, user_id, *args):
         with self._keyword_lock:
-            self._keywords.replace_snapshot(self._sql.ready_chunks())
+            self._wait_for_scores()
+            previous, self._version = self._version, None
+            self._sql.visibility.dirty_users.add(user_id)
+            *result, deleted = operation(self._sql.writer, user_id, *args)
+            self._keywords.discard(deleted)
+            self._version = previous
+            return result
 
-    async def search_snapshot(self) -> SearchSnapshot:
+    async def search_snapshot(self, scope: SearchScope, *, full: bool = False) -> SearchSnapshot:
         """初筛不读取聊天正文、消息映射和关键词投影；命中后另开事务复核。"""
-        return await asyncio.to_thread(self._sql.search_snapshot)
+        return await asyncio.to_thread(self._sql.search_snapshot, scope, full)
 
     async def snapshot(self) -> MemorySnapshot:
         """读取一致正本快照供 Memory 判断权限和关联，不暴露 SQL 会话。"""
@@ -219,8 +243,9 @@ class MemoryStore:
         """在删除正本前清除投影，失败保留正本供重试定位片段。"""
 
         def delete():
-            count = _transfer.delete_personal(self._sql.engine, user_id, self._vector_index.delete_personal)
-            self._refresh_keywords()
+            (count,) = self._transfer_and_discard(
+                _transfer.delete_personal, user_id, self._vector_index.delete_personal
+            )
             return count
 
         return await complete_owned(asyncio.to_thread(delete))
@@ -244,9 +269,14 @@ class MemoryStore:
             for fragment in split_content(node, self.chunker_version)
         ]
         nodes, stored, imported = await asyncio.to_thread(
-            _transfer.apply, self._sql.engine, user_id, preview_id, {**payload, "memories": rows}, removed, fragments
+            self._transfer_and_discard,
+            _transfer.apply,
+            user_id,
+            preview_id,
+            {**payload, "memories": rows},
+            removed,
+            fragments,
         )
-        await asyncio.to_thread(self._refresh_keywords)
         if {row["id"] for row in fragments} != {row["id"] for row in stored}:
             raise IndexConfigurationConflict("archive projection does not cover the restored contents")
         obsolete = await asyncio.to_thread(_transfer.obsolete_chunks, self._sql.engine, removed.get("chunks", []))
@@ -268,11 +298,19 @@ class MemoryStore:
             raise IndexConfigurationConflict("archive keyword projection is incomplete")
 
     def _read_and_rank(self, query: str, allowed: set[str], limit: int):
-        # 锁内同步全库关键词统计并评分，向量查询和网络请求在锁外执行。
         with self._keyword_lock:
-            corpus = self._sql.read_recall(allowed)
-            self._keywords.replace_snapshot(corpus)
+            self._version = self._sql.sync_keywords(self._keywords, self._version, self._wait_for_scores)
+            with self._scores_done:
+                self._scoring += 1
+        try:
+            if not allowed <= self._keywords.lengths.keys():
+                raise IndexConfigurationConflict("requested projection is not ready")
             return self._keywords.search(query, allowed, limit)
+        finally:
+            with self._scores_done:
+                self._scoring -= 1
+                if not self._scoring:
+                    self._scores_done.notify_all()
 
     async def recall(
         self,
@@ -291,6 +329,9 @@ class MemoryStore:
         vector = normalize(response[0], self._config.dimensions)
         hits = await asyncio.to_thread(self._vector_index.query, vector, allowed_chunk_ids, vector_limit)
         return hits, lexical
+
+    async def resolve_ranked(self, ranked: list[str]) -> list[str]:
+        return await asyncio.to_thread(self._sql.resolve_ranked, ranked) if ranked else []
 
     async def verify_ready(self, content_ids: set[str]) -> None:
         """从新读事务确认将要交付的内容仍然就绪。"""

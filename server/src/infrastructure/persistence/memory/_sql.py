@@ -2,11 +2,15 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
+from threading import Lock
 from typing import cast
+from weakref import finalize
 
-from sqlalchemy import Connection, Engine, LargeBinary, case, select, update
+from sqlalchemy import Connection, Engine, LargeBinary, case, event, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
+from ._visibility import CHUNK_NUMBER, SPECIAL_KINDS, VisibilityIndex
 from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import (
     AcceptanceRow,
@@ -16,6 +20,7 @@ from .records import (
     MemorySnapshot,
     ObjectRow,
     ReadyChunk,
+    SearchScope,
     SearchSnapshot,
 )
 from .schema import acceptances, check_schema, chunks, contents, enable_foreign_keys, objects
@@ -32,15 +37,71 @@ def _rows_by_ids(db: Connection, column, ids: set[str]) -> list[dict]:
     return sorted(rows, key=lambda row: row["id"])
 
 
-def _ready_chunks(db: Connection, ids: set[str] | None = None) -> list[ReadyChunk]:
+def _ready_chunks(db: Connection, ids: set[str] | None = None, *, visibility=None) -> Iterator[ReadyChunk]:
     f = chunks.c
-    statement = select(f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count).where(
-        f.index_state == "ready"
-    )
+    statement = select(
+        CHUNK_NUMBER, f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count
+    ).where(f.index_state == "ready")
     if ids is not None:
         statement = statement.where(f.id.in_(ids))
     # 关键词统计按片段标识更新，最终同分由评分器按标识排序。
-    return [ReadyChunk(*row) for row in db.execute(statement)]
+    for number, key, node, text, terms, count in db.execute(statement):
+        if visibility is not None:
+            key = visibility.canonical_id(number, key)
+        yield ReadyChunk(key, node, text, terms, count)
+
+
+def _visible(columns, scope: SearchScope, dynamic):
+    terms = [] if dynamic is None else [dynamic]
+    if "public" in scope.scopes:
+        terms.append(columns.visibility == "public")
+    owner = columns.owner_character_id == scope.character_id
+    if "character" in scope.scopes:
+        terms.append((columns.visibility == "character_private") & owner)
+    if "user" in scope.scopes and scope.user_id is not None:
+        subject = columns.subject_user_id == scope.user_id
+        terms.extend(
+            (
+                (columns.visibility == "user_private") & subject,
+                (columns.visibility == "user_character_private") & subject & owner,
+            )
+        )
+    return or_(*terms)
+
+
+def _objects_in_scope(scope: SearchScope):
+    o = objects.c
+    condition = _visible(o, scope, o.kind == "dynamic_thread")
+    if scope.object_id is not None:
+        condition &= o.id == scope.object_id
+    # 精确事件与对象先判断可访问性，类型不符仍由上层按原契约处理。
+    if scope.kinds and scope.object_id is None and scope.event_id is None:
+        condition &= o.kind.in_(scope.kinds)
+    if scope.song_id is not None:
+        condition &= (o.kind == "song") & (o.source_record_id == scope.song_id)
+    if scope.event_id is not None:
+        condition &= (o.kind == "citywalk") & (o.source_record_id == scope.event_id)
+    return condition
+
+
+def _data_version(db):
+    return db.info.setdefault("memory_connection", object()), db.exec_driver_sql("PRAGMA data_version").scalar_one()
+
+
+class PinnedConnection:
+    """由调用方保证串行访问。SQLite 的 data_version 只能在同一物理连接上跨事务比较。"""
+
+    def __init__(self, engine: Engine):
+        self.connection = engine.connect()
+        if engine.url.database not in (None, "", ":memory:"):
+            self.connection.detach()
+        close = finalize(self, self.connection.close)
+        event.listen(engine, "engine_disposed", lambda _: close(), once=True)
+
+    @contextmanager
+    def begin(self):
+        with self.connection.begin():
+            yield self.connection
 
 
 class SqlMemoryStore:
@@ -69,6 +130,11 @@ class SqlMemoryStore:
         enable_foreign_keys(engine)
         check_schema(engine)
         self.engine = engine
+        self.writer: Engine | PinnedConnection = engine
+        self.index_lock = Lock()
+        self.visibility = VisibilityIndex()
+        self._song_version = None
+        self._public_songs: SearchSnapshot | None = None
         self.config_hash = config_hash
         with engine.connect() as db:
             self._check_config(db)
@@ -116,10 +182,14 @@ class SqlMemoryStore:
         不更新既有正文。数据库约束及其他存储异常原样传播，不留下部分正本。
         """
         object_id, kind = acceptance["object_id"], acceptance["input_kind"]
-        with self.engine.begin() as db:
-            if kind in ("dynamic_post", "dynamic_comment"):
-                db.exec_driver_sql("BEGIN IMMEDIATE")
-            self._check_config(db)
+        with self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            # 两个写入端可能同时在空库启动，首批提交后以已有片段绑定配置。
+            bound = db.scalar(select(chunks.c.index_config_hash).limit(1))
+            if bound not in (None, self.config_hash) or any(
+                r["index_config_hash"] != self.config_hash for r in fragments
+            ):
+                raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
             nodes = prepare_object(db, obj, acceptance, nodes, dynamic_reply)
             created = db.execute(insert(acceptances).values(**acceptance).on_conflict_do_nothing()).rowcount == 1
             saved = db.execute(select(acceptances).where(acceptances.c.id == acceptance["id"])).mappings().one()
@@ -131,7 +201,15 @@ class SqlMemoryStore:
                     ids = {node["id"] for node in new_nodes}
                     db.execute(insert(contents), new_nodes)
                     db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
-            return (created, *saved_projection(db, acceptance, nodes, fragments))
+            saved, projected = saved_projection(db, acceptance, nodes, fragments)
+            if any(r["index_config_hash"] != self.config_hash for r in projected) or any(
+                n["index_config_hash"] not in (None, self.config_hash) for n in saved
+            ):
+                raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
+            if kind == "song":
+                self._public_songs = None
+            self.visibility.dirty_contents.update(n["id"] for n in saved if n["index_state"] != "ready")
+            return created, saved, projected
 
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> list[ReadyChunk]:
         """原子提交本批片段的关键词投影；内容的所有片段就绪后才标为 ready。
@@ -148,10 +226,14 @@ class SqlMemoryStore:
         自行证明向量存在。事务失败保留此前 SQL 状态，不撤销已写入的向量；
         调用方可以使用相同片段标识完成重试。其他数据库异常原样传播。
         """
-        with self.engine.begin() as db:
-            self._check_config(db)
+        with self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
             ids = {row["id"] for row in rows}
-            query = select(chunks.c.id).where(chunks.c.content_id.in_(content_ids), chunks.c.id.in_(ids))
+            query = select(chunks.c.id).where(
+                chunks.c.content_id.in_(content_ids),
+                chunks.c.id.in_(ids),
+                chunks.c.index_config_hash == self.config_hash,
+            )
             expected = set(db.execute(query).scalars())
             if not rows or ids != expected or len(rows) != len(expected):
                 raise ValueError("index completion does not cover the specified contents")
@@ -172,18 +254,55 @@ class SqlMemoryStore:
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
-            return _ready_chunks(db, ids)
+            self.visibility.dirty_contents.update(content_ids)
+            self._public_songs = None
+            return list(_ready_chunks(db, ids))
 
     @contextmanager
     def _read(self) -> Iterator[Connection]:
         """显式开启 SQLite 读事务，避免多张表读取跨越写入提交。"""
         with self.engine.connect() as db:
             db.exec_driver_sql("BEGIN")
-            self._check_config(db)
             yield db
 
-    def search_snapshot(self) -> SearchSnapshot:
-        """只在歌名、歌词匹配时取正文，动态授权和漫步排序保留材料映射。"""
+    def search_snapshot(self, scope: SearchScope, full: bool) -> SearchSnapshot:
+        """普通文本检索在同一读事务内合并共享歌曲与本次授权的候选。"""
+        if full or not scope.ranked_without_date or scope.object_id or scope.song_id or scope.event_id:
+            with self._read() as db:
+                return self._read_projection(db, scope, full)
+        with self.index_lock, self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN")
+            return self._compact_snapshot(db, scope)
+
+    def _compact_snapshot(self, db, scope):
+        # 在读取版本号前固定 SQLite 快照，避免检查版本与加载数据跨越另一连接的提交。
+        db.scalar(select(objects.c.id).limit(1))
+        version = _data_version(db)
+        if version != self._song_version:
+            self._public_songs = None
+            self._song_version = version
+
+        if not scope.kinds or "dynamic_thread" in scope.kinds:
+            snapshot = self._read_projection(db, replace(scope, kinds=("dynamic_thread",)), False)
+        else:
+            snapshot = SearchSnapshot([], [], [], set())
+
+        # 歌曲按写入契约只有公开范围。缓存仅保存公开投影，不保存用户、动态权限或排名。
+        if "public" in scope.scopes and (not scope.kinds or "song" in scope.kinds):
+            if self._public_songs is None:
+                public = replace(scope, user_id=None, scopes=("public",), kinds=("song",))
+                self._public_songs = self._read_projection(db, public, False)
+            snapshot.objects.extend(self._public_songs.objects)
+            snapshot.contents.extend(self._public_songs.contents)
+            snapshot.chunks.extend(self._public_songs.chunks)
+
+        if not scope.kinds or set(scope.kinds).difference(SPECIAL_KINDS):
+            self.visibility.sync(db, version)
+            return replace(snapshot, static_hits=self.visibility.hits(scope))
+        return snapshot
+
+    @staticmethod
+    def _read_projection(db, scope, full):
         o, c, f = objects.c, contents.c, chunks.c
         owners = select(o.id, o.kind, o.source_record_id, o.owner_character_id, o.subject_user_id, o.visibility)
         nodes = select(
@@ -199,16 +318,21 @@ class SqlMemoryStore:
             case((c.content_kind.in_(("song_identity", "lyrics")), c.content)).label("content"),
             case((c.content_kind.in_(("comment", "summary", "observation")), c.material_map)).label("material_map"),
         )
-        fragments = select(f.id, f.content_id, f.index_state)
-        with self._read() as db:
+        if full:
+            owners, nodes = select(objects), select(contents)
+        owners = owners.where(_objects_in_scope(scope))
+        # 动态帖子保留到业务授权阶段；普通节点按正本可见性缩小范围。
+        nodes = nodes.where(
+            c.object_id.in_(owners.with_only_columns(o.id)), _visible(c, scope, c.content_kind == "post")
+        )
+        fragments = select(f.id, f.content_id, f.index_state).where(f.content_id.in_(nodes.with_only_columns(c.id)))
 
-            def read(statement):
-                result = db.execute(statement)
-                keys = tuple(result.keys())
-                return [dict(zip(keys, row)) for row in result]
+        def read(statement):
+            result = db.execute(statement)
+            keys = tuple(result.keys())
+            return [dict(zip(keys, row)) for row in result]
 
-            # 初筛按标识关联，精确匹配、双路融合及关联扩展各自确定交付顺序。
-            return SearchSnapshot(read(owners), read(nodes), read(fragments))
+        return SearchSnapshot(read(owners), read(nodes), read(fragments), set())
 
     def snapshot(self) -> MemorySnapshot:
         with self._read() as db:
@@ -218,24 +342,34 @@ class SqlMemoryStore:
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
 
-    def ready_chunks(self) -> list[ReadyChunk]:
-        with self._read() as db:
-            return _ready_chunks(db)
+    def sync_keywords(self, index, previous, before_replace=None):
+        """自身提交由写入路径增量维护。其他连接提交或底层重连后，在一致快照内同步。"""
+        with self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN")
+            version = _data_version(db)
+            if previous != version:
+                if before_replace is not None:
+                    before_replace()
+                self.visibility.sync(db, version)
+                index.replace_snapshot(_ready_chunks(db, visibility=self.visibility))
+            return version
 
-    def read_recall(self, allowed_chunk_ids: set[str]) -> list[ReadyChunk]:
-        """在同一事务读取关键词统计，并确认授权片段及所属内容仍就绪。"""
+    def resolve_ranked(self, ranked: list[str]) -> list[str]:
+        """融合完成后只为命中片段读取内容标识；已删除的片段不能再交付。"""
+        f = chunks.c
+        nodes = {}
         with self._read() as db:
-            corpus = _ready_chunks(db)
-            pending = set(db.execute(select(contents.c.id).where(contents.c.index_state != "ready")).scalars())
-            available = {row.id for row in corpus if row.content_id not in pending}
-            if not allowed_chunk_ids <= available:
-                raise IndexConfigurationConflict("requested projection is not ready")
-            return corpus
+            for start in range(0, len(ranked), SQLITE_IN_LIMIT):
+                batch = ranked[start : start + SQLITE_IN_LIMIT]
+                nodes.update(db.execute(select(f.id, f.content_id).where(f.id.in_(batch))).all())
+        return [nodes[key] for key in ranked if key in nodes]
 
     def verify_ready(self, content_ids: set[str]) -> None:
         """交付前只读正本及片段状态，缺失或未完成均拒绝交付。"""
         c, f = contents.c, chunks.c
-        statement = select(c.id, c.index_state, f.index_state).join(chunks, f.content_id == c.id)
+        statement = select(c.id, c.index_state, f.index_state, c.index_config_hash, f.index_config_hash).join(
+            chunks, f.content_id == c.id
+        )
         ids = sorted(content_ids)
         with self._read() as db:
             for offset in range(0, len(ids), SQLITE_IN_LIMIT):
@@ -243,8 +377,10 @@ class SqlMemoryStore:
                 rows = db.execute(statement.where(c.id.in_(batch))).all()
                 if {row[0] for row in rows} != set(batch):
                     raise IndexConfigurationConflict("content or projection missing")
-                if any(node != "ready" or fragment != "ready" for _, node, fragment in rows):
+                if any(row[1] != "ready" or row[2] != "ready" for row in rows):
                     raise IndexConfigurationConflict("content or projection pending")
+                if any(row[3] != self.config_hash or row[4] != self.config_hash for row in rows):
+                    raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
 
     def read_contents_and_objects(self, content_ids: set[str]) -> tuple[list[ObjectRow], list[ContentRow]]:
         """在选择复核的同一读事务内读取候选及其实际所属对象。"""

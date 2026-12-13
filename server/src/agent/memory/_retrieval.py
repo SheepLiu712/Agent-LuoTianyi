@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
-from src.infrastructure.persistence.memory.records import MemorySnapshot, SearchSnapshot
+from src.infrastructure.persistence.memory.records import MemorySnapshot, SearchScope, SearchSnapshot
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.utils.logger import get_logger
 
@@ -15,6 +15,19 @@ from ._query import content_visible, matches, object_visible
 from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
 
 logger = get_logger(__name__)
+
+
+def search_scope(access: MemoryAccess, query: MemoryQuery) -> SearchScope:
+    return SearchScope(
+        access.character_id,
+        access.user_id,
+        query.scopes,
+        query.kinds,
+        query.object_ref.node_id if query.object_ref else None,
+        query.song_id,
+        query.event_id,
+        bool(query.text.strip()) and not (query.date_from or query.date_to),
+    )
 
 
 def permitted(snapshot: MemorySnapshot | SearchSnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
@@ -102,16 +115,16 @@ async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) ->
 
 
 async def ranked_content(store, expanded, chunks, pool) -> list[str]:
-    vector, keyword = await store.recall(expanded, set(chunks), pool, pool)
+    vector, keyword = await store.recall(expanded, chunks, pool, pool)
     ranked = fused(vector, keyword, pool * 2)
     logger.debug("memory dual-channel vector=%s keyword=%s direct=%s", vector, keyword, ranked)
-    return [chunks[key]["content_id"] for key in ranked]
+    return await store.resolve_ranked(ranked)
 
 
 async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> list[str]:
     named_objects = {seeds[key]["object_id"] for key in names}
     ranked = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
-    other = (key for key in ranked if seeds[key]["object_id"] not in named_objects)
+    other = (key for key in ranked if key not in seeds or seeds[key]["object_id"] not in named_objects)
     return list(dict.fromkeys([*names, *other]))[:maximum]
 
 
@@ -186,13 +199,14 @@ async def retrieve(
     if association == "complete_object":
         return await complete_object(store, access, query, config, dynamic_permissions)
     await require_song_scope_ready(store, query)
-    snapshot = await store.search_snapshot()
+    snapshot = await store.search_snapshot(search_scope(access, query))
     objects, allowed = permitted(snapshot, access, query)
     seeds = {key: node for key, node in allowed.items() if matches(node, objects[node["object_id"]], query)}
     permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
     seeds = {key: node for key, node in seeds.items() if key in permitted_ids}
     validate_exact_target(query, objects, seeds)
-    chunks = require_ready(snapshot, seeds)
+    chunks = snapshot.static_hits
+    chunks.update(require_ready(snapshot, seeds))
     if not query.text.strip():
         await store.verify_ready(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
@@ -243,7 +257,7 @@ def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
 
 
 async def complete_object(store, access, query, config, dynamic_permissions) -> MemoryCandidates:
-    snapshot = await store.snapshot()
+    snapshot = await store.search_snapshot(search_scope(access, query), full=True)
     objects, allowed = permitted(snapshot, access, query)
     obj = objects.get(query.object_ref.node_id)
     if obj is None:
@@ -264,7 +278,7 @@ async def complete_object(store, access, query, config, dynamic_permissions) -> 
 
 async def locate_citywalk(store, access, query: MemoryQuery, clue: str) -> tuple[MemoryNodeRef, ...]:
     """在授权且符合日期的活动中按站点线索定位，返回完整的匹配集合。"""
-    snapshot = await store.snapshot()
+    snapshot = await store.search_snapshot(search_scope(access, query), full=True)
     objects, allowed = permitted(snapshot, access, query)
     locations: dict[str, set[str]] = defaultdict(set)
     for node in allowed.values():

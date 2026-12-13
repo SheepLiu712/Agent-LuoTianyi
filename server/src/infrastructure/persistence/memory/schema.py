@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     MetaData,
     String,
@@ -90,6 +91,18 @@ chunks = Table(
 )
 
 
+# 常规文本检索只需要读取下列索引列，不回表读取正文与材料。
+o, c, f = objects.c, contents.c, chunks.c
+search_indexes = (
+    Index("ix_memory_scope", o.visibility, o.owner_character_id, o.subject_user_id, o.kind, o.id),
+    Index("ix_memory_object_kind", o.kind, o.visibility, o.subject_user_id),
+    Index(
+        "ix_memory_node_scope", c.object_id, c.visibility, c.owner_character_id, c.subject_user_id, c.index_state, c.id
+    ),
+    Index("ix_memory_fragment_scope", f.content_id, f.index_state, f.id),
+)
+
+
 def _foreign_keys(dbapi_connection, connection_record, connection_proxy):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
@@ -121,3 +134,11 @@ def initialize_schema(engine):
     enable_foreign_keys(engine)
     check_schema(engine, allow_missing=True)
     metadata.create_all(engine)
+    prepare_search_indexes(engine)
+
+
+def prepare_search_indexes(engine):
+    """已有同版正本显式补建检索索引，不触碰正文与向量。"""
+    check_schema(engine)
+    for index in search_indexes:
+        index.create(engine, checkfirst=True)
