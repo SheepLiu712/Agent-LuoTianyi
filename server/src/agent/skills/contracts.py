@@ -147,6 +147,7 @@ _RESOLUTION_TYPES = {
     "clarify": ("song_name", "candidates"),
     "no_match": (),
     "no_sing": (),
+    "singing_unavailable": (),
 }
 
 

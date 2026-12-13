@@ -243,8 +243,8 @@
     },
     {
       "path": "res/agent/prompts/topic_reply_prompt.json",
-      "size": 3825,
-      "sha256": "8619fd6f6b406fc54807b20d03d9c9da63e8553efaa09dbd43ef6766adbc3ceb"
+      "size": 4025,
+      "sha256": "cd2c511bf8b3d9d97c48b47331ff620345165a0871583d3ca10ddf0dffc3826e"
     },
     {
       "path": "res/agent/prompts/user_profile_update_prompt.json",

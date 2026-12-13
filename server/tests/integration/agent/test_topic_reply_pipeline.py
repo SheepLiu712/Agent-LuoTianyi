@@ -282,9 +282,6 @@ async def test_non_actionable_resolution_produces_only_text(library, decision):
         "invalid JSON",
         '{"kind":"sing","song_id":"歌曲甲","segment_id":"副歌"}',
         '{"kind":"sing","song_id":"歌曲甲"}损坏尾部',
-        '{"kind":"sing","song_id":"碰撞替代"}',
-        '{"kind":"sing","song_id":"歌曲 乙"}',
-        '{"kind":"sing","song_id":"c8329961-01f6-4fbf-8cb0-b9cbea8c3ef6"}',
         '{"kind":"request_learning","song_name":"歌曲乙"}',
         '{"kind":"request_learning","song_name":"c8329961-01f6-4fbf-8cb0-b9cbea8c3ef6"}',
         '{"kind":"request_learning","song_name":"/"}',
@@ -296,6 +293,58 @@ async def test_invalid_planning_fails_before_reply_or_side_effect(library, outpu
     assert not calls
 
 
+async def test_replan_uses_same_catalog_and_delivers_one_verified_song(library):
+    skills, _, calls = pipeline(library, "")
+    select = skills.singing_planner._module.generate_response
+    select.side_effect = [structured({"kind": "sing", "song_id": name}) for name in ("歌曲 乙", "歌曲乙")]
+    status, actions, _ = await run_handler(skills, texts=("唱歌曲乙",))
+    first, retry = [json.loads(call.kwargs["planning_context"]) for call in select.await_args_list]
+    assert "song_id" in retry.pop("validation_error") and first == retry
+    assert status == d.HandlingRequestStatus.COMPLETED
+    assert [a.song_id for a in actions if isinstance(a, d.Sing)] == ["歌曲乙"]
+    assert len(calls) == 1
+
+
+async def assert_text_only_unavailable(skills, calls):
+    status, actions, entries = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.COMPLETED
+    assert len(actions) == len(entries) == len(calls) == 1 and isinstance(actions[0], d.Say)
+    assert json.loads(calls[0]["singing_context"])["resolution"]["kind"] == "singing_unavailable"
+    assert not calls[0]["singing_required"]
+
+
+@pytest.mark.parametrize("second", ["invalid JSON", TimeoutError(), '{"kind":"sing","song_id":"碰撞替代"}'])
+async def test_failed_replan_preserves_reply_without_actions(library, second):
+    skills, _, calls = pipeline(library, "")
+    select = skills.singing_planner._module.generate_response
+    select.side_effect = [structured({"kind": "sing", "song_id": "c8329961-01f6-4fbf-8cb0-b9cbea8c3ef6"}), second]
+    await assert_text_only_unavailable(skills, calls)
+    assert select.await_count == 2
+
+
+async def test_replan_over_capacity_never_sends_oversized_prompt(library):
+    skills, _, calls = pipeline(library, structured({"kind": "sing", "song_id": "无效"}))
+    planner = skills.singing_planner
+    planner._count_tokens = lambda text: planner._limit + int("validation_error" in text)
+    await assert_text_only_unavailable(skills, calls)
+    planner._module.generate_response.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancel_on", [1, 2])
+async def test_cancellation_stops_selection_and_reply(library, cancel_on):
+    token = d.CancellationToken()
+
+    async def cancel():
+        if select.await_count == cancel_on:
+            token.cancel(d.CancellationReason.SUPERSEDED)
+
+    skills, _, calls = pipeline(library, structured({"kind": "sing", "song_id": "无效"}), before_planning=cancel)
+    select = skills.singing_planner._module.generate_response
+    assert await run_handler(skills, cancellation=token) == (d.HandlingRequestStatus.CANCELLED, [], [])
+    assert select.await_count == cancel_on
+    assert not calls
+
+
 async def test_planner_cannot_select_another_characters_resource(tmp_path):
     tianyi, miku = tmp_path / "luotianyi", tmp_path / "miku"
     write_song(tianyi, "歌曲甲", [])
@@ -304,8 +353,7 @@ async def test_planner_cannot_select_another_characters_resource(tmp_path):
         {"characters": {name: {"resource_path": str(root)} for name, root in (("luotianyi", tianyi), ("miku", miku))}}
     )
     skills, _, calls = pipeline(songs, structured({"kind": "sing", "song_id": "其他角色的歌曲"}))
-    assert await run_handler(skills) == (d.HandlingRequestStatus.FAILED, [], [])
-    assert not calls
+    await assert_text_only_unavailable(skills, calls)
     select = skills.singing_planner._module.generate_response
     assert [song["song_id"] for song in json.loads(select.call_args.kwargs["planning_context"])["catalog"]] == [
         "歌曲甲"
@@ -331,10 +379,10 @@ async def test_live_resource_disappears_after_planning_snapshot(library, tmp_pat
             (folder / ("歌曲甲.mp3" if removed == "audio" else "歌曲甲.lrc")).unlink()
 
     skills, _, calls = pipeline(library, structured(decision), before_planning=remove)
-    assert await run_handler(skills) == (d.HandlingRequestStatus.FAILED, [], [])
-    assert not calls
+    await assert_text_only_unavailable(skills, calls)
     assert not (tmp_path / "metadata.json").exists()
     select = skills.singing_planner._module.generate_response
+    select.assert_awaited_once()
     snapshot = json.loads(select.call_args.kwargs["planning_context"])["catalog"]
     assert any(row["song_id"] == "歌曲甲" for row in snapshot)
     assert [item.song_id for item in library.catalog(invocation())] == ["歌曲乙"]

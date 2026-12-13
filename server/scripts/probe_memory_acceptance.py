@@ -238,6 +238,7 @@ async def sample_plan(planner, module, invocation, row, input_price, output_pric
     try:
         resolution = await planner.plan(
             invocation,
+            single_attempt=True,
             reply_topic=inputs["message"],
             conversation_history=inputs["history"],
             memory_hits=inputs["memory_hits"],
