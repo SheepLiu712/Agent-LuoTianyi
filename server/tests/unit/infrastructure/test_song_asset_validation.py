@@ -142,6 +142,33 @@ def test_unfinished_learning_is_not_reported_as_broken_song(tmp_path, monkeypatc
     assert any("Config file missing" in str(call) for call in logger.warning.call_args_list)
 
 
+def test_cached_estimate_avoids_probing_but_cannot_truncate_a_new_tail(tmp_path, monkeypatch):
+    from src.infrastructure.media import song_asset_validation as validation
+
+    folder = write_song(tmp_path, "尾音", [{"description": "片段", "start_time": 0, "end_time": 1, "lyrics": []}])
+    config = folder / "尾音.json"
+    probes = []
+
+    def probe(path):
+        probes.append(path)
+        return {"duration": "1.2"}
+
+    monkeypatch.setattr(validation, "mediainfo", probe)
+    for _ in range(2):
+        validation._duration_state.cache_clear()
+        assert "尾音" in SingingManager({"resource_path": str(tmp_path)}).all_songs
+    assert len(probes) == 1
+    data = json.loads(config.read_text(encoding="utf-8"))
+    assert "audio_duration" not in data
+    data["segments"][0]["end_time"] = 2
+    config.write_text(json.dumps(data), encoding="utf-8")
+    validation._duration_state.cache_clear()
+    manager = SingingManager({"resource_path": str(tmp_path)})
+    assert manager.all_songs["尾音"].segments[0].end_time == 2
+    assert len(probes) == 1
+    assert json.loads(config.read_text(encoding="utf-8"))["audio_duration"]["seconds"] == 2
+
+
 def test_verified_duration_survives_restart_and_invalidates_when_audio_changes(tmp_path, monkeypatch):
     from src.infrastructure.media import song_asset_validation as validation
 
