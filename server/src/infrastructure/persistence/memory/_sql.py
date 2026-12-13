@@ -117,9 +117,13 @@ class SqlMemoryStore:
         """
         object_id, kind = acceptance["object_id"], acceptance["input_kind"]
         with self.engine.begin() as db:
-            if kind in ("dynamic_post", "dynamic_comment"):
-                db.exec_driver_sql("BEGIN IMMEDIATE")
-            self._check_config(db)
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            # 两个写入端可能同时在空库启动，首批提交后以已有片段绑定配置。
+            bound = db.scalar(select(chunks.c.index_config_hash).limit(1))
+            if bound not in (None, self.config_hash) or any(
+                r["index_config_hash"] != self.config_hash for r in fragments
+            ):
+                raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
             nodes = prepare_object(db, obj, acceptance, nodes, dynamic_reply)
             created = db.execute(insert(acceptances).values(**acceptance).on_conflict_do_nothing()).rowcount == 1
             saved = db.execute(select(acceptances).where(acceptances.c.id == acceptance["id"])).mappings().one()
@@ -131,7 +135,12 @@ class SqlMemoryStore:
                     ids = {node["id"] for node in new_nodes}
                     db.execute(insert(contents), new_nodes)
                     db.execute(insert(chunks), [row for row in fragments if row["content_id"] in ids])
-            return (created, *saved_projection(db, acceptance, nodes, fragments))
+            saved, projected = saved_projection(db, acceptance, nodes, fragments)
+            if any(r["index_config_hash"] != self.config_hash for r in projected) or any(
+                n["index_config_hash"] not in (None, self.config_hash) for n in saved
+            ):
+                raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
+            return created, saved, projected
 
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> list[ReadyChunk]:
         """原子提交本批片段的关键词投影；内容的所有片段就绪后才标为 ready。
@@ -149,9 +158,13 @@ class SqlMemoryStore:
         调用方可以使用相同片段标识完成重试。其他数据库异常原样传播。
         """
         with self.engine.begin() as db:
-            self._check_config(db)
+            db.exec_driver_sql("BEGIN IMMEDIATE")
             ids = {row["id"] for row in rows}
-            query = select(chunks.c.id).where(chunks.c.content_id.in_(content_ids), chunks.c.id.in_(ids))
+            query = select(chunks.c.id).where(
+                chunks.c.content_id.in_(content_ids),
+                chunks.c.id.in_(ids),
+                chunks.c.index_config_hash == self.config_hash,
+            )
             expected = set(db.execute(query).scalars())
             if not rows or ids != expected or len(rows) != len(expected):
                 raise ValueError("index completion does not cover the specified contents")
@@ -179,7 +192,6 @@ class SqlMemoryStore:
         """显式开启 SQLite 读事务，避免多张表读取跨越写入提交。"""
         with self.engine.connect() as db:
             db.exec_driver_sql("BEGIN")
-            self._check_config(db)
             yield db
 
     def search_snapshot(self) -> SearchSnapshot:
@@ -235,7 +247,9 @@ class SqlMemoryStore:
     def verify_ready(self, content_ids: set[str]) -> None:
         """交付前只读正本及片段状态，缺失或未完成均拒绝交付。"""
         c, f = contents.c, chunks.c
-        statement = select(c.id, c.index_state, f.index_state).join(chunks, f.content_id == c.id)
+        statement = select(c.id, c.index_state, f.index_state, c.index_config_hash, f.index_config_hash).join(
+            chunks, f.content_id == c.id
+        )
         ids = sorted(content_ids)
         with self._read() as db:
             for offset in range(0, len(ids), SQLITE_IN_LIMIT):
@@ -243,8 +257,10 @@ class SqlMemoryStore:
                 rows = db.execute(statement.where(c.id.in_(batch))).all()
                 if {row[0] for row in rows} != set(batch):
                     raise IndexConfigurationConflict("content or projection missing")
-                if any(node != "ready" or fragment != "ready" for _, node, fragment in rows):
+                if any(row[1] != "ready" or row[2] != "ready" for row in rows):
                     raise IndexConfigurationConflict("content or projection pending")
+                if any(row[3] != self.config_hash or row[4] != self.config_hash for row in rows):
+                    raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
 
     def read_contents_and_objects(self, content_ids: set[str]) -> tuple[list[ObjectRow], list[ContentRow]]:
         """在选择复核的同一读事务内读取候选及其实际所属对象。"""

@@ -273,6 +273,7 @@ async def test_proactive_and_user_only_are_not_paired_with_previous_input(setup)
     [
         ("missing", "content or projection missing"),
         ("pending", "content or projection pending"),
+        ("config", "index configuration mismatch"),
     ],
 )
 async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatch, damage, error):
@@ -288,6 +289,7 @@ async def test_delivery_rechecks_related_fragment_after_recall(setup, monkeypatc
             statement = {
                 "missing": delete(chunks),
                 "pending": update(chunks).values(index_state="pending"),
+                "config": update(chunks).values(index_config_hash="wrong"),
             }[damage]
             db.execute(statement.where(chunks.c.content_id == related_id))
         await verify(content_ids)
