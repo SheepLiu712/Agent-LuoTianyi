@@ -356,7 +356,9 @@ class SqlMemoryStore:
                 with startup_phase("memory.visibility"):
                     self.visibility.sync(db, version)
                 with startup_phase("memory.bm25"):
-                    index.replace_snapshot(_ready_chunks(db, visibility=self.visibility))
+                    index.replace_snapshot(
+                        _ready_chunks(db, visibility=self.visibility), verify_text=previous is not None
+                    )
             return version
 
     def resolve_ranked(self, ranked: list[str]) -> list[str]:
