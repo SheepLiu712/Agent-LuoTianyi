@@ -2,6 +2,8 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
+from threading import Lock
 from typing import cast
 from weakref import finalize
 
@@ -100,8 +102,12 @@ def _static_hits(db, scope: SearchScope) -> dict[str, str]:
     return result
 
 
-class KeywordWriter:
-    """仅在关键词锁内使用。SQLite 的 data_version 只能在同一物理连接上跨事务比较。"""
+def _data_version(db):
+    return db.info.setdefault("memory_connection", object()), db.exec_driver_sql("PRAGMA data_version").scalar_one()
+
+
+class PinnedConnection:
+    """由调用方保证串行访问。SQLite 的 data_version 只能在同一物理连接上跨事务比较。"""
 
     def __init__(self, engine: Engine):
         self.connection = engine.connect()
@@ -142,7 +148,11 @@ class SqlMemoryStore:
         enable_foreign_keys(engine)
         check_schema(engine)
         self.engine = engine
-        self.writer: Engine | KeywordWriter = engine
+        self.writer: Engine | PinnedConnection = engine
+        self._snapshot_lock = Lock()
+        self._reader: PinnedConnection | None = None
+        self._song_version = None
+        self._public_songs: SearchSnapshot | None = None
         self.config_hash = config_hash
         with engine.connect() as db:
             self._check_config(db)
@@ -269,7 +279,46 @@ class SqlMemoryStore:
             yield db
 
     def search_snapshot(self, scope: SearchScope, full: bool) -> SearchSnapshot:
-        """只在歌名、歌词匹配时取正文，动态授权和漫步排序保留材料映射。"""
+        """普通文本检索在同一读事务内合并共享歌曲与本次授权的候选。"""
+        if full or not scope.ranked_without_date or scope.object_id or scope.song_id or scope.event_id:
+            with self._read() as db:
+                return self._read_projection(db, scope, full)
+        # 并发游标逐行向 Python 交付时争用严重。仅串行化初筛，评分、向量和交付不占用此连接。
+        with self._snapshot_lock:
+            if self._reader is None:
+                self._reader = PinnedConnection(self.engine)
+            with self._reader.begin() as db:
+                db.exec_driver_sql("BEGIN")
+                return self._compact_snapshot(db, scope)
+
+    def _compact_snapshot(self, db, scope):
+        # 在读取版本号前固定 SQLite 快照，避免检查版本与加载数据跨越另一连接的提交。
+        db.scalar(select(objects.c.id).limit(1))
+        version = _data_version(db)
+        if version != self._song_version:
+            self._public_songs = None
+            self._song_version = version
+
+        if not scope.kinds or "dynamic_thread" in scope.kinds:
+            snapshot = self._read_projection(db, replace(scope, kinds=("dynamic_thread",)), False)
+        else:
+            snapshot = SearchSnapshot([], [], [], {})
+
+        # 歌曲按写入契约只有公开范围。缓存仅保存公开投影，不保存用户、动态权限或排名。
+        if "public" in scope.scopes and (not scope.kinds or "song" in scope.kinds):
+            if self._public_songs is None:
+                public = replace(scope, user_id=None, scopes=("public",), kinds=("song",))
+                self._public_songs = self._read_projection(db, public, False)
+            snapshot.objects.extend(self._public_songs.objects)
+            snapshot.contents.extend(self._public_songs.contents)
+            snapshot.chunks.extend(self._public_songs.chunks)
+
+        if not scope.kinds or set(scope.kinds).difference(_SPECIAL_KINDS):
+            return replace(snapshot, static_hits=_static_hits(db, scope))
+        return snapshot
+
+    @staticmethod
+    def _read_projection(db, scope, full):
         o, c, f = objects.c, contents.c, chunks.c
         owners = select(o.id, o.kind, o.source_record_id, o.owner_character_id, o.subject_user_id, o.visibility)
         nodes = select(
@@ -287,26 +336,19 @@ class SqlMemoryStore:
         )
         if full:
             owners, nodes = select(objects), select(contents)
-        compact = not full and scope.ranked_without_date and not (scope.object_id or scope.song_id or scope.event_id)
         owners = owners.where(_objects_in_scope(scope))
-        if compact:
-            owners = owners.where(o.kind.in_(_SPECIAL_KINDS))
         # 动态帖子保留到业务授权阶段；普通节点按正本可见性缩小范围。
         nodes = nodes.where(
             c.object_id.in_(owners.with_only_columns(o.id)), _visible(c, scope, c.content_kind == "post")
         )
         fragments = select(f.id, f.content_id, f.index_state).where(f.content_id.in_(nodes.with_only_columns(c.id)))
-        with self._read() as db:
 
-            def read(statement):
-                result = db.execute(statement)
-                keys = tuple(result.keys())
-                return [dict(zip(keys, row)) for row in result]
+        def read(statement):
+            result = db.execute(statement)
+            keys = tuple(result.keys())
+            return [dict(zip(keys, row)) for row in result]
 
-            # 初筛按标识关联，精确匹配、双路融合及关联扩展各自确定交付顺序。
-            return SearchSnapshot(
-                read(owners), read(nodes), read(fragments), _static_hits(db, scope) if compact else {}
-            )
+        return SearchSnapshot(read(owners), read(nodes), read(fragments), {})
 
     def snapshot(self) -> MemorySnapshot:
         with self._read() as db:
@@ -320,10 +362,7 @@ class SqlMemoryStore:
         """自身提交由写入路径增量维护。其他连接提交或底层重连后，在一致快照内同步。"""
         with self.writer.begin() as db:
             db.exec_driver_sql("BEGIN")
-            version = (
-                db.info.setdefault("keyword_connection", object()),
-                db.exec_driver_sql("PRAGMA data_version").scalar_one(),
-            )
+            version = _data_version(db)
             if previous != version:
                 if before_replace is not None:
                     before_replace()

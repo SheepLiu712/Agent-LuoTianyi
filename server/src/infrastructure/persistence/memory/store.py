@@ -15,7 +15,7 @@ from src.utils.owned_operation import complete_owned
 
 from . import _transfer
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
-from ._sql import KeywordWriter, SqlMemoryStore
+from ._sql import PinnedConnection, SqlMemoryStore
 from .batches import song_batch
 from .bm25_index import BM25Index
 from .chroma_index import ChromaMemoryIndex
@@ -81,7 +81,7 @@ class MemoryStore:
         self._keyword_lock = Lock()
         self._scores_done = Condition()
         self._scoring = 0
-        self._sql.writer = KeywordWriter(engine)
+        self._sql.writer = PinnedConnection(engine)
         self._keywords = BM25Index([])
         self._version = self._sql.sync_keywords(self._keywords, None)
         self._embeddings = embeddings

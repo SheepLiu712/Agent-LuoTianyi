@@ -448,6 +448,20 @@ async def test_keyword_corruption_is_not_silently_single_channel(setup):
         await reader(memory).search(ACCESS, query(), max_candidates=1)
 
 
+async def test_warm_song_candidates_follow_writes_and_external_pending_state(songs_backend):
+    memory, engine, _, _ = songs_backend
+    public = query("纸飞机", kinds=("song",))
+    assert not (await memory.search(ACCESS, public, max_candidates=1)).items
+    await memory.write(ACCESS, song_input())
+    assert (await memory.search(ACCESS, public, max_candidates=1)).items
+    private = replace(public, scopes=("user",))
+    assert not (await memory.search(ACCESS, private, max_candidates=1)).items
+    with engine.begin() as db:
+        db.execute(update(chunks).values(index_state="pending"))
+    with pytest.raises(MemoryIndexNotReadyError, match="pending"):
+        await memory.search(ACCESS, public, max_candidates=1)
+
+
 async def test_song_exact_priority_lyrics_expansion_and_rebuild(songs_backend):
     memory, engine, embedder, _ = songs_backend
     lyrics = "春风吹动晚霞" * 40 + " 北斗星下折一架纸飞机 " + "潮汐淹没沙丘" * 40
