@@ -15,7 +15,7 @@ from src.utils.owned_operation import complete_owned
 
 from . import _transfer
 from ._projection import TOKENIZER_VERSION, lexical_rows, normalize, normalized_vectors
-from ._sql import SqlMemoryStore
+from ._sql import KeywordWriter, SqlMemoryStore
 from .batches import song_batch
 from .bm25_index import BM25Index
 from .chroma_index import ChromaMemoryIndex
@@ -77,7 +77,9 @@ class MemoryStore:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
         self._sql = SqlMemoryStore(engine, config.config_hash)
         self._keyword_lock = Lock()
-        self._keywords = BM25Index(self._sql.ready_chunks())
+        self._sql.writer = KeywordWriter(engine)
+        self._keywords = BM25Index([])
+        self._version = self._sql.sync_keywords(self._keywords, None)
         self._embeddings = embeddings
         self._vector_index = vector_index
         self._config = config
@@ -142,7 +144,7 @@ class MemoryStore:
         try:
             fragments = self._fragment_rows(batch)
             created, nodes, fragments = await asyncio.to_thread(
-                self._sql.accept, batch.obj, batch.acceptance, batch.nodes, fragments, batch.dynamic_reply
+                self._accept, batch.obj, batch.acceptance, batch.nodes, fragments, batch.dynamic_reply
             )
             await self._ensure_index(nodes, fragments)
             return StoredWriteResult(batch.acceptance["object_id"], tuple(n["id"] for n in nodes), created)
@@ -186,14 +188,24 @@ class MemoryStore:
             await asyncio.to_thread(self._vector_index.upsert, batch, vectors, [by_id[key] for key in ids])
             await asyncio.to_thread(self._finish_index, ids, lexical_rows(batch))
 
+    def _accept(self, *args):
+        with self._keyword_lock:
+            return self._sql.accept(*args)
+
     def _finish_index(self, ids: set[str], projections: list[LexicalProjection]) -> None:
         with self._keyword_lock:
+            previous, self._version = self._version, None
             committed = self._sql.finish_index(ids, projections)
             self._keywords.update(committed)
+            self._version = previous
 
-    def _refresh_keywords(self) -> None:
+    def _transfer_and_discard(self, operation, *args):
         with self._keyword_lock:
-            self._keywords.replace_snapshot(self._sql.ready_chunks())
+            previous, self._version = self._version, None
+            *result, deleted = operation(self._sql.writer, *args)
+            self._keywords.discard(deleted)
+            self._version = previous
+            return result
 
     async def search_snapshot(self) -> SearchSnapshot:
         """初筛不读取聊天正文、消息映射和关键词投影；命中后另开事务复核。"""
@@ -219,8 +231,9 @@ class MemoryStore:
         """在删除正本前清除投影，失败保留正本供重试定位片段。"""
 
         def delete():
-            count = _transfer.delete_personal(self._sql.engine, user_id, self._vector_index.delete_personal)
-            self._refresh_keywords()
+            (count,) = self._transfer_and_discard(
+                _transfer.delete_personal, user_id, self._vector_index.delete_personal
+            )
             return count
 
         return await complete_owned(asyncio.to_thread(delete))
@@ -244,9 +257,14 @@ class MemoryStore:
             for fragment in split_content(node, self.chunker_version)
         ]
         nodes, stored, imported = await asyncio.to_thread(
-            _transfer.apply, self._sql.engine, user_id, preview_id, {**payload, "memories": rows}, removed, fragments
+            self._transfer_and_discard,
+            _transfer.apply,
+            user_id,
+            preview_id,
+            {**payload, "memories": rows},
+            removed,
+            fragments,
         )
-        await asyncio.to_thread(self._refresh_keywords)
         if {row["id"] for row in fragments} != {row["id"] for row in stored}:
             raise IndexConfigurationConflict("archive projection does not cover the restored contents")
         obsolete = await asyncio.to_thread(_transfer.obsolete_chunks, self._sql.engine, removed.get("chunks", []))
@@ -270,8 +288,9 @@ class MemoryStore:
     def _read_and_rank(self, query: str, allowed: set[str], limit: int):
         # 锁内同步全库关键词统计并评分，向量查询和网络请求在锁外执行。
         with self._keyword_lock:
-            corpus = self._sql.read_recall(allowed)
-            self._keywords.replace_snapshot(corpus)
+            self._version = self._sql.sync_keywords(self._keywords, self._version)
+            if not allowed <= self._keywords.lengths.keys():
+                raise IndexConfigurationConflict("requested projection is not ready")
             return self._keywords.search(query, allowed, limit)
 
     async def recall(

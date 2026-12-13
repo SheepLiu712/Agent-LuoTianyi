@@ -3,8 +3,9 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import cast
+from weakref import finalize
 
-from sqlalchemy import Connection, Engine, LargeBinary, case, select, update
+from sqlalchemy import Connection, Engine, LargeBinary, case, event, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from .errors import AcceptanceConflict, IndexConfigurationConflict
@@ -32,7 +33,7 @@ def _rows_by_ids(db: Connection, column, ids: set[str]) -> list[dict]:
     return sorted(rows, key=lambda row: row["id"])
 
 
-def _ready_chunks(db: Connection, ids: set[str] | None = None) -> list[ReadyChunk]:
+def _ready_chunks(db: Connection, ids: set[str] | None = None) -> Iterator[ReadyChunk]:
     f = chunks.c
     statement = select(f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count).where(
         f.index_state == "ready"
@@ -40,7 +41,24 @@ def _ready_chunks(db: Connection, ids: set[str] | None = None) -> list[ReadyChun
     if ids is not None:
         statement = statement.where(f.id.in_(ids))
     # 关键词统计按片段标识更新，最终同分由评分器按标识排序。
-    return [ReadyChunk(*row) for row in db.execute(statement)]
+    for row in db.execute(statement):
+        yield ReadyChunk(*row)
+
+
+class KeywordWriter:
+    """仅在关键词锁内使用。SQLite 的 data_version 只能在同一物理连接上跨事务比较。"""
+
+    def __init__(self, engine: Engine):
+        self.connection = engine.connect()
+        if engine.url.database not in (None, "", ":memory:"):
+            self.connection.detach()
+        close = finalize(self, self.connection.close)
+        event.listen(engine, "engine_disposed", lambda _: close(), once=True)
+
+    @contextmanager
+    def begin(self):
+        with self.connection.begin():
+            yield self.connection
 
 
 class SqlMemoryStore:
@@ -69,6 +87,7 @@ class SqlMemoryStore:
         enable_foreign_keys(engine)
         check_schema(engine)
         self.engine = engine
+        self.writer: Engine | KeywordWriter = engine
         self.config_hash = config_hash
         with engine.connect() as db:
             self._check_config(db)
@@ -116,7 +135,7 @@ class SqlMemoryStore:
         不更新既有正文。数据库约束及其他存储异常原样传播，不留下部分正本。
         """
         object_id, kind = acceptance["object_id"], acceptance["input_kind"]
-        with self.engine.begin() as db:
+        with self.writer.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             # 两个写入端可能同时在空库启动，首批提交后以已有片段绑定配置。
             bound = db.scalar(select(chunks.c.index_config_hash).limit(1))
@@ -157,7 +176,7 @@ class SqlMemoryStore:
         自行证明向量存在。事务失败保留此前 SQL 状态，不撤销已写入的向量；
         调用方可以使用相同片段标识完成重试。其他数据库异常原样传播。
         """
-        with self.engine.begin() as db:
+        with self.writer.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             ids = {row["id"] for row in rows}
             query = select(chunks.c.id).where(
@@ -185,7 +204,7 @@ class SqlMemoryStore:
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
-            return _ready_chunks(db, ids)
+            return list(_ready_chunks(db, ids))
 
     @contextmanager
     def _read(self) -> Iterator[Connection]:
@@ -230,19 +249,17 @@ class SqlMemoryStore:
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
 
-    def ready_chunks(self) -> list[ReadyChunk]:
-        with self._read() as db:
-            return _ready_chunks(db)
-
-    def read_recall(self, allowed_chunk_ids: set[str]) -> list[ReadyChunk]:
-        """在同一事务读取关键词统计，并确认授权片段及所属内容仍就绪。"""
-        with self._read() as db:
-            corpus = _ready_chunks(db)
-            pending = set(db.execute(select(contents.c.id).where(contents.c.index_state != "ready")).scalars())
-            available = {row.id for row in corpus if row.content_id not in pending}
-            if not allowed_chunk_ids <= available:
-                raise IndexConfigurationConflict("requested projection is not ready")
-            return corpus
+    def sync_keywords(self, index, previous):
+        """自身提交由写入路径增量维护。其他连接提交或底层重连后，在一致快照内同步。"""
+        with self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN")
+            version = (
+                db.info.setdefault("keyword_connection", object()),
+                db.exec_driver_sql("PRAGMA data_version").scalar_one(),
+            )
+            if previous != version:
+                index.replace_snapshot(_ready_chunks(db))
+            return version
 
     def verify_ready(self, content_ids: set[str]) -> None:
         """交付前只读正本及片段状态，缺失或未完成均拒绝交付。"""

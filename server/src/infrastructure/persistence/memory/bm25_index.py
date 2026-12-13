@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from sys import intern
 
 from ._projection import tokens
 from .errors import IndexConfigurationConflict
@@ -21,11 +23,23 @@ class BM25Index:
         self._total_length = 0
         self.replace_snapshot(rows)
 
-    def replace_snapshot(self, rows: list[ReadyChunk]) -> None:
+    def replace_snapshot(self, rows: Iterable[ReadyChunk]) -> None:
         """先验证所有变化，再移除已删除的片段。校验失败不能使用旧分数。"""
-        self.update(rows)
-        for key in self.lengths.keys() - {row.id for row in rows}:
-            self._remove(key)
+        remaining = set(self.lengths)
+        batch = []
+        for row in rows:
+            remaining.discard(row.id)
+            batch.append(row)
+            if len(batch) == 4096:
+                self.update(batch)
+                batch.clear()
+        self.update(batch)
+        self.discard(remaining)
+
+    def discard(self, ids: Iterable[str]) -> None:
+        for key in ids:
+            if key in self.lengths:
+                self._remove(key)
 
     def update(self, rows: list[ReadyChunk]) -> None:
         """按片段身份幂等更新。相同 ID 的正文或词频被改写时仍须核验。"""
@@ -46,11 +60,11 @@ class BM25Index:
             if row.id in self.lengths:
                 self._remove(row.id)
             self._fingerprints[row.id] = fingerprint
-            self._terms[row.id] = tuple(counts)
+            self._terms[row.id] = tuple(map(intern, counts))
             self.lengths[row.id] = row.token_count
             self._total_length += row.token_count
             for word, count in counts.items():
-                self.postings[word][row.id] = count
+                self.postings[intern(word)][row.id] = count
 
     def _remove(self, key: str) -> None:
         self._total_length -= self.lengths.pop(key)
