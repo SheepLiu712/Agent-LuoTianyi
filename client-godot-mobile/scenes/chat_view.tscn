@@ -1,0 +1,172 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Theme" path="res://theme/mobile_theme.tres" id="theme_mobile"]
+
+[node name="ChatView" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("theme_mobile")
+
+[node name="Layout" type="VBoxContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 0
+
+[node name="Header" type="PanelContainer" parent="Layout"]
+layout_mode = 2
+theme_type_variation = &"HeaderPanel"
+
+[node name="HeaderRow" type="HBoxContainer" parent="Layout/Header"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="HeaderText" type="VBoxContainer" parent="Layout/Header/HeaderRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="ChatTitle" type="Label" parent="Layout/Header/HeaderRow/HeaderText"]
+layout_mode = 2
+theme_type_variation = &"HeaderTitle"
+text = "洛天依"
+
+[node name="ConnectionStatusLabel" type="Label" parent="Layout/Header/HeaderRow/HeaderText"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"StatusText"
+text = "未连接"
+autowrap_mode = 3
+accessibility_name = "连接状态"
+accessibility_live = 1
+
+[node name="ExitButton" type="Button" parent="Layout/Header/HeaderRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(72, 48)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "退出登录并返回登录界面"
+accessibility_name = "退出登录"
+accessibility_description = "断开连接并返回登录界面"
+theme_type_variation = &"GhostButton"
+text = "退出"
+
+[node name="HistoryBar" type="MarginContainer" parent="Layout"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 4
+
+[node name="HistoryCenter" type="CenterContainer" parent="Layout/HistoryBar"]
+layout_mode = 2
+
+[node name="LoadOlderButton" type="Button" parent="Layout/HistoryBar/HistoryCenter"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(168, 48)
+layout_mode = 2
+tooltip_text = "加载更早的消息记录"
+theme_type_variation = &"ChipButton"
+text = "加载更早消息"
+
+[node name="MessageArea" type="Control" parent="Layout"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="MessageScroll" type="ScrollContainer" parent="Layout/MessageArea"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+follow_focus = true
+horizontal_scroll_mode = 0
+
+[node name="ScrollMargin" type="MarginContainer" parent="Layout/MessageArea/MessageScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 16
+
+[node name="MessageList" type="VBoxContainer" parent="Layout/MessageArea/MessageScroll/ScrollMargin"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="EmptyState" type="CenterContainer" parent="Layout/MessageArea"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="EmptyStateLabel" type="Label" parent="Layout/MessageArea/EmptyState"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"EmptyStateText"
+text = "还没有消息\n发送一条消息开始对话"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="ComposerStatusBar" type="MarginContainer" parent="Layout"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 6
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 0
+
+[node name="ComposerStatusLabel" type="Label" parent="Layout/ComposerStatusBar"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"ErrorText"
+autowrap_mode = 3
+accessibility_name = "发送状态"
+accessibility_live = 1
+
+[node name="Composer" type="PanelContainer" parent="Layout"]
+layout_mode = 2
+theme_type_variation = &"ComposerPanel"
+
+[node name="ComposerRow" type="HBoxContainer" parent="Layout/Composer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="MessageInput" type="TextEdit" parent="Layout/Composer/ComposerRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "输入消息"
+placeholder_text = "输入消息…"
+wrap_mode = 2
+accessibility_name = "消息输入框"
+accessibility_description = "输入文字消息，然后使用发送按钮发送"
+
+[node name="SendButton" type="Button" parent="Layout/Composer/ComposerRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(88, 48)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "发送消息"
+theme_type_variation = &"PrimaryButton"
+text = "发送"

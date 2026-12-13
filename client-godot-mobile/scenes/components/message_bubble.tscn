@@ -1,0 +1,57 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Theme" path="res://theme/mobile_theme.tres" id="theme_mobile"]
+
+[node name="MessageBubble" type="VBoxContainer"]
+size_flags_horizontal = 3
+theme = ExtResource("theme_mobile")
+theme_override_constants/separation = 4
+
+[node name="Row" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="LeadSpacer" type="Control" parent="Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 0.0
+mouse_filter = 2
+
+[node name="Bubble" type="PanelContainer" parent="Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 4.0
+mouse_filter = 1
+theme_type_variation = &"MessageBubbleOther"
+
+[node name="Content" type="VBoxContainer" parent="Row/Bubble"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="MessageText" type="RichTextLabel" parent="Row/Bubble/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 1
+fit_content = true
+scroll_active = false
+autowrap_mode = 3
+selection_enabled = true
+
+[node name="MetaLabel" type="Label" parent="Row/Bubble/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"MetaText"
+horizontal_alignment = 2
+autowrap_mode = 3
+
+[node name="TrailSpacer" type="Control" parent="Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.0
+mouse_filter = 2

@@ -1,0 +1,38 @@
+; Engine configuration file.
+; Edited by hand because the Android MVP has no editor-only assets yet.
+
+config_version=5
+
+[application]
+
+config/name="AgentLuo Mobile"
+config/quit_on_go_back=false
+run/main_scene="res://scenes/mobile_root.tscn"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="AgentLuo-Mobile"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[autoload]
+
+MobileApp="*res://src/ui/mobile_app.gd"
+
+[display]
+
+window/size/viewport_width=360
+window/size/viewport_height=640
+window/size/window_width_override=360
+window/size/window_height_override=640
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=1
+
+[gui]
+
+theme/custom="res://theme/mobile_theme.tres"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+environment/defaults/default_clear_color=Color(0.95686275, 0.9764706, 0.99215686, 1)

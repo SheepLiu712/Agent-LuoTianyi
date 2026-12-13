@@ -1,0 +1,2 @@
+-r ../client-godot/requirements-dev.txt
+pytest==9.0.3

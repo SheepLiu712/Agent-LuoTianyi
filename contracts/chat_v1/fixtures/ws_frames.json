@@ -1,0 +1,254 @@
+{
+  "contract": "chat.v1.websocket",
+  "status": "mvp",
+  "transport": {
+    "path_suffix": "/chat_ws",
+    "envelope": {
+      "required": ["type", "ts", "payload"],
+      "optional": ["reply_to"],
+      "client_extra": ["client_msg_id"]
+    }
+  },
+  "capabilities": {
+    "client_advertised": ["negative_ack_v1"],
+    "forbidden_for_text_client": ["chat_playback_v1"],
+    "server_supported": ["negative_ack_v1", "chat_playback_v1"]
+  },
+  "scenarios": [
+    {
+      "name": "text_ready_and_ack",
+      "transitions": [
+        {"after": "system_ready", "state": "authenticating_ready_to_send"},
+        {"after": "auth_ok", "state": "initializing"},
+        {"after": "chat.ready", "state": "ready"}
+      ],
+      "frames": [
+        {
+          "seq": 1,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "system_ready",
+            "ts": 1765584000000,
+            "payload": {"message": "系统已就绪", "require_auth_before_chat": true}
+          }
+        },
+        {
+          "seq": 2,
+          "direction": "client_to_server",
+          "frame": {
+            "type": "user_auth",
+            "ts": 1765584000100,
+            "client_msg_id": "auth-1",
+            "payload": {
+              "username": "alice",
+              "token": "message-token-fixture",
+              "capabilities": ["negative_ack_v1"]
+            }
+          },
+          "assert": {"capabilities_exact": ["negative_ack_v1"]}
+        },
+        {
+          "seq": 3,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "auth_ok",
+            "ts": 1765584000200,
+            "reply_to": "auth-1",
+            "payload": {"message": "认证成功", "capabilities": ["negative_ack_v1"]}
+          }
+        },
+        {
+          "seq": 4,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "chat.ready",
+            "ts": 1765584000300,
+            "payload": {
+              "character_id": "char-1",
+              "interaction_id": "interaction-1",
+              "schema_version": 1
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "direction": "client_to_server",
+          "frame": {
+            "type": "user_text",
+            "ts": 1765584000400,
+            "client_msg_id": "msg-1",
+            "payload": {"message": "你好", "client_request_id": "req-1"}
+          }
+        },
+        {
+          "seq": 6,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "server_ack",
+            "ts": 1765584000500,
+            "reply_to": "msg-1",
+            "payload": {
+              "ok": true,
+              "received_event_type": "user_text",
+              "message_uuid": "uuid-1",
+              "index": 1,
+              "history_epoch": "epoch-a",
+              "client_request_id": "req-1",
+              "duplicate": false
+            }
+          },
+          "assert": {"ack": "ok", "client_msg_id": "msg-1"}
+        },
+        {
+          "seq": 7,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "message.committed",
+            "ts": 1765584000600,
+            "payload": {
+              "user_id": "alice",
+              "character_id": "char-1",
+              "history_epoch": "epoch-a",
+              "latest_index": 1,
+              "event_type": "message.committed",
+              "item": {
+                "uuid": "uuid-1",
+                "index": 1,
+                "type": "text",
+                "source": "user",
+                "content": "你好",
+                "timestamp": "2026-12-13T00:00:00Z",
+                "client_request_id": "req-1",
+                "media": []
+              }
+            }
+          }
+        },
+        {
+          "seq": 8,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "message.committed",
+            "ts": 1765584000700,
+            "payload": {
+              "user_id": "alice",
+              "character_id": "char-1",
+              "history_epoch": "epoch-a",
+              "latest_index": 2,
+              "event_type": "message.committed",
+              "item": {
+                "uuid": "uuid-2",
+                "index": 2,
+                "type": "text",
+                "source": "agent",
+                "content": "你好呀",
+                "timestamp": "2026-12-13T00:00:01Z",
+                "client_request_id": null,
+                "media": []
+              }
+            }
+          }
+        },
+        {
+          "seq": 9,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "history.changed",
+            "ts": 1765584000800,
+            "payload": {
+              "user_id": "alice",
+              "character_id": "char-1",
+              "history_epoch": "epoch-a",
+              "latest_index": 3,
+              "event_type": "history.changed"
+            }
+          },
+          "assert": {"catch_up_required": true}
+        },
+        {
+          "seq": 10,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "message.processing_failed",
+            "ts": 1765584000900,
+            "payload": {
+              "message_uuid": "uuid-4",
+              "index": 4,
+              "history_epoch": "epoch-a",
+              "client_request_id": "req-2",
+              "code": "STAGE_REJECTED"
+            }
+          },
+          "assert": {"terminal_for_request": "req-2"}
+        },
+        {
+          "seq": 11,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "server_ack",
+            "ts": 1765584001000,
+            "reply_to": "msg-2",
+            "payload": {
+              "ok": false,
+              "received_event_type": "user_text",
+              "code": "RATE_LIMITED",
+              "message": "发送太快了",
+              "retryable": true
+            }
+          },
+          "assert": {"ack": "negative", "retryable": true}
+        },
+        {
+          "seq": 12,
+          "direction": "client_to_server",
+          "frame": {
+            "type": "hb_ping",
+            "ts": 1765584001100,
+            "client_msg_id": "hb-1",
+            "payload": {"ping_id": 1}
+          }
+        },
+        {
+          "seq": 13,
+          "direction": "server_to_client",
+          "frame": {
+            "type": "hb_pong",
+            "ts": 1765584011100,
+            "reply_to": "hb-1",
+            "payload": {"ping_id": 1, "server_ts": 1765584011100}
+          }
+        }
+      ]
+    }
+  ],
+  "close_cases": [
+    {"name": "runtime_not_ready", "code": 1013, "state": "reconnecting", "reason": "SYSTEM_RUNTIME_NOT_READY"},
+    {"name": "auth_rejected", "code": 1008, "phase": "authenticating", "state": "auth_rejected", "reason": "AUTH_REJECTED"}
+  ],
+  "rejection_cases": [
+    {
+      "name": "missing_auth_fields",
+      "frame": {
+        "type": "auth_error",
+        "ts": 1765584000200,
+        "payload": {"code": "MISSING_AUTH_FIELDS", "message": "缺少认证字段"}
+      },
+      "expected_code": "MISSING_AUTH_FIELDS"
+    },
+    {
+      "name": "invalid_token",
+      "frame": {
+        "type": "auth_error",
+        "ts": 1765584000200,
+        "payload": {"code": "INVALID_TOKEN", "message": "令牌无效"}
+      },
+      "expected_code": "INVALID_TOKEN"
+    }
+  ],
+  "invalid_frames": [
+    {"name": "not_object", "raw": "[]"},
+    {"name": "missing_type", "raw": "{\"ts\":1,\"payload\":{}}"},
+    {"name": "payload_not_object", "raw": "{\"type\":\"system_ready\",\"ts\":1,\"payload\":[]}"},
+    {"name": "missing_ts", "raw": "{\"type\":\"system_ready\",\"payload\":{}}"}
+  ]
+}
