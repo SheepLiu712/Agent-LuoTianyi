@@ -18,7 +18,7 @@ from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
-from src.infrastructure.persistence.memory.rebuild import rebuild_index, verify_index
+from src.infrastructure.persistence.memory.rebuild import pending_counts, rebuild_index, verify_index
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from src.infrastructure.persistence.memory.store import MemoryStore
 from support.users import seed_authenticated_user
@@ -176,6 +176,24 @@ async def test_max_candidates_five_and_forty(setup):
         result = await memory.search(ACCESS, query(), max_candidates=limit, association="none")
         assert len(result.items) == limit
         assert not result.truncated
+
+
+@pytest.mark.asyncio
+async def test_maintenance_reports_pending_and_checks_sample_against_global_count(setup):
+    memory, engine, _ = setup
+    await memory.write(ACCESS, round_input())
+    index = memory._store._vector_index
+    args = dict(engine=engine, directory=index.directory, config=CONFIG, offline=True, sample_size=1)
+    assert verify_index(**args) == 1
+    assert not any(pending_counts(engine).values())
+    index.collection.delete(ids=index.collection.get()["ids"][:1])
+    with pytest.raises(IndexConfigurationConflict, match="Chroma projection"):
+        verify_index(**args)
+    with engine.begin() as db:
+        db.execute(update(chunks).values(index_state="pending"))
+    assert pending_counts(engine)["memory_chunks"] == 2
+    with pytest.raises(IndexConfigurationConflict, match="pending"):
+        verify_index(**args)
 
 
 @pytest.mark.asyncio

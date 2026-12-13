@@ -134,5 +134,11 @@ def initialize_schema(engine):
     enable_foreign_keys(engine)
     check_schema(engine, allow_missing=True)
     metadata.create_all(engine)
+    prepare_search_indexes(engine)
+
+
+def prepare_search_indexes(engine):
+    """已有同版正本显式补建检索索引，不触碰正文与向量。"""
+    check_schema(engine)
     for index in search_indexes:
         index.create(engine, checkfirst=True)

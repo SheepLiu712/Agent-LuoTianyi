@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from sqlalchemy import Engine, delete, select, update
+from sqlalchemy import Engine, delete, func, select, update
 
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.song_knowledge import SongRows
@@ -19,15 +19,59 @@ from .schema import check_schema, chunks, contents, enable_foreign_keys
 from .store import MemoryStore
 
 
-def verify_index(*, engine: Engine, directory: Path, config: IndexConfig, offline: bool) -> int:
+def pending_counts(engine: Engine) -> dict[str, int]:
+    """只读 SQL 状态，允许在运行中的实例上观察尚未完成的写入。"""
+    check_schema(engine)
+    with engine.connect() as db:
+        db.exec_driver_sql("BEGIN")
+        return _pending(db)
+
+
+def _pending(db):
+    return {
+        table.name: db.scalar(select(func.count()).select_from(table).where(table.c.index_state == "pending"))
+        for table in (contents, chunks)
+    }
+
+
+def verify_index(
+    *, engine: Engine, directory: Path, config: IndexConfig, offline: bool, sample_size: int | None = None
+) -> int:
     """停机后从正本重算片段与词频，核对向量记录覆盖和元数据，不调用模型。"""
     if offline is not True:
         raise ValueError("stop all memory readers and writers before verification")
     if config.tokenizer_version != TOKENIZER_VERSION or config.chunker_version not in CHUNKER_VERSIONS:
         raise IndexConfigurationConflict("unsupported tokenizer or chunker")
-    snapshot = SqlMemoryStore(engine, config.config_hash).snapshot()
-    saved = {row["id"]: row for row in snapshot.chunks}
-    for node in snapshot.contents:
+    if sample_size is not None and sample_size <= 0:
+        raise ValueError("sample size must be positive")
+    SqlMemoryStore(engine, config.config_hash)
+    index = ChromaMemoryIndex(directory, config)
+    with engine.connect() as db:
+        db.exec_driver_sql("BEGIN")
+        total = db.scalar(select(func.count()).select_from(chunks))
+        if sample_size is not None and any(_pending(db).values()):
+            raise IndexConfigurationConflict("content index pending or inconsistent")
+        statement = select(contents)
+        if sample_size is not None:
+            sample = select(contents.c.id).order_by(func.random()).limit(sample_size)
+            statement = statement.where(contents.c.id.in_(sample))
+        checked = covered = 0
+        for batch in db.execute(statement).mappings().partitions(300):
+            nodes = [dict(row) for row in batch]
+            covered += _check_batch(db, index, nodes, config)
+            checked += len(nodes)
+        if sample_size is None and covered != total:
+            raise IndexConfigurationConflict("unexpected SQL projection")
+        if index.collection.count() != total:
+            raise IndexConfigurationConflict("unexpected Chroma projection")
+        return checked
+
+
+def _check_batch(db, index, nodes, config):
+    rows = db.execute(select(chunks).where(chunks.c.content_id.in_([n["id"] for n in nodes])))
+    saved = {row["id"]: dict(row) for row in rows.mappings()}
+    projections = list(saved.values())
+    for node in nodes:
         if node["index_state"] != "ready" or node["index_config_hash"] != config.config_hash:
             raise IndexConfigurationConflict("content index pending or inconsistent")
         for fragment in split_content(node, config.chunker_version):
@@ -38,11 +82,8 @@ def verify_index(*, engine: Engine, directory: Path, config: IndexConfig, offlin
                 raise IndexConfigurationConflict("SQL projection missing or inconsistent")
     if saved:
         raise IndexConfigurationConflict("unexpected SQL projection")
-    index = ChromaMemoryIndex(directory, config)
-    index.verify(snapshot.chunks, snapshot.contents)
-    if index.collection.count() != len(snapshot.chunks):
-        raise IndexConfigurationConflict("unexpected Chroma projection")
-    return len(snapshot.contents)
+    index.verify(projections, nodes)
+    return len(projections)
 
 
 def reset_sql(engine: Engine, config: IndexConfig) -> list[dict]:

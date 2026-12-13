@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.infrastructure.config.store import ConfigStore
 from src.infrastructure.models.service import LLMService
 from src.infrastructure.persistence.memory.chroma_index import IndexConfig
-from src.infrastructure.persistence.memory.rebuild import rebuild_index, verify_index
+from src.infrastructure.persistence.memory.rebuild import pending_counts, rebuild_index, verify_index
+from src.infrastructure.persistence.memory.schema import prepare_search_indexes
 from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database, song_database_path
 from src.utils.server_paths import ServerPaths
 
@@ -31,17 +32,36 @@ def resolve_song_config(database: Path | None) -> dict:
 def main() -> None:
     """密钥只从指定环境变量读取；命令行不接受密钥正文。"""
     parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--pending-only", action="store_true", help="只读 SQL，报告未完成的内容和片段数")
+    action.add_argument("--prepare-search", action="store_true", help="离线补建检索索引，不更改正本与向量")
+    parser.add_argument("--sample-size", type=int, help="仅搭配 --verify-only，抽样核验内容并检查全库数量")
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--song-database", type=Path, help="歌曲正本库，默认使用实例配置的路径")
-    parser.add_argument("--index", type=Path, required=True)
-    parser.add_argument("--manifest", type=Path, required=True, help="目标索引 JSON 清单")
-    parser.add_argument("--verify-only", action="store_true", help="仅核对现有索引，不重建、不调用模型")
+    parser.add_argument("--index", type=Path)
+    parser.add_argument("--manifest", type=Path, help="目标索引 JSON 清单")
+    action.add_argument("--verify-only", action="store_true", help="仅核对现有索引，不重建、不调用模型")
     parser.add_argument("--base-url", help="重建时必填的嵌入服务地址")
     parser.add_argument("--key-env", default="QWEN_API_KEY")
     parser.add_argument("--offline", action="store_true", help="确认所有记忆读写进程已停止")
     args = parser.parse_args()
-    if not args.offline or not args.database.is_file():
+    if args.sample_size is not None and (not args.verify_only or args.sample_size <= 0):
+        parser.error("--sample-size 必须是正整数且只能搭配 --verify-only")
+    if not args.database.is_file() or (not args.offline and not args.pending_only):
         parser.error("必须先停止记忆读写，并指定已存在的 SQL 文件")
+    if args.pending_only or args.prepare_search:
+        engine = create_engine(f"sqlite:///{args.database.resolve().as_posix()}")
+        try:
+            if args.pending_only:
+                print(json.dumps({"pending": pending_counts(engine)}))
+            else:
+                prepare_search_indexes(engine)
+                print(json.dumps({"search_indexes_ready": True}))
+        finally:
+            engine.dispose()
+        return
+    if not args.index or not args.manifest:
+        parser.error("核验和重建必须指定 --index 与 --manifest")
     data = json.loads(args.manifest.read_text(encoding="utf-8"))
     config = IndexConfig(**{key: value for key, value in data.items() if key != "config_hash"})
     if args.verify_only:
@@ -49,7 +69,9 @@ def main() -> None:
             parser.error("清单配置摘要不一致")
         engine = create_engine(f"sqlite:///{args.database.resolve().as_posix()}")
         try:
-            count = verify_index(engine=engine, directory=args.index, config=config, offline=True)
+            count = verify_index(
+                engine=engine, directory=args.index, config=config, offline=True, sample_size=args.sample_size
+            )
             print(json.dumps({"verified_contents": count}))
         finally:
             engine.dispose()
