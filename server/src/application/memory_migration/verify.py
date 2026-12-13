@@ -2,8 +2,10 @@
 
 import json
 import math
+from itertools import zip_longest
 
 from src.infrastructure.persistence.memory._projection import lexical_rows
+from src.infrastructure.persistence.memory._transfer import batches
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from src.utils.database_schema import require_song_schema
@@ -17,8 +19,13 @@ from .sources import decoded, digest, read_sql, rows
 def check_reports(plan, work):
     expected = [plan.dispositions.values(), plan.issues]
     for filename, values in zip(("dispositions.jsonl", "issues.jsonl"), expected):
-        actual = [json.loads(line) for line in (work / filename).read_text(encoding="utf-8").splitlines()]
-        require(digest(list(values)) == digest(actual), "audit_mismatch", f"预检报告与源数据不同：{filename}")
+        with (work / filename).open(encoding="utf-8") as stream:
+            for original, line in zip_longest(values, stream):
+                require(
+                    original is not None and line is not None and digest(original) == digest(json.loads(line)),
+                    "audit_mismatch",
+                    f"预检报告与源数据不同：{filename}",
+                )
     require(
         digest(plan.manifest) == digest(json.loads((work / "plan.json").read_text(encoding="utf-8"))),
         "audit_mismatch",
@@ -28,44 +35,56 @@ def check_reports(plan, work):
     require(plan.can_build and not unresolved, "unresolved_records", "存在未裁决源记录或阻断项")
 
 
-def canonical_snapshot(db, plan):
+def canonical_snapshot(db, plan, config):
     require(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign_key", "目标正本存在无效外键")
     require(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "integrity", "目标记忆库完整性检查失败")
     pairs = ((objects, plan.objects), (acceptances, plan.acceptances), (contents, plan.contents))
     for table, expected in pairs:
-        saved = rows(db, table.name)
-        if table is contents:
-            for row in saved:
+        count = 0
+        for source in db.execute(f'SELECT * FROM "{table.name}"'):
+            row = dict(source)
+            if table is contents:
                 row["material_map"] = decoded(row["material_map"], [])
-        require(
-            {row["id"]: stable_row(row) for row in saved} == {key: stable_row(row) for key, row in expected.items()},
-            "canonical_mismatch",
-            f"目标正本与来源映射不同：{table.name}",
-        )
-    return {row["id"]: row for row in saved}
+                require(
+                    row["index_state"] == "ready" and row["index_config_hash"] == config.config_hash,
+                    "pending_index",
+                    "内容索引未就绪",
+                )
+            original = expected.get(row["id"])
+            require(
+                original is not None and stable_row(row) == stable_row(original),
+                "canonical_mismatch",
+                f"目标正本与来源映射不同：{table.name}",
+            )
+            count += 1
+        require(count == len(expected), "canonical_mismatch", f"目标正本与来源映射不同：{table.name}")
+    return plan.contents
 
 
-def check_fragments(db, nodes, config):
-    actual = rows(db, chunks.name)
-    expected = fragments_for(nodes.values(), config)
-    lexical = {row["id"]: row for row in lexical_rows(expected)}
-    expected = {row["id"]: {**row, **lexical[row["id"]], "index_state": "ready"} for row in expected}
-    for row in actual:
-        row["term_counts"] = decoded(row["term_counts"], {})
-    require({row["id"]: row for row in actual} == expected, "bm25_mismatch", "片段范围或 BM25 关键词投影不一致")
-    require(
-        all(row["index_state"] == "ready" and row["index_config_hash"] == config.config_hash for row in nodes.values()),
-        "pending_index",
-        "内容索引未就绪",
-    )
-    return actual
-
-
-def check_vectors(path, config, nodes, fragments):
+def check_fragments(db, nodes, config, path):
     index = ChromaMemoryIndex(path, config)
-    require(index.collection.count() == len(fragments), "vector_mismatch", "向量数量与片段数不同")
-    for offset in range(0, len(fragments), 512):
-        batch = fragments[offset : offset + 512]
+    count = db.execute(f'SELECT count(*) FROM "{chunks.name}"').fetchone()[0]
+    require(index.collection.count() == count, "vector_mismatch", "向量数量与片段数不同")
+    checked = 0
+    for group in batches(nodes.values(), 400):
+        placeholders = ",".join("?" for _ in group)
+        records = db.execute(
+            f'SELECT * FROM "{chunks.name}" WHERE content_id IN ({placeholders})', [row["id"] for row in group]
+        )
+        actual = {row["id"]: dict(row) for row in records}
+        projected = fragments_for(group, config)
+        expected = {r["id"]: {**r, **lex, "index_state": "ready"} for r, lex in zip(projected, lexical_rows(projected))}
+        for row in actual.values():
+            row["term_counts"] = decoded(row["term_counts"], {})
+        require(actual == expected, "bm25_mismatch", "片段范围或 BM25 关键词投影不一致")
+        checked += len(actual)
+        check_vectors(index, config, nodes, actual.values())
+    require(checked == count, "bm25_mismatch", "存在未核对的片段")
+    return checked
+
+
+def check_vectors(index, config, nodes, fragments):
+    for batch in batches(fragments, 512):
         ids = [row["id"] for row in batch]
         index.verify(batch, [nodes[row["content_id"]] for row in batch])
         saved = index.collection.get(ids=ids, include=["embeddings"])
@@ -139,6 +158,7 @@ def verify(sources, config, work, target, *, character_id=None):
     paths = check_outputs(sources, work, target)
     plan = compile_plan(sources, config, character_id)
     check_reports(plan, work)
+    plan.dispositions.clear()
     receipt = json.loads(paths["receipt"].read_text(encoding="utf-8"))
     require(
         receipt == {"plan_hash": digest(plan.manifest), "rule_version": plan.manifest["rule_version"]},
@@ -147,20 +167,22 @@ def verify(sources, config, work, target, *, character_id=None):
     )
     paths["verified"].unlink(missing_ok=True)
     with read_sql(paths["memory"]) as db:
-        nodes = canonical_snapshot(db, plan)
+        nodes = canonical_snapshot(db, plan, config)
+        object_count, acceptance_count = len(plan.objects), len(plan.acceptances)
+        plan.objects.clear()
+        plan.acceptances.clear()
         ordered_contents(nodes)
-        fragments = check_fragments(db, nodes, config)
-    check_vectors(paths["index"], config, nodes, fragments)
+        fragments = check_fragments(db, nodes, config, paths["index"])
     check_business(sources, paths, plan)
     with paths["verified"].open("x", encoding="utf-8") as marker:
         marker.write(receipt["plan_hash"])
     return {
         "unresolved_records": 0,
-        "objects": len(plan.objects),
-        "acceptances": len(plan.acceptances),
+        "objects": object_count,
+        "acceptances": acceptance_count,
         "contents": len(nodes),
-        "fragments": len(fragments),
+        "fragments": fragments,
         "replies": sum(node["reply_to_content_id"] is not None for node in nodes.values()),
-        "vector_ready": len(fragments),
-        "bm25_ready": len(fragments),
+        "vector_ready": fragments,
+        "bm25_ready": fragments,
     }

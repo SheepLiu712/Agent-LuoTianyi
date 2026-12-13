@@ -2,13 +2,13 @@
 
 import json
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from sqlalchemy import URL, create_engine, select
+from sqlalchemy import URL, create_engine, literal_column, select
 
+from src.infrastructure.persistence.memory._transfer import batches
 from src.infrastructure.persistence.memory.chroma_index import initialize_index
 from src.infrastructure.persistence.memory.chunking import fragment_row, split_content
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, initialize_schema, objects
@@ -98,32 +98,37 @@ def insert_canonical(engine, plan, config):
     ordered = ordered_contents(plan.contents)
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        present = {row["id"]: dict(row) for row in db.execute(select(contents)).mappings()}
-        if present:
-            if {key: stable_row(row) for key, row in present.items()} != {
-                key: stable_row(row) for key, row in plan.contents.items()
-            }:
-                raise ValueError("目标正本已发生变化")
-            for table, expected in ((objects, plan.objects), (acceptances, plan.acceptances)):
-                saved = {row["id"]: dict(row) for row in db.execute(select(table)).mappings()}
-                if saved != expected:
+        if db.execute(select(contents.c.id).limit(1)).first():
+            for table, expected in (
+                (contents, plan.contents),
+                (objects, plan.objects),
+                (acceptances, plan.acceptances),
+            ):
+                count = 0
+                for row in db.execute(select(table)).mappings():
+                    original = expected.get(row["id"])
+                    if original is None or stable_row(row) != stable_row(original):
+                        raise ValueError(f"目标正本已发生变化：{table.name}")
+                    count += 1
+                if count != len(expected):
                     raise ValueError(f"目标正本已发生变化：{table.name}")
             return {"new_objects": 0, "new_acceptances": 0, "new_contents": 0, "new_fragments": 0}
-        pending = [{**node, "index_state": "pending", "index_config_hash": None} for node in ordered]
-        projected = fragments_for(pending, config)
-        for table, rows in (
-            (objects, list(plan.objects.values())),
-            (acceptances, list(plan.acceptances.values())),
-            (contents, pending),
-            (chunks, projected),
-        ):
-            if rows:
+        for table, records in ((objects, plan.objects), (acceptances, plan.acceptances)):
+            for rows in batches(records.values(), 2048):
                 db.execute(table.insert(), rows)
+        fragment_count = 0
+        for group in batches(ordered, 2048):
+            pending = [{**node, "index_state": "pending", "index_config_hash": None} for node in group]
+            projected = fragments_for(pending, config)
+            db.execute(contents.insert(), pending)
+            if projected:
+                db.execute(chunks.insert(), projected)
+            fragment_count += len(projected)
         return {
             "new_objects": len(plan.objects),
             "new_acceptances": len(plan.acceptances),
-            "new_contents": len(pending),
-            "new_fragments": len(projected),
+            "new_contents": len(ordered),
+            "new_fragments": fragment_count,
         }
 
 
@@ -157,13 +162,23 @@ def ready_songs(path, song_ids):
         db.executemany("UPDATE songs SET index_state='ready' WHERE uuid=?", [(identity,) for identity in song_ids])
 
 
-async def publish(store):
-    snapshot = await store.snapshot()
-    by_content = defaultdict(list)
-    for fragment in snapshot.chunks:
-        by_content[fragment["content_id"]].append(fragment)
-    for node in snapshot.contents:
-        await store._ensure_index([node], by_content[node["id"]])
+async def publish(store, engine):
+    """离线期间片段行号稳定，按行号分页，等待模型时释放读取连接。"""
+    position = literal_column("rowid")
+    last = None
+    while True:
+        with engine.connect() as db:
+            query = select(position.label("page_cursor"), chunks).order_by(position).limit(300)
+            if last is not None:
+                query = query.where(position > last)
+            page = [dict(row) for row in db.execute(query).mappings()]
+            if not page:
+                return
+            for item in page:
+                last = item.pop("page_cursor")
+            ids = {item["content_id"] for item in page}
+            nodes = db.execute(select(contents).where(contents.c.id.in_(ids))).mappings().all()
+        await store._ensure_index([dict(row) for row in nodes], page)
 
 
 async def build(sources, config, work, target, embeddings, *, character_id=None, offline=False):
@@ -174,6 +189,7 @@ async def build(sources, config, work, target, embeddings, *, character_id=None,
     summary = report(plan, work)
     if not summary["can_build"]:
         raise ValueError(f"预检存在 {summary['blocking_issues']} 项阻断，详见 issues.jsonl")
+    plan.dispositions.clear()
     if embeddings.model != config.embedding_model:
         raise ValueError("嵌入模型与目标索引清单不一致")
     claim_target(plan, target, paths)
@@ -184,7 +200,10 @@ async def build(sources, config, work, target, embeddings, *, character_id=None,
         changes = insert_canonical(engine, plan, config)
         bind_song_database(paths["songs"].resolve(), plan)
         index = initialize_index(paths["index"], config)
-        await publish(MemoryStore(engine=engine, vector_index=index, embeddings=embeddings))
+        plan.objects.clear()
+        plan.acceptances.clear()
+        plan.contents.clear()
+        await publish(MemoryStore(engine=engine, vector_index=index, embeddings=embeddings), engine)
         ready_songs(paths["songs"], plan.songs)
     finally:
         engine.dispose()

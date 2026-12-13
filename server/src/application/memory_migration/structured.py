@@ -306,13 +306,9 @@ def dynamic_selected(row):
     )
 
 
-def dynamic_owner(plan, row, kind, mappings):
+def dynamic_owner(owners, row, kind, mappings):
     owner = row.get("author_id") if row.get("author_type") == "agent" else row.get("owner_character_id")
-    candidates = {
-        acceptance["owner_character_id"]
-        for acceptance in plan.acceptances.values()
-        if (acceptance["source_namespace"], acceptance["source_record_id"]) == (kind, row["id"])
-    }
+    candidates = set(owners.get((kind, row["id"]), ()))
     entry = mappings.get(row["id"], {})
     if owner:
         candidates.add(owner)
@@ -393,8 +389,10 @@ def insert_chain(plan, chain, owner, user_ids):
     root = chain[0]
     parent = None
     for row in chain:
+        # 旧版角色正式发布的内容关闭了重复提取，仅在已接纳回复需要父链时补齐。
+        own_parent = row is not chain[-1] and row.get("author_type") == "agent" and row.get("author_id") == owner
         require(
-            row.get("status") == "published" and row.get("memory_policy") != "disabled",
+            row.get("status") == "published" and (row.get("memory_policy") != "disabled" or own_parent),
             "inaccessible_reply",
             "动态父链包含不可接纳记录",
             record_id=row["id"],
@@ -418,10 +416,20 @@ def insert_chain(plan, chain, owner, user_ids):
         yield row, target
 
 
+def dynamic_owners(plan):
+    owners = {}
+    for acceptance in plan.acceptances.values():
+        namespace = acceptance["source_namespace"]
+        if namespace in ("dynamic_post", "dynamic_comment"):
+            owners.setdefault((namespace, acceptance["source_record_id"]), set()).add(acceptance["owner_character_id"])
+    return owners
+
+
 def map_dynamics(plan, tables, user_ids, mappings):
     posts = {row["id"]: row for row in tables["dynamic_posts"]}
     comments = {row["id"]: row for row in tables["dynamic_comments"]}
     included = {}
+    owners = dynamic_owners(plan)
 
     def handle(identity, row):
         if not dynamic_selected(row):
@@ -430,9 +438,10 @@ def map_dynamics(plan, tables, user_ids, mappings):
         chain = dynamic_chain(row, posts, comments) if comment else [row]
         if not chain:
             return
-        owner = dynamic_owner(plan, row, "dynamic_comment" if comment else "dynamic_post", mappings)
+        owner = dynamic_owner(owners, row, "dynamic_comment" if comment else "dynamic_post", mappings)
         for member, target in insert_chain(plan, chain, owner, user_ids):
             kind = "dynamic_comments" if "dynamic_id" in member else "dynamic_posts"
+            owners.setdefault((kind[:-1], member["id"]), set()).add(owner)
             targets = included.setdefault((kind, member["id"]), [])
             if target not in targets:
                 targets.append(target)

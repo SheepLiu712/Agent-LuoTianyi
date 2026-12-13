@@ -154,15 +154,44 @@ def resolve_history(identity, base, commands):
     return effective, ordered
 
 
+def apply_user_vector_owners(plan, vectors, entries, user_ids, claims):
+    """仅补齐逐条核实的旧向量角色，不改用户，也不扩大可见性。"""
+    by_id = {row["id"]: row for row in vectors}
+    for identity, entry in entries.items():
+        vector = by_id.get(identity)
+        meta = (vector or {}).get("metadata", {})
+        owner = entry.get("character_id")
+        subject = entry.get("user_id")
+        if not (
+            vector
+            and identity not in claims
+            and subject in user_ids
+            and subject == meta.get("user_id")
+            and text_present(entry.get("evidence"))
+            and text_present(owner)
+            and owner == plan.manifest["character_id"]
+            and all(meta.get(key) in (None, owner) for key in ("owner_character_id", "character_id"))
+            and meta.get("visibility", "private") in ("private", "user_private", "user_character_private")
+        ):
+            plan.issue("legacy_vector", identity, "unknown_ownership", "旧向量的用户、角色或私有范围与归属证据不符")
+            continue
+        vector["metadata"] = {**meta, "owner_character_id": owner}
+
+
 def map_history(plan, tables, projection_ids, vector_rows, user_ids, claims):
     records = {row["uuid"]: row for row in tables["memory_records"]}
+    original_subjects = {
+        row["id"]: row.get("subject_user_id") for row in tables["agent_memory_records"] if row["id"] in claims
+    }
     grouped = command_groups(plan, tables["memory_update_records"])
     handled = {}
     for identity in sorted(records.keys() | grouped.keys()):
         base, commands = records.get(identity), grouped.get(identity, [])
         try:
             vector = vector_rows.get(identity) if identity not in projection_ids else None
-            handled[identity] = map_version(plan, identity, base, commands, projection_ids, vector, user_ids, claims)
+            handled[identity] = map_version(
+                plan, identity, base, commands, projection_ids, vector, user_ids, claims, original_subjects
+            )
         except (KeyError, TypeError, ValueError) as exc:
             code = getattr(exc, "code", "invalid_source")
             if base:
@@ -172,7 +201,7 @@ def map_history(plan, tables, projection_ids, vector_rows, user_ids, claims):
     return handled
 
 
-def map_version(plan, identity, base, commands, projection_ids, vector, user_ids, claims):
+def map_version(plan, identity, base, commands, projection_ids, vector, user_ids, claims, original_subjects):
     candidate = base
     if base and vector and not commands:
         require(
@@ -189,7 +218,16 @@ def map_version(plan, identity, base, commands, projection_ids, vector, user_ids
     if target and effective is not None:
         saved = plan.contents[target["content_ids"][0]]
         require(
-            saved["content"] == effective["content"] and saved["subject_user_id"] == effective["user_id"],
+            saved["content"] == effective["content"]
+            and (
+                saved["subject_user_id"] == effective["user_id"]
+                or (
+                    saved["subject_user_id"] is None
+                    and saved["id"] in original_subjects
+                    and original_subjects[saved["id"]] == claims[saved["id"]] == effective["user_id"]
+                    and saved["visibility"] == "character_private"
+                )
+            ),
             "target_conflict",
             "旧记录与已关联正本的正文或用户不同",
         )

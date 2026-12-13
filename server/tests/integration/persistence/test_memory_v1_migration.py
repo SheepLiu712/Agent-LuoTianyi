@@ -308,6 +308,50 @@ def json_lines(path):
 
 
 @pytest.mark.asyncio
+async def test_reviewed_production_owners_and_published_reply_parent(source_snapshot, tmp_path):
+    sources, collection, mapping = source_snapshot
+    sources = repair_sources(sources, collection, mapping)
+    owner, user = ACCESS.character_id, ACCESS.user_id
+    evidence = json.loads(mapping.read_text(encoding="utf-8"))
+    claim = {"character_id": owner, "evidence": "核对学歌任务和实例角色"}
+    evidence["legacy_character_memory_ids"] = {"old-fact": claim}
+    evidence["legacy_user_vectors"] = {"personal": dict(claim, user_id=user)}
+    mapping.write_text(json.dumps(evidence), encoding="utf-8")
+    sources.config.write_text(json.dumps({"legacy_character_memory_ids": {owner: ["old-fact"]}}), encoding="utf-8")
+    collection.add(ids=["personal"], embeddings=[[1.0, 0.0]], documents=["个人经历"], metadatas=[{"user_id": user}])
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        db.execute("UPDATE dynamic_posts SET memory_policy='disabled'")
+        db.execute(
+            "UPDATE agent_memory_records SET subject_user_id=?,content='学歌成功',memory_type='interaction_event'",
+            (owner,),
+        )
+        command = {"type": "write_event_memory", "uuid": "old-vec", "content": "学歌成功"}
+        db.execute("INSERT INTO memory_update_records VALUES (?,?,?,?)", ("learn", owner, WHEN, json.dumps(command)))
+    work, target = tmp_path / "work", tmp_path / "target"
+    await build(sources, CONFIG, work, target, Embeddings(), character_id=owner, offline=True)
+    assert verify(sources, CONFIG, work, target, character_id=owner)["replies"] == 2
+    nodes = {row["content"]: row for row in sqlite_rows(target / "memory.sqlite", "agent_memory_records")}
+    assert nodes["学歌成功"]["visibility"] == "character_private"
+    assert nodes["学歌成功"]["subject_user_id"] is None
+    assert nodes["个人经历"]["subject_user_id"] == user
+    assert nodes["个人经历"]["visibility"] in ("user_character_private", "user_private")
+    evidence["legacy_user_vectors"]["personal"]["user_id"] = "other"
+    mapping.write_text(json.dumps(evidence), encoding="utf-8")
+    assert not preflight(sources, CONFIG, work, character_id=owner)["can_build"]
+    assert any(
+        row["source_id"] == "personal" and row["code"] == "unknown_ownership"
+        for row in json_lines(work / "issues.jsonl")
+    )
+    evidence["legacy_user_vectors"]["personal"]["user_id"] = user
+    mapping.write_text(json.dumps(evidence), encoding="utf-8")
+    with closing(sqlite3.connect(sources.business)) as db, db:
+        db.execute("UPDATE memory_update_records SET user_id=? WHERE update_cmd_uuid='learn'", (user,))
+        db.execute("UPDATE dynamic_posts SET author_type='user', author_id=?", (user,))
+    assert not preflight(sources, CONFIG, work, character_id=owner)["can_build"]
+    assert {"target_conflict", "inaccessible_reply"} <= {r["code"] for r in json_lines(work / "issues.jsonl")}
+
+
+@pytest.mark.asyncio
 async def test_preflight_build_repeat_and_verify(source_snapshot, tmp_path):
     sources, collection, mapping = source_snapshot
     work, target = tmp_path / "work", tmp_path / "target"
