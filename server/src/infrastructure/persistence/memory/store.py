@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
-from threading import Condition, Lock
+from threading import Condition
 from weakref import WeakValueDictionary
 
 from sqlalchemy import Engine
@@ -78,7 +78,7 @@ class MemoryStore:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
         self._sql = SqlMemoryStore(engine, config.config_hash)
         # 同步与写入共用一条 SQL 连接。评分登记后释放入口锁，可并行读取同一代倒排表。
-        self._keyword_lock = Lock()
+        self._keyword_lock = self._sql.index_lock
         self._scores_done = Condition()
         self._scoring = 0
         self._sql.writer = PinnedConnection(engine)
@@ -209,11 +209,12 @@ class MemoryStore:
             self._keywords.update(committed)
             self._version = previous
 
-    def _transfer_and_discard(self, operation, *args):
+    def _transfer_and_discard(self, operation, user_id, *args):
         with self._keyword_lock:
             self._wait_for_scores()
             previous, self._version = self._version, None
-            *result, deleted = operation(self._sql.writer, *args)
+            self._sql.visibility.dirty_users.add(user_id)
+            *result, deleted = operation(self._sql.writer, user_id, *args)
             self._keywords.discard(deleted)
             self._version = previous
             return result

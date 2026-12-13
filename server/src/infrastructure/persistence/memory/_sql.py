@@ -10,6 +10,7 @@ from weakref import finalize
 from sqlalchemy import Connection, Engine, LargeBinary, case, event, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
+from ._visibility import SPECIAL_KINDS, VisibilityIndex
 from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import (
     AcceptanceRow,
@@ -66,9 +67,9 @@ def _visible(columns, scope: SearchScope, dynamic):
     return or_(*terms)
 
 
-def _objects_in_scope(scope: SearchScope, *, static=False):
+def _objects_in_scope(scope: SearchScope):
     o = objects.c
-    condition = _visible(o, scope, None if static else o.kind == "dynamic_thread")
+    condition = _visible(o, scope, o.kind == "dynamic_thread")
     if scope.object_id is not None:
         condition &= o.id == scope.object_id
     # 精确事件与对象先判断可访问性，类型不符仍由上层按原契约处理。
@@ -79,27 +80,6 @@ def _objects_in_scope(scope: SearchScope, *, static=False):
     if scope.event_id is not None:
         condition &= (o.kind == "citywalk") & (o.source_record_id == scope.event_id)
     return condition
-
-
-_SPECIAL_KINDS = ("song", "dynamic_thread")
-
-
-def _static_hits(db, scope: SearchScope) -> dict[str, str]:
-    """无日期条件的普通召回只投影片段与内容标识。左连接确保缺片仍然报错。"""
-    o, c, f = objects.c, contents.c, chunks.c
-    statement = (
-        select(f.id, c.id, f.index_state, c.index_state)
-        .select_from(objects.join(contents, c.object_id == o.id).outerjoin(chunks, f.content_id == c.id))
-        .where(_objects_in_scope(scope, static=True), o.kind.not_in(_SPECIAL_KINDS), _visible(c, scope, None))
-    )
-    result = {}
-    for key, content_id, state, content_state in db.execute(statement):
-        if content_state != "ready":
-            raise IndexConfigurationConflict("content index pending; retry or explicitly rebuild")
-        if state != "ready":
-            raise IndexConfigurationConflict("content projection missing or pending")
-        result[key] = content_id
-    return result
 
 
 def _data_version(db):
@@ -149,8 +129,8 @@ class SqlMemoryStore:
         check_schema(engine)
         self.engine = engine
         self.writer: Engine | PinnedConnection = engine
-        self._snapshot_lock = Lock()
-        self._reader: PinnedConnection | None = None
+        self.index_lock = Lock()
+        self.visibility = VisibilityIndex()
         self._song_version = None
         self._public_songs: SearchSnapshot | None = None
         self.config_hash = config_hash
@@ -224,6 +204,9 @@ class SqlMemoryStore:
                 n["index_config_hash"] not in (None, self.config_hash) for n in saved
             ):
                 raise IndexConfigurationConflict("index configuration mismatch; explicit rebuild required")
+            if kind == "song":
+                self._public_songs = None
+            self.visibility.dirty_contents.update(n["id"] for n in saved if n["index_state"] != "ready")
             return created, saved, projected
 
     def finish_index(self, content_ids: set[str], rows: list[LexicalProjection]) -> list[ReadyChunk]:
@@ -269,6 +252,8 @@ class SqlMemoryStore:
                 .values(index_state="ready", index_config_hash=self.config_hash)
             )
 
+            self.visibility.dirty_contents.update(content_ids)
+            self._public_songs = None
             return list(_ready_chunks(db, ids))
 
     @contextmanager
@@ -283,13 +268,9 @@ class SqlMemoryStore:
         if full or not scope.ranked_without_date or scope.object_id or scope.song_id or scope.event_id:
             with self._read() as db:
                 return self._read_projection(db, scope, full)
-        # 并发游标逐行向 Python 交付时争用严重。仅串行化初筛，评分、向量和交付不占用此连接。
-        with self._snapshot_lock:
-            if self._reader is None:
-                self._reader = PinnedConnection(self.engine)
-            with self._reader.begin() as db:
-                db.exec_driver_sql("BEGIN")
-                return self._compact_snapshot(db, scope)
+        with self.index_lock, self.writer.begin() as db:
+            db.exec_driver_sql("BEGIN")
+            return self._compact_snapshot(db, scope)
 
     def _compact_snapshot(self, db, scope):
         # 在读取版本号前固定 SQLite 快照，避免检查版本与加载数据跨越另一连接的提交。
@@ -313,8 +294,9 @@ class SqlMemoryStore:
             snapshot.contents.extend(self._public_songs.contents)
             snapshot.chunks.extend(self._public_songs.chunks)
 
-        if not scope.kinds or set(scope.kinds).difference(_SPECIAL_KINDS):
-            return replace(snapshot, static_hits=_static_hits(db, scope))
+        if not scope.kinds or set(scope.kinds).difference(SPECIAL_KINDS):
+            self.visibility.sync(db, version)
+            return replace(snapshot, static_hits=self.visibility.hits(scope))
         return snapshot
 
     @staticmethod
@@ -367,6 +349,7 @@ class SqlMemoryStore:
                 if before_replace is not None:
                     before_replace()
                 index.replace_snapshot(_ready_chunks(db))
+                self.visibility.sync(db, version)
             return version
 
     def verify_ready(self, content_ids: set[str]) -> None:

@@ -135,6 +135,22 @@ async def test_four_visibility_modes_and_topk_with_invisible_neighbors(setup):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("table", [objects, contents])
+async def test_warm_visibility_revocation_blocks_recall_before_embedding(setup, table):
+    memory, engine, embedder = setup
+    await memory.write(ACCESS, fact("hit", "答辩"))
+    view = reader(memory)
+    assert texts(await view.search(ACCESS, query(), max_candidates=1)) == ["答辩"]
+    calls = len(embedder.calls)
+    with engine.begin() as db:
+        db.execute(update(table).values(subject_user_id="user-2"))
+    for user in ("user-1", "user-2"):
+        result = await view.search(MemoryAccess("luotianyi", user), query(), max_candidates=1)
+        assert not result.items
+    assert len(embedder.calls) == calls
+
+
+@pytest.mark.asyncio
 async def test_capacity_marks_only_truncated_content_and_keeps_prefix(setup):
     memory, _, _ = setup
     await memory.write(ACCESS, round_input())
