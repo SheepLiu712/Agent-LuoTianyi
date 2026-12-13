@@ -116,9 +116,11 @@ async def test_flash_scores_real_planner_resolution_and_preserves_response(respo
     class Model:
         params = {"max_tokens": 256}
         prompt_template = PromptTemplate("{{ planning_context }}", ["planning_context"])
+        calls = 0
         recent_response = {"content": "previous"}
 
         async def generate_response(self, **kwargs):
+            self.calls += 1
             self.recent_response = {
                 "content": response,
                 "usage": {"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140},
@@ -148,6 +150,7 @@ async def test_flash_scores_real_planner_resolution_and_preserves_response(respo
         "expected": {"kind": "sing", "acceptable_song_ids": ["a", "b"]},
     }
     await probe.sample_plan(planner, module, invocation, row, 1.0, 2.0)
+    assert module.calls == 1
     assert row["outcome"] == outcome
     assert row["passed"] == (outcome == "correct")
     assert row["response"] == {

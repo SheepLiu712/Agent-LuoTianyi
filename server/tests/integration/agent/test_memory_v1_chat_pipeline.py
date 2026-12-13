@@ -1886,13 +1886,18 @@ async def test_song_knowledge_and_playable_resources_are_independent(setup, tmp_
 
     song_uuid = str(uuid5(NAMESPACE_URL, 'song:["vcpedia", "新歌"]'))
     result = structured({"kind": "sing", "song_id": song_uuid})
-    skills, _, _ = pipeline(songs, result)
+    skills, _, prompts = pipeline(songs, result)
     env.chat = ChatReplyHandler(replace(skills, memory=env.workflow), buffer=env.chat._buffer)
     req = await env.batch(ctx, "请唱刚才歌词里的歌曲")
-    emitted = plans(req, ctx)
-    with pytest.raises(ValueError, match="本轮目录之外"):
-        await env.chat.handle(req, emitted)
-    assert len(emitted.accepted_ids) == 1
+    delivered = []
+
+    async def capture(plan):
+        delivered.extend(plan.actions)
+        return acknowledge(plan)
+
+    await env.deliver(req, ctx, capture)
+    assert [type(a) for a in delivered if isinstance(a, (d.Say, d.Sing, d.RequestSongLearning))] == [d.Say]
+    assert json.loads(prompts[0]["singing_context"])["resolution"]["kind"] == "singing_unavailable"
     assert not any(isinstance(entry.content, SongContent) for entry in ctx.conversation.read().entries)
 
 

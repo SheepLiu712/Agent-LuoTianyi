@@ -28,7 +28,9 @@ class SingingPlanner:
         conversation_history: str,
         memory_hits: list[str],
         recent_sung_segments: tuple[tuple[str, str], ...],
+        single_attempt: bool = False,
     ) -> SingingResolution:
+        """单次测评保留首个结果及其错误，线上聊天允许纠错并保留文字回复。"""
         catalog = self._singing.catalog(invocation)
         titles = {song.song_id: song.title for song in catalog}
         context = {
@@ -48,15 +50,8 @@ class SingingPlanner:
             if invocation.cancellation.is_cancelled:
                 return SingingResolution(kind="no_sing")
             try:
-                decision = SingingPlannerDecision.parse(response)
-                if decision.kind == "sing" and decision.song_id not in titles:
-                    logger.warning(
-                        "选歌标识不在目录 character=%s attempt=%d song_id=%r catalog_size=%d",
-                        invocation.character_id,
-                        attempt,
-                        decision.song_id,
-                        len(titles),
-                    )
+                decision = self._parse_selection(response, titles, invocation.character_id, attempt, single_attempt)
+                if decision is None:
                     context["validation_error"] = (
                         "上次 song_id 不在本轮目录。请重新选择，逐字复制 catalog 中的 song_id。"
                     )
@@ -64,6 +59,8 @@ class SingingPlanner:
                 return await self._resolve(invocation, decision, titles, recent_sung_segments)
             except EmptySongAudioError as error:
                 logger.warning("演唱资源失效 character=%s reason=%s", invocation.character_id, error)
+                if single_attempt:
+                    raise
                 break
             except (TypeError, ValueError) as error:
                 logger.error(
@@ -77,6 +74,22 @@ class SingingPlanner:
                     raise
                 break
         return SingingResolution(kind="singing_unavailable")
+
+    @staticmethod
+    def _parse_selection(response, titles, character_id, attempt, single_attempt) -> SingingPlannerDecision | None:
+        decision = SingingPlannerDecision.parse(response)
+        if decision.kind != "sing" or decision.song_id in titles:
+            return decision
+        get_logger(__name__).warning(
+            "选歌标识不在目录 character=%s attempt=%d song_id=%r catalog_size=%d",
+            character_id,
+            attempt,
+            decision.song_id,
+            len(titles),
+        )
+        if single_attempt:
+            raise ValueError("选歌规划引用了本轮目录之外的歌曲标识")
+        return None
 
     async def _request(self, invocation: SkillInvocation, context: dict, attempt: int) -> str | None:
         """每次按完整提示检查容量。首次请求失败上报，纠错请求失败则停止选歌。"""
