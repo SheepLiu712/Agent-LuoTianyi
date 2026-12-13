@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
@@ -114,11 +115,36 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
         return load_store()
     # 已有向量图的磁盘预热与 SQLite 关键词索引构建相互独立。
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-prewarm") as pool:
-        ready = pool.submit(startup_phase("memory.vector.prewarm")(vector_index.prewarm))
+        ready = pool.submit(_warm_vector_index, directory, vector_index)
+        with startup_phase("memory.sql.read_ahead"):
+            _read_sequentially(canonical)
         with startup_phase("memory.store"):
             store = load_store()
         ready.result()
     return store
+
+
+def _read_sequentially(path: Path) -> None:
+    """顺序读入系统页缓存，固定缓冲区，避免把整个文件复制到 Python 内存。"""
+    block = bytearray(1024 * 1024)
+    with path.open("rb", buffering=0) as stream:
+        while stream.readinto(block):
+            pass
+
+
+def _warm_vector_index(directory: Path, vector_index: ChromaMemoryIndex) -> None:
+    # Chroma 首次 count 会长时间占用解释器。先在可释放解释器锁的文件读取阶段预热。
+    with startup_phase("memory.vector.read_ahead"):
+        chroma = directory / "chroma"
+        _read_sequentially(chroma / "chroma.sqlite3")
+        for segment in chroma.iterdir():
+            if segment.is_symlink() or not segment.is_dir():
+                continue
+            for path in segment.iterdir():
+                if path.suffix in {".bin", ".pickle"} and not path.is_symlink() and path.is_file():
+                    _read_sequentially(path)
+    with startup_phase("memory.vector.prewarm"):
+        vector_index.prewarm()
 
 
 def _open_existing_index(directory, canonical, index_config):
