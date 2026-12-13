@@ -383,6 +383,21 @@ async def test_keyword_snapshot_addition_and_deletion_changes_results(setup):
 
 
 @pytest.mark.asyncio
+async def test_deleted_user_cannot_recall_reused_fragment_positions(setup):
+    memory, _, embedder = setup
+    other = MemoryAccess("luotianyi", "user-2")
+    view = reader(memory)
+    await memory.write(ACCESS, fact("old", "答辩甲"))
+    assert texts(await view.search(ACCESS, query(), max_candidates=1)) == ["答辩甲"]
+    await memory._store.delete_personal_memory(ACCESS.user_id)
+    await memory.write(other, fact("new", "答辩乙", user=other.user_id))
+    calls = len(embedder.calls)
+    assert not (await view.search(ACCESS, query(), max_candidates=1)).items
+    assert len(embedder.calls) == calls
+    assert texts(await view.search(other, query(), max_candidates=1)) == ["答辩乙"]
+
+
+@pytest.mark.asyncio
 async def test_foreign_pending_does_not_block_authorized_scope(setup):
     memory, engine, _ = setup
     await memory.write(ACCESS, round_input())

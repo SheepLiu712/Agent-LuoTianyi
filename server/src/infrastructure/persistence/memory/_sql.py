@@ -10,7 +10,7 @@ from weakref import finalize
 from sqlalchemy import Connection, Engine, LargeBinary, case, event, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
-from ._visibility import SPECIAL_KINDS, VisibilityIndex
+from ._visibility import CHUNK_NUMBER, SPECIAL_KINDS, VisibilityIndex
 from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import (
     AcceptanceRow,
@@ -37,16 +37,18 @@ def _rows_by_ids(db: Connection, column, ids: set[str]) -> list[dict]:
     return sorted(rows, key=lambda row: row["id"])
 
 
-def _ready_chunks(db: Connection, ids: set[str] | None = None) -> Iterator[ReadyChunk]:
+def _ready_chunks(db: Connection, ids: set[str] | None = None, *, visibility=None) -> Iterator[ReadyChunk]:
     f = chunks.c
-    statement = select(f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count).where(
-        f.index_state == "ready"
-    )
+    statement = select(
+        CHUNK_NUMBER, f.id, f.content_id, f.chunk_text, f.term_counts.cast(LargeBinary), f.token_count
+    ).where(f.index_state == "ready")
     if ids is not None:
         statement = statement.where(f.id.in_(ids))
     # 关键词统计按片段标识更新，最终同分由评分器按标识排序。
-    for row in db.execute(statement):
-        yield ReadyChunk(*row)
+    for number, key, node, text, terms, count in db.execute(statement):
+        if visibility is not None:
+            key = visibility.canonical_id(number, key)
+        yield ReadyChunk(key, node, text, terms, count)
 
 
 def _visible(columns, scope: SearchScope, dynamic):
@@ -283,7 +285,7 @@ class SqlMemoryStore:
         if not scope.kinds or "dynamic_thread" in scope.kinds:
             snapshot = self._read_projection(db, replace(scope, kinds=("dynamic_thread",)), False)
         else:
-            snapshot = SearchSnapshot([], [], [], {})
+            snapshot = SearchSnapshot([], [], [], set())
 
         # 歌曲按写入契约只有公开范围。缓存仅保存公开投影，不保存用户、动态权限或排名。
         if "public" in scope.scopes and (not scope.kinds or "song" in scope.kinds):
@@ -330,7 +332,7 @@ class SqlMemoryStore:
             keys = tuple(result.keys())
             return [dict(zip(keys, row)) for row in result]
 
-        return SearchSnapshot(read(owners), read(nodes), read(fragments), {})
+        return SearchSnapshot(read(owners), read(nodes), read(fragments), set())
 
     def snapshot(self) -> MemorySnapshot:
         with self._read() as db:
@@ -348,9 +350,19 @@ class SqlMemoryStore:
             if previous != version:
                 if before_replace is not None:
                     before_replace()
-                index.replace_snapshot(_ready_chunks(db))
                 self.visibility.sync(db, version)
+                index.replace_snapshot(_ready_chunks(db, visibility=self.visibility))
             return version
+
+    def resolve_ranked(self, ranked: list[str]) -> list[str]:
+        """融合完成后只为命中片段读取内容标识；已删除的片段不能再交付。"""
+        f = chunks.c
+        nodes = {}
+        with self._read() as db:
+            for start in range(0, len(ranked), SQLITE_IN_LIMIT):
+                batch = ranked[start : start + SQLITE_IN_LIMIT]
+                nodes.update(db.execute(select(f.id, f.content_id).where(f.id.in_(batch))).all())
+        return [nodes[key] for key in ranked if key in nodes]
 
     def verify_ready(self, content_ids: set[str]) -> None:
         """交付前只读正本及片段状态，缺失或未完成均拒绝交付。"""

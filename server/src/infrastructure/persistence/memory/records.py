@@ -171,7 +171,7 @@ class SearchSnapshot:
     objects: list[dict]
     contents: list[dict]
     chunks: list[dict]
-    static_hits: dict[str, str]
+    static_hits: set[str]
 
 
 @dataclass(frozen=True)

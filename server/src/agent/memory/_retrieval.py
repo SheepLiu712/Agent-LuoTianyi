@@ -115,10 +115,10 @@ async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) ->
 
 
 async def ranked_content(store, expanded, chunks, pool) -> list[str]:
-    vector, keyword = await store.recall(expanded, set(chunks), pool, pool)
+    vector, keyword = await store.recall(expanded, chunks, pool, pool)
     ranked = fused(vector, keyword, pool * 2)
     logger.debug("memory dual-channel vector=%s keyword=%s direct=%s", vector, keyword, ranked)
-    return [chunks[key] for key in ranked]
+    return await store.resolve_ranked(ranked)
 
 
 async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> list[str]:
@@ -205,8 +205,8 @@ async def retrieve(
     permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
     seeds = {key: node for key, node in seeds.items() if key in permitted_ids}
     validate_exact_target(query, objects, seeds)
-    chunks = snapshot.static_hits.copy()
-    chunks.update((key, row["content_id"]) for key, row in require_ready(snapshot, seeds).items())
+    chunks = snapshot.static_hits
+    chunks.update(require_ready(snapshot, seeds))
     if not query.text.strip():
         await store.verify_ready(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)

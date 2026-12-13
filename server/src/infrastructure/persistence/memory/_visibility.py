@@ -1,9 +1,10 @@
 """普通文本检索的可见性投影。与关键词写入共用固定连接和入口锁。"""
 
 from dataclasses import dataclass, field
-from itertools import product
+from itertools import compress, product
 
-from sqlalchemy import select
+import numpy as np
+from sqlalchemy import literal_column, select
 
 from .errors import IndexConfigurationConflict
 from .records import SearchScope
@@ -37,9 +38,19 @@ def _grants(scope: SearchScope):
     return product(rules, repeat=2)
 
 
+# rowid 只在当前 SQLite 快照内定位。按非空块保存位图，避免为每个用户分配全库空间。
+BLOCK = 4096
+CHUNK_NUMBER = literal_column("memory_chunks.rowid")
+
+
+def _mask(bits):
+    packed = np.frombuffer(bits.to_bytes(BLOCK // 8, "little"), dtype=np.uint8)
+    return np.unpackbits(packed, bitorder="little").tobytes()
+
+
 @dataclass
 class _Group:
-    hits: dict[str, str] = field(default_factory=dict)
+    blocks: dict[int, int] = field(default_factory=dict)
     pending: set[str] = field(default_factory=set)
     incomplete: set[str] = field(default_factory=set)
 
@@ -49,9 +60,30 @@ class VisibilityIndex:
 
     def __init__(self):
         self._groups = {}
+        self._keys = {}
         self._version = None
         self.dirty_contents: set[str] = set()
         self.dirty_users: set[str] = set()
+
+    def canonical_id(self, number, key):
+        """全量装载时让倒排表和可见性索引复用同一片段标识字符串。"""
+        block, bit = divmod(number, BLOCK)
+        values = self._keys.get(block)
+        if values is not None and values[bit] == key:
+            return values[bit]
+        return key
+
+    def _discard_user(self, user):
+        for key in list(self._groups):
+            if key[1][2] != user:
+                continue
+            for group in self._groups.pop(key).values():
+                for block, bits in group.blocks.items():
+                    values = self._keys[block]
+                    for bit in compress(range(BLOCK), _mask(bits)):
+                        values[bit] = None
+                    if not any(values):
+                        del self._keys[block]
 
     def sync(self, db, version):
         if self._version == version and not self.dirty_contents and not self.dirty_users:
@@ -60,12 +92,12 @@ class VisibilityIndex:
         self._version = None
         if rebuild:
             self._groups.clear()
+            self._keys.clear()
             self._load(db)
         else:
             for user in self.dirty_users:
-                for key in list(self._groups):
-                    if key[1][2] == user:
-                        del self._groups[key]
+                self._discard_user(user)
+            for user in self.dirty_users:
                 self._load(db, contents.c.subject_user_id == user)
             ids = list(self.dirty_contents)
             for start in range(0, len(ids), 500):
@@ -89,13 +121,14 @@ class VisibilityIndex:
                 c.index_state,
                 f.id,
                 f.index_state,
+                CHUNK_NUMBER,
             )
             .select_from(objects.join(contents, c.object_id == o.id).outerjoin(chunks, f.content_id == c.id))
             .where(o.kind.not_in(SPECIAL_KINDS))
         )
         if condition is not None:
             statement = statement.where(condition)
-        for kind, om, oc, ou, cm, cc, cu, node, state, key, fragment_state in db.execute(statement):
+        for kind, om, oc, ou, cm, cc, cu, node, state, key, fragment_state, number in db.execute(statement):
             permissions = (_rule(om, oc, ou), _rule(cm, cc, cu))
             kinds = self._groups.setdefault(permissions, {})
             if kind not in kinds:
@@ -107,10 +140,14 @@ class VisibilityIndex:
                 group.incomplete.add(node)
             else:
                 group.pending.discard(node)
-                group.hits[key] = node
+                block, bit = divmod(number, BLOCK)
+                if block not in self._keys:
+                    self._keys[block] = [None] * BLOCK
+                self._keys[block][bit] = key
+                group.blocks[block] = group.blocks.get(block, 0) | (1 << bit)
 
-    def hits(self, scope: SearchScope) -> dict[str, str]:
-        result = {}
+    def hits(self, scope: SearchScope) -> set[str]:
+        union = {}
         for key in _grants(scope):
             for kind, group in self._groups.get(key, {}).items():
                 if scope.kinds and kind not in scope.kinds:
@@ -119,5 +156,9 @@ class VisibilityIndex:
                     raise IndexConfigurationConflict("content index pending; retry or explicitly rebuild")
                 if group.incomplete:
                     raise IndexConfigurationConflict("content projection missing or pending")
-                result.update(group.hits)
+                for block, bits in group.blocks.items():
+                    union[block] = union.get(block, 0) | bits
+        result = set()
+        for block, bits in union.items():
+            result.update(compress(self._keys[block], _mask(bits)))
         return result

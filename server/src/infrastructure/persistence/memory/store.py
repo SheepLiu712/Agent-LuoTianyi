@@ -330,6 +330,9 @@ class MemoryStore:
         hits = await asyncio.to_thread(self._vector_index.query, vector, allowed_chunk_ids, vector_limit)
         return hits, lexical
 
+    async def resolve_ranked(self, ranked: list[str]) -> list[str]:
+        return await asyncio.to_thread(self._sql.resolve_ranked, ranked) if ranked else []
+
     async def verify_ready(self, content_ids: set[str]) -> None:
         """从新读事务确认将要交付的内容仍然就绪。"""
         if content_ids:
