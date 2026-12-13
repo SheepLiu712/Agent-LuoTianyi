@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
-from threading import Lock
+from threading import Condition, Lock
 from weakref import WeakValueDictionary
 
 from sqlalchemy import Engine
@@ -77,7 +77,10 @@ class MemoryStore:
         if embeddings.model != config.embedding_model:
             raise IndexConfigurationConflict("embedding model differs from index manifest")
         self._sql = SqlMemoryStore(engine, config.config_hash)
+        # 同步与写入共用一条 SQL 连接。评分登记后释放入口锁，可并行读取同一代倒排表。
         self._keyword_lock = Lock()
+        self._scores_done = Condition()
+        self._scoring = 0
         self._sql.writer = KeywordWriter(engine)
         self._keywords = BM25Index([])
         self._version = self._sql.sync_keywords(self._keywords, None)
@@ -193,8 +196,14 @@ class MemoryStore:
         with self._keyword_lock:
             return self._sql.accept(*args)
 
+    def _wait_for_scores(self):
+        # 调用方持有入口锁，等待期间新读者不能插队，已有读者可独立退出。
+        with self._scores_done:
+            self._scores_done.wait_for(lambda: self._scoring == 0)
+
     def _finish_index(self, ids: set[str], projections: list[LexicalProjection]) -> None:
         with self._keyword_lock:
+            self._wait_for_scores()
             previous, self._version = self._version, None
             committed = self._sql.finish_index(ids, projections)
             self._keywords.update(committed)
@@ -202,6 +211,7 @@ class MemoryStore:
 
     def _transfer_and_discard(self, operation, *args):
         with self._keyword_lock:
+            self._wait_for_scores()
             previous, self._version = self._version, None
             *result, deleted = operation(self._sql.writer, *args)
             self._keywords.discard(deleted)
@@ -287,12 +297,19 @@ class MemoryStore:
             raise IndexConfigurationConflict("archive keyword projection is incomplete")
 
     def _read_and_rank(self, query: str, allowed: set[str], limit: int):
-        # 锁内同步全库关键词统计并评分，向量查询和网络请求在锁外执行。
         with self._keyword_lock:
-            self._version = self._sql.sync_keywords(self._keywords, self._version)
+            self._version = self._sql.sync_keywords(self._keywords, self._version, self._wait_for_scores)
+            with self._scores_done:
+                self._scoring += 1
+        try:
             if not allowed <= self._keywords.lengths.keys():
                 raise IndexConfigurationConflict("requested projection is not ready")
             return self._keywords.search(query, allowed, limit)
+        finally:
+            with self._scores_done:
+                self._scoring -= 1
+                if not self._scoring:
+                    self._scores_done.notify_all()
 
     async def recall(
         self,

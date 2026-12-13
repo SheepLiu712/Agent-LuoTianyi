@@ -1,6 +1,8 @@
 """公开写入／检索、权限、容量和显式恢复的真实 SQLite／Chroma 验证。"""
 
+import asyncio
 from dataclasses import replace
+from threading import Barrier
 from datetime import date, timedelta
 
 import pytest
@@ -414,6 +416,26 @@ async def test_keyword_ranking_follows_other_writer_and_user_deletion(setup):
         assert updated[1][0] == original[0][0]
     await other.delete_personal_memory("user-2")
     assert await ranking() == original
+
+
+@pytest.mark.asyncio
+async def test_concurrent_keyword_search_keeps_users_isolated(setup, monkeypatch):
+    memory, _, _ = setup
+    accesses = [ACCESS, MemoryAccess("luotianyi", "user-2")]
+    for access in accesses:
+        await memory.write(access, fact(access.user_id, "答辩" + access.user_id, user=access.user_id))
+    view = reader(memory)
+    index = memory._store._keywords
+    search = index.search
+    both = Barrier(2, timeout=5)
+
+    def simultaneous(*args):
+        both.wait()
+        return search(*args)
+
+    monkeypatch.setattr(index, "search", simultaneous)
+    results = await asyncio.gather(*(view.search(a, query(), max_candidates=1) for a in accesses))
+    assert [texts(r) for r in results] == [["答辩" + a.user_id] for a in accesses]
 
 
 @pytest.mark.asyncio

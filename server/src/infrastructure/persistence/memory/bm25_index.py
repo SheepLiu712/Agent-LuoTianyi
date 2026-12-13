@@ -5,6 +5,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from heapq import nsmallest
 from sys import intern
 
 from ._projection import tokens
@@ -13,7 +14,7 @@ from .records import KeywordHit, ReadyChunk
 
 
 class BM25Index:
-    """按就绪片段维护全库统计。由 MemoryStore 串行化快照同步与评分。"""
+    """按就绪片段维护全库统计。由 MemoryStore 协调独占更新与并发只读评分。"""
 
     def __init__(self, rows: list[ReadyChunk]) -> None:
         self.lengths: dict[str, int] = {}
@@ -86,4 +87,4 @@ class BM25Index:
             for key in posting.keys() & allowed_chunk_ids:
                 tf = posting[key]
                 scores[key] += idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * self.lengths[key] / average))
-        return [KeywordHit(key, score) for key, score in sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:limit]]
+        return [KeywordHit(key, score) for key, score in nsmallest(limit, scores.items(), key=lambda x: (-x[1], x[0]))]

@@ -316,7 +316,7 @@ class SqlMemoryStore:
                 [cast(ChunkRow, dict(r)) for r in db.execute(select(chunks).order_by(chunks.c.id)).mappings()],
             )
 
-    def sync_keywords(self, index, previous):
+    def sync_keywords(self, index, previous, before_replace=None):
         """自身提交由写入路径增量维护。其他连接提交或底层重连后，在一致快照内同步。"""
         with self.writer.begin() as db:
             db.exec_driver_sql("BEGIN")
@@ -325,6 +325,8 @@ class SqlMemoryStore:
                 db.exec_driver_sql("PRAGMA data_version").scalar_one(),
             )
             if previous != version:
+                if before_replace is not None:
+                    before_replace()
                 index.replace_snapshot(_ready_chunks(db))
             return version
 
