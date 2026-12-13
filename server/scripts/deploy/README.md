@@ -91,6 +91,22 @@ python3 scripts/deploy/deploy.py --config "$INSTALL_DIR/deployments/deploy.toml"
 数据库迁移须在停止全部写入者后进行，具体命令见 [数据库版本与迁移](#数据库版本与迁移)。
 
 
+## 将记忆库离线复制到固态硬盘
+
+Linux 管理实例可把记忆库放在固态硬盘（SSD），减少启动时机械硬盘的随机读取。只迁移整个 `data/database/chat_memory_index` 目录，保持服务、迁移和备份工具使用的实例路径不变。目录含私有记忆，目标父目录应由服务账号独占。
+
+先停服并确认没有其他写入者。将 `SSD_DIR` 指向已经挂载的固态硬盘上受保护的父目录。使用实例所属账号从发布目录运行以下命令。
+
+```bash
+python3 scripts/deploy/release/copy_memory_index.py \
+  --config "$INSTALL_DIR/deployments/deploy.toml" --instance production \
+  --target "$SSD_DIR/chat_memory_index"
+```
+
+工具持有部署锁和服务锁，拒绝已有目标及包含链接的源目录。它逐文件校验 SHA-256 摘要，校验成功后才发布副本。复制不会切换服务，也不会删除原目录。
+
+保持停服，先将原目录改名作为离线备份，在原位置建立空挂载点。由管理员配置持久的绑定挂载，将新目录挂到原位置，并在服务的 `[Unit]` 中用 `RequiresMountsFor=` 和 `AssertPathIsMountPoint=` 指定该挂载点的绝对路径，防止重启时误用旧库或空目录。用 `findmnt --mountpoint "$INSTALL_DIR/data/database/chat_memory_index"` 核对来源和设备后再启动，按版本更新流程核验健康状态和记忆读写。备份必须覆盖挂载的记忆目录。未发生新写入时可停服卸载并恢复原目录。产生新写入后必须先在停服状态下同步最新数据并验证，不能直接切回旧副本。
+
 ## 外部路径与链接部署
 运行时支持代码、模型、配置和数据位于不同目录，也支持这些目录通过符号链接指向实际位置。例如，开发者在自己的 home 目录中运行代码，使用同一主机上测试服务的模型和数据。路径必须能由当前账号访问；远程服务器上的路径须先挂载到本机，不能直接填写 HTTP 或 SSH 地址。
 
