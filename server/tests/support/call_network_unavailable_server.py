@@ -47,7 +47,7 @@ from support.stage_manager import make_call_adapter, make_stage_manager
 
 def make_runtime(root: Path, *, host_context: ServerHostContext) -> ServerRuntime:
     os.environ["JWT_SECRET"] = "call-network-e2e-isolated-secret"
-    speaking_backend.init_tts_module = lambda _config: DeterministicCallTTSModule()
+    speaking_backend.init_tts_module = lambda _config, **kwargs: DeterministicCallTTSModule()
 
     database = DatabaseManager({"sql_db_folder": str(root / "db"), "sql_db_file": "calls.sqlite"})
     with database.open_sql_session() as session:

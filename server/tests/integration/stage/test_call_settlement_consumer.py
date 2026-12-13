@@ -42,7 +42,7 @@ async def test_history_persists_one_private_call_record_and_progress(monkeypatch
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",
-        lambda _config: DeterministicCallTTSModule(),
+        lambda _config, **kwargs: DeterministicCallTTSModule(),
     )
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "settlement.sqlite"})
     with database.open_sql_session() as sql:
@@ -200,7 +200,7 @@ async def test_history_preserves_committed_winner_and_repairs_pending_cas(monkey
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",
-        lambda _config: DeterministicCallTTSModule(),
+        lambda _config, **kwargs: DeterministicCallTTSModule(),
     )
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "winner.sqlite"})
     with database.open_sql_session() as sql:

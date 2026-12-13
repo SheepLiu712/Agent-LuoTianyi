@@ -73,7 +73,7 @@ def _completed(call_id, seq, stream):
 async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_call(monkeypatch, tmp_path):
     """Exercise production components; only paid/provider/vector/TTS ports are deterministic fakes."""
     tts = DeterministicCallTTSModule()
-    monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config: tts)
+    monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config, **kwargs: tts)
 
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "coherent.sqlite"})
     with database.open_sql_session() as sql:

@@ -21,9 +21,7 @@ class SingingBackend:
         if not isinstance(characters_config, dict) or not characters_config:
             raise ValueError("skills.singing.characters must contain at least one character.")
         self.song_emotion_tagger = SongEmotionTagger()
-        tagger_config = config.get("song_emotion_tagger")
-        if llm_service is not None and isinstance(tagger_config, dict):
-            self.song_emotion_tagger.register(llm_service, tagger_config)
+        self.register_emotion_tagger(llm_service)
         for character_id, character_config in characters_config.items():
             self.singing_manager[character_id] = SingingManager(character_config)
         self.default_character_id = (
@@ -38,6 +36,12 @@ class SingingBackend:
             iter(self.singing_manager.values()),
             None,
         )
+
+    def register_emotion_tagger(self, llm_service) -> None:
+        """曲库可独立加载，模型注册统一留在运行时装配线程。"""
+        tagger_config = self._config.get("song_emotion_tagger")
+        if llm_service is not None and isinstance(tagger_config, dict):
+            self.song_emotion_tagger.register(llm_service, tagger_config)
 
     def ensure_dependencies(self) -> None:
         """检查歌唱能力依赖已经初始化。"""

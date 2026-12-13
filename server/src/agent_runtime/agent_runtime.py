@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from src.agent import Agent
@@ -55,6 +56,8 @@ from src.agent.memory.contracts import MemoryBudget
 from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.skills import SharedSkills
+from src.agent.skills.expression.singing import SingingBackend
+from src.agent.skills.expression.speaking import SpeakingSkill
 from src.agent.skills.resources import SkillResources
 from src.agent_runtime.character_registry import CharacterRegistry
 from src.agent_runtime.chat_memory import _reply_counter, build_chat_memory
@@ -69,7 +72,6 @@ from src.utils.asyncio_helpers import (
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
-    from src.agent.skills.expression.singing import SingingBackend
     from src.infrastructure.models.service import LLMService
     from src.infrastructure.persistence.database import DatabaseManager
 
@@ -127,6 +129,7 @@ class AgentRuntime:
         self._shutdown_lock = asyncio.Lock()
         self._shutdown_complete = False
         self.shutdown_timeout_seconds = DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS
+        speech = None
         try:
             first_login_names = self._first_login_prepared_names(self.config.get("proactive", {}))
             self.character_registry = CharacterRegistry(config.get("character_registry", {}))
@@ -135,19 +138,26 @@ class AgentRuntime:
             memory_config = config.get("chat_memory")
             if "chat_memory" in config and memory_config is None:
                 raise TypeError("agent_runtime.chat_memory 必须是对象")
-            reply_count_tokens = _reply_counter(memory_config) if isinstance(memory_config, dict) else len
-            memory = build_chat_memory(
-                memory_config,
-                llm_service=llm_service,
-                database=database_manager,
-                character_ids=frozenset(characters),
-                profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
-                count_tokens=reply_count_tokens,
-            )
+            # 在加载大索引前启动语音子进程，避免复制索引所在的地址空间。
+            speech = SpeakingSkill(skills_config.get("speaking"), defer_ready=True)
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="song-library") as pool:
+                library = pool.submit(SingingBackend, skills_config.get("singing"))
+                reply_count_tokens = _reply_counter(memory_config) if isinstance(memory_config, dict) else len
+                memory = build_chat_memory(
+                    memory_config,
+                    llm_service=llm_service,
+                    database=database_manager,
+                    character_ids=frozenset(characters),
+                    profile_config=skills_config.get("cognitive_maintenance").get("user_profile", {}),
+                    count_tokens=reply_count_tokens,
+                )
+                singing_backend = library.result()
             self.memory_store = memory.record_store
             self.reply_delivery = ReplyDelivery()
             self.skills = SharedSkills(
                 skills_config,
+                speaking=speech,
+                singing_backend=singing_backend,
                 resources=SkillResources(
                     llm_service=llm_service,
                     database=database_manager,
@@ -192,7 +202,7 @@ class AgentRuntime:
             set_agent_runtime(self)
         except BaseException:
             try:
-                self._abort_initialization()
+                self._abort_initialization(speech)
             except Exception as cleanup_error:  # noqa: BLE001 - initialization boundary must preserve cleanup logging
                 self.logger.error(f"AgentRuntime initialization rollback failed: {cleanup_error}")
             raise
@@ -369,10 +379,12 @@ class AgentRuntime:
             )
         )
 
-    def _abort_initialization(self) -> None:
+    def _abort_initialization(self, speech: SpeakingSkill | None) -> None:
         skills = getattr(self, "skills", None)
         if skills is not None:
             skills.abort_initialization()
+        elif speech is not None:
+            speech.abort_initialization()
         clear_agent_runtime(self)
 
     async def shutdown(self) -> None:

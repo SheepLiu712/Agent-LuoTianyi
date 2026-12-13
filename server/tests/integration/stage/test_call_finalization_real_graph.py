@@ -99,7 +99,7 @@ async def test_stage_handoff_uses_one_context_until_real_sqlite_settlement_finis
     monkeypatch.setattr(
         speaking_backend,
         "init_tts_module",
-        lambda _config: DeterministicCallTTSModule(),
+        lambda _config, **kwargs: DeterministicCallTTSModule(),
     )
 
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "handoff.sqlite"})

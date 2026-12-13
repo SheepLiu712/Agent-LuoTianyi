@@ -32,7 +32,7 @@ from tests.integration.websocket.test_call_websocket_adapter import start_messag
 
 @pytest.mark.asyncio
 async def test_public_config_warning_audio_playback_ack_and_complete_deadline_settlement(tmp_path, monkeypatch):
-    monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config: DeterministicCallTTSModule())
+    monkeypatch.setattr(speaking_backend, "init_tts_module", lambda _config, **kwargs: DeterministicCallTTSModule())
     database = DatabaseManager({"sql_db_folder": str(tmp_path), "sql_db_file": "deadline.sqlite"})
     with database.open_sql_session() as sql:
         sql.add(User(uuid="user", username="deadline-user", password="offline", description=""))

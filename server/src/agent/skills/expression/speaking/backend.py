@@ -15,7 +15,7 @@ from src.utils.logger import get_logger
 class SpeechBackend:
     """Shared TTS worker registry and lifecycle owner."""
 
-    def __init__(self, config: Dict) -> None:
+    def __init__(self, config: Dict, *, defer_ready: bool = False) -> None:
         self.logger = get_logger(__name__)
         self.tts_config = config
         self.tts_module: Dict[str, TTSModule] = {}
@@ -26,10 +26,14 @@ class SpeechBackend:
         self.stop_timeout_seconds = DEFAULT_OWNED_TASK_STOP_TIMEOUT_SECONDS
         try:
             for character, tts_config in self.tts_config.items():
-                self.tts_module[character] = init_tts_module(tts_config)
+                self.tts_module[character] = init_tts_module(tts_config, defer_ready=defer_ready)
         except BaseException:
             self._abort_initialization()
             raise
+
+    def wait_ready(self) -> None:
+        for server in self._distinct_servers().values():
+            server.wait_ready()
 
     def ensure_dependencies(self) -> None:
         """检查语音能力依赖已经初始化。"""
