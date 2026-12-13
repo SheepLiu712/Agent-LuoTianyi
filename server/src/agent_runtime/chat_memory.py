@@ -15,6 +15,7 @@ from src.infrastructure.persistence.memory.schema import initialize_schema
 from src.infrastructure.persistence.memory.store import MemoryStore
 from src.infrastructure.persistence.song_knowledge import SongRows, open_song_database, song_database_path
 from src.utils.server_paths import resolve_server_path
+from src.utils.startup_timing import startup_phase
 
 
 def _reply_counter(config):
@@ -98,7 +99,8 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
             )
         vector_index = initialize_index(directory, index_config)
     else:
-        vector_index = _open_existing_index(directory, canonical, index_config)
+        with startup_phase("memory.vector.open"):
+            vector_index = _open_existing_index(directory, canonical, index_config)
 
     engine = create_engine(URL.create("sqlite", database=str(canonical)), poolclass=NullPool)
     if empty:
@@ -112,8 +114,9 @@ def open_chat_memory_store(config, embeddings, *, song_database=None, create=Fal
         return load_store()
     # 已有向量图的磁盘预热与 SQLite 关键词索引构建相互独立。
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-prewarm") as pool:
-        ready = pool.submit(vector_index.prewarm)
-        store = load_store()
+        ready = pool.submit(startup_phase("memory.vector.prewarm")(vector_index.prewarm))
+        with startup_phase("memory.store"):
+            store = load_store()
         ready.result()
     return store
 

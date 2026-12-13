@@ -10,6 +10,8 @@ from weakref import finalize
 from sqlalchemy import Connection, Engine, LargeBinary, case, event, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
+from src.utils.startup_timing import startup_phase
+
 from ._visibility import CHUNK_NUMBER, SPECIAL_KINDS, VisibilityIndex
 from .errors import AcceptanceConflict, IndexConfigurationConflict
 from .records import (
@@ -137,7 +139,8 @@ class SqlMemoryStore:
         self._public_songs: SearchSnapshot | None = None
         self.config_hash = config_hash
         with engine.connect() as db:
-            self._check_config(db)
+            with startup_phase("memory.config"):
+                self._check_config(db)
 
     def _check_config(self, db: Connection) -> None:
         """检查数据库已有索引摘要；存在不匹配投影时要求显式重建。"""
@@ -350,8 +353,10 @@ class SqlMemoryStore:
             if previous != version:
                 if before_replace is not None:
                     before_replace()
-                self.visibility.sync(db, version)
-                index.replace_snapshot(_ready_chunks(db, visibility=self.visibility))
+                with startup_phase("memory.visibility"):
+                    self.visibility.sync(db, version)
+                with startup_phase("memory.bm25"):
+                    index.replace_snapshot(_ready_chunks(db, visibility=self.visibility))
             return version
 
     def resolve_ranked(self, ranked: list[str]) -> list[str]:

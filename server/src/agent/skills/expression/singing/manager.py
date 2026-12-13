@@ -12,6 +12,7 @@ from src.domain.music_type import OneLyricLine, SongMetadata, SongSegment, WishE
 from src.infrastructure.media.song_asset_validation import playable_segments, segment_milliseconds
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
+from src.utils.startup_timing import startup_phase
 
 from .errors import EmptySongAudioError
 from .wishlist import WishlistManager
@@ -30,7 +31,8 @@ class SingingManager:
             self.logger,
         )
         self._catalog_lock = RLock()
-        self.reload_songs()
+        with startup_phase("songs.catalog"):
+            self.reload_songs()
 
     @staticmethod
     def get_unified_song_name(song_name: str) -> str:
