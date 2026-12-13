@@ -1,7 +1,7 @@
 """普通文本检索的可见性投影。与关键词写入共用固定连接和入口锁。"""
 
 from dataclasses import dataclass, field
-from itertools import compress, product
+from itertools import product
 
 import numpy as np
 from sqlalchemy import literal_column, select
@@ -45,7 +45,19 @@ CHUNK_NUMBER = literal_column("memory_chunks.rowid")
 
 def _mask(bits):
     packed = np.frombuffer(bits.to_bytes(BLOCK // 8, "little"), dtype=np.uint8)
-    return np.unpackbits(packed, bitorder="little").tobytes()
+    return np.unpackbits(packed, bitorder="little").view(np.bool_)
+
+
+def _selected(values, bits):
+    # 稀疏块跳过连续的零位，稠密块交给 NumPy 批量取值。
+    if bits.bit_count() <= 16:
+        selected = []
+        while bits:
+            bit = bits.bit_length() - 1
+            selected.append(values[bit])
+            bits ^= 1 << bit
+        return selected
+    return values[_mask(bits)].tolist()
 
 
 @dataclass
@@ -80,8 +92,7 @@ class VisibilityIndex:
             for group in self._groups.pop(key).values():
                 for block, bits in group.blocks.items():
                     values = self._keys[block]
-                    for bit in compress(range(BLOCK), _mask(bits)):
-                        values[bit] = None
+                    values[_mask(bits)] = None
                     if not any(values):
                         del self._keys[block]
 
@@ -142,7 +153,7 @@ class VisibilityIndex:
                 group.pending.discard(node)
                 block, bit = divmod(number, BLOCK)
                 if block not in self._keys:
-                    self._keys[block] = [None] * BLOCK
+                    self._keys[block] = np.empty(BLOCK, dtype=object)
                 self._keys[block][bit] = key
                 group.blocks[block] = group.blocks.get(block, 0) | (1 << bit)
 
@@ -160,5 +171,5 @@ class VisibilityIndex:
                     union[block] = union.get(block, 0) | bits
         result = set()
         for block, bits in union.items():
-            result.update(compress(self._keys[block], _mask(bits)))
+            result.update(_selected(self._keys[block], bits))
         return result
