@@ -47,7 +47,7 @@ def _ready_chunks(db: Connection, ids: set[str] | None = None) -> Iterator[Ready
 
 
 def _visible(columns, scope: SearchScope, dynamic):
-    terms = [dynamic]
+    terms = [] if dynamic is None else [dynamic]
     if "public" in scope.scopes:
         terms.append(columns.visibility == "public")
     owner = columns.owner_character_id == scope.character_id
@@ -64,9 +64,9 @@ def _visible(columns, scope: SearchScope, dynamic):
     return or_(*terms)
 
 
-def _objects_in_scope(scope: SearchScope):
+def _objects_in_scope(scope: SearchScope, *, static=False):
     o = objects.c
-    condition = _visible(o, scope, o.kind == "dynamic_thread")
+    condition = _visible(o, scope, None if static else o.kind == "dynamic_thread")
     if scope.object_id is not None:
         condition &= o.id == scope.object_id
     if scope.kinds:
@@ -76,6 +76,27 @@ def _objects_in_scope(scope: SearchScope):
     if scope.event_id is not None:
         condition &= (o.kind == "citywalk") & (o.source_record_id == scope.event_id)
     return condition
+
+
+_SPECIAL_KINDS = ("song", "dynamic_thread")
+
+
+def _static_hits(db, scope: SearchScope) -> dict[str, str]:
+    """无日期条件的普通召回只投影片段与内容标识。左连接确保缺片仍然报错。"""
+    o, c, f = objects.c, contents.c, chunks.c
+    statement = (
+        select(f.id, c.id, f.index_state, c.index_state)
+        .select_from(objects.join(contents, c.object_id == o.id).outerjoin(chunks, f.content_id == c.id))
+        .where(_objects_in_scope(scope, static=True), o.kind.not_in(_SPECIAL_KINDS), _visible(c, scope, None))
+    )
+    result = {}
+    for key, content_id, state, content_state in db.execute(statement):
+        if content_state != "ready":
+            raise IndexConfigurationConflict("content index pending; retry or explicitly rebuild")
+        if state != "ready":
+            raise IndexConfigurationConflict("content projection missing or pending")
+        result[key] = content_id
+    return result
 
 
 class KeywordWriter:
@@ -265,7 +286,10 @@ class SqlMemoryStore:
         )
         if full:
             owners, nodes = select(objects), select(contents)
+        compact = not full and scope.ranked_without_date and not (scope.object_id or scope.song_id or scope.event_id)
         owners = owners.where(_objects_in_scope(scope))
+        if compact:
+            owners = owners.where(o.kind.in_(_SPECIAL_KINDS))
         # 动态帖子保留到业务授权阶段；普通节点按正本可见性缩小范围。
         nodes = nodes.where(
             c.object_id.in_(owners.with_only_columns(o.id)), _visible(c, scope, c.content_kind == "post")
@@ -279,7 +303,9 @@ class SqlMemoryStore:
                 return [dict(zip(keys, row)) for row in result]
 
             # 初筛按标识关联，精确匹配、双路融合及关联扩展各自确定交付顺序。
-            return SearchSnapshot(read(owners), read(nodes), read(fragments))
+            return SearchSnapshot(
+                read(owners), read(nodes), read(fragments), _static_hits(db, scope) if compact else {}
+            )
 
     def snapshot(self) -> MemorySnapshot:
         with self._read() as db:

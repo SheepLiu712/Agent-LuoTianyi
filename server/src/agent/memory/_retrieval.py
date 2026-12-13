@@ -26,6 +26,7 @@ def search_scope(access: MemoryAccess, query: MemoryQuery) -> SearchScope:
         query.object_ref.node_id if query.object_ref else None,
         query.song_id,
         query.event_id,
+        bool(query.text.strip()) and not (query.date_from or query.date_to),
     )
 
 
@@ -117,13 +118,13 @@ async def ranked_content(store, expanded, chunks, pool) -> list[str]:
     vector, keyword = await store.recall(expanded, set(chunks), pool, pool)
     ranked = fused(vector, keyword, pool * 2)
     logger.debug("memory dual-channel vector=%s keyword=%s direct=%s", vector, keyword, ranked)
-    return [chunks[key]["content_id"] for key in ranked]
+    return [chunks[key] for key in ranked]
 
 
 async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> list[str]:
     named_objects = {seeds[key]["object_id"] for key in names}
     ranked = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
-    other = (key for key in ranked if seeds[key]["object_id"] not in named_objects)
+    other = (key for key in ranked if key not in seeds or seeds[key]["object_id"] not in named_objects)
     return list(dict.fromkeys([*names, *other]))[:maximum]
 
 
@@ -204,7 +205,8 @@ async def retrieve(
     permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
     seeds = {key: node for key, node in seeds.items() if key in permitted_ids}
     validate_exact_target(query, objects, seeds)
-    chunks = require_ready(snapshot, seeds)
+    chunks = snapshot.static_hits.copy()
+    chunks.update((key, row["content_id"]) for key, row in require_ready(snapshot, seeds).items())
     if not query.text.strip():
         await store.verify_ready(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)

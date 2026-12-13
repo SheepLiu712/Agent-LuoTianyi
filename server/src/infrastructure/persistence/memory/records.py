@@ -161,6 +161,7 @@ class SearchScope:
     object_id: str | None
     song_id: str | None
     event_id: str | None
+    ranked_without_date: bool
 
 
 @dataclass(frozen=True)
@@ -170,6 +171,7 @@ class SearchSnapshot:
     objects: list[dict]
     contents: list[dict]
     chunks: list[dict]
+    static_hits: dict[str, str]
 
 
 @dataclass(frozen=True)

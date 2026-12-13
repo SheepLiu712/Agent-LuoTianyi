@@ -32,10 +32,6 @@ objects = Table(
     Column("created_at", String, nullable=False),
     UniqueConstraint("owner_character_id", "source_namespace", "source_record_id"),
 )
-search_indexes = (
-    Index("ix_memory_objects_visibility", objects.c.visibility, objects.c.subject_user_id),
-    Index("ix_memory_objects_dynamic", objects.c.kind, sqlite_where=objects.c.kind == "dynamic_thread"),
-)
 acceptances = Table(
     "memory_acceptances",
     metadata,
@@ -92,6 +88,18 @@ chunks = Table(
     CheckConstraint("position >= 0 AND start_offset >= 0 AND end_offset > start_offset"),
     CheckConstraint("token_count >= 0"),
     CheckConstraint("index_state IN ('pending', 'ready')"),
+)
+
+
+# 常规文本检索只需要读取下列索引列，不回表读取正文与材料。
+o, c, f = objects.c, contents.c, chunks.c
+search_indexes = (
+    Index("ix_memory_scope", o.visibility, o.owner_character_id, o.subject_user_id, o.kind, o.id),
+    Index("ix_memory_object_kind", o.kind, o.visibility, o.subject_user_id),
+    Index(
+        "ix_memory_node_scope", c.object_id, c.visibility, c.owner_character_id, c.subject_user_id, c.index_state, c.id
+    ),
+    Index("ix_memory_fragment_scope", f.content_id, f.index_state, f.id),
 )
 
 
