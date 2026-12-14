@@ -3,12 +3,16 @@ extends RefCounted
 ## 同时提供服务器确认后的本地副本清除；所有写操作都在调用方开启的单事务里完成。
 
 const Schema = preload("res://src/storage/local_database_schema.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const MessageTime = preload("res://src/domain/message_time.gd")
 const SqliteStatementExecutor = preload("res://src/storage/sqlite_statement_executor.gd")
 
 const ROLES := ["agent", "user", "system"]
 const KINDS := ["text", "image", "sing", "cmd", "audio", "call", "voice_call"]
-const STATES := ["waiting_history", "pending", "sending", "sent", "failed", "received"]
+const STATES: Array[String] = [
+	DeliveryState.WAITING_HISTORY, DeliveryState.PENDING, DeliveryState.SENDING,
+	DeliveryState.SENT, DeliveryState.FAILED, DeliveryState.RECEIVED,
+]
 
 var _access: SqliteStatementExecutor
 
@@ -212,11 +216,14 @@ func _update_local_row(message_id: String, row: Dictionary, local_seq: int) -> D
 
 func _local_row(message: Dictionary, existing: Dictionary, payload_json: String) -> Dictionary:
 	var kind := _kind_of(message)
+	var timestamp_ms := int(message.get("timestamp_ms", -1))
+	if timestamp_ms < 0:
+		timestamp_ms = MessageTime.convert_to_display_ms(message.get("timestamp"))
 	return {
 		"role": _role_of(message),
 		"kind": kind,
 		"content": "" if kind == "image" else str(message.get("text", message.get("content", ""))),
-		"sent_ts_ms": MessageTime.convert_to_display_ms(message.get("timestamp")),
+		"sent_ts_ms": timestamp_ms,
 		"state": str(message.get("status", existing.get("state", "pending"))),
 		"error_code": str(message.get("code", existing.get("error_code", ""))),
 		"stream_complete": bool(

@@ -1,5 +1,5 @@
 extends RefCounted
-## 唯一的服务装配根：显式构造并接线服务，同时协调媒体根目录切换、回滚和缓存重绑。
+## 唯一的服务装配根：显式构造并接线服务。
 
 # 平台端口与实现。
 const AudioDeviceService = preload("res://src/platform/audio_device_service.gd")
@@ -63,6 +63,7 @@ const DynamicsWindow = preload("res://src/ui/dynamics_window.gd")
 const HistoryFetcher = preload("res://src/session/history_fetcher.gd")
 const HistoryPolicy = preload("res://src/session/history_sync_policy.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
+const MediaMigrationService = preload("res://src/session/media_migration_service.gd")
 const MessagePersistence = preload("res://src/session/message_persistence.gd")
 const ModelExecutor = preload("res://src/session/model_executor.gd")
 const ModelSettingsController = preload("res://src/session/model_settings_controller.gd")
@@ -75,9 +76,6 @@ const SETTINGS_WINDOW_SCENE = preload("res://scenes/ui/windows/settings_window.t
 
 const DEFAULT_RETENTION_DAYS := 90
 const ACCOUNT_PROFILE_FILE := "account.cfg"
-const CODE_MIGRATION_BUSY := "MIGRATION_BUSY"
-const CODE_MEDIA_BUSY := "MEDIA_BUSY"
-const CODE_SETTINGS_SAVE_FAILED := "SETTINGS_SAVE_FAILED"
 
 var account: AccountSession
 var chat: ChatSession
@@ -96,7 +94,6 @@ var images: HistoryImageCache
 var client_preferences: ClientPreferences
 var local_assets: LocalAssetStore
 var audio_devices: AudioDeviceService
-var media_migrator: MediaDirectoryMigrator
 var system_tray: SystemTrayService
 var storage: AccountStore
 var log: ClientLog
@@ -108,10 +105,9 @@ var custom_palettes_path: String = ""
 
 var _runtime: RuntimeEnvironment
 var _data_root := ""
-var _media_root := ""
+var _media_service: MediaMigrationService
 var _host_callbacks: Dictionary = {}
 var _retention_days := DEFAULT_RETENTION_DAYS
-var _is_migrating := false
 
 
 func _init(layout_path: String, runtime: RuntimeEnvironment, log_directory: String) -> void:
@@ -165,6 +161,7 @@ func mount_services(
 	_mount_persistence(host)
 	_mount_dynamics(host)
 	_create_chat(decoder_factory)
+	_mount_media_service()
 	_mount_data_transfer(host)
 	media_migration.items_imported.connect(_on_media_items_imported)
 	host.add_child(chat)
@@ -225,6 +222,9 @@ func reconnect_chat() -> bool:
 func _enforce_media_limit() -> void:
 	if cache == null or images == null:
 		return
+	# set_root 会同步通知容量变化，两个缓存切到同一根目录后再执行淘汰。
+	if cache.get_root().get_base_dir() != images.get_root().get_base_dir():
+		return
 	var audio := cache.get_directory()
 	var pictures := images.get_directory()
 	if audio.is_empty() or pictures.is_empty() or audio.get_file() != pictures.get_file():
@@ -235,26 +235,6 @@ func _enforce_media_limit() -> void:
 		push_error("媒体缓存淘汰失败，未清理 %d 个文件。" % result.skipped_count)
 
 
-func get_media_root() -> String:
-	return _media_root
-
-
-func apply_media_root(target_dir: String) -> Dictionary:
-	if _is_migrating or media_migrator == null:
-		return {"ok": false, "code": CODE_MIGRATION_BUSY}
-	if _media_busy():
-		return {"ok": false, "code": CODE_MEDIA_BUSY}
-	var is_default_target := target_dir.strip_edges().is_empty()
-	var target := _data_root if is_default_target else target_dir
-	var validated := _validate_media_target(target)
-	if not bool(validated.get("ok", false)):
-		return validated
-	_is_migrating = true
-	var result := _migrate_media(str(validated.get("normalized_path", "")), is_default_target)
-	_is_migrating = false
-	return result
-
-
 func set_host_callbacks(callbacks: Dictionary) -> void:
 	_host_callbacks = callbacks.duplicate()
 
@@ -262,15 +242,7 @@ func set_host_callbacks(callbacks: Dictionary) -> void:
 func _mount_personalization() -> void:
 	local_assets = LocalAssetStore.new(_data_root)
 	audio_devices = GodotAudioDeviceService.new()
-	media_migrator = MediaDirectoryMigrator.new()
 	system_tray = GodotSystemTrayService.new()
-	_media_root = _data_root
-	var saved := str(client_preferences.get_value("media_root"))
-	if saved.is_empty():
-		return
-	var validated := _validate_media_target(saved)
-	if bool(validated.get("ok", false)):
-		_media_root = str(validated.get("normalized_path", ""))
 
 
 func _mount_account(
@@ -297,9 +269,9 @@ func _mount_models(host: Node, secrets: SecretProtection) -> void:
 
 
 func _mount_media(host: Node) -> void:
-	cache = AudioCache.new(_media_root.path_join("audio"), log)
+	cache = AudioCache.new(_data_root.path_join("audio"), log)
 	images = HistoryImageCache.new(
-		_media_root.path_join("images"),
+		_data_root.path_join("images"),
 		log,
 		func() -> LegacyImageApi: return LegacyImageApi.new(log, Defaults.IMAGE_TIMEOUT_SECONDS)
 	)
@@ -390,23 +362,14 @@ func _on_media_items_imported(kind: String, ids: Array[String]) -> void:
 		chat.refresh_message_images(ids)
 
 
-func _validate_media_target(target: String) -> Dictionary:
-	var validated: Dictionary = media_migrator.ensure_target_writable(target, _data_root)
-	if not bool(validated.get("ok", false)):
-		return validated
-	var paths: Dictionary[String, String] = {
-		"audio": cache.get_directory() if cache != null else "",
-		"images": images.get_directory() if images != null else "",
-	}
-	for kind: String in paths:
-		var child := str(validated.get("normalized_path", "")).path_join(kind)
-		var scope := paths[kind].get_file()
-		if not scope.is_empty():
-			child = child.path_join(scope)
-		var checked: Dictionary = media_migrator.ensure_target_writable(child, _data_root)
-		if not bool(checked.get("ok", false)):
-			return checked
-	return validated
+func _mount_media_service() -> void:
+	_media_service = MediaMigrationService.new(
+		_data_root, MediaDirectoryMigrator.new(), client_preferences, cache, images,
+		media_migration.is_busy, chat.get_messages_view, log
+	)
+	_media_service.refresh_requested.connect(chat.refresh_message_audio)
+	_media_service.refresh_requested.connect(chat.refresh_message_images)
+	client_preferences.values_changed.connect(_media_service.on_preferences_changed)
 
 
 func _on_preferences_changed(keys: Array[String]) -> void:
@@ -426,7 +389,6 @@ func _preference_setters() -> Dictionary[String, Callable]:
 		"voice_auto_play": _set_voice_auto_play,
 		"voice_speed": _set_voice_speed,
 		"audio_output_device": _set_audio_device,
-		"media_root": _on_media_root_changed,
 	}
 
 
@@ -465,64 +427,6 @@ func _set_audio_device(device: Variant) -> void:
 		audio_devices.set_output_device(AudioDeviceService.DEFAULT_OUTPUT_DEVICE)
 
 
-func _media_busy() -> bool:
-	if cache != null and cache.is_busy():
-		return true
-	if images != null and images.is_busy():
-		return true
-	return media_migration != null and media_migration.is_busy()
-
-
-func _migrate_media(target: String, is_default_target: bool) -> Dictionary:
-	var previous := _media_root
-	var result: Dictionary = media_migrator.migrate(previous, target)
-	if not bool(result.get("ok", false)):
-		return result
-	var saved: Error = client_preferences.save_values({"media_root": "" if is_default_target else target})
-	if saved != OK:
-		var rollback: Dictionary = media_migrator.migrate(target, previous)
-		if not bool(rollback.get("ok", false)):
-			_rebind_media(target)
-		return {"ok": false, "code": CODE_SETTINGS_SAVE_FAILED, "rollback_ok": bool(rollback.get("ok", false))}
-	_rebind_media(target)
-	return result
-
-
-func _rebind_media(target: String) -> void:
-	_media_root = target
-	cache.set_root(target.path_join("audio"))
-	images.set_root(target.path_join("images"))
-	var ids: Array[String] = []
-	for message: Dictionary in chat.get_messages():
-		ids.append(str(message.get("id", "")))
-	chat.refresh_message_audio(ids)
-	chat.refresh_message_images(ids)
-
-
-func _on_media_root_changed(value: Variant) -> void:
-	if _is_migrating or media_migrator == null:
-		return
-	var result := apply_media_root(str(value))
-	if not bool(result.get("ok", false)):
-		_is_migrating = true
-		var restore_error: Error = client_preferences.save_values({"media_root": _media_root})
-		_is_migrating = false
-		if restore_error != OK:
-			(
-				log
-				. record_as(
-					"business",
-					"settings_save_failed",
-					{
-						"code": CODE_SETTINGS_SAVE_FAILED,
-						"phase": "failed",
-						"level": "WARN",
-						"detail": "Media root preference rollback failed: " + error_string(restore_error),
-					}
-				)
-			)
-
-
 func _personalization_context() -> Dictionary:
 	var context: Dictionary = {
 		"open_logs": Callable(),
@@ -531,21 +435,13 @@ func _personalization_context() -> Dictionary:
 		"reset_avatar_framing": Callable(),
 	}
 	context.merge(_host_callbacks, true)
-	(
-		context
-		. merge(
-			{
-				"preferences": client_preferences,
-				"account_session": account,
-				"chat_session": chat,
-				"audio_devices": audio_devices,
-				"local_assets": local_assets,
-				"media_migrator": media_migrator,
-				"apply_media_root": apply_media_root,
-			},
-			true
-		)
-	)
+	context.merge({
+		"preferences": client_preferences,
+		"account_session": account,
+		"chat_session": chat,
+		"audio_devices": audio_devices,
+		"local_assets": local_assets,
+	}, true)
 	return context
 
 
@@ -553,8 +449,8 @@ func _create_cache_controller() -> CacheSettingsController:
 	var controller := CacheSettingsController.new(log.create_module_logger("settings"))
 	controller.set_personalization(
 		_enforce_media_limit,
-		get_media_root,
-		apply_media_root,
+		_media_service.get_media_root,
+		_media_service.apply_media_root,
 		_current_media_paths
 	)
 	return controller

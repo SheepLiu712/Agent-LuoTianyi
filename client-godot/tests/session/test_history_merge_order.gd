@@ -34,10 +34,8 @@ func _server(id: String, index: int) -> Dictionary:
 
 
 func _seed(messages: Array[Dictionary]) -> void:
-	_chat._messages = messages
-	_chat._by_id.clear()
-	for message: Dictionary in messages:
-		_chat._by_id[str(message.get("id", ""))] = message
+	_chat._timeline.reset()
+	_chat._on_history_local_history_loaded(messages)
 
 
 func _ids(messages: Array[Dictionary]) -> Array[String]:
@@ -53,17 +51,18 @@ func _check_restored_window() -> void:
 	shared["timestamp"] = null
 	_seed([_server("outside-window", 1), shared, _local("tail-1"), _local("tail-2")])
 	var page: Array[Dictionary] = [_server("older", 2), _server("anchor", 3), _server("anchor", 3)]
-	var merged: Array[Dictionary] = []
-	var by_id: Dictionary[String, Dictionary] = {}
-	_chat._merge_history_page(page, merged, by_id)
-	_chat._append_local_tail(merged, by_id)
+	_chat._on_history_local_history_loaded(page)
+	var merged := _chat.get_messages()
 	_eq(_ids(merged), ["older", "anchor", "tail-1", "tail-2"], "deduplicated page followed by ordered local tail")
-	_eq(by_id.size(), 4, "merged identity map has no duplicates")
-	_eq(by_id.get("anchor", {}).get("text", ""), "live content retained", "existing UUID retains live text")
-	_eq(by_id.get("anchor", {}).get("timestamp", 0), 1700000010, "history fills missing timestamp")
-	_check(not by_id.has("outside-window"), "server row outside restored window is not retained as local tail")
-	_chat._append_local_tail(merged, by_id)
-	_eq(merged.size(), 4, "appending local tail twice remains idempotent")
+	_eq(_chat._timeline.size(), 4, "merged identity map has no duplicates")
+	for row in merged:
+		_eq(_chat._timeline.get_message(str(row.get("id", ""))), row, "indexed row matches visible row")
+	var anchor := _chat._timeline.get_message("anchor")
+	_eq(anchor.get("text", ""), "live content retained", "existing UUID retains live text")
+	_eq(anchor.get("timestamp", 0), 1700000010, "history fills missing timestamp")
+	_check(not _chat._timeline.has_message("outside-window"), "server row outside window is not retained as local tail")
+	_chat._on_history_local_history_loaded(page)
+	_eq(_chat.get_messages(), merged, "appending local tail twice remains idempotent")
 
 
 func _check_anchor_insertion() -> void:

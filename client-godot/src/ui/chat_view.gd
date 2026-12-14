@@ -9,10 +9,9 @@ signal attachment_cleared
 signal composer_height_changed(height: float)
 
 const PopupToggle = preload("res://src/ui/popup_toggle.gd")
-const HistorySync = preload("res://src/session/history_sync.gd")
+const ChatViewState = preload("res://src/ui/chat_view_state.gd")
 const ChatSession = preload("res://src/session/chat_session.gd")
-const WebSocketTransport = preload("res://src/network/websocket_transport.gd")
-const MessageDelivery = preload("res://src/session/message_delivery.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const ReadingPositionStore = preload("res://src/storage/reading_position_store.gd")
 const FilePicker = preload("res://src/platform/file_picker.gd")
 const WindowSystem = preload("res://src/platform/window_system.gd")
@@ -21,7 +20,6 @@ const ImagePresentation = preload("res://src/media/image_presentation.gd")
 const DraftStore = preload("res://src/storage/draft_store.gd")
 const DraftAutosave = preload("res://src/ui/draft_autosave.gd")
 const LocalAssetStore = preload("res://src/storage/local_asset_store.gd")
-const LocalCacheDatabase = preload("res://src/storage/local_cache_database.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
@@ -37,27 +35,6 @@ const ComposerInput = preload("res://src/ui/composer_input.gd")
 const ComposerResizeHandle = preload("res://src/ui/composer_resize_handle.gd")
 const DefaultChatAvatar = preload("res://assets/ui/tianyi_icon.png")
 const DecisionDialogScene = preload("res://scenes/ui/components/decision_dialog.tscn")
-const ConnectionPhase = WebSocketTransport.Phase
-const CONNECTION_LABELS := {
-	ConnectionPhase.IDLE: "离线",
-	ConnectionPhase.CONNECTING: "正在连接…",
-	ConnectionPhase.AUTHENTICATING: "正在验证账户…",
-	ConnectionPhase.INITIALIZING: "账户已验证，正在初始化聊天…",
-	ConnectionPhase.READY: "在线",
-	ConnectionPhase.RECONNECTING: "连接已断开，正在重试",
-	ConnectionPhase.AUTH_REJECTED: "离线",
-}
-const PENDING_CONNECTION_PHASES: Array[int] = [
-	ConnectionPhase.CONNECTING,
-	ConnectionPhase.AUTHENTICATING,
-	ConnectionPhase.INITIALIZING,
-	ConnectionPhase.RECONNECTING,
-]
-const HISTORY_PHASE_LABELS := {
-	HistorySync.HistoryPhase.FIRST_LOADING: "正在同步最近聊天记录…",
-	HistorySync.HistoryPhase.FIRST_FAILED: "历史同步失败，可重试或跳过。",
-	HistorySync.HistoryPhase.FAILED: "部分历史加载失败，已加载内容保留。",
-}
 const CHAT_ERROR_TEXT := {
 	ChatSession.CODE_CANCELLED: "",
 	ChatSession.CODE_REMOTE_AUDIO_ERROR: "语音生成失败，可继续文字聊天。",
@@ -74,12 +51,6 @@ const IMAGE_ERROR_TEXT := {
 	FilePicker.READ_FAILED_CODE: "图片无法读取，请检查文件后重试。",
 	FilePicker.UNAVAILABLE_CODE: "文件选择器暂时不可用，请稍后重试。",
 }
-const CODE_CACHE_CONFIG_FAILED := "CACHE_CONFIG_FAILED"
-const STORAGE_ERROR_CODES: Array[String] = [
-	CODE_CACHE_CONFIG_FAILED,
-	HistorySync.CODE_CACHE_RESET_FAILED,
-	HistorySync.CODE_STORAGE_UNAVAILABLE,
-]
 const VIEW_ICONS := {
 	"ImageButton": "action_image",
 	"Send": "action_send",
@@ -115,7 +86,6 @@ const DARK_WALLPAPER_BRIGHTNESS := 0.55
 const DEFAULT_WALLPAPER_BLUR := 6.0
 const DEFAULT_WALLPAPER_MASK := 35
 const PERCENT_SCALE := 100.0
-const UNKNOWN_CONNECTION_PHASE := -1
 const TEXT_DRAFT_KEY := "chat.text"
 const IMAGE_DRAFT_KEY := "chat.image"
 const DOT_ONLINE := Color("228b54")
@@ -145,9 +115,9 @@ var _manual_height := 0.0
 # 未读目标不在当前窗口时等下一页；用户显式操作会取消。
 var _has_pending_unread_jump := false
 var _last_error_code := ""
-var _last_history_phase: int = HistorySync.HistoryPhase.IDLE
+var _view_state := ChatViewState.new()
+var _last_recovery_notice: Dictionary = {}
 var _announced_messages: Dictionary[String, bool] = {}
-var _has_announced_auth := false
 var _has_announced_history_incomplete := false
 var _is_refresh_queued := false
 var _volume_trigger: PopupToggle
@@ -300,10 +270,10 @@ func bind_session(session: ChatSession, drafts: DraftStore = null, scope: String
 		attachment_cleared.emit()
 		_announced_messages.clear()
 		_has_pending_unread_jump = false
-		_has_announced_auth = false
 		_has_announced_history_incomplete = false
 		_last_error_code = ""
-		_last_history_phase = HistorySync.HistoryPhase.IDLE
+		_view_state = ChatViewState.new()
+		_last_recovery_notice = {}
 		_is_initialized = false
 	_session = session
 	_drafts = drafts
@@ -360,7 +330,7 @@ func _apply_ui_style() -> void:
 	_send_button.add_theme_constant_override("icon_max_width", SEND_ICON_WIDTH)
 	_apply_dark_and_wallpaper_style()
 	_sync_composer_focus_border()
-	_sync_history_banner(_last_history_phase)
+	_sync_history_banner()
 
 
 func _on_prefs_changed(keys: Array[String]) -> void:
@@ -518,7 +488,10 @@ func _on_composer_prompt_menu_id_pressed(id: int) -> void:
 
 
 func _initialize() -> void:
-	if _is_initialized or not is_instance_valid(_session):
+	if _is_initialized:
+		return
+	if not is_instance_valid(_session):
+		_on_session_state_changed({})
 		return
 	_is_initialized = true
 	_session.user_avatar_changed.connect(_on_session_user_avatar_changed)
@@ -526,7 +499,8 @@ func _initialize() -> void:
 	_session.message_audio_changed.connect(_on_session_message_audio_changed)
 	_session.user_audio_changed.connect(_on_session_user_audio_changed)
 	_session.message_image_changed.connect(_on_session_message_image_changed)
-	_session.message_changed.connect(_on_session_message_changed)
+	_session.messages_invalidated.connect(_schedule_refresh)
+	_session.message_delivery_changed.connect(_on_message_delivery_changed)
 	_session.state_changed.connect(_on_session_state_changed)
 	_on_session_user_avatar_changed(_session.get_user_avatar())
 	_on_session_agent_avatar_changed(_session.get_agent_avatar())
@@ -541,12 +515,6 @@ func _bind_connection_actions() -> void:
 	_connection_cancel = %ConnectionCancel
 	_connection_retry.pressed.connect(_on_connection_retry_pressed)
 	_connection_cancel.pressed.connect(_on_connection_cancel_pressed)
-
-
-func _sync_connection_actions(state: Dictionary) -> void:
-	var is_pending := _get_connection_phase(state) in PENDING_CONNECTION_PHASES
-	_connection_cancel.visible = is_pending
-	_connection_retry.visible = is_pending or str(state.get("code", "")) == ChatSession.CODE_CANCELLED
 
 
 func _on_volume_button_pressed() -> void:
@@ -572,7 +540,7 @@ func _send() -> void:
 	var has_attachment := not _attachment.is_empty()
 	if not has_text and not has_attachment:
 		return
-	if _get_connection_phase(_session.get_state()) in [ConnectionPhase.IDLE, ConnectionPhase.AUTH_REJECTED]:
+	if not _view_state.can_send:
 		ErrorDialog.present(self, "未连接，消息未发送。")
 		return
 	if has_attachment and not _confirm_attachment(null):
@@ -723,7 +691,7 @@ func _refresh() -> void:
 	var messages := _session.get_messages_view()
 	_announce_message_failures(messages)
 	_scroll.set_messages(messages)
-	_sync_empty_welcome(messages)
+	_sync_empty_welcome()
 	_on_scroll_visible_messages_changed(_scroll.get_visible_ids())
 	_apply_reading()
 	if should_retry_unread and _has_pending_unread_jump:
@@ -731,20 +699,8 @@ func _refresh() -> void:
 		_jump_reading()
 
 
-func _sync_empty_welcome(messages: Array[Dictionary]) -> void:
-	var history := _session.get_history_state()
-	var phase := int(history.get("phase", HistorySync.HistoryPhase.IDLE))
-	_empty_welcome.visible = (
-		messages.is_empty()
-		and (
-			phase
-			in [
-				HistorySync.HistoryPhase.COMPLETE,
-				HistorySync.HistoryPhase.SKIPPED,
-				HistorySync.HistoryPhase.IDLE,
-			]
-		)
-	)
+func _sync_empty_welcome() -> void:
+	_empty_welcome.visible = _view_state.can_show_welcome and _scroll.is_empty()
 
 
 func _on_scroll_visible_messages_changed(ids: Array[String]) -> void:
@@ -805,30 +761,24 @@ func _apply_light_composer_border(palette: Dictionary) -> void:
 
 
 func _on_session_state_changed(state: Dictionary) -> void:
-	_update_history_status(state)
-	_sync_connection_actions(state)
-	var phase := _get_connection_phase(state)
-	_status.text = str(CONNECTION_LABELS.get(phase, ""))
-	if phase == ConnectionPhase.IDLE and str(state.get("code", "")) == ChatSession.CODE_CANCELLED:
-		_status.text = "连接已取消，可重试"
-	var dot_color := DOT_OFFLINE
-	if phase == ConnectionPhase.READY:
-		dot_color = DOT_ONLINE
-	elif phase in PENDING_CONNECTION_PHASES:
-		dot_color = DOT_BUSY
-	if bool(state.get("thinking", false)):
-		_status.text = "天依正在想一想…"
-		dot_color = DOT_THINKING
-	if bool(state.get("speaking", false)):
-		_status.text += " · 正在播放语音"
-	_status_dot_style.bg_color = dot_color
-	if phase == ConnectionPhase.AUTH_REJECTED:
-		if not _has_announced_auth:
-			_has_announced_auth = true
-			ErrorDialog.present(self, "登录状态已失效，请重新登录。")
+	var previous := _view_state
+	_view_state = ChatViewState.new(state)
+	_connection_cancel.visible = _view_state.is_connecting
+	_connection_retry.visible = _view_state.can_retry_connection
+	_send_button.disabled = not _view_state.can_send
+	_status.text = _view_state.status_text
+	if _view_state.is_thinking:
+		_status_dot_style.bg_color = DOT_THINKING
+	elif _view_state.is_connecting:
+		_status_dot_style.bg_color = DOT_BUSY
+	elif _view_state.phase == ChatSession.PHASE_READY:
+		_status_dot_style.bg_color = DOT_ONLINE
 	else:
-		_has_announced_auth = false
-	_announce_chat_code(str(state.get("code", "")))
+		_status_dot_style.bg_color = DOT_OFFLINE
+	if _view_state.phase == ChatSession.PHASE_AUTH_REJECTED and previous.phase != _view_state.phase:
+		ErrorDialog.present(self, "登录状态已失效，请重新登录。")
+	_update_history_status(previous)
+	_announce_chat_code(_view_state.code)
 
 
 func _on_session_message_audio_changed(id: String, state: Dictionary) -> void:
@@ -1014,110 +964,52 @@ func _update_density() -> void:
 			_hint.text = "Enter 发送" if is_compact else "Enter 发送 · Shift+Enter 换行"
 
 
-func _sync_older_state(history: Dictionary) -> void:
-	var older_state: VirtualMessageList.OlderState = VirtualMessageList.OlderState.IDLE
-	match str(history.get("older", HistorySync.STATUS_IDLE)):
-		HistorySync.STATUS_LOADING:
-			older_state = VirtualMessageList.OlderState.LOADING
-		HistorySync.STATUS_EXHAUSTED:
-			older_state = VirtualMessageList.OlderState.EXHAUSTED
-	_scroll.set_older_state(older_state)
-
-
-func _update_history_status(state: Dictionary) -> void:
-	var raw_history: Variant = state.get("history")
-	var history: Dictionary = raw_history if raw_history is Dictionary else {}
-	_sync_older_state(history)
-	var is_storage_broken := (
-		str(history.get("storage", "")) == HistorySync.STATUS_UNAVAILABLE
-		or str(history.get("code", "")) in STORAGE_ERROR_CODES
-	)
-	var is_resetting := str(history.get("storage", "")) == HistorySync.STATUS_RESETTING
-	_apply_history_buttons(history, is_storage_broken, is_resetting)
-	_history_status.text = _history_status_text(history, is_storage_broken, is_resetting)
+func _update_history_status(previous: ChatViewState) -> void:
+	_scroll.set_older_state(_view_state.older_state)
+	_history_retry.visible = _view_state.can_retry_history
+	_history_skip.visible = _view_state.can_skip_history
+	_history_reset.visible = _view_state.can_recover_cache
+	_history_status.text = _view_state.history_text
+	_sync_history_banner()
+	_sync_empty_welcome()
 	_announce_cache_recovery()
-	_announce_history_phase(history)
+	if previous.history_phase != _view_state.history_phase:
+		_announce_history_phase()
+	if _view_state.is_history_incomplete and not _has_announced_history_incomplete:
+		_has_announced_history_incomplete = true
+		ToastOverlay.present_in(self, "部分历史可能缺失。", ToastOverlay.KIND_WARNING, ToastOverlay.DEFAULT_SECONDS, _ui_style)
 	_apply_reading()
-	_sync_history_banner(int(history.get("phase", HistorySync.HistoryPhase.IDLE)))
 
 
 func _announce_cache_recovery() -> void:
-	var notice := LocalCacheDatabase.consume_last_recovery_notice(_scope)
-	if notice.is_empty():
+	var notice := _view_state.recovery_notice
+	if notice.is_empty() or notice == _last_recovery_notice:
 		return
-	var backup_id: String = notice.get("backup_id", "")
-	var code: String = notice.get("code", "")
-	var location := "在设置 → 存储与缓存 → 恢复备份中查看 %s。" % backup_id
-	var message: String
-	var kind := ToastOverlay.KIND_WARNING
-	match notice.get("outcome", ""):
-		LocalCacheDatabase.OUTCOME_REBUILT:
-			message = "已备份并重建本地聊天缓存。" + location
-			kind = ToastOverlay.KIND_SUCCESS
-		LocalCacheDatabase.OUTCOME_REBUILD_FAILED:
-			message = "本地缓存已备份，重建失败（%s）。" % code + location
-		_:
-			message = "原本地库或日志已保留（%s）。" % code
-			if not backup_id.is_empty():
-				message += location
-	ToastOverlay.present_in(self, message, kind, 6.0, _ui_style)
+	_last_recovery_notice = notice
+	var kind := ToastOverlay.KIND_SUCCESS if _view_state.recovery_succeeded() else ToastOverlay.KIND_WARNING
+	ToastOverlay.present_in(self, _view_state.recovery_text(), kind, 6.0, _ui_style)
 
 
-func _apply_history_buttons(history: Dictionary, is_storage_broken: bool, is_resetting: bool) -> void:
-	var phase: int = history.get("phase", HistorySync.HistoryPhase.IDLE)
-	var can_retry := not is_storage_broken and not is_resetting
-	_history_retry.visible = (
-		phase in [HistorySync.HistoryPhase.FIRST_FAILED, HistorySync.HistoryPhase.FAILED] and can_retry
-	)
-	_history_skip.visible = phase == HistorySync.HistoryPhase.FIRST_FAILED and can_retry
-	_history_reset.visible = is_storage_broken and not is_resetting
-
-
-func _history_status_text(history: Dictionary, is_storage_broken: bool, is_resetting: bool) -> String:
-	if is_resetting:
-		return "正在重建本地缓存…"
-	if is_storage_broken:
-		return "本地聊天缓存异常（%s），可尝试重建本地缓存。" % str(history.get("code", HistorySync.CODE_STORAGE_UNAVAILABLE))
-	return HISTORY_PHASE_LABELS.get(history.get("phase", HistorySync.HistoryPhase.IDLE), "")
-
-
-func _announce_history_phase(history: Dictionary) -> void:
-	if history.get("phase", HistorySync.HistoryPhase.IDLE) != _last_history_phase:
-		_last_history_phase = int(history.get("phase", HistorySync.HistoryPhase.IDLE))
-		if _last_history_phase == HistorySync.HistoryPhase.SKIPPED:
-			ToastOverlay.present_in(
-				self, "已跳过历史同步。", ToastOverlay.KIND_INFO, ToastOverlay.DEFAULT_SECONDS, _ui_style
-			)
-		_present_history_failure(history)
-	if history.get("incomplete", false) and not _has_announced_history_incomplete:
-		_has_announced_history_incomplete = true
-		ToastOverlay.present_in(self, "部分历史可能缺失。", ToastOverlay.KIND_WARNING, ToastOverlay.DEFAULT_SECONDS, _ui_style)
-
-
-# 历史版本冲突已由同步层自动重新同步过一次，仍失败时只写日志、不弹窗；横幅里的重试按钮保留。
-func _present_history_failure(history: Dictionary) -> void:
-	if str(history.get("code", "")) == HistorySync.CODE_HISTORY_EPOCH_MISMATCH:
+func _announce_history_phase() -> void:
+	if _view_state.history_phase == ChatViewState.HistoryPhase.SKIPPED:
+		ToastOverlay.present_in(self, "已跳过历史同步。", ToastOverlay.KIND_INFO, ToastOverlay.DEFAULT_SECONDS, _ui_style)
+	# 历史版本冲突已自动重试，保留横幅入口即可。
+	if _view_state.is_epoch_mismatch:
 		return
-	if history.get("phase", HistorySync.HistoryPhase.IDLE) == HistorySync.HistoryPhase.FIRST_FAILED:
+	if _view_state.history_phase == ChatViewState.HistoryPhase.FIRST_FAILED:
 		ErrorDialog.present(self, "首批历史加载失败，可重试或跳过。")
-	elif history.get("phase", HistorySync.HistoryPhase.IDLE) == HistorySync.HistoryPhase.FAILED:
+	elif _view_state.history_phase == ChatViewState.HistoryPhase.FAILED:
 		ToastOverlay.present_in(
 			self, "较早历史加载失败，已加载内容保留。", ToastOverlay.KIND_WARNING, ToastOverlay.DEFAULT_SECONDS, _ui_style
 		)
 
 
-func _sync_history_banner(phase: int) -> void:
-	var is_shown := (
-		not _history_status.text.is_empty() or _history_retry.visible or _history_skip.visible or _history_reset.visible
-	)
+func _sync_history_banner() -> void:
+	var is_shown := not _view_state.history_text.is_empty()
 	_history_row.visible = is_shown
 	_history_banner.visible = is_shown
 	if is_shown:
-		var kind := (
-			StatusBanner.StatusKind.INFO
-			if phase == HistorySync.HistoryPhase.FIRST_LOADING
-			else StatusBanner.StatusKind.MUTED
-		)
+		var kind := StatusBanner.StatusKind.INFO if _view_state.is_loading_history else StatusBanner.StatusKind.MUTED
 		StatusBanner.apply_surface_status(_history_banner, _history_status, kind, _ui_style)
 
 
@@ -1127,7 +1019,7 @@ func _confirm_reset_history() -> void:
 	dialog.dialog_text = "将备份本地库并重新同步服务端历史。可在设置的恢复备份中预览未发送内容。"
 	dialog.ok_button_text = "重建"
 	dialog.is_destructive = true
-	dialog.confirmed.connect(_on_history_reset_confirmed)
+	dialog.confirmed.connect(_on_history_reset_confirmed.bind(_session, _scope))
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	add_child(dialog)
@@ -1149,23 +1041,27 @@ func _announce_chat_code(code: String) -> void:
 func _announce_message_failures(messages: Array[Dictionary]) -> void:
 	var retained: Dictionary[String, bool] = {}
 	for message in messages:
+		_announce_message_failure(message)
 		var id := str(message.get("id", ""))
-		if id.is_empty():
-			continue
 		if _announced_messages.has(id):
 			retained[id] = true
-			continue
-		if str(message.get("status", "")) != MessageDelivery.STATUS_FAILED:
-			continue
-		retained[id] = true
-		# 从本地库恢复的失败记录由气泡提示，不再每次启动弹阻塞框。
-		if bool(message.get("restored", false)):
-			continue
-		if str(message.get("code", "")) == MessageDelivery.CODE_DELIVERY_UNCERTAIN:
-			ErrorDialog.present(self, "消息未确认送达，请刷新核实。")
-		else:
-			ErrorDialog.present(self, "发送失败")
 	_announced_messages = retained
+
+
+func _announce_message_failure(message: Dictionary) -> void:
+	if message.get("status", "") != DeliveryState.FAILED:
+		return
+	var id := str(message.get("id", ""))
+	if id.is_empty() or _announced_messages.has(id):
+		return
+	_announced_messages[id] = true
+	# 从本地库恢复的失败记录由气泡提示，不再每次启动弹阻塞框。
+	if bool(message.get("restored", false)):
+		return
+	if message.get("code", "") == DeliveryState.CODE_UNCERTAIN:
+		ErrorDialog.present(self, "消息未确认送达，请刷新核实。")
+	else:
+		ErrorDialog.present(self, "发送失败")
 
 
 func _bind_control_actions() -> void:
@@ -1213,16 +1109,9 @@ func _disconnect_session_signals() -> void:
 	_session.message_audio_changed.disconnect(_on_session_message_audio_changed)
 	_session.user_audio_changed.disconnect(_on_session_user_audio_changed)
 	_session.message_image_changed.disconnect(_on_session_message_image_changed)
-	_session.message_changed.disconnect(_on_session_message_changed)
+	_session.messages_invalidated.disconnect(_schedule_refresh)
+	_session.message_delivery_changed.disconnect(_on_message_delivery_changed)
 	_session.state_changed.disconnect(_on_session_state_changed)
-
-
-func _get_connection_phase(state: Dictionary) -> int:
-	var name := str(state.get("phase", ""))
-	for phase: int in ConnectionPhase.values():
-		if WebSocketTransport.phase_text(phase) == name:
-			return phase
-	return UNKNOWN_CONNECTION_PHASE
 
 
 func _reset_attachment_ui() -> void:
@@ -1270,8 +1159,13 @@ func _on_window_focus_entered() -> void:
 	_report_reading()
 
 
-func _on_session_message_changed() -> void:
-	_schedule_refresh()
+func _on_message_delivery_changed(message: Dictionary) -> void:
+	if _is_refresh_queued:
+		return
+	if not _scroll.update_delivery(message):
+		_schedule_refresh()
+		return
+	_announce_message_failure(message)
 
 
 func _on_history_retry_pressed() -> void:
@@ -1284,8 +1178,8 @@ func _on_history_skip_pressed() -> void:
 		_session.skip_history()
 
 
-func _on_history_reset_confirmed() -> void:
-	if is_instance_valid(_session):
+func _on_history_reset_confirmed(session: ChatSession, scope: String) -> void:
+	if _view_state.can_recover_cache and is_instance_valid(_session) and session == _session and scope == _scope:
 		_session.reset_history_storage()
 
 
@@ -1310,7 +1204,7 @@ func _on_connection_cancel_pressed() -> void:
 
 
 func _on_history_reset_pressed() -> void:
-	if is_instance_valid(_session):
+	if _view_state.can_recover_cache and is_instance_valid(_session):
 		_confirm_reset_history()
 
 
