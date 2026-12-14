@@ -1,4 +1,5 @@
 extends RefCounted
+const ChatMessage = preload("res://src/domain/chat_message.gd")
 const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
 const KEY_UUID := "uuid"
@@ -39,11 +40,8 @@ func start_for_scope(scope_key: String) -> void:
 			_saved_id = str(data.get(KEY_UUID, ""))
 
 
-func update_messages(messages: Array, history_state: Dictionary) -> void:
-	_messages.clear()
-	for message in messages:
-		if message is Dictionary:
-			_messages.append(message.duplicate(true))
+func update_messages(messages: Array[Dictionary], history_state: Dictionary) -> void:
+	_messages = messages.duplicate(true)
 	if not _pending or history_state.get("phase") in HistorySync.INITIAL_WAIT_PHASES:
 		return
 	if not _saved_id.is_empty():
@@ -81,7 +79,7 @@ func dismiss() -> void:
 	_target_id = ""
 
 
-func report_visible(ids: Array, foreground: bool) -> Error:
+func report_visible(ids: Array[String], foreground: bool) -> Error:
 	if not foreground or _pending or not _located or _path.is_empty():
 		return OK
 	var candidate := _visible_candidate(ids)
@@ -102,15 +100,15 @@ func _index(id: String) -> int:
 	return -1
 
 
-func _visible_candidate(ids: Array) -> String:
+func _visible_candidate(ids: Array[String]) -> String:
 	var candidate: String = _saved_id
 	var previous := _index(candidate)
 	for id in ids:
 		var index := _index(id)
 		if index <= previous or index < 0:
 			continue
-		var message: Dictionary = _messages[index]
-		if (message.get("history", false) or message.get("role") == "assistant") and not message.get("is_ephemeral", false):
+		var message := ChatMessage.from_dict(_messages[index])
+		if message.can_advance_reading_position():
 			candidate = id
 			previous = index
 	return candidate

@@ -16,9 +16,10 @@ const Defaults = preload("res://src/network/network_defaults.gd")
 const ModuleLogger = preload("res://src/logging/module_logger.gd")
 const Result = preload("res://src/domain/result.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
-const MessageUUID = preload("res://src/domain/message_uuid.gd")
+const ChatMessage = preload("res://src/domain/chat_message.gd")
+const MessageIdentity = preload("res://src/domain/message_identity.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
-const JsonNumber = preload("res://src/domain/json_number.gd")
 const WebSocketTransport = preload("res://src/network/websocket_transport.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const ReplyAudio = preload("res://src/media/reply_audio.gd")
@@ -166,15 +167,6 @@ static func _initial_reply_state(timestamp: float) -> Dictionary:
 	}
 
 
-static func _copy_media(raw: Variant) -> Array[Dictionary]:
-	var media: Array[Dictionary] = []
-	if raw is Array:
-		for item in raw:
-			if item is Dictionary:
-				media.append(item.duplicate(true))
-	return media
-
-
 func start(session: Dictionary) -> Error:
 	stop()
 	var scope := AccountScope.cache_key(session)
@@ -242,7 +234,7 @@ func send_text(text: String) -> String:
 		return ""
 	# 正在输入仅为提示状态，发送失败不影响消息发送主链路。
 	var _typing_err: Error = set_typing(false)
-	var message := _make_local_message("text", text)
+	var message := ChatMessage.local(ChatMessage.Kind.TEXT, text, _delivery.is_waiting_history()).to_dict()
 	return _queue_or_send(message, "user_text", {"message": text})
 
 
@@ -259,7 +251,8 @@ func send_image(bytes: PackedByteArray, mime: String) -> String:
 		"image_base64": Marshalls.raw_to_base64(image_bytes),
 		"mime_type": str(attachment.get("mime", "")),
 	}
-	var id := _queue_or_send(_make_local_message("image", ""), "user_image", payload)
+	var message := ChatMessage.local(ChatMessage.Kind.IMAGE, "", _delivery.is_waiting_history())
+	var id := _queue_or_send(message.to_dict(), "user_image", payload)
 	if id.is_empty():
 		return ""
 	# store_local 失败已由 HistoryImageCache 内部记录（CACHE_WRITE_FAILED）。
@@ -637,27 +630,6 @@ func _history_session(session: Dictionary) -> Dictionary:
 	return next
 
 
-func _make_local_message(kind: String, text: String) -> Dictionary:
-	return {
-		"id": MessageUUID.create(),
-		"id_source": "local",
-		"origin": "local",
-		"role": "user",
-		"type": kind,
-		"text": text,
-		"timestamp": Time.get_unix_time_from_system(),
-		"status":
-		(
-			MessageDelivery.STATUS_PENDING
-			if not _delivery.is_waiting_history()
-			else MessageDelivery.STATUS_WAITING_HISTORY
-		),
-		"code": "",
-		"content_origin": "local",
-		"stream_complete": true,
-	}
-
-
 func _queue_or_send(message: Dictionary, event_type: String, payload: Dictionary) -> String:
 	if not _delivery.is_waiting_history():
 		return _send_now(message, event_type, payload)
@@ -671,7 +643,6 @@ func _queue_or_send(message: Dictionary, event_type: String, payload: Dictionary
 			CODE_SEND_REJECTED, "", "message exceeds the %s byte payload limit" % MAX_PAYLOAD_BYTES
 		)
 		return ""
-	message["status"] = MessageDelivery.STATUS_WAITING_HISTORY
 	var entry := {"event": event_type, "payload": payload.duplicate(true)}
 	_delivery.queue_pending(str(message.get("id", "")), entry)
 	var accepted := _accept_local(message)
@@ -682,7 +653,6 @@ func _queue_or_send(message: Dictionary, event_type: String, payload: Dictionary
 func _send_now(message: Dictionary, event_type: String, payload: Dictionary) -> String:
 	var entry := {"event": event_type, "payload": payload.duplicate(true)}
 	_delivery.set_outgoing_entry(str(message.get("id", "")), entry)
-	message["status"] = MessageDelivery.STATUS_PENDING
 	var accepted := _accept_local(message)
 	# 先落本地尾部，提交成功后才允许网络发送。
 	_delivery.persist_and_deliver_async(message, entry)
@@ -709,7 +679,7 @@ func _accept_local(message: Dictionary) -> String:
 				{
 					"kind": str(message.get("type", "")),
 					"text_chars": str(raw_text).length() if raw_text is String else 0,
-					"has_image": message.get("image") != null,
+					"has_image": message.get("type", "") == "image",
 				}
 			}
 		)
@@ -746,8 +716,7 @@ func _fail_pending_history() -> void:
 	for id in _delivery.get_pending_ids():
 		if not _by_id.has(id):
 			continue
-		_by_id[id]["status"] = MessageDelivery.STATUS_FAILED
-		_by_id[id]["code"] = CODE_SEND_CANCELLED
+		DeliveryState.new(DeliveryState.FAILED, CODE_SEND_CANCELLED).write_to(_by_id[id])
 		_delivery.erase_pending(id)
 		_persist_status(id)
 
@@ -800,7 +769,9 @@ func _receive_committed_async(payload: Dictionary) -> void:
 			return
 	var item: Variant = payload.get("item")
 	if item is Dictionary:
-		_dispatch_committed_item(item)
+		var committed: Dictionary = item.duplicate()
+		committed["history_epoch"] = payload.get("history_epoch", item.get("history_epoch", ""))
+		_dispatch_committed_item(committed)
 
 
 func _dispatch_committed_item(item: Dictionary) -> void:
@@ -829,43 +800,20 @@ func _remember_committed(item: Dictionary) -> void:
 	_deferred_committed[uuid] = item.duplicate(true)
 
 
-func _merge_committed_item(item: Dictionary, append_missing: bool = true) -> void:
-	var uuid := str(item.get("uuid", ""))
-	var index := JsonNumber.parse_index(item.get("index"))
-	if uuid.is_empty() or index < 0:
+func _merge_committed_item(item: Dictionary) -> void:
+	var confirmed := ChatMessage.from_history(item)
+	var uuid := confirmed.identity.id
+	if uuid.is_empty() or confirmed.server_index < 0:
 		return
 	var message: Dictionary = _by_id.get(uuid, {})
 	if message.is_empty():
-		if not append_missing:
-			return
-		message = {
-			"id": uuid,
-			"id_source": "server",
-			"origin": "history",
-			"role": "user" if str(item.get("source", "")) == "user" else "assistant",
-			"type": str(item.get("type", "text")),
-			"text": str(item.get("content", "")),
-			"timestamp": str(item.get("timestamp", "")),
-			"history": true,
-			"status": "received",
-			"code": "",
-			"index": index,
-			"history_epoch": str(item.get("history_epoch", "")),
-			"media": _copy_media(item.get("media")),
-		}
+		message = confirmed.to_dict()
 		_by_id[uuid] = message
 		_messages.append(message)
 	else:
-		message["id_source"] = "server"
-		message["origin"] = "history"
-		message["text"] = str(item.get("content", message.get("text", "")))
-		message["type"] = str(item.get("type", message.get("type", "text")))
-		message["timestamp"] = str(item.get("timestamp", message.get("timestamp", "")))
-		message["index"] = index
-		message["history_epoch"] = str(item.get("history_epoch", message.get("history_epoch", "")))
-		message["media"] = _copy_media(item.get("media"))
+		confirmed.merge_into(message, false)
 	if _history != null:
-		_history.mark_presented(index)
+		_history.mark_presented(confirmed.server_index)
 	message_changed.emit()
 
 
@@ -874,10 +822,8 @@ func _processing_failed(payload: Dictionary) -> void:
 	var request_id := str(payload.get("client_request_id", ""))
 	for id in _by_id:
 		var message: Dictionary = _by_id[id]
-		if (
-			(not uuid.is_empty() and str(message.get("server_uuid", "")) == uuid)
-			or (not request_id.is_empty() and str(message.get("client_request_id", "")) == request_id)
-		):
+		var identity := MessageIdentity.from_dict(message)
+		if identity.is_local() and identity.matches(uuid, request_id):
 			_delivery.mark_failed_async(message, str(payload.get("code", CODE_PROCESSING_FAILED)))
 			return
 	_on_system_error_reported(str(payload.get("code", CODE_PROCESSING_FAILED)))
@@ -1047,28 +993,13 @@ func _merge_pending_committed(reply: Dictionary) -> void:
 
 
 func _upsert_reply_message(id: String, reply: Dictionary) -> Dictionary:
-	if not _by_id.has(id):
-		var message := {
-			"id": id,
-			"id_source": "server",
-			"origin": "live",
-			"role": "assistant",
-			"type": "text",
-			"text": reply.get("text", ""),
-			"timestamp": reply.get("timestamp", 0.0),
-			"status": "received",
-			"code": "",
-			"is_ephemeral": reply.get("ephemeral", false),
-			"content_origin": "live",
-			"stream_complete": reply.get("final", false)
-		}
+	var existing: Dictionary = _by_id.get(id, {})
+	var message := ChatMessage.from_reply(id, reply, existing).to_dict()
+	if existing.is_empty():
 		_by_id[id] = message
 		_messages.append(message)
 		return message
-	var existing: Dictionary = _by_id[id]
-	existing["text"] = reply.get("text", "")
-	existing["is_ephemeral"] = reply.get("ephemeral", false)
-	existing["stream_complete"] = reply.get("final", false)
+	existing.merge(message, true)
 	return existing
 
 
@@ -1138,8 +1069,7 @@ func _merge_history_page(
 			continue
 		if _by_id.has(id):
 			var existing: Dictionary = _by_id[id]
-			if existing.get("timestamp") == null:
-				existing["timestamp"] = message.get("timestamp")
+			ChatMessage.from_dict(message).merge_into(existing)
 			next_messages.append(existing)
 			next_by_id[id] = existing
 		else:
@@ -1173,8 +1103,7 @@ func _on_history_older_page_received(messages: Array[Dictionary]) -> void:
 		if _by_id.has(message.get("id", "")):
 			# 历史以 UUID 为唯一身份，不做文本/时间匹配；搬入历史位置时保留实时内容。
 			var existing: Dictionary = _by_id[str(message.get("id", ""))]
-			existing["timestamp"] = message.get("timestamp", 0.0)
-			existing["id_source"] = "server"
+			ChatMessage.from_dict(message).merge_into(existing)
 			_messages.erase(existing)
 			prepend.append(existing)
 		else:
@@ -1185,7 +1114,7 @@ func _on_history_older_page_received(messages: Array[Dictionary]) -> void:
 
 
 # 首屏最新页并入缓存窗口：库里的 timeline_order 已经是权威顺序，已存在的 UUID
-# 只原位更新时间，未知行贴到页内下一个锚点之前。整页前插会把更新的本地发送记录和
+# 原位合并历史信息，未知行贴到页内下一个锚点之前。整页前插会把更新的本地发送记录和
 # 后续回复挤到这一页之前，重启后看起来就像旧消息一直停在最新位置。
 func _on_history_page_received(messages: Array[Dictionary]) -> void:
 	var pending: Array[Dictionary] = []
@@ -1199,8 +1128,7 @@ func _on_history_page_received(messages: Array[Dictionary]) -> void:
 			pending.append(message)
 			continue
 		var existing: Dictionary = _by_id[str(message.get("id", ""))]
-		existing["timestamp"] = message.get("timestamp", 0.0)
-		existing["id_source"] = "server"
+		ChatMessage.from_dict(message).merge_into(existing)
 		_insert_pending(pending, _message_index(str(message.get("id", ""))))
 		pending.clear()
 	if not pending.is_empty():

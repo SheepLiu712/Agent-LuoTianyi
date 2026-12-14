@@ -15,6 +15,7 @@ signal history_epoch_changed(epoch: String, character_id: String)
 
 enum HistoryPhase { IDLE, FIRST_LOADING, FIRST_FAILED, SKIPPED, COMPLETE, FAILED }
 
+const ChatMessage = preload("res://src/domain/chat_message.gd")
 const Character = preload("res://src/domain/character.gd")
 const JsonNumber = preload("res://src/domain/json_number.gd")
 const MessagePersistence = preload("res://src/session/message_persistence.gd")
@@ -309,7 +310,7 @@ func _append_latest_async(generation: int, latest: int) -> Dictionary:
 		_emit_removed(page.saved)
 		var messages := _messages_of(page.data.rows)
 		_remember(messages, _oldest_id.is_empty(), true)
-		page_received.emit(_typed(messages))
+		page_received.emit(messages)
 	return {"ok": true}
 
 
@@ -558,7 +559,7 @@ func _complete_initial(page: Dictionary, saved: Dictionary) -> void:
 	var messages := _messages_of(page.get("data", {}).get("rows"))
 	_remember(messages, true)
 	_emit_removed(saved)
-	page_received.emit(_typed(messages))
+	page_received.emit(messages)
 	_release_boundary_once()
 
 
@@ -882,30 +883,10 @@ func _valid_row(row: Variant) -> bool:
 	return row.get("content") is String
 
 
-func _messages_of(rows: Array) -> Array:
-	var messages: Array = []
-	for row in rows:
-		(
-			messages
-			. append(
-				{
-					"id": str(row.get("uuid")),
-					"id_source": "server",
-					"role": "assistant" if str(row.get("source")) == "agent" else str(row.get("source")),
-					"text": "" if str(row.get("type")) == "image" else str(row.get("content", "")),
-					"type": str(row.get("type")),
-					"timestamp": row.get("timestamp", 0),
-					"history": true,
-					"status": "received",
-					"code": "",
-					"index": int(row.get("index")),
-					"history_epoch": str(_session.get("history_epoch")),
-					"user_id": str(_session.get("user_id")),
-					"character_id": str(_session.get("character_id")),
-					"media": row.get("media", []).duplicate(true),
-				}
-			)
-		)
+func _messages_of(rows: Array) -> Array[Dictionary]:
+	var messages: Array[Dictionary] = []
+	for row: Dictionary in rows:
+		messages.append(ChatMessage.from_history(row, _session).to_dict())
 	return messages
 
 

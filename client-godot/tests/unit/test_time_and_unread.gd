@@ -10,6 +10,7 @@ const DynamicsWindow = preload("res://src/ui/dynamics_window.gd")
 func _run_all() -> void:
 	_test_time()
 	_test_reading_watermark()
+	_test_history_origin_watermark()
 	_test_unread_cap()
 
 
@@ -73,6 +74,24 @@ func _test_reading_watermark() -> void:
 	reopened.update_messages(messages, {"phase": History.HistoryPhase.COMPLETE})
 	_eq(reopened.get_state().get("target_id", "missing"), "", "persisted last-message anchor has no unread")
 	_remove_tree(root)
+
+
+func _test_history_origin_watermark() -> void:
+	var directory := _temp_dir("history-origin")
+	var store := Reading.new(directory)
+	store.start_for_scope("fixture")
+	var messages: Array[Dictionary] = [
+		{"id": "restored", "role": "user", "origin": "history"},
+		{"id": "temporary", "role": "assistant", "origin": "history", "is_ephemeral": true},
+		{"id": "draft", "role": "user", "origin": "local", "history": true},
+	]
+	store.update_messages(messages, {"phase": History.HistoryPhase.COMPLETE})
+	store.note_located()
+	_eq(store.report_visible(["restored", "temporary", "draft"], true), OK, "save visible history")
+	_eq(_json(directory.path_join("fixture.json")), {"uuid": "restored"}, "origin takes precedence over legacy flag")
+	store.start_for_scope("fixture")
+	store.update_messages(messages, {"phase": History.HistoryPhase.COMPLETE})
+	_eq(store.get_state().get("target_id", ""), "temporary", "reopen after last visible history user row")
 
 
 func _test_unread_cap() -> void:

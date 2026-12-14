@@ -9,16 +9,18 @@ const HistorySync = preload("res://src/session/history_sync.gd")
 const MessagePersistence = preload("res://src/session/message_persistence.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const Result = preload("res://src/domain/result.gd")
-const STATUS_PENDING := "pending"
-const STATUS_SENDING := "sending"
-const STATUS_SENT := "sent"
-const STATUS_FAILED := "failed"
-const STATUS_WAITING_HISTORY := "waiting_history"
-const DELIVERY_UNCERTAIN := "uncertain"
+const ChatMessage = preload("res://src/domain/chat_message.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
+const MessageIdentity = preload("res://src/domain/message_identity.gd")
+const STATUS_PENDING := DeliveryState.PENDING
+const STATUS_SENDING := DeliveryState.SENDING
+const STATUS_SENT := DeliveryState.SENT
+const STATUS_FAILED := DeliveryState.FAILED
+const STATUS_WAITING_HISTORY := DeliveryState.WAITING_HISTORY
 const PHASE_READY := "ready"
 const CODE_CACHE_WRITE_FAILED := "CACHE_WRITE_FAILED"
 const CODE_CANCELLED := "CANCELLED"
-const CODE_DELIVERY_UNCERTAIN := "DELIVERY_UNCERTAIN"
+const CODE_DELIVERY_UNCERTAIN := DeliveryState.CODE_UNCERTAIN
 const CODE_HISTORY_EPOCH_MISMATCH := "HISTORY_EPOCH_MISMATCH"
 const CODE_SEND_REJECTED := "SEND_REJECTED"
 const CODE_SEND_EXPIRED := "SEND_EXPIRED"
@@ -64,13 +66,7 @@ func _init(
 
 
 static func get_delivery_state(status: String) -> String:
-	match status:
-		STATUS_SENT:
-			return STATUS_SENT
-		STATUS_FAILED, DELIVERY_UNCERTAIN:
-			return STATUS_FAILED
-		_:
-			return STATUS_SENDING
+	return DeliveryState.from_transport(status).status
 
 
 static func create_entry_from_message(message: Dictionary) -> Dictionary:
@@ -201,7 +197,7 @@ func persist_and_deliver_async(message: Dictionary, entry: Dictionary) -> void:
 	if _is_waiting_history or str(_state.get("phase", "")) != PHASE_READY:
 		_pending_history[id] = entry
 		if _is_waiting_history and str(message.get("status", "")) != STATUS_WAITING_HISTORY:
-			message["status"] = STATUS_WAITING_HISTORY
+			DeliveryState.queued(true).write_to(message)
 			delivery_state_changed.emit()
 		return
 	_committed_local.erase(id)
@@ -238,7 +234,7 @@ func deliver_async(message: Dictionary, entry: Dictionary) -> void:
 		await mark_failed_async(message, CODE_SEND_REJECTED)
 		return
 	_wire_ids[wire] = id
-	message["status"] = STATUS_SENDING
+	DeliveryState.new(STATUS_SENDING).write_to(message)
 	_outgoing[id] = entry
 	_delivering.erase(id)
 	var persisted: Dictionary = await persist_state_async(message, {"attempts_delta": 1})
@@ -246,8 +242,7 @@ func deliver_async(message: Dictionary, entry: Dictionary) -> void:
 		return
 	if not persisted.get("ok", false):
 		# 帧已经交给传输层，不能让库里的 pending 在重启后再次自动发送。
-		message["status"] = STATUS_FAILED
-		message["code"] = CODE_DELIVERY_UNCERTAIN
+		DeliveryState.new(DeliveryState.UNCERTAIN).write_to(message)
 		delivery_state_changed.emit()
 		if not _is_current(epoch, id):
 			return
@@ -259,26 +254,22 @@ func deliver_async(message: Dictionary, entry: Dictionary) -> void:
 func on_transport_delivery_changed_async(wire_id: String, status: String, code: String) -> void:
 	var epoch := _session_epoch
 	var id := str(_wire_ids.get(wire_id, wire_id))
-	var next_state := get_delivery_state(status)
-	var next_code := code
-	if status == DELIVERY_UNCERTAIN and next_code.is_empty():
-		next_code = CODE_DELIVERY_UNCERTAIN
+	var next := DeliveryState.from_transport(status, code)
 	_logger.record_as(
 		"business",
 		"message_delivery",
 		{
 			"reply_id": id,
-			"phase": next_state,
-			"code": next_code,
-			"level": ModuleLogger.LEVEL_WARN if next_state == STATUS_FAILED else ModuleLogger.LEVEL_INFO
+			"phase": next.status,
+			"code": next.code,
+			"level": ModuleLogger.LEVEL_WARN if next.status == STATUS_FAILED else ModuleLogger.LEVEL_INFO
 		}
 	)
-	_resync_stale_history(next_code)
+	_resync_stale_history(next.code)
 	if not _by_id.has(id):
 		return
-	_by_id[id]["status"] = next_state
-	_by_id[id]["code"] = next_code
-	if next_state == STATUS_SENT:
+	next.write_to(_by_id[id])
+	if next.status == STATUS_SENT:
 		_outgoing.erase(id)
 	_committed_local.erase(id)
 	await persist_state_async(_by_id[id])
@@ -293,10 +284,11 @@ func on_transport_receipt_received_async(wire_id: String, receipt: Dictionary) -
 	if id.is_empty() or not _by_id.has(id):
 		return
 	var message: Dictionary = _by_id[id]
-	message["server_uuid"] = str(receipt.get("message_uuid", ""))
+	var identity := MessageIdentity.from_dict(message)
+	identity.apply_receipt(receipt)
+	message.merge(identity.to_dict(), true)
 	message["server_index"] = int(receipt.get("index", -1))
 	message["history_epoch"] = str(receipt.get("history_epoch", ""))
-	message["client_request_id"] = str(receipt.get("client_request_id", id))
 	await persist_state_async(message)
 	if epoch != _session_epoch or not _by_id.has(id):
 		return
@@ -327,16 +319,11 @@ func release_pending_sends_async() -> void:
 func persist_state_async(message: Dictionary, patch: Dictionary = {}) -> Dictionary:
 	if _persistence == null:
 		return Result.ok()
-	var next := patch.duplicate(true)
-	next["state"] = str(message.get("status", STATUS_PENDING))
-	next["error_code"] = str(message.get("code", ""))
-	next["content"] = str(message.get("text", ""))
-	next["stream_complete"] = bool(message.get("stream_complete", true))
-	next["server_uuid"] = str(message.get("server_uuid", ""))
-	next["server_index"] = int(message.get("server_index", -1))
-	next["history_epoch"] = str(message.get("history_epoch", ""))
+	var model := ChatMessage.from_dict(message)
+	var next := model.to_local_patch()
+	next.merge(patch.duplicate(true))
 	var epoch := _session_epoch
-	var result := await _persistence.update_local_async(str(message.get("id", "")), next)
+	var result := await _persistence.update_local_async(model.identity.id, next)
 	return result if epoch == _session_epoch else Result.fail(CODE_CANCELLED)
 
 
@@ -351,8 +338,7 @@ func save_intent_async(message: Dictionary, entry: Dictionary) -> Dictionary:
 func mark_failed_async(message: Dictionary, code: String) -> void:
 	var epoch := _session_epoch
 	var id := str(message.get("id", ""))
-	message["status"] = STATUS_FAILED
-	message["code"] = code
+	DeliveryState.new(STATUS_FAILED, code).write_to(message)
 	delivery_state_changed.emit()
 	if not _is_current(epoch, id):
 		return
@@ -366,14 +352,13 @@ func retry_message_async(id: String) -> bool:
 		return false
 	var message: Dictionary = _by_id[id]
 	var epoch := _session_epoch
-	if str(message.get("id_source", "")) != "local" or str(message.get("status", "")) != STATUS_FAILED:
+	if not ChatMessage.from_dict(message).can_retry():
 		return false
 	var entry: Dictionary = _outgoing.get(id, create_entry_from_message(message))
 	if not entry.has("event"):
 		return false
 	_outgoing[id] = entry
-	message["code"] = ""
-	message["status"] = STATUS_WAITING_HISTORY if _is_waiting_history else STATUS_PENDING
+	DeliveryState.queued(_is_waiting_history).write_to(message)
 	if _is_waiting_history:
 		_pending_history[id] = entry
 	delivery_state_changed.emit()
