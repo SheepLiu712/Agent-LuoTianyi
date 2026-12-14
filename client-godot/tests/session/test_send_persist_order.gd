@@ -41,11 +41,14 @@ class FakePersistence extends "res://src/session/message_persistence.gd":
 var _transport: OrderedTransport
 var _persistence: FakePersistence
 var _chat: ChatSession
+var _updates: Array[String] = []
 
 
 func _run_all() -> void:
 	await _normal_send()
 	await _failed_save()
+	await _retry_after_uncertain()
+	await _ack_during_send_update()
 	await _deleted_during_save()
 	await _deleted_during_send_update()
 	await _reset_during_send_update()
@@ -58,6 +61,8 @@ func _setup() -> void:
 	_persistence.events = _transport.events
 	_chat = ChatSession.new(_transport, ClientLog.new("user://logs-test"), null, null, null, null, null, _persistence)
 	root.add_child(_chat)
+	_updates.clear()
+	_chat._timeline.message_updated.connect(func(id: String, _fields: Array[String]) -> void: _updates.append(id))
 	_transport.set_phase("ready")
 
 
@@ -91,13 +96,48 @@ func _failed_save() -> void:
 	await _cleanup()
 
 
+func _retry_after_uncertain() -> void:
+	_setup()
+	var id := _chat.send_text("manual retry")
+	await _frames(5)
+	_transport.send_delivery(id, "uncertain")
+	_eq(_message(id).get("code", ""), "DELIVERY_UNCERTAIN", "uncertain is a visible delivery failure")
+	_eq(_transport.sent.size(), 1, "uncertain cannot automatically resend")
+	_check(await _chat.retry_message_async(id), "explicit retry accepted")
+	_eq(_transport.events, ["save", "send", "save", "send"], "retry persists before resending")
+	_eq(_transport.sent.back().get("wire_id", ""), id, "retry retains local identity")
+	_eq(_message(id).get("status", ""), "sending", "retry returns to sending")
+	_eq(_message(id).get("code", "x"), "", "retry clears uncertainty")
+	_transport.send_delivery(id, "sent", "OK")
+	_check(not await _chat.retry_message_async(id), "confirmed message cannot be retried")
+	await _cleanup()
+
+
+func _ack_during_send_update() -> void:
+	_setup()
+	_persistence.update_frames = 6
+	_persistence.update_ok = false
+	var id := _chat.send_text("ack before storage returns")
+	await _frames(4)
+	_transport.send_receipt(id, {"message_uuid": "remote", "client_request_id": id, "index": 7})
+	_transport.send_delivery(id, "sent", "OK")
+	await _frames(8)
+	_eq(_message(id).get("status", ""), "sent", "late failed sending write cannot override ACK")
+	var latest: Dictionary = _persistence.updates.back()
+	_eq(latest.get("id", ""), id, "persistence uses local primary key after ACK")
+	_eq(latest.get("patch", {}).get("server_uuid", ""), "remote", "delivery write includes receipt identity")
+	_eq(latest.get("patch", {}).get("state", ""), "sent", "last persisted state follows transport")
+	await _cleanup()
+
+
 func _deleted_during_save() -> void:
 	_setup()
 	_persistence.save_ok = false
 	var id: String = _chat.send_text("deleted before save resolves")
-	var original: Dictionary = _chat._by_id.get(id, {})
+	var original := _message(id)
 	_check(await _chat.delete_message_async(id), "delete accepted during initial save")
 	await _frames(5)
+	_check(not _updates.has(id), "late save cannot publish an update for deleted message")
 	_eq(_chat.get_messages().size(), 0, "late failed save cannot restore deleted message")
 	_eq(original.get("status", ""), "pending", "late failed save cannot mutate detached message")
 	_eq(_persistence.updates.size(), 0, "late failed save cannot persist failure after delete")
@@ -113,9 +153,11 @@ func _deleted_during_send_update() -> void:
 	await _frames(4)
 	_eq(_transport.sent.size(), 1, "send happened before delete")
 	_eq(_persistence.updates.size(), 1, "send-state write is suspended")
-	var original: Dictionary = _chat._by_id.get(id, {})
+	var original := _message(id)
+	_updates.clear()
 	_check(await _chat.delete_message_async(id), "delete accepted during send-state write")
 	await _frames(8)
+	_check(not _updates.has(id), "late send-state write cannot update deleted message")
 	_eq(original.get("status", ""), "sending", "late failed write cannot mark deleted message failed")
 	_eq(_persistence.updates.size(), 1, "no second failure write after delete")
 	_eq(_chat.get_messages().size(), 0, "deleted send stays absent")
@@ -128,9 +170,10 @@ func _reset_during_send_update() -> void:
 	_persistence.update_frames = 6
 	var id: String = _chat.send_text("reset after handoff")
 	await _frames(4)
-	var original: Dictionary = _chat._by_id.get(id, {})
+	var original := _message(id)
 	_chat._delivery.reset_session()
 	await _frames(8)
+	_eq(_message(id), original, "late write cannot change a row after delivery reset")
 	_eq(original.get("status", ""), "sending", "old delivery epoch cannot apply late failed write")
 	_eq(original.get("code", ""), "", "old epoch cannot add DELIVERY_UNCERTAIN")
 	_eq(_persistence.updates.size(), 1, "old epoch cannot schedule failure write")
@@ -138,4 +181,4 @@ func _reset_during_send_update() -> void:
 
 
 func _message(id: String) -> Dictionary:
-	return _chat._by_id.get(id, {})
+	return _chat._timeline.get_message(id)

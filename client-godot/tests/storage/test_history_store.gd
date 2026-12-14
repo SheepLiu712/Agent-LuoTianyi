@@ -24,10 +24,18 @@ func _run_all() -> void:
 	var meta: Dictionary = database.metadata().get("data", {})
 	_eq(meta.get("coverage", []), [{"lo": 0, "hi": 4}], "replayed coverage merges once")
 	_eq(meta.get("gaps", [1]), [], "complete coverage has no gaps")
+	_check(database.execute("save_local", {"scope": SCOPE, "message": {
+		"id": "request-5", "role": "user", "type": "text", "text": "m5", "timestamp": 1700000005,
+		"status": "sent", "server_uuid": "m5", "history_epoch": "epoch-1",
+	}}).get("ok", false), "save local echo with receipt UUID")
+	_eq(_ids(database), ["m1", "m2", "m3", "m4", "request-5"], "ACK retains local key before commit")
 	for attempt: int in range(2):
-		_check(database.execute("apply_committed", {
+		var committed := database.execute("apply_committed", {
 			"scope": SCOPE, "item": _item("m5", 5), "history_epoch": "epoch-1",
-		}).get("ok", false), "committed replay %d" % attempt)
+		})
+		_check(committed.get("ok", false), "committed replay %d" % attempt)
+		_eq(committed.get("data", {}).get("removed", []), ["request-5"] if attempt == 0 else [],
+			"commit without client_request_id reconciles once by receipt UUID")
 	_eq(_ids(database), ["m1", "m2", "m3", "m4", "m5"], "committed delivery deduplicated")
 	_check_epoch_and_rollback(database)
 	_eq(database.close(), OK, "close history database")

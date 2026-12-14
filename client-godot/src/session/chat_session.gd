@@ -17,7 +17,7 @@ const ModuleLogger = preload("res://src/logging/module_logger.gd")
 const Result = preload("res://src/domain/result.gd")
 const Attachment = preload("res://src/media/image_attachment.gd")
 const ChatMessage = preload("res://src/domain/chat_message.gd")
-const MessageIdentity = preload("res://src/domain/message_identity.gd")
+const MessageTimeline = preload("res://src/session/message_timeline.gd")
 const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const AccountScope = preload("res://src/domain/account_scope.gd")
 const WebSocketTransport = preload("res://src/network/websocket_transport.gd")
@@ -67,13 +67,11 @@ var _transport: WebSocketTransport
 var _media: ReplyAudio
 var _user_audio: UserAudioPlayer
 var _logger: ClientLog
-var _messages: Array[Dictionary] = []
-var _by_id: Dictionary[String, Dictionary] = {}
+var _timeline: MessageTimeline = MessageTimeline.new()
 var _replies: Dictionary[String, Dictionary] = {}
 var _finished: Dictionary[String, bool] = {}
 var _interrupted_before_tail: Dictionary[String, bool] = {}
 var _logged_replies: Dictionary[String, bool] = {}
-var _deferred_committed: Dictionary[String, Dictionary] = {}
 var _state: Dictionary = _initial_state()
 var _session_generation := 0
 var _connection_generation := 0
@@ -115,8 +113,8 @@ func _init(
 		history,
 		persistence,
 		logger,
-		func() -> Dictionary: return _by_id,
-		func() -> Dictionary: return _state,
+		_timeline.get_message,
+		func() -> Dictionary: return _state.duplicate(),
 		_model_types
 	)
 	_bind_delivery()
@@ -301,13 +299,11 @@ func record_touch(areas: Array[String]) -> void:
 
 
 func get_messages() -> Array[Dictionary]:
-	return _messages.duplicate(true)
+	return _timeline.get_messages()
 
 
-## UI 只读视图：浅拷贝避免每个流式分片都深拷贝整份消息正文。
-## 调用方不得修改返回的 Dictionary；需要独立快照时仍用 get_messages()。
 func get_messages_view() -> Array[Dictionary]:
-	return _messages.duplicate()
+	return _timeline.get_messages_view()
 
 
 func get_state() -> Dictionary:
@@ -361,11 +357,9 @@ func stop_voice() -> void:
 
 func cancel_connection() -> void:
 	for id in _delivery.get_outgoing_ids():
-		if (
-			_by_id.has(id)
-			and _by_id[id].get("status", "") in [MessageDelivery.STATUS_PENDING, MessageDelivery.STATUS_WAITING_HISTORY]
-		):
-			_delivery.mark_failed_async(_by_id[id], CODE_CANCELLED)
+		var status := str(_timeline.get_message(id).get("status", ""))
+		if status in [DeliveryState.PENDING, DeliveryState.WAITING_HISTORY]:
+			_delivery.mark_failed_async(id, CODE_CANCELLED)
 	_delivery.clear_pending()
 	_transport.cancel_connection()
 
@@ -405,15 +399,12 @@ func stop() -> void:
 	if _user_audio != null:
 		_user_audio.stop()
 	var _scope_reset_err: Error = _media.set_scope("")
-	_messages.clear()
-	_by_id.clear()
 	_replies.clear()
 	_finished.clear()
 	_interrupted_before_tail.clear()
 	_logged_replies.clear()
-	_deferred_committed.clear()
 	_state = _initial_state()
-	message_changed.emit()
+	_timeline.reset()
 	state_changed.emit(get_state())
 
 
@@ -422,7 +413,7 @@ func get_message_audio(id: String) -> Dictionary:
 
 
 func replay(id: String) -> Error:
-	if not _by_id.has(id) or _by_id[id].get("role", "") != "assistant":
+	if _timeline.get_message(id).get("role", "") != "assistant":
 		return ERR_DOES_NOT_EXIST
 	if _user_audio != null:
 		_user_audio.interrupt()
@@ -470,18 +461,11 @@ func clear_cache(scope: String, clear_history: bool) -> Error:
 func _clear_confirmed_history(scope: String) -> Error:
 	if _history == null or not _replies.is_empty():
 		return ERR_BUSY
-	var confirmed: Array[String] = []
-	for message in _messages:
-		var completed: bool = message.get("status") in ["sent", "received"] and message.get("stream_complete", true)
-		if message.get("id_source") == "server" or completed:
-			confirmed.append(str(message.id))
+	var confirmed := _timeline.confirmed_ids()
 	var result := await _history.clear_history_async(scope)
 	if result != OK:
 		return result
-	for id in confirmed:
-		_by_id.erase(id)
-	_messages = _messages.filter(func(message: Dictionary) -> bool: return _by_id.has(str(message.id)))
-	message_changed.emit()
+	_timeline.remove_messages(confirmed)
 	return OK
 
 
@@ -536,23 +520,16 @@ func retry_message_async(id: String) -> bool:
 
 ## 删除本地失败记录；服务器确认过的历史不允许从这里删除。
 func delete_message_async(id: String) -> bool:
-	if not _by_id.has(id) or str(_by_id[id].get("id_source", "")) != "local":
+	if not _timeline.is_local(id):
 		return false
 	if _persistence != null:
 		var generation := _session_generation
 		var deleted: Dictionary = await _persistence.delete_local_async(id)
-		if generation != _session_generation or not _by_id.has(id):
+		if generation != _session_generation or not _timeline.is_local(id):
 			return false
 		if not bool(deleted.get("ok", false)):
 			return false
-	_by_id.erase(id)
-	_delivery.remove_message(id)
-	for index in range(_messages.size() - 1, -1, -1):
-		if str(_messages[index].get("id", "")) == id:
-			_messages.remove_at(index)
-			break
-	message_changed.emit()
-	return true
+	return _timeline.remove_message(id)
 
 
 func get_reading_state() -> Dictionary:
@@ -587,7 +564,7 @@ func report_visible_messages(ids: Array[String], is_foreground: bool) -> void:
 
 
 func request_message_image(id: String, should_retry: bool = false) -> void:
-	var message: Dictionary = _by_id.get(id, {})
+	var message: Dictionary = _timeline.get_message(id)
 	if _images == null or message.get("type") != "image":
 		return
 	if str(message.get("id_source", "server")) == "local":
@@ -612,13 +589,13 @@ func _pending_image(id: String) -> String:
 
 
 func preview_message_image(id: String) -> Texture2D:
-	if _images == null or _by_id.get(id, {}).get("type") != "image":
+	if _images == null or _timeline.get_message(id).get("type") != "image":
 		return null
 	return _images.preview(id, _pending_image(id))
 
 
 func preview_message_visual(id: String) -> Variant:
-	if _images == null or _by_id.get(id, {}).get("type") != "image":
+	if _images == null or _timeline.get_message(id).get("type") != "image":
 		return null
 	return _images.preview_visual(id, _pending_image(id))
 
@@ -646,7 +623,7 @@ func _queue_or_send(message: Dictionary, event_type: String, payload: Dictionary
 	var entry := {"event": event_type, "payload": payload.duplicate(true)}
 	_delivery.queue_pending(str(message.get("id", "")), entry)
 	var accepted := _accept_local(message)
-	_delivery.persist_and_deliver_async(message, entry)
+	_delivery.persist_and_deliver_async(accepted, entry)
 	return accepted
 
 
@@ -655,7 +632,7 @@ func _send_now(message: Dictionary, event_type: String, payload: Dictionary) -> 
 	_delivery.set_outgoing_entry(str(message.get("id", "")), entry)
 	var accepted := _accept_local(message)
 	# 先落本地尾部，提交成功后才允许网络发送。
-	_delivery.persist_and_deliver_async(message, entry)
+	_delivery.persist_and_deliver_async(accepted, entry)
 	return accepted
 
 
@@ -664,8 +641,8 @@ func _send_now(message: Dictionary, event_type: String, payload: Dictionary) -> 
 
 func _accept_local(message: Dictionary) -> String:
 	var id := str(message.get("id", ""))
-	_messages.append(message)
-	_by_id[id] = message
+	if not _timeline.append_local(message):
+		return ""
 	_logger.record_as("business", "message_queued", {"reply_id": id, "phase": "queued", "code": CODE_OK})
 	var raw_text: Variant = message.get("text", "")
 	(
@@ -684,7 +661,6 @@ func _accept_local(message: Dictionary) -> String:
 			}
 		)
 	)
-	message_changed.emit()
 	return id
 
 
@@ -714,11 +690,8 @@ func _on_avatar_source_changed(side: String, texture: Texture2D) -> void:
 # 下次登录由历史库恢复为“发送失败”，而不是永远显示 waiting_history。
 func _fail_pending_history() -> void:
 	for id in _delivery.get_pending_ids():
-		if not _by_id.has(id):
-			continue
-		DeliveryState.new(DeliveryState.FAILED, CODE_SEND_CANCELLED).write_to(_by_id[id])
 		_delivery.erase_pending(id)
-		_persist_status(id)
+		_delivery.mark_failed_async(id, CODE_SEND_CANCELLED)
 
 
 func _on_transport_state_changed(connection: Dictionary) -> void:
@@ -744,11 +717,11 @@ func _on_transport_state_changed(connection: Dictionary) -> void:
 		_connection_generation += 1
 		for id in _replies:
 			_finished[id] = true
-			if _history != null and not _by_id.has(id):
+			if _history != null and not _timeline.has_message(id):
 				_history.revisit_unshown(int(_replies[id].get("skipped_index", -1)))
 		_replies.clear()
 		_interrupted_before_tail.clear()
-		_deferred_committed.clear()
+		_timeline.clear_deferred()
 		_media.reset()
 	else:
 		if _history != null and not was_ready:
@@ -776,57 +749,21 @@ func _receive_committed_async(payload: Dictionary) -> void:
 
 func _dispatch_committed_item(item: Dictionary) -> void:
 	var uuid := str(item.get("uuid", ""))
-	if _replies.has(uuid):
-		var reply: Dictionary = _replies[uuid]
-		if not bool(reply.get("display", true)):
-			return
-		if not bool(reply.get("presented", false)):
-			reply["committed"] = item.duplicate(true)
-			return
-	# assistant 的 committed 只进历史缓存，不能越过逐句展示门控；
-	# 用户消息没有 agent_message 回放，必须在本地回显被对账删除后立刻补上正式行。
-	if _by_id.has(uuid) or str(item.get("source", "")) == "user":
-		_merge_committed_item(item)
-	else:
-		_remember_committed(item)
-
-
-func _remember_committed(item: Dictionary) -> void:
-	var uuid := str(item.get("uuid", ""))
-	if uuid.is_empty():
+	if _replies.has(uuid) and not _replies[uuid].get("display", true):
 		return
-	if _deferred_committed.size() >= 64:
-		_deferred_committed.erase(_deferred_committed.keys()[0])
-	_deferred_committed[uuid] = item.duplicate(true)
-
-
-func _merge_committed_item(item: Dictionary) -> void:
-	var confirmed := ChatMessage.from_history(item)
-	var uuid := confirmed.identity.id
-	if uuid.is_empty() or confirmed.server_index < 0:
-		return
-	var message: Dictionary = _by_id.get(uuid, {})
-	if message.is_empty():
-		message = confirmed.to_dict()
-		_by_id[uuid] = message
-		_messages.append(message)
-	else:
-		confirmed.merge_into(message, false)
-	if _history != null:
-		_history.mark_presented(confirmed.server_index)
-	message_changed.emit()
+	_timeline.apply_committed(item, _is_awaiting_presentation(uuid))
 
 
 func _processing_failed(payload: Dictionary) -> void:
 	var uuid := str(payload.get("message_uuid", ""))
 	var request_id := str(payload.get("client_request_id", ""))
-	for id in _by_id:
-		var message: Dictionary = _by_id[id]
-		var identity := MessageIdentity.from_dict(message)
-		if identity.is_local() and identity.matches(uuid, request_id):
-			_delivery.mark_failed_async(message, str(payload.get("code", CODE_PROCESSING_FAILED)))
-			return
-	_on_system_error_reported(str(payload.get("code", CODE_PROCESSING_FAILED)))
+	var id := _timeline.local_id_for(uuid, request_id)
+	var code := str(payload.get("code", CODE_PROCESSING_FAILED))
+	if id.is_empty():
+		_on_system_error_reported(code)
+		return
+	_timeline.processing_failed(id, code)
+	_delivery.persist_state_async(id)
 
 
 func _on_system_error_reported(code: String, reply_id: String = "", detail: String = "") -> void:
@@ -948,7 +885,6 @@ func _present_replies() -> void:
 		var reply: Dictionary = _replies[id]
 		if _present_message(id, reply) and not bool(reply.get("presented", false)):
 			reply["presented"] = true
-			_merge_pending_committed(reply)
 		if not reply.get("expression", "").is_empty():
 			var expression := str(reply.get("expression", ""))
 			expression_requested.emit(expression)
@@ -974,33 +910,8 @@ func _present_replies() -> void:
 func _present_message(id: String, reply: Dictionary) -> bool:
 	if not reply.get("display", true) or reply.get("text", "").is_empty():
 		return false
-	var message: Dictionary = _upsert_reply_message(id, reply)
-	if _deferred_committed.has(id):
-		var item: Dictionary = _deferred_committed[id]
-		_deferred_committed.erase(id)
-		_merge_committed_item(item)
-	_save_reply(message, reply)
-	message_changed.emit()
+	_save_reply(_timeline.upsert_reply(id, reply), reply)
 	return true
-
-
-func _merge_pending_committed(reply: Dictionary) -> void:
-	var item: Variant = reply.get("committed")
-	if not item is Dictionary:
-		return
-	reply.erase("committed")
-	_merge_committed_item(item)
-
-
-func _upsert_reply_message(id: String, reply: Dictionary) -> Dictionary:
-	var existing: Dictionary = _by_id.get(id, {})
-	var message := ChatMessage.from_reply(id, reply, existing).to_dict()
-	if existing.is_empty():
-		_by_id[id] = message
-		_messages.append(message)
-		return message
-	existing.merge(message, true)
-	return existing
 
 
 # 流式正文最多每 500 毫秒落一次；结束包立即落；临时消息从不落。
@@ -1011,7 +922,7 @@ func _save_reply(message: Dictionary, reply: Dictionary) -> void:
 	if not message.get("stream_complete", true) and now - int(reply.get("saved_ms", 0)) < STREAM_SAVE_MS:
 		return
 	reply["saved_ms"] = now
-	_persistence.save_live(message.duplicate(true))
+	_persistence.save_live(message)
 
 
 func _report_reply_audio_error(id: String, reply: Dictionary) -> void:
@@ -1033,21 +944,15 @@ func _on_history_send_boundary_released() -> void:
 
 
 func _on_history_local_history_loaded(messages: Array[Dictionary]) -> void:
-	var next_messages: Array[Dictionary] = []
-	var next_by_id: Dictionary[String, Dictionary] = {}
-	_merge_history_page(messages, next_messages, next_by_id)
-	_append_local_tail(next_messages, next_by_id)
-	_messages = next_messages
-	_by_id = next_by_id
+	_timeline.restore_local(_visible_history(messages))
 	_adopt_restored_local(messages)
-	message_changed.emit()
 
 
 # 重启后恢复本地尾部的发送意图：pending 与 waiting_history 继续等待 boundary，
 # failed 保留原状态供用户手动重试；sending 已由存储层转成 failed。
 func _adopt_restored_local(messages: Array[Dictionary]) -> void:
 	for message in messages:
-		if str(message.get("id_source", "")) != "local":
+		if not _timeline.is_local(str(message.get("id", ""))):
 			continue
 		var payload: Variant = message.get("payload", {})
 		if not payload is Dictionary or not payload.has("event"):
@@ -1058,91 +963,23 @@ func _adopt_restored_local(messages: Array[Dictionary]) -> void:
 			_delivery.queue_pending(id, payload, true)
 
 
-func _merge_history_page(
-	messages: Array[Dictionary], next_messages: Array[Dictionary], next_by_id: Dictionary[String, Dictionary]
-) -> void:
-	for message in messages:
-		var id := str(message.get("id", ""))
-		if id.is_empty() or next_by_id.has(id):
-			continue
-		if _is_awaiting_presentation(id):
-			continue
-		if _by_id.has(id):
-			var existing: Dictionary = _by_id[id]
-			ChatMessage.from_dict(message).merge_into(existing)
-			next_messages.append(existing)
-			next_by_id[id] = existing
-		else:
-			next_messages.append(message)
-			next_by_id[id] = message
-
-
-func _append_local_tail(next_messages: Array[Dictionary], next_by_id: Dictionary[String, Dictionary]) -> void:
-	# 缓存窗口之外的本地消息保留在末尾，维持用户看到的时间顺序。
-	for message in _messages:
-		var id := str(message.get("id", ""))
-		if id.is_empty() or next_by_id.has(id):
-			continue
-		if str(message.get("id_source", "")) != "local" and not _delivery.has_pending(id):
-			continue
-		next_messages.append(message)
-		next_by_id[id] = message
-
-
-func _persist_status(id: String) -> void:
-	if not _by_id.has(id):
-		return
-	_delivery.persist_state_async(_by_id[id])
-
-
 func _on_history_older_page_received(messages: Array[Dictionary]) -> void:
-	var prepend: Array[Dictionary] = []
-	for message in messages:
-		if _is_awaiting_presentation(str(message.get("id", ""))):
-			continue
-		if _by_id.has(message.get("id", "")):
-			# 历史以 UUID 为唯一身份，不做文本/时间匹配；搬入历史位置时保留实时内容。
-			var existing: Dictionary = _by_id[str(message.get("id", ""))]
-			ChatMessage.from_dict(message).merge_into(existing)
-			_messages.erase(existing)
-			prepend.append(existing)
-		else:
-			_by_id[str(message.get("id", ""))] = message
-			prepend.append(message)
-	_messages = prepend + _messages
-	message_changed.emit()
+	_timeline.merge_history_page(_visible_history(messages), true)
 
 
-# 首屏最新页并入缓存窗口：库里的 timeline_order 已经是权威顺序，已存在的 UUID
-# 原位合并历史信息，未知行贴到页内下一个锚点之前。整页前插会把更新的本地发送记录和
-# 后续回复挤到这一页之前，重启后看起来就像旧消息一直停在最新位置。
 func _on_history_page_received(messages: Array[Dictionary]) -> void:
-	var pending: Array[Dictionary] = []
+	_timeline.merge_history_page(_visible_history(messages))
+
+
+func _visible_history(messages: Array[Dictionary]) -> Array[Dictionary]:
+	var visible: Array[Dictionary] = []
 	for message in messages:
-		if not _by_id.has(message.get("id", "")):
-			# 正在等待逐句展示的实时回复由 _present_replies 负责上屏，
-			# 历史页此时整批插入会让多条气泡同时出现。
-			if _is_awaiting_presentation(str(message.get("id", ""))):
-				_replies[message.id]["skipped_index"] = int(message.get("index", -1))
-				continue
-			pending.append(message)
-			continue
-		var existing: Dictionary = _by_id[str(message.get("id", ""))]
-		ChatMessage.from_dict(message).merge_into(existing)
-		_insert_pending(pending, _message_index(str(message.get("id", ""))))
-		pending.clear()
-	if not pending.is_empty():
-		_insert_pending(pending, _latest_tail(int(pending.back().get("index", -1))))
-	message_changed.emit()
-
-
-# 页内未知的连续一段贴在下一个已知锚点之前；没有后续锚点时落到窗口尾部。
-func _insert_pending(pending: Array[Dictionary], index: int) -> void:
-	var cursor := maxi(index, 0)
-	for message in pending:
-		_by_id[str(message.get("id", ""))] = message
-		_messages.insert(cursor, message)
-		cursor += 1
+		var id := str(message.get("id", ""))
+		if _is_awaiting_presentation(id):
+			_replies[id]["skipped_index"] = int(message.get("index", -1))
+		else:
+			visible.append(message)
+	return visible
 
 
 func _is_awaiting_presentation(id: String) -> bool:
@@ -1151,48 +988,13 @@ func _is_awaiting_presentation(id: String) -> bool:
 	return not bool(_replies[id].get("presented", false))
 
 
-# 固定摘要上界之后到达的实时消息也能作为锚点，补取的消息应排在这些新消息之前。
-func _latest_tail(last_index: int) -> int:
-	var has_server := false
-	for i in _messages.size():
-		var message := _messages[i]
-		if str(message.get("id_source", "server")) == "local":
-			continue
-		has_server = true
-		if last_index >= 0 and int(message.get("index", -1)) > last_index:
-			return i
-	return _messages.size() if has_server else 0
-
-
 func _on_history_delivery_reconciled(ids: Array[String]) -> void:
-	if ids.is_empty():
-		return
-	var has_removed := false
-	for index in range(_messages.size() - 1, -1, -1):
-		var message: Dictionary = _messages[index]
-		var id := str(message.get("id", ""))
-		if not ids.has(id):
-			continue
-		if str(message.get("id_source", "")) != "local":
-			continue
-		_by_id.erase(id)
-		_delivery.remove_message(id)
-		_messages.remove_at(index)
-		has_removed = true
-	if has_removed:
-		message_changed.emit()
-
-
-func _message_index(id: String) -> int:
-	for index in _messages.size():
-		if str(_messages[index].get("id", "")) == id:
-			return index
-	return -1
+	_timeline.remove_messages(ids, true)
 
 
 func _update_reading() -> void:
 	if _reading != null:
-		_reading.update_messages(_messages, get_history_state())
+		_reading.update_messages(_timeline.get_messages_view(), get_history_state())
 
 
 func _model_types() -> Array[String]:
@@ -1280,7 +1082,11 @@ func _attachment_error_detail(code: String) -> String:
 
 
 func _bind_delivery() -> void:
-	_delivery.delivery_state_changed.connect(func() -> void: message_changed.emit())
+	_timeline.timeline_changed.connect(message_changed.emit)
+	_timeline.message_removed.connect(_delivery.remove_message)
+	_delivery.status_reported.connect(_timeline.apply_delivery_status)
+	_delivery.receipt_reported.connect(_timeline.apply_receipt)
+	_delivery.retry_requested.connect(_timeline.begin_retry)
 	_delivery.system_error_reported.connect(_on_system_error_reported)
 
 
@@ -1300,7 +1106,7 @@ func _bind_media() -> void:
 	_media.playback_finished.connect(_on_media_playback_finished)
 	_media.message_audio_changed.connect(
 		func(id: String, state: Dictionary) -> void:
-			if _by_id.has(id):
+			if _timeline.has_message(id):
 				message_audio_changed.emit(id, state)
 	)
 	_media.mouth_changed.connect(func(value: float) -> void: mouth_changed.emit(value))
@@ -1332,6 +1138,7 @@ func _bind_transport() -> void:
 func _bind_history() -> void:
 	if _history == null:
 		return
+	_timeline.committed_presented.connect(_history.mark_presented)
 	_history.page_received.connect(_on_history_page_received)
 	_history.older_page_received.connect(_on_history_older_page_received)
 	_history.local_history_loaded.connect(_on_history_local_history_loaded)

@@ -1,6 +1,8 @@
 extends RefCounted
 ## 本地提交、历史边界与可靠传输之间的协调；发送队列仍由 transport 持有。
-signal delivery_state_changed
+signal status_reported(id: String, state: DeliveryState)
+signal receipt_reported(id: String, receipt: Dictionary)
+signal retry_requested(id: String, waiting: bool)
 signal system_error_reported(code: String, id: String, detail: String)
 
 const ModuleLogger = preload("res://src/logging/module_logger.gd")
@@ -11,7 +13,6 @@ const ClientLog = preload("res://src/logging/client_log.gd")
 const Result = preload("res://src/domain/result.gd")
 const ChatMessage = preload("res://src/domain/chat_message.gd")
 const DeliveryState = preload("res://src/domain/delivery_state.gd")
-const MessageIdentity = preload("res://src/domain/message_identity.gd")
 const STATUS_PENDING := DeliveryState.PENDING
 const STATUS_SENDING := DeliveryState.SENDING
 const STATUS_SENT := DeliveryState.SENT
@@ -29,7 +30,7 @@ var _transport: Transport
 var _history: HistorySync
 var _persistence: MessagePersistence
 var _logger: ClientLog
-var _messages_by_id: Callable
+var _read_message: Callable
 var _connection_state: Callable
 var _model_types_provider: Callable
 var _is_waiting_history := false
@@ -39,9 +40,6 @@ var _outgoing: Dictionary[String, Dictionary] = {}
 var _delivering: Dictionary[String, bool] = {}
 var _wire_ids: Dictionary[String, String] = {}
 var _session_epoch := 0
-var _by_id: Dictionary:
-	get:
-		return _messages_by_id.call()
 var _state: Dictionary:
 	get:
 		return _connection_state.call()
@@ -52,7 +50,7 @@ func _init(
 	history: HistorySync,
 	persistence: MessagePersistence,
 	logger: ClientLog,
-	messages_by_id: Callable,
+	read_message: Callable,
 	connection_state: Callable,
 	model_types: Callable
 ) -> void:
@@ -60,7 +58,7 @@ func _init(
 	_history = history
 	_persistence = persistence
 	_logger = logger
-	_messages_by_id = messages_by_id
+	_read_message = read_message
 	_connection_state = connection_state
 	_model_types_provider = model_types
 
@@ -177,39 +175,34 @@ func add_history_epoch(payload: Dictionary) -> void:
 		payload["history_epoch"] = epoch
 
 
-func persist_and_deliver_async(message: Dictionary, entry: Dictionary) -> void:
-	var id := str(message.get("id", ""))
+func persist_and_deliver_async(id: String, entry: Dictionary) -> void:
 	var epoch := _session_epoch
 	if not _is_current(epoch, id):
 		return
 	if _persistence != null:
-		var saved: Dictionary = await _persistence.save_local_async(message.duplicate(true), entry)
+		var saved: Dictionary = await _persistence.save_local_async(_message(id), entry)
 		if not _is_current(epoch, id):
 			return
 		if not bool(saved.get("ok", false)):
 			_pending_history.erase(id)
 			_committed_local.erase(id)
-			await mark_failed_async(message, CODE_CACHE_WRITE_FAILED)
+			await mark_failed_async(id, CODE_CACHE_WRITE_FAILED)
 			return
-	if not _by_id.has(id) or str(message.get("status", "")) == STATUS_FAILED:
+	if not _can_send(id):
 		return
 	_committed_local[id] = true
 	if _is_waiting_history or str(_state.get("phase", "")) != PHASE_READY:
 		_pending_history[id] = entry
-		if _is_waiting_history and str(message.get("status", "")) != STATUS_WAITING_HISTORY:
-			DeliveryState.queued(true).write_to(message)
-			delivery_state_changed.emit()
+		if _is_waiting_history:
+			status_reported.emit(id, DeliveryState.queued(true))
 		return
 	_committed_local.erase(id)
-	await deliver_async(message, entry)
+	await deliver_async(id, entry)
 
 
-func deliver_async(message: Dictionary, entry: Dictionary) -> void:
-	var id := str(message.get("id", ""))
+func deliver_async(id: String, entry: Dictionary) -> void:
 	var epoch := _session_epoch
-	if str(message.get("status", "")) in [STATUS_SENDING, STATUS_SENT] or _delivering.has(id):
-		return
-	if not _by_id.has(id):
+	if _delivering.has(id) or not _can_send(id):
 		return
 	if _is_waiting_history or str(_state.get("phase", "")) != PHASE_READY:
 		_pending_history[id] = entry
@@ -231,24 +224,21 @@ func deliver_async(message: Dictionary, entry: Dictionary) -> void:
 				% [str(entry.get("event", "")), str(_transport.get_state().get("code", ""))]
 			)
 		)
-		await mark_failed_async(message, CODE_SEND_REJECTED)
+		await mark_failed_async(id, CODE_SEND_REJECTED)
 		return
-	_wire_ids[wire] = id
-	DeliveryState.new(STATUS_SENDING).write_to(message)
-	_outgoing[id] = entry
-	_delivering.erase(id)
-	var persisted: Dictionary = await persist_state_async(message, {"attempts_delta": 1})
 	if not _is_current(epoch, id):
 		return
-	if not persisted.get("ok", false):
-		# 帧已经交给传输层，不能让库里的 pending 在重启后再次自动发送。
-		DeliveryState.new(DeliveryState.UNCERTAIN).write_to(message)
-		delivery_state_changed.emit()
-		if not _is_current(epoch, id):
-			return
-		await persist_state_async(message)
+	_wire_ids[wire] = id
+	_outgoing[id] = entry
+	_delivering.erase(id)
+	status_reported.emit(id, DeliveryState.new(STATUS_SENDING))
+	if not _is_current(epoch, id):
 		return
-	delivery_state_changed.emit()
+	var persisted := await persist_state_async(id, {"attempts_delta": 1})
+	if persisted.get("ok", false) or not _is_current(epoch, id):
+		return
+	if _message(id).get("status") == STATUS_SENDING:
+		await mark_failed_async(id, CODE_DELIVERY_UNCERTAIN)
 
 
 func on_transport_delivery_changed_async(wire_id: String, status: String, code: String) -> void:
@@ -266,33 +256,24 @@ func on_transport_delivery_changed_async(wire_id: String, status: String, code: 
 		}
 	)
 	_resync_stale_history(next.code)
-	if not _by_id.has(id):
+	if not _is_current(epoch, id):
 		return
-	next.write_to(_by_id[id])
 	if next.status == STATUS_SENT:
 		_outgoing.erase(id)
 	_committed_local.erase(id)
-	await persist_state_async(_by_id[id])
-	if epoch != _session_epoch or not _by_id.has(id):
-		return
-	delivery_state_changed.emit()
+	status_reported.emit(id, next)
+	if _is_current(epoch, id):
+		await persist_state_async(id)
 
 
 func on_transport_receipt_received_async(wire_id: String, receipt: Dictionary) -> void:
 	var epoch := _session_epoch
 	var id := str(_wire_ids.get(wire_id, receipt.get("client_request_id", "")))
-	if id.is_empty() or not _by_id.has(id):
+	if id.is_empty() or not _is_current(epoch, id):
 		return
-	var message: Dictionary = _by_id[id]
-	var identity := MessageIdentity.from_dict(message)
-	identity.apply_receipt(receipt)
-	message.merge(identity.to_dict(), true)
-	message["server_index"] = int(receipt.get("index", -1))
-	message["history_epoch"] = str(receipt.get("history_epoch", ""))
-	await persist_state_async(message)
-	if epoch != _session_epoch or not _by_id.has(id):
-		return
-	delivery_state_changed.emit()
+	receipt_reported.emit(id, receipt)
+	if _is_current(epoch, id):
+		await persist_state_async(id)
 
 
 func release_pending_sends_async() -> void:
@@ -303,23 +284,22 @@ func release_pending_sends_async() -> void:
 	_pending_history.clear()
 	for id in queued:
 		# local_history_loaded 可能已经用历史窗口替换了视图；缺失条目不能按下标访问。
-		if not _by_id.has(id):
+		if not _is_current(epoch, id):
 			_committed_local.erase(id)
 			continue
 		# save_local 尚未提交：保存协程会在成功后看到 boundary 已释放并自行发送。
 		if _persistence != null and not _committed_local.has(id):
 			continue
 		_committed_local.erase(id)
-		await deliver_async(_by_id[id], queued[id])
+		await deliver_async(id, queued[id])
 		if epoch != _session_epoch:
 			return
-	delivery_state_changed.emit()
 
 
-func persist_state_async(message: Dictionary, patch: Dictionary = {}) -> Dictionary:
+func persist_state_async(id: String, patch: Dictionary = {}) -> Dictionary:
 	if _persistence == null:
 		return Result.ok()
-	var model := ChatMessage.from_dict(message)
+	var model := ChatMessage.from_dict(_message(id))
 	var next := model.to_local_patch()
 	next.merge(patch.duplicate(true))
 	var epoch := _session_epoch
@@ -327,30 +307,23 @@ func persist_state_async(message: Dictionary, patch: Dictionary = {}) -> Diction
 	return result if epoch == _session_epoch else Result.fail(CODE_CANCELLED)
 
 
-func save_intent_async(message: Dictionary, entry: Dictionary) -> Dictionary:
+func save_intent_async(id: String, entry: Dictionary) -> Dictionary:
 	if _persistence == null:
 		return Result.ok()
 	var epoch := _session_epoch
-	var result := await _persistence.save_local_async(message.duplicate(true), entry)
+	var result := await _persistence.save_local_async(_message(id), entry)
 	return result if epoch == _session_epoch else Result.fail(CODE_CANCELLED)
 
 
-func mark_failed_async(message: Dictionary, code: String) -> void:
+func mark_failed_async(id: String, code: String) -> void:
 	var epoch := _session_epoch
-	var id := str(message.get("id", ""))
-	DeliveryState.new(STATUS_FAILED, code).write_to(message)
-	delivery_state_changed.emit()
-	if not _is_current(epoch, id):
-		return
-	await persist_state_async(message)
-	if epoch != _session_epoch or not _by_id.has(id):
-		return
+	status_reported.emit(id, DeliveryState.new(STATUS_FAILED, code))
+	if _is_current(epoch, id):
+		await persist_state_async(id)
 
 
 func retry_message_async(id: String) -> bool:
-	if not _by_id.has(id):
-		return false
-	var message: Dictionary = _by_id[id]
+	var message := _message(id)
 	var epoch := _session_epoch
 	if not ChatMessage.from_dict(message).can_retry():
 		return false
@@ -358,33 +331,40 @@ func retry_message_async(id: String) -> bool:
 	if not entry.has("event"):
 		return false
 	_outgoing[id] = entry
-	DeliveryState.queued(_is_waiting_history).write_to(message)
 	if _is_waiting_history:
 		_pending_history[id] = entry
-	delivery_state_changed.emit()
-	if not _is_current(epoch, id):
+	retry_requested.emit(id, _is_waiting_history)
+	if epoch != _session_epoch or not _can_send(id):
 		return false
-	var saved := await save_intent_async(message, entry)
-	if not _is_current(epoch, id):
+	var saved := await save_intent_async(id, entry)
+	if epoch != _session_epoch or not _can_send(id):
 		return false
 	if not bool(saved.get("ok", false)):
 		_pending_history.erase(id)
 		_committed_local.erase(id)
-		await mark_failed_async(message, str(saved.get("code", CODE_CACHE_WRITE_FAILED)))
+		await mark_failed_async(id, str(saved.get("code", CODE_CACHE_WRITE_FAILED)))
 		return false
 	if _is_waiting_history:
 		_committed_local[id] = true
-		delivery_state_changed.emit()
 		return true
 	# boundary 在写库期间释放时由本协程补发，未提交记录不会被 release 提前发送。
 	_pending_history.erase(id)
 	_committed_local.erase(id)
-	await deliver_async(message, entry)
+	await deliver_async(id, entry)
 	return _is_current(epoch, id)
 
 
 func _is_current(epoch: int, id: String) -> bool:
-	return epoch == _session_epoch and _by_id.has(id)
+	return epoch == _session_epoch and _message(id).get("id_source") == "local"
+
+
+func _message(id: String) -> Dictionary:
+	return _read_message.call(id)
+
+
+func _can_send(id: String) -> bool:
+	var message := _message(id)
+	return message.get("id_source") == "local" and message.get("status") in [STATUS_PENDING, STATUS_WAITING_HISTORY]
 
 
 func _model_types() -> Array[String]:
