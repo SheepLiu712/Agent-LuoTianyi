@@ -191,6 +191,24 @@ func has_message(id: String) -> bool:
 	return _indices.has(id)
 
 
+func is_empty() -> bool:
+	return _messages.is_empty()
+
+
+## 会话只在 status/code 变化时传入新行。失败提示换行或按钮显隐由原有测高回调处理。
+func update_delivery(message: Dictionary) -> bool:
+	var id := str(message.get(ANCHOR_ID, ""))
+	var index: int = _indices.get(id, -1)
+	if index < 0:
+		return false
+	# 屏外行沿用当前偏移，重新进入渲染窗口时由 _create_bubble 触发测量。
+	_messages[index] = message
+	if _nodes.has(id):
+		_capture_anchor_now()
+		_nodes[id].update_delivery(message)
+	return true
+
+
 func is_at_latest() -> bool:
 	if _messages.is_empty() or size.y <= 0.0:
 		return true

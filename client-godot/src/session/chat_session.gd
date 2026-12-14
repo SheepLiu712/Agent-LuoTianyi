@@ -5,6 +5,8 @@ signal message_audio_changed(id: String, state: Dictionary)
 signal message_image_changed(id: String, state: Dictionary)
 signal user_audio_changed(id: String, state: Dictionary)
 signal message_changed
+signal messages_invalidated
+signal message_delivery_changed(message: Dictionary)
 signal state_changed(state: Dictionary)
 signal expression_requested(command: String)
 signal mouth_changed(value: float)
@@ -42,8 +44,15 @@ const CODE_SAVE_FAILED := "SAVE_FAILED"
 const CODE_SEND_REJECTED := MessageDelivery.CODE_SEND_REJECTED
 const CODE_STORAGE_UNAVAILABLE := "STORAGE_UNAVAILABLE"
 const PHASE_IDLE := "idle"
+const PHASE_CONNECTING := "connecting"
+const PHASE_AUTHENTICATING := "authenticating"
+const PHASE_INITIALIZING := "initializing"
+const PHASE_RECONNECTING := "reconnecting"
 const PHASE_READY := "ready"
 const PHASE_AUTH_REJECTED := "auth_rejected"
+const CONNECTING_PHASES: Array[String] = [
+	PHASE_CONNECTING, PHASE_AUTHENTICATING, PHASE_INITIALIZING, PHASE_RECONNECTING,
+]
 
 const MAX_TYPING_LENGTH := 4096
 const TOUCH_INTERVAL_MS := 1000
@@ -55,6 +64,7 @@ var _media: ReplyAudio
 var _user_audio: UserAudioPlayer
 var _logger: ClientLog
 var _timeline: MessageTimeline = MessageTimeline.new()
+var _needs_message_snapshot := false
 var _reply_coordinator: ReplyCoordinator
 var _state: Dictionary = _initial_state()
 var _session_generation := 0
@@ -104,7 +114,6 @@ func _init(
 	_bind_transport()
 	_bind_history()
 	_images.history_image_state_changed.connect(message_image_changed.emit)
-	message_changed.connect(_update_reading)
 
 func _exit_tree() -> void:
 	stop()
@@ -181,15 +190,19 @@ func set_typing(is_active: bool, text_length: int = 0) -> Error:
 	var id: String = _transport.send_event("user_typing", {"text_length": length}, false)
 	return OK if not id.is_empty() else ERR_UNAVAILABLE
 
+## 连接建立期间允许进入可靠队列，ready 后由投递层放行。
+static func can_send_in_phase(phase: String) -> bool:
+	return phase == PHASE_READY or phase in CONNECTING_PHASES
+
 func send_text(text: String) -> String:
-	if text.strip_edges().is_empty() or _state.get("phase", "") in [PHASE_IDLE, PHASE_AUTH_REJECTED]:
+	if text.strip_edges().is_empty() or not can_send_in_phase(_state.get("phase", "")):
 		return ""
 	# 正在输入仅为提示状态，发送失败不影响消息发送主链路。
 	var _typing_err: Error = set_typing(false)
 	return _delivery.send_text(text)
 
 func send_image(bytes: PackedByteArray, mime: String) -> String:
-	if _state.get("phase", "") in [PHASE_IDLE, PHASE_AUTH_REJECTED]:
+	if not can_send_in_phase(_state.get("phase", "")):
 		return ""
 	var id := _delivery.send_image(bytes, mime)
 	if not id.is_empty() and _state.code in [CODE_INVALID_IMAGE, CODE_IMAGE_FORMAT, CODE_IMAGE_DIMENSIONS,
@@ -558,8 +571,30 @@ func _update_reading() -> void:
 	if _reading != null:
 		_reading.update_messages(_timeline.get_messages_view(), get_history_state())
 
+func _invalidate_messages() -> void:
+	_needs_message_snapshot = true
+
+func _on_message_updated(id: String, fields: Array[String]) -> void:
+	for field in fields:
+		if field not in ["status", "code"]:
+			_invalidate_messages()
+			return
+	message_delivery_changed.emit(_timeline.get_message_view(id))
+
+func _on_timeline_changed() -> void:
+	# 整页合并完成后再读取顺序。单纯投递变化不会改变阅读锚点或已读资格。
+	if _needs_message_snapshot:
+		_needs_message_snapshot = false
+		_update_reading()
+		messages_invalidated.emit()
+	message_changed.emit()
+
 func _bind_delivery() -> void:
-	_timeline.timeline_changed.connect(message_changed.emit)
+	_timeline.message_added.connect(_invalidate_messages.unbind(1))
+	_timeline.message_removed.connect(_invalidate_messages.unbind(1))
+	_timeline.timeline_reset.connect(_invalidate_messages)
+	_timeline.message_updated.connect(_on_message_updated)
+	_timeline.timeline_changed.connect(_on_timeline_changed)
 	_timeline.message_removed.connect(_delivery.remove_message)
 	_delivery.local_queued.connect(_timeline.append_local)
 	_delivery.image_queued.connect(_images.store_local)

@@ -243,6 +243,12 @@ func update_message(message: Dictionary) -> void:
 		_text.text = text
 		_queue_layout()
 	_sync_user_audio_media(message)
+	update_delivery(message)
+
+
+func update_delivery(message: Dictionary) -> void:
+	if _is_system_message:
+		return
 	var has_failed := _is_own and str(message.get("status", "")) == MessageDelivery.STATUS_FAILED
 	_caption.text = _failure_text(message) if has_failed else ""
 	_caption.visible = has_failed

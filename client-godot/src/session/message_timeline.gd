@@ -33,6 +33,13 @@ func get_message(id: String) -> Dictionary:
 	return _by_id.get(id, {}).duplicate(true)
 
 
+func get_message_view(id: String) -> Dictionary:
+	var row: Dictionary = _by_id.get(id, {})
+	if not row.is_read_only():
+		_freeze(row)
+	return row
+
+
 func get_messages() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for id in _order:
@@ -44,10 +51,7 @@ func get_messages() -> Array[Dictionary]:
 func get_messages_view() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for id in _order:
-		var row := _by_id[id]
-		if not row.is_read_only():
-			_freeze(row)
-		result.append(row)
+		result.append(get_message_view(id))
 	return result
 
 
@@ -303,10 +307,11 @@ func merge_history_page(messages: Array[Dictionary], older: bool = false) -> voi
 			_index_local(_by_id[id])
 			added.append(id)
 		_deferred_committed.erase(id)
+	var reordered := false
 	if older:
 		var rest: Array[String] = _order.filter(func(id: String) -> bool: return not page.has(id))
 		var next_order := page + rest
-		changed = changed or _order != next_order
+		reordered = _order != next_order
 		_order = next_order
 	else:
 		_insert_at_anchors(page, added)
@@ -314,7 +319,10 @@ func merge_history_page(messages: Array[Dictionary], older: bool = false) -> voi
 		message_added.emit(get_message(id))
 	if older and not added.is_empty():
 		history_prepended.emit(added.size())
-	if changed or not added.is_empty():
+	elif reordered:
+		# 重叠页可能只改变已有行的顺序，没有新增或字段更新。
+		timeline_reset.emit()
+	if changed or reordered or not added.is_empty():
 		timeline_changed.emit()
 
 
