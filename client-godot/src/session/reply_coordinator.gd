@@ -1,5 +1,5 @@
 extends RefCounted
-## 每句按 UUID 聚合，只有队首可以展示、触发表情和占用在线播放器。
+## 按 UUID 聚合实时回复，依次呈现正文、表情和音频，按尾包要求与播放结果结算回执。
 
 signal expression_requested(command: String)
 signal speaking_changed(is_playing: bool)

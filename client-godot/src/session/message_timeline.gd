@@ -1,5 +1,5 @@
 extends RefCounted
-## 当前窗口的顺序、消息和身份索引。公开查询和信号都只交出快照。
+## 独占当前窗口的消息、顺序和身份索引，合并历史、回执与实时回复。查询返回副本或只读视图。
 
 signal timeline_changed
 signal message_added(message: Dictionary)

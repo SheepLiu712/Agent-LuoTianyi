@@ -11,7 +11,7 @@ signal composer_height_changed(height: float)
 const PopupToggle = preload("res://src/ui/popup_toggle.gd")
 const ChatViewState = preload("res://src/ui/chat_view_state.gd")
 const ChatSession = preload("res://src/session/chat_session.gd")
-const MessageDelivery = preload("res://src/session/message_delivery.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const ReadingPositionStore = preload("res://src/storage/reading_position_store.gd")
 const FilePicker = preload("res://src/platform/file_picker.gd")
 const WindowSystem = preload("res://src/platform/window_system.gd")
@@ -1049,7 +1049,7 @@ func _announce_message_failures(messages: Array[Dictionary]) -> void:
 
 
 func _announce_message_failure(message: Dictionary) -> void:
-	if message.get("status", "") != MessageDelivery.STATUS_FAILED:
+	if message.get("status", "") != DeliveryState.FAILED:
 		return
 	var id := str(message.get("id", ""))
 	if id.is_empty() or _announced_messages.has(id):
@@ -1058,7 +1058,7 @@ func _announce_message_failure(message: Dictionary) -> void:
 	# 从本地库恢复的失败记录由气泡提示，不再每次启动弹阻塞框。
 	if bool(message.get("restored", false)):
 		return
-	if message.get("code", "") == MessageDelivery.CODE_DELIVERY_UNCERTAIN:
+	if message.get("code", "") == DeliveryState.CODE_UNCERTAIN:
 		ErrorDialog.present(self, "消息未确认送达，请刷新核实。")
 	else:
 		ErrorDialog.present(self, "发送失败")

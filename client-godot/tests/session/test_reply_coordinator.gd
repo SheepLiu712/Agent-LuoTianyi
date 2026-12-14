@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证实时回复逐句呈现、语音打断和尾包与播放结果的回执配对。
 
 const Coordinator = preload("res://src/session/reply_coordinator.gd")
 const Timeline = preload("res://src/session/message_timeline.gd")

@@ -12,7 +12,7 @@ const CHAT_AGENT_ICON := preload("res://assets/ui/tianyi_icon.png")
 const AUDIO_ROW_SCENE = preload("res://scenes/ui/chat/message_audio.tscn")
 const ImageEntry = preload("res://src/ui/image_entry.gd")
 const ImageSource = preload("res://src/storage/history_image_source.gd")
-const MessageDelivery = preload("res://src/session/message_delivery.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const MessageAudio = preload("res://src/ui/message_audio.gd")
 const UiStyleController = preload("res://src/application/ui_style_controller.gd")
 const AppearanceTheme = preload("res://src/ui/appearance_theme.gd")
@@ -137,11 +137,11 @@ func _exit_tree() -> void:
 # 失败提示必须区分「未发送」和「可能已发送」，后者不能诱导用户重复发送。
 static func _failure_text(message: Dictionary) -> String:
 	match str(message.get("code", "")):
-		MessageDelivery.CODE_DELIVERY_UNCERTAIN:
+		DeliveryState.CODE_UNCERTAIN:
 			return "发送结果未确认，可能已送达"
-		MessageDelivery.CODE_CACHE_WRITE_FAILED:
+		DeliveryState.CODE_CACHE_WRITE_FAILED:
 			return "本地保存失败，重启后可能丢失"
-		MessageDelivery.CODE_SEND_EXPIRED:
+		DeliveryState.CODE_SEND_EXPIRED:
 			return "排队超时，未发送"
 		_:
 			return "发送失败"
@@ -249,7 +249,7 @@ func update_message(message: Dictionary) -> void:
 func update_delivery(message: Dictionary) -> void:
 	if _is_system_message:
 		return
-	var has_failed := _is_own and str(message.get("status", "")) == MessageDelivery.STATUS_FAILED
+	var has_failed := _is_own and str(message.get("status", "")) == DeliveryState.FAILED
 	_caption.text = _failure_text(message) if has_failed else ""
 	_caption.visible = has_failed
 	_failure_actions.visible = has_failed

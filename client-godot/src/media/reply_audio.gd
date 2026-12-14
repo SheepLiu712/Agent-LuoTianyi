@@ -294,13 +294,6 @@ func set_playback_speed(speed: float) -> void:
 	_replay.set_playback_speed(speed)
 
 
-func pause_active_audio() -> void:
-	if _player.playing or not _active.is_empty():
-		stop_current()
-	if _replay.status == ReplayAudioPlayer.Status.PLAYING:
-		pause_replay()
-
-
 func stop_current() -> void:
 	if _streams.has(_active):
 		var item: StreamState = _streams[_active]

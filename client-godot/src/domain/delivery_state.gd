@@ -1,6 +1,6 @@
 extends RefCounted
 class_name DeliveryState
-## 传输层的 uncertain 在气泡和本地库中以 failed 加错误码表示，只允许手动重试。
+## 统一传输、持久化和气泡使用的投递状态与重试资格。uncertain 映射为带错误码的 failed。
 
 const PENDING := "pending"
 const WAITING_HISTORY := "waiting_history"
@@ -10,6 +10,8 @@ const FAILED := "failed"
 const UNCERTAIN := "uncertain"
 const RECEIVED := "received"
 const CODE_UNCERTAIN := "DELIVERY_UNCERTAIN"
+const CODE_CACHE_WRITE_FAILED := "CACHE_WRITE_FAILED"
+const CODE_SEND_EXPIRED := "SEND_EXPIRED"
 
 var status: String
 var code: String

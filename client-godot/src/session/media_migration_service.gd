@@ -1,5 +1,5 @@
 extends RefCounted
-## 媒体目录是全局偏好。按所有账号迁移文件，按当前作用域重绑缓存。
+## 协调所有账号的媒体目录迁移、偏好提交与失败回滚，按当前作用域重绑缓存并刷新消息。
 
 signal refresh_requested(ids: Array[String])
 

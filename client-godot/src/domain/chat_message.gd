@@ -1,6 +1,6 @@
 extends RefCounted
 class_name ChatMessage
-## origin 是消息来源的唯一依据，history 仅兼容旧快照。
+## 统一本地、实时、历史和 SQLite 消息的转换、合并与已读规则。来源以 origin 为准，history 兼容旧快照。
 
 const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const MessageIdentity = preload("res://src/domain/message_identity.gd")
@@ -50,7 +50,7 @@ static func local(kind_value: Kind, body: String, waiting_history: bool = false)
 	return message
 
 
-## reply 是逐句播放队列中已聚合的正文，timestamp 已由会话换成秒。
+## reply 是逐句播放队列中已聚合的正文，timestamp 已由回复协调器换成秒。
 static func from_reply(uuid: String, reply: Dictionary, existing: Dictionary = {}) -> ChatMessage:
 	var message: ChatMessage
 	if existing.is_empty():
@@ -190,7 +190,7 @@ func to_dict() -> Dictionary:
 	delivery.write_to(data)
 	data.merge({
 		"role": Role.keys()[role].to_lower(), "type": Kind.keys()[kind].to_lower(),
-		"origin": ORIGINS[origin], "history": is_from_history(), "content_origin": ORIGINS[origin],
+		"origin": ORIGINS[origin], "history": is_from_history(),
 		"text": text, "timestamp": timestamp, "timestamp_ms": timestamp_ms,
 		"is_ephemeral": is_ephemeral, "stream_complete": stream_complete,
 		"media": media.duplicate(true), "server_index": server_index, "history_epoch": history_epoch,

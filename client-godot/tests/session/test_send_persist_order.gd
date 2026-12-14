@@ -46,6 +46,8 @@ var _updates: Array[String] = []
 
 func _run_all() -> void:
 	await _normal_send()
+	await _history_release_during_save()
+	await _history_release_after_save()
 	await _failed_save()
 	await _retry_after_uncertain()
 	await _ack_during_send_update()
@@ -81,6 +83,34 @@ func _normal_send() -> void:
 	_eq(_transport.events, ["save", "send"], "successful save must precede send_event")
 	_eq(_transport.sent.size(), 1, "one durable send after save")
 	_eq(_message(id).get("status", ""), "sending", "successful handoff status")
+	await _cleanup()
+
+
+func _history_release_during_save() -> void:
+	_setup()
+	_chat._delivery.set_waiting_history(true)
+	var id := _chat.send_text("history first")
+	_chat._delivery.release_history_boundary()
+	_eq(_transport.sent.size(), 0, "history release cannot bypass an unfinished save")
+	await _frames(5)
+	_eq(_transport.events, ["save", "send"], "save releases the message once")
+	_eq(_message(id).get("status"), "sending", "saved message leaves history wait")
+	await _cleanup()
+
+
+func _history_release_after_save() -> void:
+	_setup()
+	_chat._delivery.set_waiting_history(true)
+	var first := _chat.send_text("saved first")
+	var second := _chat.send_text("removed before release")
+	await _frames(5)
+	_eq(_transport.sent.size(), 0, "saved messages wait for the history boundary")
+	_check(await _chat.delete_message_async(second), "remove queued message")
+	_chat._delivery.release_history_boundary()
+	_transport.set_phase("ready")
+	await _frames(3)
+	_eq(_transport.events, ["save", "save", "send"], "only the remaining intent is sent once")
+	_eq(_message(first).get("status"), "sending", "history releases the saved message")
 	await _cleanup()
 
 

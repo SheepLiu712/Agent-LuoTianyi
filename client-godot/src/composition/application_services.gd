@@ -94,7 +94,6 @@ var images: HistoryImageCache
 var client_preferences: ClientPreferences
 var local_assets: LocalAssetStore
 var audio_devices: AudioDeviceService
-var media_migrator: MediaDirectoryMigrator
 var system_tray: SystemTrayService
 var storage: AccountStore
 var log: ClientLog
@@ -236,16 +235,6 @@ func _enforce_media_limit() -> void:
 		push_error("媒体缓存淘汰失败，未清理 %d 个文件。" % result.skipped_count)
 
 
-func get_media_root() -> String:
-	return _media_service.get_media_root() if _media_service != null else ""
-
-
-func apply_media_root(target_dir: String) -> Dictionary:
-	if _media_service == null:
-		return MediaDirectoryMigrator.result_for(false, MediaMigrationService.CODE_MIGRATION_BUSY, target_dir)
-	return _media_service.apply_media_root(target_dir)
-
-
 func set_host_callbacks(callbacks: Dictionary) -> void:
 	_host_callbacks = callbacks.duplicate()
 
@@ -253,7 +242,6 @@ func set_host_callbacks(callbacks: Dictionary) -> void:
 func _mount_personalization() -> void:
 	local_assets = LocalAssetStore.new(_data_root)
 	audio_devices = GodotAudioDeviceService.new()
-	media_migrator = MediaDirectoryMigrator.new()
 	system_tray = GodotSystemTrayService.new()
 
 
@@ -376,7 +364,8 @@ func _on_media_items_imported(kind: String, ids: Array[String]) -> void:
 
 func _mount_media_service() -> void:
 	_media_service = MediaMigrationService.new(
-		_data_root, media_migrator, client_preferences, cache, images, media_migration.is_busy, chat.get_messages, log
+		_data_root, MediaDirectoryMigrator.new(), client_preferences, cache, images,
+		media_migration.is_busy, chat.get_messages_view, log
 	)
 	_media_service.refresh_requested.connect(chat.refresh_message_audio)
 	_media_service.refresh_requested.connect(chat.refresh_message_images)
@@ -446,21 +435,13 @@ func _personalization_context() -> Dictionary:
 		"reset_avatar_framing": Callable(),
 	}
 	context.merge(_host_callbacks, true)
-	(
-		context
-		. merge(
-			{
-				"preferences": client_preferences,
-				"account_session": account,
-				"chat_session": chat,
-				"audio_devices": audio_devices,
-				"local_assets": local_assets,
-				"media_migrator": media_migrator,
-				"apply_media_root": apply_media_root,
-			},
-			true
-		)
-	)
+	context.merge({
+		"preferences": client_preferences,
+		"account_session": account,
+		"chat_session": chat,
+		"audio_devices": audio_devices,
+		"local_assets": local_assets,
+	}, true)
 	return context
 
 
@@ -468,8 +449,8 @@ func _create_cache_controller() -> CacheSettingsController:
 	var controller := CacheSettingsController.new(log.create_module_logger("settings"))
 	controller.set_personalization(
 		_enforce_media_limit,
-		get_media_root,
-		apply_media_root,
+		_media_service.get_media_root,
+		_media_service.apply_media_root,
 		_current_media_paths
 	)
 	return controller

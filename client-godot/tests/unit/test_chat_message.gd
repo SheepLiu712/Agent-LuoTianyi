@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证不同来源的消息转换、身份对账、已读资格、投递状态与快照隔离。
 
 const ChatMessage = preload("res://src/domain/chat_message.gd")
 const DeliveryState = preload("res://src/domain/delivery_state.gd")

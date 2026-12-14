@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证连接、同步和缓存恢复快照对应的提示与可用操作。
 
 const ChatViewState = preload("res://src/ui/chat_view_state.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")

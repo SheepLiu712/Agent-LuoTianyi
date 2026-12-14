@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证打开失败后仍能重建当前作用域，过期重建请求无法改写其他账号的库。
 
 const ClientLog = preload("res://src/logging/client_log.gd")
 const Database = preload("res://src/storage/local_cache_database.gd")

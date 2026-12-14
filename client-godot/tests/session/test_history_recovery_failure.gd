@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证损坏历史库的重建、归档失败后的重试和重建期间的账号切换。
 
 const ClientLog = preload("res://src/logging/client_log.gd")
 const Database = preload("res://src/storage/local_cache_database.gd")

@@ -3,7 +3,7 @@ extends RefCounted
 
 signal messages_changed
 
-const MessageDelivery = preload("res://src/session/message_delivery.gd")
+const DeliveryState = preload("res://src/domain/delivery_state.gd")
 const SCENARIO_CONVERSATION := "conversation"
 const SCENARIO_EMPTY := "empty"
 const SCENARIO_DISCONNECTED := "disconnected"
@@ -14,7 +14,6 @@ const SCENARIOS: Array[String] = [
 ]
 const TYPE_TEXT := "text"
 const TYPE_IMAGE := "image"
-const STATUS_RECEIVED := "received"
 const FIXTURE_IMAGE_PATH := "res://assets/ui/bg2.jpg"
 
 var _messages: Array[Dictionary] = []
@@ -31,32 +30,32 @@ func select_scenario(name: String) -> bool:
 		_messages = [
 			{
 				"id": "fixture-1", "role": "system", "type": TYPE_TEXT,
-				"text": "今天  14:32 · 以下为界面演示内容", "status": STATUS_RECEIVED,
+				"text": "今天  14:32 · 以下为界面演示内容", "status": DeliveryState.RECEIVED,
 			},
 			{
 				"id": "fixture-2", "role": "assistant", "type": TYPE_TEXT,
-				"text": "你回来啦。今天过得怎么样？", "status": STATUS_RECEIVED,
+				"text": "你回来啦。今天过得怎么样？", "status": DeliveryState.RECEIVED,
 			},
 			{
 				"id": "fixture-3", "role": "user", "type": TYPE_TEXT,
-				"text": "终于忙完了，想在这里休息一会儿。", "status": MessageDelivery.STATUS_SENT,
+				"text": "终于忙完了，想在这里休息一会儿。", "status": DeliveryState.SENT,
 			},
 			{
 				"id": "fixture-4", "role": "assistant", "type": TYPE_TEXT,
-				"text": "那就慢慢来吧，不用急着说些什么。\n我在这里，陪你把今天的心情一点点放下来。", "status": STATUS_RECEIVED,
+				"text": "那就慢慢来吧，不用急着说些什么。\n我在这里，陪你把今天的心情一点点放下来。", "status": DeliveryState.RECEIVED,
 			},
 			{
 				"id": "fixture-5", "role": "user", "type": TYPE_IMAGE,
-				"text": "给你看看今天的小角落。", "status": MessageDelivery.STATUS_SENT,
+				"text": "给你看看今天的小角落。", "status": DeliveryState.SENT,
 				"image": FIXTURE_IMAGE_PATH,
 			},
 			{
 				"id": "fixture-6", "role": "user", "type": TYPE_TEXT,
-				"text": "这条用来看看发送中的样子。", "status": MessageDelivery.STATUS_SENDING,
+				"text": "这条用来看看发送中的样子。", "status": DeliveryState.SENDING,
 			},
 			{
 				"id": "fixture-7", "role": "user", "type": TYPE_TEXT,
-				"text": "这条是发送失败的示例，文字仍然保留。", "status": MessageDelivery.STATUS_FAILED,
+				"text": "这条是发送失败的示例，文字仍然保留。", "status": DeliveryState.FAILED,
 			},
 		]
 	messages_changed.emit()
@@ -79,8 +78,8 @@ func submit_image() -> String:
 
 func settle(id: String, is_successful: bool) -> bool:
 	for message in _messages:
-		if str(message.get("id", "")) == id and message.get("status", "") == MessageDelivery.STATUS_SENDING:
-			message["status"] = MessageDelivery.STATUS_SENT if is_successful else MessageDelivery.STATUS_FAILED
+		if str(message.get("id", "")) == id and message.get("status", "") == DeliveryState.SENDING:
+			message["status"] = DeliveryState.SENT if is_successful else DeliveryState.FAILED
 			messages_changed.emit()
 			return true
 	return false
@@ -92,7 +91,7 @@ func _submit_message(type: String, text: String) -> String:
 	_next_id += 1
 	var id := "local-%s" % _next_id
 	_messages.append({
-		"id": id, "role": "user", "type": type, "text": text, "status": MessageDelivery.STATUS_SENDING,
+		"id": id, "role": "user", "type": type, "text": text, "status": DeliveryState.SENDING,
 	})
 	messages_changed.emit()
 	return id

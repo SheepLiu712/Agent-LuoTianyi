@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证跨账号媒体迁移的提交、失败回滚和提交后源文件清理。
 
 const Service = preload("res://src/session/media_migration_service.gd")
 const Migrator = preload("res://src/storage/media_directory_migrator.gd")

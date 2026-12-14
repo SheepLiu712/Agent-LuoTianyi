@@ -1,6 +1,6 @@
 extends RefCounted
 class_name MessageIdentity
-## 本地消息收到回执后仍以本地 id 为主键，直到正式历史行替换它。
+## 关联本地 ID、客户端请求 ID 与服务端 UUID。回执保留本地主键，正式历史行再替换它。
 
 const LOCAL := "local"
 const SERVER := "server"

@@ -29,12 +29,6 @@ func _init(worker: SQLiteWorker = null) -> void:
 	_worker = worker
 
 
-func attach(worker: SQLiteWorker) -> void:
-	_epoch += 1
-	_worker = worker
-	_clear_state()
-
-
 func is_open() -> bool:
 	return _is_open and _worker_is_running(_worker)
 
@@ -48,10 +42,6 @@ func reset_epoch(root: String, scope: String) -> int:
 
 func scope() -> String:
 	return _scope
-
-
-func metadata() -> Dictionary:
-	return _metadata.duplicate(true)
 
 
 func ensure_open_async(root: String, scope: String) -> Dictionary:

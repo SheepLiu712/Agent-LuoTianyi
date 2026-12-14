@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证时间线排序、快照隔离、历史合并、回执乱序与变更通知。
 
 const MessageTimeline = preload("res://src/session/message_timeline.gd")
 const ChatMessage = preload("res://src/domain/chat_message.gd")

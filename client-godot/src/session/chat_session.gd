@@ -4,7 +4,6 @@ extends Node
 signal message_audio_changed(id: String, state: Dictionary)
 signal message_image_changed(id: String, state: Dictionary)
 signal user_audio_changed(id: String, state: Dictionary)
-signal message_changed
 signal messages_invalidated
 signal message_delivery_changed(message: Dictionary)
 signal state_changed(state: Dictionary)
@@ -102,8 +101,7 @@ func _init(
 	_media = media if media != null else ReplyAudio.new(logger)
 	_images = images if images != null else HistoryImageSource.new()
 	var model_types := models.get_enabled_types if models != null else Callable()
-	_delivery = MessageDelivery.new(transport, history, persistence, logger, _timeline.get_message,
-		transport.get_state, model_types)
+	_delivery = MessageDelivery.new(transport, history, persistence, logger, _timeline.get_message_view, model_types)
 	_reply_coordinator = ReplyCoordinator.new(_timeline, _media, logger, persistence)
 	_user_audio = UserAudioPlayer.new(_media.get_audio_cache(), logger, _media, null, _media.get_decoder_factory())
 	_bind_delivery()
@@ -251,7 +249,7 @@ func get_state() -> Dictionary:
 	result["history"] = get_history_state()
 	return result
 
-## 头像源由装配层给出；这里只转发，不参与消息状态，所以不改动 message_changed 信号。
+## 头像源由装配层给出，头像变化单独通知视图。
 func set_avatar(source: AvatarSync) -> void:
 	if _avatar_source != null and _avatar_source.avatar_changed.is_connected(_on_avatar_source_changed):
 		_avatar_source.avatar_changed.disconnect(_on_avatar_source_changed)
@@ -454,7 +452,7 @@ func request_message_image(id: String, should_retry: bool = false) -> void:
 	if message.get("type") != "image":
 		return
 	if str(message.get("id_source", "server")) == "local":
-		_images.ensure_local(id, _pending_image(id))
+		_images.ensure_local(id, _delivery.pending_image(id))
 	elif should_retry:
 		_images.retry(id)
 	else:
@@ -463,19 +461,15 @@ func request_message_image(id: String, should_retry: bool = false) -> void:
 func get_message_image(id: String) -> Dictionary:
 	return _images.get_state(id)
 
-func _pending_image(id: String) -> String:
-	var entry := _delivery.get_outgoing_entry(id)
-	return str(entry.get("payload", {}).get("image_base64", ""))
-
 func preview_message_image(id: String) -> Texture2D:
 	if _timeline.get_message(id).get("type") != "image":
 		return null
-	return _images.preview(id, _pending_image(id))
+	return _images.preview(id, _delivery.pending_image(id))
 
 func preview_message_visual(id: String) -> Variant:
 	if _timeline.get_message(id).get("type") != "image":
 		return null
-	return _images.preview_visual(id, _pending_image(id))
+	return _images.preview_visual(id, _delivery.pending_image(id))
 
 func _on_avatar_source_changed(side: String, texture: Texture2D) -> void:
 	if side == "agent":
@@ -587,7 +581,6 @@ func _on_timeline_changed() -> void:
 		_needs_message_snapshot = false
 		_update_reading()
 		messages_invalidated.emit()
-	message_changed.emit()
 
 func _bind_delivery() -> void:
 	_timeline.message_added.connect(_invalidate_messages.unbind(1))

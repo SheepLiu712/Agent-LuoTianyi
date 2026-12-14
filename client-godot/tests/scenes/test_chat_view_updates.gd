@@ -1,4 +1,5 @@
 extends "res://tests/support/test_harness.gd"
+## 验证聊天页按行刷新投递状态，正文和顺序变化时重排，并在滚动后显示屏外更新。
 
 const ChatView = preload("res://src/ui/chat_view.gd")
 const VirtualMessageList = preload("res://src/ui/virtual_message_list.gd")

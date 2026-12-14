@@ -1,4 +1,6 @@
 extends RefCounted
+## 按账号保存已读锚点并定位未读目标。仅前台可见且符合 ChatMessage 规则的消息能推进锚点。
+
 const ChatMessage = preload("res://src/domain/chat_message.gd")
 const AtomicFileWriter = preload("res://src/storage/atomic_file_writer.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
@@ -36,7 +38,7 @@ func start_for_scope(scope_key: String) -> void:
 	_path = _root.path_join(scope_key + ".json")
 	if FileAccess.file_exists(_path):
 		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(_path))
-		if data is Dictionary and data.get("uuid") is String:
+		if data is Dictionary and data.get(KEY_UUID) is String:
 			_saved_id = str(data.get(KEY_UUID, ""))
 
 
