@@ -21,7 +21,7 @@ const ImagePresentation = preload("res://src/media/image_presentation.gd")
 const DraftStore = preload("res://src/storage/draft_store.gd")
 const DraftAutosave = preload("res://src/ui/draft_autosave.gd")
 const LocalAssetStore = preload("res://src/storage/local_asset_store.gd")
-const LocalCacheDatabase = preload("res://src/storage/local_cache_database.gd")
+const HistoryRecoveryService = preload("res://src/session/history_recovery_service.gd")
 const ErrorDialog = preload("res://src/ui/error_dialog.gd")
 const DecisionDialog = preload("res://src/ui/decision_dialog.gd")
 const StatusBanner = preload("res://src/ui/status_banner.gd")
@@ -74,12 +74,6 @@ const IMAGE_ERROR_TEXT := {
 	FilePicker.READ_FAILED_CODE: "图片无法读取，请检查文件后重试。",
 	FilePicker.UNAVAILABLE_CODE: "文件选择器暂时不可用，请稍后重试。",
 }
-const CODE_CACHE_CONFIG_FAILED := "CACHE_CONFIG_FAILED"
-const STORAGE_ERROR_CODES: Array[String] = [
-	CODE_CACHE_CONFIG_FAILED,
-	HistorySync.CODE_CACHE_RESET_FAILED,
-	HistorySync.CODE_STORAGE_UNAVAILABLE,
-]
 const VIEW_ICONS := {
 	"ImageButton": "action_image",
 	"Send": "action_send",
@@ -146,6 +140,7 @@ var _manual_height := 0.0
 var _has_pending_unread_jump := false
 var _last_error_code := ""
 var _last_history_phase: int = HistorySync.HistoryPhase.IDLE
+var _last_recovery_notice: Dictionary = {}
 var _announced_messages: Dictionary[String, bool] = {}
 var _has_announced_auth := false
 var _has_announced_history_incomplete := false
@@ -304,6 +299,7 @@ func bind_session(session: ChatSession, drafts: DraftStore = null, scope: String
 		_has_announced_history_incomplete = false
 		_last_error_code = ""
 		_last_history_phase = HistorySync.HistoryPhase.IDLE
+		_last_recovery_notice = {}
 		_is_initialized = false
 	_session = session
 	_drafts = drafts
@@ -1025,36 +1021,33 @@ func _sync_older_state(history: Dictionary) -> void:
 
 
 func _update_history_status(state: Dictionary) -> void:
-	var raw_history: Variant = state.get("history")
+	var raw_history: Variant = state.get("history", {})
 	var history: Dictionary = raw_history if raw_history is Dictionary else {}
 	_sync_older_state(history)
-	var is_storage_broken := (
-		str(history.get("storage", "")) == HistorySync.STATUS_UNAVAILABLE
-		or str(history.get("code", "")) in STORAGE_ERROR_CODES
-	)
+	var can_recover := bool(history.get("can_recover", false))
 	var is_resetting := str(history.get("storage", "")) == HistorySync.STATUS_RESETTING
-	_apply_history_buttons(history, is_storage_broken, is_resetting)
-	_history_status.text = _history_status_text(history, is_storage_broken, is_resetting)
-	_announce_cache_recovery()
+	_apply_history_buttons(history, can_recover, is_resetting)
+	_history_status.text = _history_status_text(history, can_recover, is_resetting)
+	_announce_cache_recovery(history.get("recovery_notice", {}))
 	_announce_history_phase(history)
 	_apply_reading()
 	_sync_history_banner(int(history.get("phase", HistorySync.HistoryPhase.IDLE)))
 
 
-func _announce_cache_recovery() -> void:
-	var notice := LocalCacheDatabase.consume_last_recovery_notice(_scope)
-	if notice.is_empty():
+func _announce_cache_recovery(notice: Dictionary) -> void:
+	if notice.is_empty() or notice == _last_recovery_notice:
 		return
+	_last_recovery_notice = notice
 	var backup_id: String = notice.get("backup_id", "")
 	var code: String = notice.get("code", "")
 	var location := "在设置 → 存储与缓存 → 恢复备份中查看 %s。" % backup_id
 	var message: String
 	var kind := ToastOverlay.KIND_WARNING
 	match notice.get("outcome", ""):
-		LocalCacheDatabase.OUTCOME_REBUILT:
+		HistoryRecoveryService.OUTCOME_REBUILT:
 			message = "已备份并重建本地聊天缓存。" + location
 			kind = ToastOverlay.KIND_SUCCESS
-		LocalCacheDatabase.OUTCOME_REBUILD_FAILED:
+		HistoryRecoveryService.OUTCOME_REBUILD_FAILED:
 			message = "本地缓存已备份，重建失败（%s）。" % code + location
 		_:
 			message = "原本地库或日志已保留（%s）。" % code
@@ -1063,21 +1056,24 @@ func _announce_cache_recovery() -> void:
 	ToastOverlay.present_in(self, message, kind, 6.0, _ui_style)
 
 
-func _apply_history_buttons(history: Dictionary, is_storage_broken: bool, is_resetting: bool) -> void:
+func _apply_history_buttons(history: Dictionary, can_recover: bool, is_resetting: bool) -> void:
 	var phase: int = history.get("phase", HistorySync.HistoryPhase.IDLE)
-	var can_retry := not is_storage_broken and not is_resetting
+	var can_retry := not can_recover and not is_resetting
 	_history_retry.visible = (
 		phase in [HistorySync.HistoryPhase.FIRST_FAILED, HistorySync.HistoryPhase.FAILED] and can_retry
 	)
 	_history_skip.visible = phase == HistorySync.HistoryPhase.FIRST_FAILED and can_retry
-	_history_reset.visible = is_storage_broken and not is_resetting
+	_history_reset.visible = can_recover
 
 
-func _history_status_text(history: Dictionary, is_storage_broken: bool, is_resetting: bool) -> String:
+func _history_status_text(history: Dictionary, can_recover: bool, is_resetting: bool) -> String:
 	if is_resetting:
 		return "正在重建本地缓存…"
-	if is_storage_broken:
-		return "本地聊天缓存异常（%s），可尝试重建本地缓存。" % str(history.get("code", HistorySync.CODE_STORAGE_UNAVAILABLE))
+	var code := str(history.get("storage_code", ""))
+	if can_recover:
+		return "本地聊天缓存异常（%s），可尝试重建本地缓存。" % code
+	if not code.is_empty():
+		return "本地聊天缓存不可用（%s）。" % code
 	return HISTORY_PHASE_LABELS.get(history.get("phase", HistorySync.HistoryPhase.IDLE), "")
 
 
@@ -1127,7 +1123,7 @@ func _confirm_reset_history() -> void:
 	dialog.dialog_text = "将备份本地库并重新同步服务端历史。可在设置的恢复备份中预览未发送内容。"
 	dialog.ok_button_text = "重建"
 	dialog.is_destructive = true
-	dialog.confirmed.connect(_on_history_reset_confirmed)
+	dialog.confirmed.connect(_on_history_reset_confirmed.bind(_session, _scope))
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	add_child(dialog)
@@ -1284,8 +1280,8 @@ func _on_history_skip_pressed() -> void:
 		_session.skip_history()
 
 
-func _on_history_reset_confirmed() -> void:
-	if is_instance_valid(_session):
+func _on_history_reset_confirmed(session: ChatSession, scope: String) -> void:
+	if is_instance_valid(_session) and session == _session and scope == _scope:
 		_session.reset_history_storage()
 
 

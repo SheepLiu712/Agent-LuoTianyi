@@ -18,6 +18,7 @@ var _scope := ""
 var _metadata: Dictionary = {}
 var _is_open := false
 var _epoch := 0
+var _resetting := false
 var _opening := false
 var _open_root := ""
 var _open_scope := ""
@@ -35,7 +36,14 @@ func attach(worker: SQLiteWorker) -> void:
 
 
 func is_open() -> bool:
-	return _is_open and _worker != null and is_instance_valid(_worker) and _worker.is_running()
+	return _is_open and _worker_is_running(_worker)
+
+
+## 失败的打开也可持有恢复目标。普通读写仍必须通过 is_open()。
+func reset_epoch(root: String, scope: String) -> int:
+	if _opening or _resetting or _scope.is_empty() or not _worker_is_running(_worker):
+		return -1
+	return _epoch if root == _root and scope == _scope else -1
 
 
 func scope() -> String:
@@ -47,11 +55,12 @@ func metadata() -> Dictionary:
 
 
 func ensure_open_async(root: String, scope: String) -> Dictionary:
-	if _is_open and _scope == scope and _root == root:
+	if is_open() and _scope == scope and _root == root:
 		return _success(_metadata.duplicate(true))
 	if _opening:
 		return await _await_open_async(root, scope)
 	_epoch += 1
+	_clear_state()
 	var worker := _worker
 	var epoch := _epoch
 	if not _worker_is_running(worker):
@@ -67,18 +76,15 @@ func ensure_open_async(root: String, scope: String) -> Dictionary:
 		_open_result = _failure(CODE_STALE_SCOPE)
 		_finish_open()
 		return _open_result.duplicate(true)
-	if not result.get("ok", false):
-		_clear_state()
-		_open_result = result.duplicate(true)
-		_finish_open()
-		return _open_result.duplicate(true)
-	_root = root
-	_scope = scope
-	_metadata = result.get("data", {}).duplicate(true)
-	_is_open = true
-	_open_result = _success(_metadata.duplicate(true))
+	_is_open = bool(result.get("ok", false))
+	if _is_open or result.get("can_reset", false):
+		_root = root
+		_scope = scope
+	if _is_open:
+		_metadata = result.get("data", {}).duplicate(true)
+	_open_result = result.duplicate(true)
 	_finish_open()
-	return _open_result.duplicate(true)
+	return result
 
 
 func _finish_open() -> void:
@@ -104,28 +110,37 @@ func close_scope_async() -> Dictionary:
 	_epoch += 1
 	var worker := _worker
 	var epoch := _epoch
-	if not _worker_is_running(worker) or _scope.is_empty():
-		_clear_state()
+	var target := {"root": _root, "scope": _scope}
+	_clear_state()
+	if not _worker_is_running(worker) or str(target.get("scope", "")).is_empty():
 		return _success()
-	var result: Dictionary = await worker.submit(OP_CLOSE_SCOPE, {"scope": _scope}).wait_async()
+	var result: Dictionary = await worker.submit(OP_CLOSE_SCOPE, target).wait_async()
 	if not _is_current(worker, epoch):
 		return _failure(CODE_STALE_SCOPE)
-	_clear_state()
 	return result
 
 
-func reset_scope_async() -> Dictionary:
+func reset_scope_async(expected_epoch: int = -1) -> Dictionary:
 	var worker := _worker
-	var epoch := _epoch
-	if not is_open():
+	if expected_epoch >= 0 and expected_epoch != _epoch:
+		return _failure(CODE_STALE_SCOPE)
+	if reset_epoch(_root, _scope) < 0:
 		return _failure(CODE_STORAGE_UNAVAILABLE)
-	if _scope.is_empty():
-		return _failure(CODE_INVALID_INPUT)
-	var result: Dictionary = await worker.submit(OP_RESET_SCOPE, {"scope": _scope}).wait_async()
+	_epoch += 1
+	var epoch := _epoch
+	_resetting = true
+	_is_open = false
+	_metadata = {}
+	var target := {"root": _root, "scope": _scope}
+	var result: Dictionary = await worker.submit(OP_RESET_SCOPE, target).wait_async()
 	if not _is_current(worker, epoch):
 		return _failure(CODE_STALE_SCOPE)
-	if result.get("ok", false):
+	_resetting = false
+	_is_open = bool(result.get("ok", false))
+	if _is_open:
 		_metadata = result.get("data", {}).duplicate(true)
+	elif result.get("code", "") == CODE_STALE_SCOPE:
+		_clear_state()
 	return result
 
 
@@ -159,6 +174,7 @@ func _is_current(worker: SQLiteWorker, epoch: int) -> bool:
 
 
 func _clear_state() -> void:
+	_resetting = false
 	_root = ""
 	_scope = ""
 	_metadata = {}

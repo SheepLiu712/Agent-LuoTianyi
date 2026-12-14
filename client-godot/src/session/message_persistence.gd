@@ -38,10 +38,14 @@ func clear_history_async() -> Dictionary:
 	return await _submit_write_async(SQLiteWorker.OP_CLEAR_HISTORY, {})
 
 
-func reset_scope_async() -> Dictionary:
+func reset_epoch(root: String, scope: String) -> int:
+	return -1 if _scope_session == null else _scope_session.reset_epoch(root, scope)
+
+
+func reset_scope_async(expected_epoch: int = -1) -> Dictionary:
 	if _scope_session == null:
 		return Result.fail(CODE_STORAGE_UNAVAILABLE)
-	return await _scope_session.reset_scope_async()
+	return await _scope_session.reset_scope_async(expected_epoch)
 
 
 func read_latest_async(limit: int = DEFAULT_LIMIT) -> Dictionary:

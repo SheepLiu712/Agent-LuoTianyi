@@ -18,6 +18,7 @@ enum HistoryPhase { IDLE, FIRST_LOADING, FIRST_FAILED, SKIPPED, COMPLETE, FAILED
 const Character = preload("res://src/domain/character.gd")
 const JsonNumber = preload("res://src/domain/json_number.gd")
 const MessagePersistence = preload("res://src/session/message_persistence.gd")
+const HistoryRecoveryService = preload("res://src/session/history_recovery_service.gd")
 const ClientLog = preload("res://src/logging/client_log.gd")
 const ModuleLogger = preload("res://src/logging/module_logger.gd")
 const STAGE_INITIAL := "initial"
@@ -60,6 +61,7 @@ const STATUS_EXHAUSTED := "exhausted"
 
 var _fetcher: Fetcher
 var _persistence: MessagePersistence
+var _recovery: HistoryRecoveryService
 var _logger: ClientLog
 var _session: Dictionary = {}
 var _generation := 0
@@ -89,6 +91,7 @@ var _is_resync_queued := false
 
 func _init(fetcher: Fetcher, persistence: MessagePersistence, logger: ClientLog) -> void:
 	_persistence = persistence
+	_recovery = HistoryRecoveryService.new(persistence)
 	_logger = logger
 	_fetcher = fetcher
 	if fetcher.get_parent() == null:
@@ -116,6 +119,7 @@ func start(session: Dictionary) -> void:
 
 func stop() -> void:
 	_generation += 1
+	_recovery = HistoryRecoveryService.new(_persistence)
 	if _fetcher != null:
 		_fetcher.cancel()
 	_session.clear()
@@ -142,6 +146,7 @@ func stop() -> void:
 
 func get_state() -> Dictionary:
 	var state := _state.duplicate(true)
+	state.merge(_recovery.get_state(str(state.get("code", ""))))
 	state["phase"] = (
 		HistoryPhase.FAILED
 		if _state.get(STAGE_CATCHUP) == STATUS_FAILED or _state.get(STAGE_OLDER) == STATUS_FAILED
@@ -158,6 +163,8 @@ func get_history_epoch() -> String:
 
 ## 手动重试：版本冲突的自动重新同步机会也一并恢复。
 func retry() -> void:
+	if _state.get("storage", "") == STATUS_RESETTING:
+		return
 	_has_conflict_resynced = false
 	if _check_failed:
 		check_latest()
@@ -309,7 +316,7 @@ func _append_latest_async(generation: int, latest: int) -> Dictionary:
 ## 历史已在服务端改变（history.changed、推送或发送被拒时版本不一致）：重新拉历史状态和首屏。
 ## 同一帧里的多次请求（例如几条排队消息先后被拒）合并成一次，避免两轮同步抢同一个请求通道。
 func resync() -> void:
-	if _is_resync_queued or _session.is_empty() or not is_inside_tree():
+	if _is_resync_queued or _session.is_empty() or not is_inside_tree() or _state.get("storage", "") == STATUS_RESETTING:
 		return
 	# 首次登录尚未建立历史身份时，不可取消正在打开的本地库。
 	if get_history_epoch().is_empty() and _state[STAGE_INITIAL] == HistoryPhase.FIRST_LOADING:
@@ -354,29 +361,35 @@ func clear_history_async(scope: String) -> Error:
 
 ## 存储损坏时的显式恢复：重建库后重新拉首屏，不假装旧数据仍在。
 func reset_storage_async() -> void:
-	if _persistence == null:
+	var code := str(_state.get("code", ""))
+	if not _is_current(_generation) or not _recovery.can_recover(code):
 		return
 	var generation := _begin_sync_round()
-	_state["storage"] = STATUS_RESETTING
-	_notify()
-	var result: Dictionary = await _persistence.reset_scope_async()
+	var result := await _recovery.recover_async(code, _begin_recovery.bind(generation))
 	if not _is_current(generation):
 		return
-	if not result.get("ok"):
+	if not result.get("ok", false):
 		_state["storage"] = STATUS_UNAVAILABLE
 		_state["code"] = str(result.get("code", CODE_CACHE_RESET_FAILED))
+		if _state.get(STAGE_INITIAL, HistoryPhase.IDLE) == HistoryPhase.FIRST_LOADING:
+			_state[STAGE_INITIAL] = HistoryPhase.FIRST_FAILED
 		_notify()
 		return
-	_is_open = false
-	_state["storage"] = STATUS_READY
+	_apply_storage_metadata(result.get("data", {}))
 	_state["code"] = ""
-	var is_opened: bool = await _open_storage_async(generation)
-	if not _is_current(generation) or not is_opened:
-		return
 	await _restart_initial_async(generation)
 
 
+func _begin_recovery(generation: int) -> bool:
+	_is_open = false
+	_state["storage"] = STATUS_RESETTING
+	_notify()
+	return _is_current(generation)
+
+
 func load_older() -> void:
+	if _state.get("storage", "") == STATUS_RESETTING:
+		return
 	if _state.get(STAGE_INITIAL) != HistoryPhase.COMPLETE or _state.get(STAGE_OLDER) == STATUS_LOADING:
 		return
 	# catchup 与上翻共用 fetcher：先记下意图，等补齐结束后再读本地或发网络页。
@@ -440,11 +453,13 @@ func _open_storage_async(generation: int) -> bool:
 	var scope := str(_session.get("scope", ""))
 	if root.is_empty() or scope.is_empty():
 		_state["storage"] = STATUS_UNAVAILABLE
+		_recovery.record_storage_error(CODE_INVALID_CONFIG)
 		_log_open_failure(CODE_INVALID_CONFIG, "history_root or scope missing")
 		return false
 	var result: Dictionary = await _persistence.open_scope_async(root, scope)
 	if not _is_current(generation):
 		return false
+	_recovery.observe_open(root, scope, result)
 	if not result.get("ok"):
 		_state["storage"] = STATUS_UNAVAILABLE
 		_state["code"] = str(result.get("code"))
@@ -458,17 +473,20 @@ func _open_storage_async(generation: int) -> bool:
 	if not state.get("ok"):
 		_state["storage"] = STATUS_UNAVAILABLE
 		_state["code"] = str(state.get("code"))
+		_recovery.record_storage_error(str(state.get("code", CODE_STORAGE_UNAVAILABLE)))
 		_log_open_failure(str(state.get("code")), "sync state could not be read")
 		return false
+	_apply_storage_metadata(state.get("data", {}).get("meta", {}))
+	return true
+
+
+func _apply_storage_metadata(meta: Dictionary) -> void:
 	_is_open = true
 	_state["storage"] = STATUS_READY
-	var data: Dictionary = state.get("data", {})
-	var meta: Dictionary = data.get("meta", {})
-	_next_end = JsonNumber.parse_index(meta.get("next_end"))
-	_baseline_index = JsonNumber.parse_index(meta.get("baseline_index"))
+	_next_end = JsonNumber.parse_index(meta.get("next_end", -1))
+	_baseline_index = JsonNumber.parse_index(meta.get("baseline_index", -1))
 	_join_target = _baseline_index
 	_state["has_baseline"] = _baseline_index >= 0
-	return true
 
 
 func _log_open_failure(code: String, detail: String) -> void:

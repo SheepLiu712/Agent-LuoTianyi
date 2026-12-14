@@ -49,10 +49,27 @@ func _init() -> void:
 func open(root_path: String, scope: String) -> Dictionary:
 	if close() != OK:
 		return _failure("CACHE_CLOSE_FAILED")
-	var candidate_path := root_path.path_join(scope).path_join("history.db")
-	var preflight := _preflight(root_path, scope)
+	if root_path.is_empty() or not _valid_scope(scope):
+		return _failure("INVALID_INPUT")
+	_scope = scope
+	_path = root_path.path_join(scope).path_join("history.db")
+	var result := _open_cache()
+	if result.get("code", "") in [
+		"STALE_SCOPE", "CACHE_APPLICATION_UNKNOWN", "CACHE_VERSION_UNSUPPORTED", "CACHE_FUTURE_VERSION",
+		"CACHE_ACTIVE_FILES_CHANGED", "STORAGE_UNAVAILABLE",
+	]:
+		_scope = ""
+		_path = ""
+	return result
+
+
+func _open_cache() -> Dictionary:
+	var scope := _scope
+	var preflight := _preflight(_path.get_base_dir())
 	if not preflight.get("ok", false):
-		return _open_preserved(preflight, candidate_path, scope)
+		if preflight.get("data", {}).get("state", "") == "preserved":
+			return _finish_recovery(scope, OUTCOME_ORIGINAL_PRESERVED, preflight)
+		return preflight
 	var state: Dictionary = preflight.get("data", {})
 	var path: String = state.get("path", "")
 	var kind: String = state.get("state", "")
@@ -62,7 +79,7 @@ func open(root_path: String, scope: String) -> Dictionary:
 		return _rebuild_cache(path, scope, "ORPHAN_SIDECARS", state)
 	var opened := _open_connection(path, scope)
 	if not opened.get("ok", false):
-		return _open_failure(opened, path, scope, is_new)
+		return opened if is_new else _finish_recovery(scope, OUTCOME_ORIGINAL_PRESERVED, opened)
 	if not is_new:
 		var identity_failure := _identity_failure(state, scope)
 		if not identity_failure.is_empty():
@@ -73,30 +90,14 @@ func open(root_path: String, scope: String) -> Dictionary:
 	return prepared
 
 
-func _open_preserved(
-	preflight: Dictionary, candidate_path: String, scope: String
-) -> Dictionary:
-	if preflight.get("data", {}).get("state", "") == "preserved":
-		_path = candidate_path
-		_scope = scope
-		return _finish_recovery(scope, OUTCOME_ORIGINAL_PRESERVED, preflight)
-	return preflight
-
-
-func _open_failure(
-	opened: Dictionary, path: String, scope: String, is_new: bool
-) -> Dictionary:
-	_path = path
-	_scope = scope
-	return opened if is_new else _finish_recovery(scope, OUTCOME_ORIGINAL_PRESERVED, opened)
-
-
 func _identity_failure(state: Dictionary, scope: String) -> Dictionary:
 	var identity := _database_identity(_access)
 	var actual: Dictionary = identity.get("data", {})
 	if bool(identity.get("ok", false)) and _same_identity(state, actual):
 		return {}
-	var failure := _preserved("CACHE_ACTIVE_FILES_CHANGED", actual)
+	var failure := identity
+	if identity.get("ok", false):
+		failure = _preserved("CACHE_ACTIVE_FILES_CHANGED", actual)
 	if _disconnect_database() != OK:
 		failure["recovery_detail"] = "CACHE_CLOSE_FAILED"
 	return _finish_recovery(scope, OUTCOME_ORIGINAL_PRESERVED, failure)
@@ -111,7 +112,9 @@ func _prepare_failure(
 	state: Dictionary
 ) -> Dictionary:
 	var code: String = prepared.get("code", "")
-	var rebuild_reasons := ["CACHE_AUTO_VACUUM_INCOMPATIBLE", "CACHE_SCHEMA_INVALID", "CACHE_INTEGRITY_FAILED"]
+	var rebuild_reasons: Array[String] = [
+		"CACHE_AUTO_VACUUM_INCOMPATIBLE", "CACHE_SCHEMA_INVALID", "CACHE_INTEGRITY_FAILED",
+	]
 	if kind == "current" and code in rebuild_reasons:
 		return _rebuild_cache(path, scope, code, state)
 	if _disconnect_database() != OK:
@@ -126,12 +129,14 @@ func close() -> Error:
 	if _db != null:
 		_access.execute(Schema.WAL_CHECKPOINT)
 		_access.execute(Schema.OPTIMIZE)
-		return _disconnect_database()
+		if _disconnect_database() != OK:
+			return ERR_CANT_OPEN
 	_path = ""
 	_scope = ""
 	return OK
 
 
+## 断开连接仍保留本次打开的目标，供显式恢复使用。close() 才释放作用域。
 func _disconnect_database() -> Error:
 	if not _db.close_db():
 		return ERR_CANT_OPEN
@@ -142,8 +147,6 @@ func _disconnect_database() -> Error:
 	_page_store = null
 	_dynamics = null
 	_coverage = null
-	_scope = ""
-	_path = ""
 	return OK
 
 
@@ -161,27 +164,21 @@ func execute(operation: String, payload: Dictionary) -> Dictionary:
 
 
 func reset() -> Dictionary:
-	var data: Dictionary
-	if _access != null:
-		var identity := _database_identity(_access)
-		if not identity.get("ok", false):
-			return _finish_recovery(_scope, OUTCOME_ORIGINAL_PRESERVED, identity)
-		data = identity.get("data", {})
+	if _path.is_empty() or _scope.is_empty():
+		return _failure("CACHE_CONNECTION_INVALID")
+	var identity: Dictionary
+	if _access == null:
+		identity = _preflight(_path.get_base_dir())
+		# 文件头已损坏时仍按原样归档主库与旁文件，未知版本记为 -1。
+		if identity.get("code", "") == "CACHE_NOT_SQLITE":
+			identity = _success({"db_version": -1})
 	else:
-		if _path.is_empty():
-			return _failure("CACHE_CONNECTION_INVALID")
-		var header := _read_header(_path)
-		if not header.get("ok", false):
-			return _finish_recovery(_scope, OUTCOME_ORIGINAL_PRESERVED, header)
-		data = header.get("data", {})
-	var listed := _list_cache_files(_path.get_base_dir())
-	var files: Array[String] = []
-	if listed.get("ok", false):
-		files.assign(listed.get("data", {}).get("files", []))
-	var classified := _classify_existing(_path, data, files)
-	if not classified.get("ok", false):
-		return _finish_recovery(_scope, OUTCOME_ORIGINAL_PRESERVED, classified)
-	return _rebuild_cache(_path, _scope, "USER_RESET", data)
+		identity = _database_identity(_access)
+		if identity.get("ok", false):
+			identity = _classify_existing(_path, identity.get("data", {}), [])
+	if not identity.get("ok", false):
+		return _finish_recovery(_scope, OUTCOME_ORIGINAL_PRESERVED, identity)
+	return _rebuild_cache(_path, _scope, "USER_RESET", identity.get("data", {}))
 
 
 func _configure_handlers() -> void:
@@ -209,7 +206,9 @@ func _configure_handlers() -> void:
 
 
 func _open_command(payload: Dictionary) -> Dictionary:
-	return open(str(payload.get("root", "")), str(payload.get("scope", "")))
+	var result := open(str(payload.get("root", "")), str(payload.get("scope", "")))
+	result["can_reset"] = not _path.is_empty() and result.get("code", "") != "CACHE_CLOSE_FAILED"
+	return result
 
 
 func _read_latest_command(payload: Dictionary) -> Dictionary:
@@ -310,7 +309,7 @@ func _flush_command(payload: Dictionary) -> Dictionary:
 
 
 func _close_command(payload: Dictionary) -> Dictionary:
-	var guard := _guard(payload)
+	var guard := _guard_target(payload)
 	if not guard.ok:
 		return guard
 	return _success() if close() == OK else _failure("CACHE_CLOSE_FAILED")
@@ -326,7 +325,7 @@ func _clear_history_command(payload: Dictionary) -> Dictionary:
 
 
 func _reset_command(payload: Dictionary) -> Dictionary:
-	var guard := _guard(payload)
+	var guard := _guard_target(payload)
 	if not guard.ok:
 		return guard
 	return reset()
@@ -368,15 +367,23 @@ func _dynamics_state_command(payload: Dictionary) -> Dictionary:
 
 
 func _guard(payload: Dictionary) -> Dictionary:
-	return _success() if str(payload.get("scope", "")) == _scope else _failure("STALE_SCOPE")
+	var guard := _guard_target(payload)
+	if guard.get("ok", false) and _access == null:
+		return _failure("CACHE_CONNECTION_INVALID")
+	return guard
 
 
-func _preflight(root_path: String, scope: String) -> Dictionary:
-	if not _valid_scope(scope):
-		return _failure("INVALID_INPUT")
+func _guard_target(payload: Dictionary) -> Dictionary:
+	if _scope.is_empty() or str(payload.get("scope", "")) != _scope:
+		return _failure("STALE_SCOPE")
+	if payload.has("root") and str(payload.get("root", "")).path_join(_scope).path_join("history.db") != _path:
+		return _failure("STALE_SCOPE")
+	return _success()
+
+
+func _preflight(directory: String) -> Dictionary:
 	if not ClassDB.class_exists("SQLite"):
 		return _failure("STORAGE_UNAVAILABLE")
-	var directory := root_path.path_join(scope)
 	if DirAccess.make_dir_recursive_absolute(directory) != OK:
 		return _preserved("CACHE_IO_ERROR")
 	var listed := _list_cache_files(directory)
@@ -439,6 +446,9 @@ func _read_header(path: String) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return _preserved("CACHE_IO_ERROR")
+	if file.get_length() < HEADER_SIZE:
+		file.close()
+		return _preserved("CACHE_NOT_SQLITE")
 	var bytes := file.get_buffer(HEADER_SIZE)
 	var error := file.get_error()
 	file.close()
@@ -725,10 +735,13 @@ func _finish_recovery(scope: String, outcome: String, result: Dictionary, backup
 	return result
 
 
-static func consume_last_recovery_notice(scope: String) -> Dictionary:
+static func consume_last_recovery_notice(scope: String, expected: Dictionary = {}) -> Dictionary:
 	_notice_lock.lock()
 	var notice: Dictionary = _notices.get(scope, {})
-	_notices.erase(scope)
+	if expected.is_empty() or notice == expected:
+		_notices.erase(scope)
+	else:
+		notice = {}
 	_notice_lock.unlock()
 	return notice
 
