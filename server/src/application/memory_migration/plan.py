@@ -14,7 +14,7 @@ from src.infrastructure.persistence.memory.schema import acceptances, chunks, co
 from src.utils.database_schema import require_song_schema
 
 from .chat import map_chats
-from .legacy import character_claims, map_legacy
+from .legacy import apply_user_vector_owners, character_claims, map_legacy
 from .mapping import (
     MATERIAL_FIELDS,
     RULE_VERSION,
@@ -396,6 +396,7 @@ def compile_plan(sources, config, character_id):
     vectors = legacy_vectors(sources.legacy_index, sources.legacy_collection) if sources.legacy_index else []
     claims = character_claims(plan, old_config, evidence, vectors)
     check_character_claims(plan, tables, vectors, claims)
+    apply_user_vector_owners(plan, vectors, evidence.get("legacy_user_vectors", {}), user_ids, claims)
     projections = map_legacy(plan, tables, vectors, user_ids, claims, walk_reports)
     validate_edges(plan, tables["memory_edges"], projections)
     validate_plan(plan, user_ids)
