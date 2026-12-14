@@ -44,7 +44,7 @@ class CachedNetworkMixin:
             raise PermissionError("必须在线登录后才能读取缓存")
         with self._cache_lock:
             if self._cache is None:
-                self._cache = CachedHistory(self, application="desktop")
+                self._cache = CachedHistory(self)
             return self._cache
 
     def close_cache(self):

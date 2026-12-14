@@ -1,5 +1,4 @@
 cryptography
-../shared-client-cache
 requests
 prompt_toolkit>=3,<4
 websockets

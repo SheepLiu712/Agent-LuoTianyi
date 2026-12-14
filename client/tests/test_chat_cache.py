@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
-from agentluo_cache.cache import LocalChatCache, CacheInvalidated
+from src.cache.cache import LocalChatCache, CacheInvalidated
 from src.gui.cache_dialog import CacheDialog
 from src.network.network_client import NetworkClient
 

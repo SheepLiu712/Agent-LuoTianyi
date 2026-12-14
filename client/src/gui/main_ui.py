@@ -1,6 +1,6 @@
 from .cache_dialog import CacheDialog
 from .cached_voice_player import CachedVoicePlayer
-from agentluo_cache.cache import CacheInvalidated
+from ..cache.cache import CacheInvalidated
 '''
 Author: Dpon
 Data: 2026-04-07
