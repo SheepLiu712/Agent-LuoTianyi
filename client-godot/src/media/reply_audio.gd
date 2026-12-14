@@ -313,6 +313,11 @@ func stop_current() -> void:
 
 func reset() -> void:
 	stop_replay()
+	reset_online()
+
+
+## 中断在线队列时保留历史回放的暂停位置。
+func reset_online() -> void:
 	if _cache != null:
 		_cache.abort_all()
 	for id in _streams:

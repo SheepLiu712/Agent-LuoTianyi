@@ -2,10 +2,15 @@ extends RefCounted
 ## 本地提交、历史边界与可靠传输之间的协调；发送队列仍由 transport 持有。
 signal status_reported(id: String, state: DeliveryState)
 signal receipt_reported(id: String, receipt: Dictionary)
+signal local_queued(message: Dictionary)
+signal image_queued(id: String, bytes: PackedByteArray)
+signal processing_failed(id: String, code: String)
 signal retry_requested(id: String, waiting: bool)
 signal system_error_reported(code: String, id: String, detail: String)
 
 const ModuleLogger = preload("res://src/logging/module_logger.gd")
+const Defaults = preload("res://src/network/network_defaults.gd")
+const Attachment = preload("res://src/media/image_attachment.gd")
 const Transport = preload("res://src/network/websocket_transport.gd")
 const HistorySync = preload("res://src/session/history_sync.gd")
 const MessagePersistence = preload("res://src/session/message_persistence.gd")
@@ -25,6 +30,13 @@ const CODE_DELIVERY_UNCERTAIN := DeliveryState.CODE_UNCERTAIN
 const CODE_HISTORY_EPOCH_MISMATCH := "HISTORY_EPOCH_MISMATCH"
 const CODE_SEND_REJECTED := "SEND_REJECTED"
 const CODE_SEND_EXPIRED := "SEND_EXPIRED"
+const CODE_IMAGE_DIMENSIONS := "IMAGE_DIMENSIONS"
+const CODE_IMAGE_FORMAT := "IMAGE_FORMAT"
+const CODE_IMAGE_TOO_LARGE := "IMAGE_TOO_LARGE"
+const CODE_INVALID_IMAGE := "INVALID_IMAGE"
+const MAX_PENDING_HISTORY := 128
+const PAYLOAD_ENVELOPE_BYTES := 1024
+const MAX_PAYLOAD_BYTES := Defaults.MAX_PACKET_BYTES - PAYLOAD_ENVELOPE_BYTES
 
 var _transport: Transport
 var _history: HistorySync
@@ -79,6 +91,118 @@ func is_waiting_history() -> bool:
 
 func set_waiting_history(is_waiting: bool) -> void:
 	_is_waiting_history = is_waiting
+
+
+func release_history_boundary() -> void:
+	_is_waiting_history = false
+	release_pending_sends_async()
+
+
+func send_text(text: String) -> String:
+	var message := ChatMessage.local(ChatMessage.Kind.TEXT, text, _is_waiting_history)
+	return _enqueue(message, "user_text", {"message": text})
+
+
+func send_image(bytes: PackedByteArray, mime: String) -> String:
+	var attachment := Attachment.decode_bytes(bytes, mime)
+	if not attachment.get("ok", false):
+		var code := str(attachment.get("code", CODE_INVALID_IMAGE))
+		_system_error(code, "", _attachment_error_detail(code))
+		return ""
+	var image_bytes: PackedByteArray = attachment.get("bytes", PackedByteArray())
+	var message := ChatMessage.local(ChatMessage.Kind.IMAGE, "", _is_waiting_history)
+	var id := _enqueue(message, "user_image", {
+		"image_base64": Marshalls.raw_to_base64(image_bytes), "mime_type": str(attachment.get("mime", "")),
+	})
+	if not id.is_empty():
+		image_queued.emit(id, image_bytes)
+	return id
+
+
+func _attachment_error_detail(code: String) -> String:
+	match code:
+		CODE_IMAGE_TOO_LARGE:
+			return "image exceeds the %s byte attachment limit" % Attachment.MAX_BYTES
+		CODE_IMAGE_FORMAT:
+			return "unsupported image format"
+		CODE_IMAGE_DIMENSIONS:
+			return "image dimensions exceed the attachment limits"
+		CODE_INVALID_IMAGE:
+			return "image could not be decoded"
+	return "image attachment rejected: %s" % code
+
+
+func _enqueue(message: ChatMessage, event: String, payload: Dictionary) -> String:
+	if _is_waiting_history and not _can_queue(payload):
+		return ""
+	var id := message.identity.id
+	var entry := {"event": event, "payload": payload.duplicate(true)}
+	# 气泡创建时，图片预览已经可以按本地 ID 读取待发内容。
+	if _is_waiting_history:
+		queue_pending(id, entry)
+	else:
+		_outgoing[id] = entry
+	local_queued.emit(message.to_dict())
+	if _message(id).is_empty():
+		remove_message(id)
+		return ""
+	_logger.record_as("business", "message_queued", {"reply_id": id, "phase": "queued", "code": "OK"})
+	_logger.record_as("system", "state_snapshot", {
+		"level": ModuleLogger.LEVEL_DEBUG,
+		"data": {
+			"kind": ChatMessage.Kind.keys()[message.kind].to_lower(), "text_chars": message.text.length(),
+			"has_image": message.kind == ChatMessage.Kind.IMAGE,
+		},
+	})
+	persist_and_deliver_async(id, entry)
+	return id
+
+
+func _can_queue(payload: Dictionary) -> bool:
+	if _pending_history.size() >= MAX_PENDING_HISTORY:
+		_system_error(CODE_SEND_REJECTED, "", "waiting-history queue is full (%s messages)" % MAX_PENDING_HISTORY)
+		return false
+	var text: Variant = payload.get("message")
+	if text is String and text.to_utf8_buffer().size() > MAX_PAYLOAD_BYTES:
+		_system_error(CODE_SEND_REJECTED, "", "message exceeds the %s byte payload limit" % MAX_PAYLOAD_BYTES)
+		return false
+	return true
+
+
+## 仅恢复已落库的发送意图，失败记录留给用户手动重试。
+func adopt_restored_local(messages: Array[Dictionary]) -> void:
+	for message in messages:
+		var id := str(message.get("id", ""))
+		var entry: Variant = message.get("payload", {})
+		if not entry is Dictionary or not entry.has("event") or _message(id).get("id_source") != "local":
+			continue
+		if message.get("status") in [STATUS_PENDING, STATUS_WAITING_HISTORY]:
+			queue_pending(id, entry, true)
+		else:
+			set_outgoing_entry(id, entry)
+
+
+func cancel_outgoing() -> void:
+	for id in get_outgoing_ids():
+		if _message(id).get("status") in [STATUS_PENDING, STATUS_WAITING_HISTORY]:
+			mark_failed_async(id, CODE_CANCELLED)
+	clear_pending()
+
+
+func on_processing_failed(id: String, payload: Dictionary) -> void:
+	var code := str(payload.get("code", "PROCESSING_FAILED"))
+	if id.is_empty():
+		_system_error(code, "", "")
+		return
+	processing_failed.emit(id, code)
+	persist_state_async(id)
+
+
+## 退出账号前将尚未获得发送机会的消息持久化为失败，避免重启后误发。
+func fail_pending_history() -> void:
+	for id in get_pending_ids():
+		erase_pending(id)
+		mark_failed_async(id, "SEND_CANCELLED")
 
 
 func get_pending_snapshot() -> Dictionary:
@@ -369,6 +493,8 @@ func _can_send(id: String) -> bool:
 
 func _model_types() -> Array[String]:
 	var types: Array[String] = []
+	if not _model_types_provider.is_valid():
+		return types
 	var values: Variant = _model_types_provider.call()
 	if values is Array:
 		for value in values:

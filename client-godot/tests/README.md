@@ -7,13 +7,13 @@
 | 层级 | 入口或分组 | 检查范围 | 当前脚本数 |
 | --- | --- | --- | ---: |
 | L0 | `scripts/check.ps1 -ImportOnly` | 静态解析与资源导入，发现脚本、依赖或资源加载错误 | 不计入行为用例 |
-| L1 | `unit` | 纯逻辑、地址与路径规则、可靠发件箱、时间与协议数据 | 10 |
-| L2 | `storage` | SQLite 数据库结构、迁移、账号隔离、头像保存、消息与媒体缓存 | 9 |
-| L3 | `session` | 发送前持久化、回执、回复节奏、音频错误、导出重连、历史补取与模型流 | 9 |
-| L4 | `contract` | 本机 HTTP、WebSocket、SSE、TLS 与认证契约 | 5 |
-| L5 | `scenes` | 场景实例化、设置页、主题资源与离线预览启动 | 4 |
+| L1 | `unit` | 纯逻辑、地址与路径规则、可靠发件箱、时间与协议数据 | 12 |
+| L2 | `storage` | SQLite 数据库结构、迁移、账号隔离、头像保存、消息与媒体缓存 | 11 |
+| L3 | `session` | 发送前持久化、回执、回复节奏、音频错误、导出重连、历史补取与模型流 | 11 |
+| L4 | `contract` | 本机 HTTP、WebSocket、SSE、TLS 与认证契约 | 6 |
+| L5 | `scenes` | 场景实例化、设置页、主题资源与离线预览启动 | 5 |
 
-当前基线为 **37 例（10 / 9 / 9 / 5 / 4）**；耗时随机器与导入缓存变化，不是性能门槛。runner 按测试脚本计数，脚本内可以包含多个断言。
+当前基线为 **45 例（12 / 11 / 11 / 6 / 5）**；耗时随机器与导入缓存变化，不是性能门槛。runner 按测试脚本计数，脚本内可以包含多个断言。
 
 PR 门禁只覆盖 L0–L5。CI 先完成冷导入，再运行 `check.ps1 -SkipImport -Group all`，避免重复导入。L6 的 GPU 截图回归、导出 EXE 启动、真实 FastAPI E2E、真实账号和付费模型验证均不进入 PR 门禁。L5 的 headless 通过不能替代这些验证。
 
@@ -82,7 +82,7 @@ runner 默认单脚本超时 60 秒、整次运行预算 180 秒，可通过 `--
 2. 日志至少有一行以 `PASS <case>` 开头。
 3. 日志没有 `FAIL `、`SCRIPT ERROR`、`Parse Error`、`ERROR:`。
 
-发现 0 个用例同样判失败。成功脚本汇总为 `RESULT ... status=PASS`；末尾 `TOTAL cases=37 pass=37 fail=0` 表示当前全量基线通过。不能只看进程正常退出或最后一条 PASS。
+发现 0 个用例同样判失败。成功脚本汇总为 `RESULT ... status=PASS`；末尾 `TOTAL cases=45 pass=45 fail=0` 表示当前全量基线通过。不能只看进程正常退出或最后一条 PASS。
 
 ## contract 夹具与环境变量
 
@@ -134,6 +134,13 @@ func _run_all() -> void:
 
 新增后先用 `--script` 验证目标脚本，再运行所属组；跨层变更按影响范围运行全量。`support` 下的辅助脚本不被普通分组发现，自检失败脚本只由 `--self-check` 执行。
 
+## 非 final audio_error 的会话语义
+
+服务端以 `is_final_package` 标记句子结束，当前只在错误尾包发送 `audio_error=true`。
+`ReplyCoordinator` 按包向 `ReplyAudio` 传递错误。显式非终包错误会提示用户，当前句仍可更新正文和接收音频，后续正常尾包按成功路径处理。错误尾包保留正文、结束该句并放行下一句，跳过播放回执。
+
+`tests/session/test_reply_audio_errors.gd` 覆盖播放器和会话两层。`tests/session/test_reply_coordinator.gd` 使用分片 WAV 验证错误恢复、播放排空、逐句推进、回执去重与打断清理。
+
 ## 已知限制与缺口
 
 ### WebSocket 1013 的引擎映射
@@ -141,10 +148,6 @@ func _run_all() -> void:
 Godot 4.7.1 的 `WebSocketPeer` 对 close code **1012 / 1013 / 1014 返回 1002（Protocol error）**，1008 / 1011 正常。生产 transport 原本依据 1013 返回 `SYSTEM_RUNTIME_NOT_READY`，但该分支在当前引擎无法通过 1013 关闭帧端到端触发。
 
 `tests/contract/test_ws_protocol.gd` 使用跨版本契约：1013 尝试不得被误判为 `auth_rejected`，必须进入重连，并保留实际关闭码的诊断。如果引擎返回原生 1013，断言 `SYSTEM_RUNTIME_NOT_READY`；当前引擎返回 1002 时断言 `CONNECTION_LOST`。这不代表已端到端验证当前引擎上的 1013 业务分类分支。升级引擎时应重新核验关闭码，再决定是否收紧断言。
-
-### 非 final audio_error 的会话语义
-
-`src/session/chat_session.gd:1278`（`_update_reply_audio()`）对任何 `audio_error` 都置 `final=true`，与“非 final audio_error 不结束”的期望冲突。当前 `tests/session/test_reply_audio_errors.gd` 在 **ReplyAudio 层**验证非 final 错误后仍等待并可接收后续终包；ChatSession 层的同一语义属于待确认缺口，尚未修复，也不能据当前测试通过声称已覆盖。
 
 ## L6 启用路线（未实现）
 
@@ -168,11 +171,11 @@ tests/
   run_tests.py   # 发现、进程隔离、超时、日志与 JUnit
   support/       # SceneTree harness、fake transport、自检失败用例
   fixtures/      # 本机 HTTP / WS / SSE / TLS 夹具
-  unit/          # L1：10 例
-  storage/       # L2：9 例
-  session/       # L3：9 例
-  contract/      # L4：5 例
-  scenes/        # L5：4 例
+  unit/          # L1：12 例
+  storage/       # L2：11 例
+  session/       # L3：11 例
+  contract/      # L4：6 例
+  scenes/        # L5：5 例
 ```
 
 完整检查入口为 `scripts/check.ps1`；回到 [客户端 README](../README.md)。
