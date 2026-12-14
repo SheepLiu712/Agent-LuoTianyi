@@ -1,0 +1,103 @@
+# 在对应架构的原生 Arch/ALARM 中构建；源码包与固定校验由 prepare_source.sh 生成。
+pkgbase=agentluo-cpp
+pkgname=('agentluo-cpp-core' 'agentluo-cpp-audio' 'agentluo-cpp-live2d')
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Modular Agent LuoTianyi embedded C++ client'
+arch=('x86_64' 'aarch64')
+# Project-wide redistribution licensing is not declared in this source snapshot.
+license=('LicenseRef-AgentLuo-Unspecified')
+makedepends=('cmake>=3.21' 'ninja' 'gcc' 'pkgconf' 'python' 'nlohmann-json>=3.10'
+             'openssl>=3.0' 'curl>=7.81' 'sqlite' 'zlib' 'alsa-lib' 'ffmpeg>=5.1'
+             'sdl2>=2.0.20' 'libglvnd' 'libpng')
+checkdepends=('gtest' 'python-aiohttp' 'python-cryptography')
+source=("$pkgbase-$pkgver.tar.gz")
+# 模板故意不能打包；准备脚本把真实源码包的 SHA-256 写入输出 PKGBUILD。
+sha256sums=('GENERATE_WITH_prepare_source.sh')
+
+build() {
+    cd "$srcdir/$pkgbase-$pkgver"
+    python packaging/ci/test_voice_deployment.py
+    # 原生目标构包也不继承调用者可能残留的其它架构 pkg-config 环境。
+    export PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR=/
+    export PKG_CONFIG_LIBDIR=/usr/lib/pkgconfig:/usr/share/pkgconfig
+    local processor=x86_64
+    if [[ $CARCH == aarch64 ]]; then processor=arm64; fi
+    cmake -S . -B build/package -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DAGENTLUO_DYNAMIC_MODULES=ON \
+        -DAGENTLUO_DEFAULT_PROFILE=config/profiles/headless.json \
+        -DAGENTLUO_EXPECT_PROCESSOR="$processor" -DAGENTLUO_BUILD_TESTS=OFF
+    cmake --build build/package
+    # 即使 --nocheck，也不跳过实际安装闭包与运行库版本锁。
+    local stage_workspace
+    stage_workspace=$(mktemp -d "$srcdir/component-staging.XXXXXXXX")
+    bash packaging/ci/verify_components.sh build/package "$stage_workspace/stage" "$processor" / \
+        "$srcdir/runtime-depends"
+}
+
+_append_runtime_depends() {
+    local component=$1
+    local -a runtime_depends
+    [[ -s "$srcdir/runtime-depends/$component.depends" ]] || {
+        echo "Missing verified runtime dependencies for $component; rebuild before packaging." >&2
+        return 1
+    }
+    mapfile -t runtime_depends < "$srcdir/runtime-depends/$component.depends"
+    pacman -T "${runtime_depends[@]}" || {
+        echo 'Runtime packages changed since closure verification; rebuild in a consistent target environment.' >&2
+        return 1
+    }
+    depends+=("${runtime_depends[@]}")
+}
+
+check() {
+    cd "$srcdir/$pkgbase-$pkgver"
+    export PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR=/
+    export PKG_CONFIG_LIBDIR=/usr/lib/pkgconfig:/usr/share/pkgconfig
+    # makepkg invokes this only when checks are enabled, after checkdepends are
+    # installed; --nocheck therefore never requires GTest/aiohttp/cryptography.
+    cmake -S . -B build/package -DAGENTLUO_BUILD_TESTS=ON
+    cmake --build build/package
+    ctest --test-dir build/package --output-on-failure --no-tests=error
+    python packaging/ci/test_verify_elf_closure.py
+}
+
+package_agentluo-cpp-core() {
+    pkgdesc='Agent LuoTianyi host, kernel and headless modules'
+    depends=('gcc-libs' 'glibc' 'openssl>=3.0' 'curl>=7.81' 'sqlite' 'zlib' 'ca-certificates')
+    _append_runtime_depends core
+    optdepends=('agentluo-cpp-audio: ALSA and codec support'
+                'agentluo-cpp-live2d: desktop rendering')
+    backup=('etc/agentluo/agentluo.env')
+    cd "$srcdir/$pkgbase-$pkgver"
+    DESTDIR="$pkgdir" cmake --install build/package --prefix /usr --component core
+    install -Dm644 packaging/systemd/agentluo.service "$pkgdir/usr/lib/systemd/system/agentluo.service"
+    install -Dm644 packaging/systemd/agentluo.sysusers "$pkgdir/usr/lib/sysusers.d/agentluo.conf"
+    install -Dm644 packaging/systemd/agentluo.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/agentluo.conf"
+    install -Dm640 packaging/systemd/agentluo.env "$pkgdir/etc/agentluo/agentluo.env"
+}
+
+package_agentluo-cpp-audio() {
+    pkgdesc='Agent LuoTianyi ALSA, PCM calls, FFmpeg and audio replay modules'
+    depends=("agentluo-cpp-core=$pkgver-$pkgrel" 'alsa-lib' 'ffmpeg>=5.1')
+    _append_runtime_depends audio
+    cd "$srcdir/$pkgbase-$pkgver"
+    DESTDIR="$pkgdir" cmake --install build/package --prefix /usr --component audio
+    install -Dm644 packaging/systemd/agentluo-voice.service "$pkgdir/usr/lib/systemd/system/agentluo-voice.service"
+    install -Dm644 packaging/systemd/voice-deployment.md \
+        "$pkgdir/usr/share/doc/agentluo-cpp-audio/voice-deployment.md"
+}
+
+package_agentluo-cpp-live2d() {
+    pkgdesc='Agent LuoTianyi SDL2 GLES, Live2D, UI shell and debug panel modules'
+    depends=("agentluo-cpp-core=$pkgver-$pkgrel" "agentluo-cpp-audio=$pkgver-$pkgrel"
+             'sdl2>=2.0.20' 'libglvnd' 'libpng' 'wqy-zenhei')
+    _append_runtime_depends live2d
+    cd "$srcdir/$pkgbase-$pkgver"
+    DESTDIR="$pkgdir" cmake --install build/package --prefix /usr --component live2d
+    install -Dm644 packaging/systemd/user/agentluo-voice-session.service \
+        "$pkgdir/usr/lib/systemd/user/agentluo-voice-session.service"
+    install -Dm644 packaging/systemd/voice-session.sh "$pkgdir/usr/lib/agentluo/voice-session"
+    install -Dm644 packaging/systemd/voice-deployment.md \
+        "$pkgdir/usr/share/doc/agentluo-cpp-live2d/voice-deployment.md"
+}

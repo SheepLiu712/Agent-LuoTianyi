@@ -1,0 +1,172 @@
+{
+  "profile": "tspi3m-release",
+  "modules": [
+    {
+      "id": "pairing",
+      "enabled": true,
+      "config": {
+        "port": 8721,
+        "code_ttl_seconds": 300,
+        "session_ttl_seconds": 86400
+      }
+    },
+    {
+      "id": "auth",
+      "config": {
+        "server_url": "https://www-api.u3493359.nyat.app:11664",
+        "auto_login": true
+      }
+    },
+    {
+      "id": "sync_sqlite",
+      "config": {
+        "character_id": "luotianyi",
+        "limit_mib": 512,
+        "history_retention_count": 2000,
+        "history_prune_batch": 128,
+        "pending_receipt_retention_count": 2000
+      }
+    },
+    {
+      "id": "sync_memory",
+      "enabled": false,
+      "config": {
+        "character_id": "luotianyi",
+        "max_messages": 2000,
+        "max_media_mib": 16
+      }
+    },
+    {
+      "id": "chat_ws",
+      "config": {
+        "auto_connect": true,
+        "ack_timeout_ms": 8000
+      }
+    },
+    {
+      "id": "dynamics",
+      "config": {
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "id": "codec_ffmpeg",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "audio",
+      "config": {
+        "backend": "alsa",
+        "playback_device": "default",
+        "capture_device": "default",
+        "playback_sample_rate": 48000,
+        "playback_channels": 2
+      }
+    },
+    {
+      "id": "call",
+      "config": {
+        "timeout_ms": 10000,
+        "hangup_timeout_ms": 2000
+      }
+    },
+    {
+      "id": "display_sdl2",
+      "config": {
+        "width": 1024,
+        "height": 768,
+        "transparent": true,
+        "borderless": true,
+        "always_on_top": false,
+        "headless_test": false
+      }
+    },
+    {
+      "id": "input_touch",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "live2d",
+      "config": {
+        "model_path": "assets/model/model.model3.json",
+        "interface_config_path": ""
+      }
+    },
+    {
+      "id": "ui_shell",
+      "config": {
+        "profile_path": "config/profiles/tspi3m-release.json"
+      }
+    },
+    {
+      "id": "debug_panel",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "local_ipc",
+      "config": {}
+    },
+    {
+      "id": "preferences",
+      "enabled": true,
+      "config": {
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "id": "avatars",
+      "enabled": true,
+      "config": {
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "id": "data_transfer",
+      "enabled": true,
+      "config": {
+        "timeout_ms": 60000
+      }
+    },
+    {
+      "id": "client_llm",
+      "enabled": true,
+      "config": {
+        "timeout_ms": 60000
+      }
+    },
+    {
+      "id": "audio_replay",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "local_ux",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "diagnostics",
+      "enabled": true,
+      "config": {
+        "timeout_ms": 3000
+      }
+    },
+    {
+      "id": "device_health",
+      "enabled": true,
+      "config": {
+        "proc_root": "/proc",
+        "sys_root": "/sys",
+        "poll_interval_ms": 1000,
+        "resource_budget": {
+          "min_free_ram_mib": 128,
+          "min_free_disk_mib": 256,
+          "max_temp_c": 85
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export DEB_LDFLAGS_MAINT_APPEND = -Wl,--as-needed
+builddir := obj-$(shell dpkg-architecture -qDEB_HOST_GNU_TYPE)
+tests := $(if $(filter nocheck,$(DEB_BUILD_OPTIONS)),OFF,ON)
+arch := $(shell dpkg-architecture -qDEB_HOST_ARCH)
+cmake_arch := $(if $(filter arm64,$(arch)),arm64,$(if $(filter amd64,$(arch)),x86_64,unsupported))
+build_arch := $(shell dpkg-architecture -qDEB_BUILD_ARCH)
+target_triplet := $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
+export PKG_CONFIG_PATH =
+export PKG_CONFIG_SYSROOT_DIR = /
+export PKG_CONFIG_LIBDIR = /usr/lib/$(target_triplet)/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig:/lib/$(target_triplet)/pkgconfig
+
+%:
+	dh $@ --buildsystem=cmake+ninja --builddirectory=$(builddir)
+
+override_dh_auto_configure:
+	test "$(cmake_arch)" != unsupported || { echo "Supported Debian package architectures: amd64, arm64" >&2; exit 1; }
+	test "$(build_arch)" = "$(arch)" || { echo "Package builds require a native target chroot; isolated sysroot cross builds use CMake directly." >&2; exit 1; }
+	dh_auto_configure --builddirectory=$(builddir) --buildsystem=cmake+ninja -- -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DAGENTLUO_DYNAMIC_MODULES=ON -DAGENTLUO_EXPECT_PROCESSOR=$(cmake_arch) -DAGENTLUO_BUILD_TESTS=$(tests) -DAGENTLUO_DEFAULT_PROFILE=config/profiles/headless.json
+
+override_dh_auto_test:
+ifeq ($(tests),ON)
+	ctest --test-dir $(builddir) --output-on-failure --no-tests=error
+	python3 packaging/ci/test_verify_elf_closure.py
+endif
+
+override_dh_auto_install:
+	python3 packaging/ci/test_voice_deployment.py
+	DESTDIR=$(CURDIR)/debian/agentluo-cpp-core cmake --install $(builddir) --prefix /usr --component core
+	DESTDIR=$(CURDIR)/debian/agentluo-cpp-audio cmake --install $(builddir) --prefix /usr --component audio
+	DESTDIR=$(CURDIR)/debian/agentluo-cpp-live2d cmake --install $(builddir) --prefix /usr --component live2d
+	python3 packaging/ci/verify_elf_closure.py --architecture $(cmake_arch) --target-root / --build-cache $(builddir)/CMakeCache.txt \
+		--component core=$(CURDIR)/debian/agentluo-cpp-core \
+		--component audio=$(CURDIR)/debian/agentluo-cpp-audio \
+		--component live2d=$(CURDIR)/debian/agentluo-cpp-live2d
+	install -Dm644 packaging/systemd/agentluo.service debian/agentluo-cpp-core/usr/lib/systemd/system/agentluo.service
+	install -Dm644 packaging/systemd/agentluo-voice.service \
+		debian/agentluo-cpp-audio/usr/lib/systemd/system/agentluo-voice.service
+	install -Dm644 packaging/systemd/voice-deployment.md \
+		debian/agentluo-cpp-audio/usr/share/doc/agentluo-cpp-audio/voice-deployment.md
+	install -Dm644 packaging/systemd/user/agentluo-voice-session.service \
+		debian/agentluo-cpp-live2d/usr/lib/systemd/user/agentluo-voice-session.service
+	install -Dm644 packaging/systemd/voice-session.sh \
+		debian/agentluo-cpp-live2d/usr/lib/agentluo/voice-session
+	install -Dm644 packaging/systemd/voice-deployment.md \
+		debian/agentluo-cpp-live2d/usr/share/doc/agentluo-cpp-live2d/voice-deployment.md
+	install -Dm640 packaging/systemd/agentluo.env debian/agentluo-cpp-core/etc/agentluo/agentluo.env
+
+override_dh_shlibdeps:
+	# Private unversioned kernel/Cubism DSOs have no distro shlibs metadata.
+	# Internal package dependencies are pinned explicitly in debian/control.
+	dh_shlibdeps -l$(CURDIR)/debian/agentluo-cpp-core/usr/lib/agentluo:$(CURDIR)/debian/agentluo-cpp-live2d/usr/lib/agentluo/modules -- --ignore-missing-info
+
+override_dh_installsystemd:
+	dh_installsystemd --no-start --no-enable --name=agentluo
+	dh_installsystemd -pagentluo-cpp-audio --no-start --no-enable --name=agentluo-voice
+
+override_dh_installsystemduser:
+	dh_installsystemduser -pagentluo-cpp-live2d --no-enable --name=agentluo-voice-session

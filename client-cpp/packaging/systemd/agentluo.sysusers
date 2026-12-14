@@ -1,0 +1,3 @@
+g agentluo -
+u agentluo - "Agent LuoTianyi client" /var/lib/agentluo /usr/sbin/nologin
+m agentluo audio

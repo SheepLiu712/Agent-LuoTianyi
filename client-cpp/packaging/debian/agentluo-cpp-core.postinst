@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    if ! getent group agentluo >/dev/null; then
+        addgroup --system agentluo
+    fi
+    if ! getent passwd agentluo >/dev/null; then
+        adduser --system --ingroup agentluo --home /var/lib/agentluo \
+            --no-create-home --shell /usr/sbin/nologin agentluo
+    fi
+    if getent group audio >/dev/null; then
+        adduser agentluo audio
+    fi
+    install -d -m 0750 -o root -g agentluo /etc/agentluo
+    install -d -m 0750 -o agentluo -g agentluo \
+        /var/lib/agentluo /var/cache/agentluo /run/agentluo
+    if [ -f /etc/agentluo/agentluo.env ]; then
+        chown root:agentluo /etc/agentluo/agentluo.env
+        chmod 0640 /etc/agentluo/agentluo.env
+    fi
+fi
+#DEBHELPER#

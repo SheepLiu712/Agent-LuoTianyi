@@ -1,0 +1,61 @@
+{
+  "profile": "headless",
+  "modules": [
+    {
+      "id": "pairing",
+      "enabled": true,
+      "config": {
+        "port": 8721,
+        "code_ttl_seconds": 300,
+        "session_ttl_seconds": 86400
+      }
+    },
+    {
+      "id": "auth",
+      "config": {
+        "server_url": "http://127.0.0.1:18765",
+        "auto_login": true
+      }
+    },
+    {
+      "id": "sync_sqlite",
+      "config": {
+        "character_id": "luotianyi",
+        "limit_mib": 512,
+        "history_retention_count": 2000,
+        "history_prune_batch": 128,
+        "pending_receipt_retention_count": 2000
+      }
+    },
+    {
+      "id": "chat_ws",
+      "config": {
+        "auto_connect": true,
+        "ack_timeout_ms": 8000
+      }
+    },
+    {
+      "id": "local_ipc",
+      "config": {}
+    },
+    {
+      "id": "diagnostics",
+      "config": {
+        "timeout_ms": 3000
+      }
+    },
+    {
+      "id": "device_health",
+      "config": {
+        "proc_root": "/proc",
+        "sys_root": "/sys",
+        "poll_interval_ms": 1000,
+        "resource_budget": {
+          "min_free_ram_mib": 128,
+          "min_free_disk_mib": 256,
+          "max_temp_c": 85
+        }
+      }
+    }
+  ]
+}

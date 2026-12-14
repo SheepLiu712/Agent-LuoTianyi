@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(AgentLuoKernel CONFIG)
+find_dependency(nlohmann_json 3.10)
+
+include("${CMAKE_CURRENT_LIST_DIR}/AgentLuoSupportTargets.cmake")
+check_required_components(AgentLuoSupport)

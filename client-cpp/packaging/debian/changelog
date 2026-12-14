@@ -1,0 +1,5 @@
+agentluo-cpp (0.1.0) unstable; urgency=medium
+
+  * Add independent core, audio and Live2D packages for local target builds.
+
+ -- AgentLuo Maintainers <maintainers@agentluo.invalid>  Fri, 11 Dec 2026 12:00:00 +0800

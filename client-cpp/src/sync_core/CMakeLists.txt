@@ -1,0 +1,7 @@
+add_library(agentluo_sync_core STATIC pending_queue.cpp media_policy.cpp sync_engine.cpp sync_service.cpp)
+target_include_directories(agentluo_sync_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(agentluo_sync_core PUBLIC agentluo_support CURL::libcurl OpenSSL::Crypto)
+set_target_properties(agentluo_sync_core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+if(AGENTLUO_DYNAMIC_MODULES AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(agentluo_sync_core PRIVATE -fno-gnu-unique)
+endif()

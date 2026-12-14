@@ -1,0 +1,68 @@
+{
+  "plugin_id": "thirdparty.pomodoro",
+  "title": "番茄钟",
+  "icon": "timer",
+  "slot": "dock_drawer",
+  "order": 55,
+  "default_visible": true,
+  "allow_hide": true,
+  "source": "thirdparty_json",
+  "required_services": [],
+  "optional_services": [],
+  "schema": {
+    "blocks": [
+      {
+        "type": "tags",
+        "items": [
+          {
+            "text": "第三方零编译 JSON 插件",
+            "tone": "accent"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": "专注计时面板"
+      },
+      {
+        "type": "text",
+        "text": "按钮通过 agentluo.ui_plugin_action.v1 发布动作，由外部计时服务订阅并更新 Schema。此示例仅声明界面。"
+      },
+      {
+        "type": "metrics_grid",
+        "items": [
+          {
+            "label": "当前专注",
+            "value": "25:00",
+            "sub": "等待开始"
+          },
+          {
+            "label": "今日完成",
+            "value": "0 轮",
+            "sub": "目标 6 轮"
+          }
+        ]
+      },
+      {
+        "type": "progress_card",
+        "title": "本轮进度",
+        "valueText": "尚未开始",
+        "percent": 0,
+        "badge": "结束语音提醒",
+        "actions": [
+          {
+            "label": "开始 / 暂停",
+            "action": "pomo.toggle",
+            "payload": {
+              "duration_minutes": 25
+            }
+          },
+          {
+            "label": "重置",
+            "action": "pomo.reset"
+          }
+        ]
+      }
+    ]
+  }
+}

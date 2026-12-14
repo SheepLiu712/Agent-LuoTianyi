@@ -1,0 +1,212 @@
+{
+  "theme": "light_tianyi",
+  "auto_theme_from_light_sensor": true,
+  "light_sensor_dark_threshold_lux": 80,
+  "layout": {
+    "dock_position": "left",
+    "drawer_side": "right",
+    "drawer_width_ratio": 0.48,
+    "voice_content_max_ratio": 0.4,
+    "stage_scale": 1.0,
+    "stage_offset_x": 0,
+    "stage_offset_y": 0,
+    "drawer_dodge_stage": true,
+    "layout_mode": "rail",
+    "navigation": "dock"
+  },
+  "plugins": {
+    "builtin.hud.clock": {
+      "slot": "hud_left",
+      "visible": true,
+      "order": 10
+    },
+    "builtin.hud.sensors": {
+      "slot": "hud_left",
+      "visible": true,
+      "order": 20
+    },
+    "builtin.hud.health": {
+      "slot": "hud_right",
+      "visible": false,
+      "order": 10
+    },
+    "builtin.hud.theme": {
+      "slot": "hud_right",
+      "visible": true,
+      "order": 20
+    },
+    "builtin.hud.auth": {
+      "slot": "hud_right",
+      "visible": true,
+      "order": 30
+    },
+    "builtin.stage.subtitle": {
+      "slot": "stage_widget",
+      "visible": false,
+      "order": 10
+    },
+    "builtin.chat": {
+      "slot": "dock_drawer",
+      "visible": true,
+      "order": 10
+    },
+    "builtin.dynamics": {
+      "slot": "dock_drawer",
+      "visible": true,
+      "order": 20
+    },
+    "builtin.call": {
+      "slot": "dock_overlay",
+      "visible": true,
+      "order": 30
+    },
+    "builtin.sensors": {
+      "slot": "dock_drawer",
+      "visible": true,
+      "order": 40
+    },
+    "builtin.settings": {
+      "slot": "dock_drawer",
+      "visible": true,
+      "order": 80
+    },
+    "builtin.kernel_mgr": {
+      "slot": "dock_drawer",
+      "visible": false,
+      "order": 90
+    }
+  },
+  "presets": {
+    "voice": {
+      "layout": {
+        "layout_mode": "voice",
+        "navigation": "none",
+        "drawer_dodge_stage": true
+      },
+      "visible_plugins": null
+    },
+    "rail_left": {
+      "layout": {
+        "dock_position": "left",
+        "drawer_side": "right",
+        "drawer_width_ratio": 0.48,
+        "stage_scale": 1,
+        "stage_offset_x": 0,
+        "stage_offset_y": 0,
+        "drawer_dodge_stage": true,
+        "layout_mode": "rail",
+        "navigation": "dock"
+      },
+      "plugins": {
+        "builtin.hud.clock": {
+          "visible": true
+        },
+        "builtin.hud.sensors": {
+          "visible": true
+        },
+        "builtin.hud.health": {
+          "visible": false
+        },
+        "builtin.hud.theme": {
+          "visible": true
+        },
+        "builtin.hud.auth": {
+          "visible": true
+        },
+        "builtin.stage.subtitle": {
+          "visible": false
+        },
+        "builtin.chat": {
+          "visible": true
+        },
+        "builtin.dynamics": {
+          "visible": true
+        },
+        "builtin.call": {
+          "visible": true
+        },
+        "builtin.sensors": {
+          "visible": true
+        },
+        "builtin.settings": {
+          "visible": true
+        },
+        "builtin.kernel_mgr": {
+          "visible": false
+        }
+      },
+      "visible_plugins": null
+    },
+    "bottom_dock": {
+      "layout": {
+        "dock_position": "bottom",
+        "drawer_side": "right",
+        "drawer_width_ratio": 0.42,
+        "stage_scale": 1,
+        "stage_offset_x": 0,
+        "stage_offset_y": 0,
+        "drawer_dodge_stage": true,
+        "layout_mode": "rail",
+        "navigation": "dock"
+      },
+      "plugins": {
+        "builtin.hud.clock": {
+          "visible": true
+        },
+        "builtin.hud.sensors": {
+          "visible": true
+        },
+        "builtin.hud.health": {
+          "visible": false
+        },
+        "builtin.hud.theme": {
+          "visible": true
+        },
+        "builtin.hud.auth": {
+          "visible": true
+        },
+        "builtin.stage.subtitle": {
+          "visible": true
+        },
+        "builtin.chat": {
+          "visible": true
+        },
+        "builtin.dynamics": {
+          "visible": true
+        },
+        "builtin.call": {
+          "visible": true
+        },
+        "builtin.sensors": {
+          "visible": true
+        },
+        "builtin.settings": {
+          "visible": true
+        },
+        "builtin.kernel_mgr": {
+          "visible": false
+        }
+      },
+      "visible_plugins": null
+    },
+    "zen": {
+      "layout": {
+        "dock_position": "bottom",
+        "drawer_side": "right",
+        "drawer_width_ratio": 0.42,
+        "stage_scale": 1.12,
+        "stage_offset_x": 0,
+        "stage_offset_y": 0,
+        "drawer_dodge_stage": true,
+        "layout_mode": "rail",
+        "navigation": "dock"
+      },
+      "visible_plugins": [
+        "builtin.hud.clock",
+        "builtin.hud.theme",
+        "builtin.call",
+        "builtin.kernel_mgr"
+      ]
+    }
+  }
+}

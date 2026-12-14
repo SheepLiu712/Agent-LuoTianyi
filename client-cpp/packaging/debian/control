@@ -1,0 +1,42 @@
+Source: agentluo-cpp
+Section: net
+Priority: optional
+Maintainer: AgentLuo Maintainers <maintainers@agentluo.invalid>
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.21), ninja-build,
+ g++ (>= 10), pkg-config, python3, nlohmann-json3-dev (>= 3.10), libssl-dev (>= 3.0),
+ libcurl4-openssl-dev (>= 7.81), libsqlite3-dev, zlib1g-dev,
+ libasound2-dev, libavcodec-dev (>= 7:5.1), libavformat-dev (>= 7:5.1),
+ libavutil-dev (>= 7:5.1), libswresample-dev (>= 7:5.1),
+ libsdl2-dev (>= 2.0.20), libegl-dev, libgles-dev, libpng-dev,
+ libgtest-dev <!nocheck>, python3-aiohttp <!nocheck>,
+ python3-cryptography <!nocheck>
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: agentluo-cpp-core
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, adduser, ca-certificates
+Recommends: systemd
+Description: Agent LuoTianyi host, kernel and headless modules
+ Authentication, SQLite/memory sync, WebSocket chat, local IPC, diagnostics,
+ device health and non-graphical client services. Includes all JSON profiles
+ and a hardened systemd unit; the default service uses the headless profile.
+
+Package: agentluo-cpp-audio
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, agentluo-cpp-core (= ${binary:Version})
+Replaces: agentluo-cpp-live2d (<= ${binary:Version})
+Description: Agent LuoTianyi ALSA audio, PCM calls and FFmpeg codec modules
+ ALSA playback/capture, call, FFmpeg codec and history audio replay.
+ Includes the headless voice and pairing system service agentluo-voice.
+ Runtime library dependencies are generated from this package's own ELF files.
+
+Package: agentluo-cpp-live2d
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, agentluo-cpp-core (= ${binary:Version}),
+ agentluo-cpp-audio (= ${binary:Version}), fonts-wqy-zenhei
+Description: Agent LuoTianyi SDL2 GLES desktop and Live2D modules
+ Display SDL2, Live2D rendering and UI shell. Uses an explicit stub backend
+ when the optional licensed Cubism Core SDK is unavailable at build time.
+ Includes an opt-in graphical voice user service requiring an existing
+ Wayland or local X11 session; no desktop or compositor is installed.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Agent LuoTianyi graphical voice session (Wayland or X11)
+Documentation=file:/usr/share/doc/agentluo-cpp-live2d/voice-deployment.md
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/agentluo/voice.env
+Environment=AGENTLUO_DATA_DIR=%h/.local/share/agentluo-voice
+Environment=AGENTLUO_CACHE_DIR=%h/.cache/agentluo-voice
+Environment=AGENTLUO_RUNTIME_DIR=%t/agentluo-voice
+ExecCondition=/bin/sh /usr/lib/agentluo/voice-session --check
+ExecStart=/bin/sh /usr/lib/agentluo/voice-session --run
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

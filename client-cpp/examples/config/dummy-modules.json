@@ -1,0 +1,10 @@
+{
+  "modules": [
+    {
+      "id": "dummy_consumer"
+    },
+    {
+      "id": "dummy_provider"
+    }
+  ]
+}

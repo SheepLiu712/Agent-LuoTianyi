@@ -1,0 +1,4 @@
+d /etc/agentluo 0750 root agentluo -
+d /var/lib/agentluo 0750 agentluo agentluo -
+d /var/cache/agentluo 0750 agentluo agentluo -
+d /run/agentluo 0750 agentluo agentluo -

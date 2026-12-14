@@ -1,0 +1,32 @@
+/build/
+/CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Testing/
+/compile_commands.json
+/install_manifest*.txt
+/build.ninja
+/.ninja_deps
+/.ninja_log
+/obj-*/
+/debian/
+/device-verification-*.log
+/.pytest_cache/
+__pycache__/
+*.pyc
+*.pyo
+/data/
+
+# Vendored dependencies, never modified by UI work.
+# third_party/imgui and third_party/IXWebSocket are nested git repositories;
+# adding them would record gitlinks without a .gitmodules entry. Cubism SDK is
+# ~43 MB of third-party licensed binaries. They stay on disk, outside history.
+/third_party/
+
+# UI verification artifacts rendered by tools/ui_render_shots.cpp.
+/.shots/
+/.codex/
+/.refactor/
+/.github/modernize/

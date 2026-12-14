@@ -1,0 +1,527 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "tspi3m-dev",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tspi3m-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-dev.json",
+        "AGENTLUO_DYNAMIC_MODULES": "ON",
+        "AGENTLUO_BUILD_TESTS": "ON",
+        "ENABLE_MOD_AUTH": "ON",
+        "ENABLE_MOD_SYNC_SQLITE": "ON",
+        "ENABLE_MOD_CHAT_WS": "ON",
+        "ENABLE_MOD_DYNAMICS": "ON",
+        "ENABLE_MOD_AUDIO": "ON",
+        "ENABLE_MOD_CALL": "ON",
+        "ENABLE_MOD_LIVE2D": "ON",
+        "ENABLE_MOD_UI_SHELL": "ON",
+        "ENABLE_MOD_DEBUG_PANEL": "ON",
+        "ENABLE_MOD_LOCAL_IPC": "ON",
+        "ENABLE_MOD_PAIRING": "ON",
+        "ENABLE_MOD_PREFERENCES": "ON",
+        "ENABLE_MOD_AVATARS": "ON",
+        "ENABLE_MOD_DATA_TRANSFER": "ON",
+        "ENABLE_MOD_CLIENT_LLM": "ON",
+        "ENABLE_MOD_AUDIO_REPLAY": "ON",
+        "ENABLE_MOD_LOCAL_UX": "ON",
+        "ENABLE_MOD_DIAGNOSTICS": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "ON",
+        "ENABLE_MOD_SYNC_MEMORY": "ON",
+        "ENABLE_MOD_DISPLAY_SDL2": "ON",
+        "ENABLE_MOD_INPUT_TOUCH": "ON",
+        "ENABLE_MOD_DEVICE_HEALTH": "ON"
+      }
+    },
+    {
+      "name": "tspi3m-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tspi3m-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-release.json",
+        "AGENTLUO_DYNAMIC_MODULES": "ON",
+        "AGENTLUO_BUILD_TESTS": "ON",
+        "ENABLE_MOD_AUTH": "ON",
+        "ENABLE_MOD_SYNC_SQLITE": "ON",
+        "ENABLE_MOD_CHAT_WS": "ON",
+        "ENABLE_MOD_DYNAMICS": "ON",
+        "ENABLE_MOD_AUDIO": "ON",
+        "ENABLE_MOD_CALL": "ON",
+        "ENABLE_MOD_LIVE2D": "ON",
+        "ENABLE_MOD_UI_SHELL": "ON",
+        "ENABLE_MOD_DEBUG_PANEL": "ON",
+        "ENABLE_MOD_LOCAL_IPC": "ON",
+        "ENABLE_MOD_PAIRING": "ON",
+        "ENABLE_MOD_PREFERENCES": "ON",
+        "ENABLE_MOD_AVATARS": "ON",
+        "ENABLE_MOD_DATA_TRANSFER": "ON",
+        "ENABLE_MOD_CLIENT_LLM": "ON",
+        "ENABLE_MOD_AUDIO_REPLAY": "ON",
+        "ENABLE_MOD_LOCAL_UX": "ON",
+        "ENABLE_MOD_DIAGNOSTICS": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "ON",
+        "ENABLE_MOD_SYNC_MEMORY": "ON",
+        "ENABLE_MOD_DISPLAY_SDL2": "ON",
+        "ENABLE_MOD_INPUT_TOUCH": "ON",
+        "ENABLE_MOD_DEVICE_HEALTH": "ON"
+      }
+    },
+    {
+      "name": "tspi3m-voice",
+      "inherits": "tspi3m-release",
+      "binaryDir": "${sourceDir}/build/tspi3m-voice",
+      "cacheVariables": {
+        "ENABLE_MOD_INPUT_TOUCH": "ON",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-voice.json"
+      }
+    },
+    {
+      "name": "voice-headless",
+      "inherits": "tspi3m-release",
+      "binaryDir": "${sourceDir}/build/voice-headless",
+      "cacheVariables": {
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/voice-headless.json",
+        "ENABLE_MOD_SYNC_MEMORY": "OFF",
+        "ENABLE_MOD_DISPLAY_SDL2": "OFF",
+        "ENABLE_MOD_INPUT_TOUCH": "OFF",
+        "ENABLE_MOD_LIVE2D": "OFF",
+        "ENABLE_MOD_UI_SHELL": "OFF",
+        "ENABLE_MOD_DEBUG_PANEL": "OFF"
+      }
+    },
+    {
+      "name": "headless-speaker",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/headless-speaker",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/headless-speaker.json",
+        "AGENTLUO_DYNAMIC_MODULES": "ON",
+        "AGENTLUO_BUILD_TESTS": "ON",
+        "ENABLE_MOD_AUTH": "ON",
+        "ENABLE_MOD_SYNC_SQLITE": "ON",
+        "ENABLE_MOD_CHAT_WS": "ON",
+        "ENABLE_MOD_DYNAMICS": "OFF",
+        "ENABLE_MOD_AUDIO": "ON",
+        "ENABLE_MOD_CALL": "ON",
+        "ENABLE_MOD_LIVE2D": "OFF",
+        "ENABLE_MOD_UI_SHELL": "OFF",
+        "ENABLE_MOD_DEBUG_PANEL": "OFF",
+        "ENABLE_MOD_LOCAL_IPC": "ON",
+        "ENABLE_MOD_PAIRING": "ON",
+        "ENABLE_MOD_PREFERENCES": "OFF",
+        "ENABLE_MOD_AVATARS": "OFF",
+        "ENABLE_MOD_DATA_TRANSFER": "OFF",
+        "ENABLE_MOD_CLIENT_LLM": "OFF",
+        "ENABLE_MOD_AUDIO_REPLAY": "OFF",
+        "ENABLE_MOD_LOCAL_UX": "OFF",
+        "ENABLE_MOD_DIAGNOSTICS": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "OFF",
+        "ENABLE_MOD_SYNC_MEMORY": "ON",
+        "ENABLE_MOD_DISPLAY_SDL2": "OFF",
+        "ENABLE_MOD_INPUT_TOUCH": "OFF",
+        "ENABLE_MOD_DEVICE_HEALTH": "ON"
+      }
+    },
+    {
+      "name": "linux-headless",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "/usr",
+        "CMAKE_INSTALL_LIBDIR": "lib",
+        "AGENTLUO_DYNAMIC_MODULES": "ON",
+        "AGENTLUO_BUILD_TESTS": "OFF",
+        "ENABLE_MOD_AUTH": "ON",
+        "ENABLE_MOD_SYNC_SQLITE": "ON",
+        "ENABLE_MOD_CHAT_WS": "ON",
+        "ENABLE_MOD_DYNAMICS": "OFF",
+        "ENABLE_MOD_AUDIO": "OFF",
+        "ENABLE_MOD_CALL": "OFF",
+        "ENABLE_MOD_LIVE2D": "OFF",
+        "ENABLE_MOD_UI_SHELL": "OFF",
+        "ENABLE_MOD_DEBUG_PANEL": "OFF",
+        "ENABLE_MOD_LOCAL_IPC": "ON",
+        "ENABLE_MOD_PAIRING": "ON",
+        "ENABLE_MOD_PREFERENCES": "OFF",
+        "ENABLE_MOD_AVATARS": "OFF",
+        "ENABLE_MOD_DATA_TRANSFER": "OFF",
+        "ENABLE_MOD_CLIENT_LLM": "OFF",
+        "ENABLE_MOD_AUDIO_REPLAY": "OFF",
+        "ENABLE_MOD_LOCAL_UX": "OFF",
+        "ENABLE_MOD_DIAGNOSTICS": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "OFF",
+        "ENABLE_MOD_SYNC_MEMORY": "OFF",
+        "ENABLE_MOD_DISPLAY_SDL2": "OFF",
+        "ENABLE_MOD_INPUT_TOUCH": "OFF",
+        "ENABLE_MOD_DEVICE_HEALTH": "ON",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/headless.json"
+      }
+    },
+    {
+      "name": "linux-audio",
+      "hidden": true,
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "ENABLE_MOD_INPUT_TOUCH": "OFF",
+        "ENABLE_MOD_AUDIO": "ON",
+        "ENABLE_MOD_CALL": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "ON",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/headless-speaker.json"
+      }
+    },
+    {
+      "name": "linux-desktop",
+      "hidden": true,
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "ENABLE_MOD_DISPLAY_SDL2": "ON",
+        "ENABLE_MOD_INPUT_TOUCH": "ON",
+        "ENABLE_MOD_LIVE2D": "ON",
+        "ENABLE_MOD_UI_SHELL": "ON",
+        "ENABLE_MOD_DEBUG_PANEL": "ON",
+        "ENABLE_MOD_DYNAMICS": "ON",
+        "ENABLE_MOD_PREFERENCES": "ON",
+        "ENABLE_MOD_AVATARS": "ON",
+        "ENABLE_MOD_DATA_TRANSFER": "ON",
+        "ENABLE_MOD_CLIENT_LLM": "ON",
+        "ENABLE_MOD_AUDIO_REPLAY": "ON",
+        "ENABLE_MOD_LOCAL_UX": "ON",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-dev.json"
+      }
+    },
+    {
+      "name": "minimal-pcm-speaker",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "ENABLE_MOD_AUTH": "ON",
+        "ENABLE_MOD_SYNC_SQLITE": "OFF",
+        "ENABLE_MOD_CHAT_WS": "ON",
+        "ENABLE_MOD_DYNAMICS": "OFF",
+        "ENABLE_MOD_AUDIO": "ON",
+        "ENABLE_MOD_CALL": "ON",
+        "ENABLE_MOD_LIVE2D": "OFF",
+        "ENABLE_MOD_UI_SHELL": "OFF",
+        "ENABLE_MOD_DEBUG_PANEL": "OFF",
+        "ENABLE_MOD_LOCAL_IPC": "ON",
+        "ENABLE_MOD_PAIRING": "ON",
+        "ENABLE_MOD_PREFERENCES": "OFF",
+        "ENABLE_MOD_AVATARS": "OFF",
+        "ENABLE_MOD_DATA_TRANSFER": "OFF",
+        "ENABLE_MOD_CLIENT_LLM": "OFF",
+        "ENABLE_MOD_AUDIO_REPLAY": "OFF",
+        "ENABLE_MOD_LOCAL_UX": "OFF",
+        "ENABLE_MOD_DIAGNOSTICS": "ON",
+        "ENABLE_MOD_CODEC_FFMPEG": "OFF",
+        "ENABLE_MOD_SYNC_MEMORY": "ON",
+        "ENABLE_MOD_DISPLAY_SDL2": "OFF",
+        "ENABLE_MOD_INPUT_TOUCH": "OFF",
+        "ENABLE_MOD_DEVICE_HEALTH": "ON",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/minimal-pcm-speaker.json",
+        "AGENTLUO_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "debian-x86_64-headless",
+      "displayName": "Debian x86_64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "debian-x86_64-audio",
+      "displayName": "Debian x86_64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "debian-x86_64-desktop",
+      "displayName": "Debian x86_64 desktop",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "debian-arm64-headless",
+      "displayName": "Debian arm64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "debian-arm64-audio",
+      "displayName": "Debian arm64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "ubuntu-x86_64-headless",
+      "displayName": "Ubuntu x86_64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "ubuntu-x86_64-audio",
+      "displayName": "Ubuntu x86_64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "ubuntu-x86_64-desktop",
+      "displayName": "Ubuntu x86_64 desktop",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "ubuntu-arm64-headless",
+      "displayName": "Ubuntu arm64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "ubuntu-arm64-audio",
+      "displayName": "Ubuntu arm64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "arch-x86_64-headless",
+      "displayName": "Arch x86_64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "arch-x86_64-audio",
+      "displayName": "Arch x86_64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "arch-x86_64-desktop",
+      "displayName": "Arch x86_64 desktop",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "x86_64"
+      }
+    },
+    {
+      "name": "arch-arm64-headless",
+      "displayName": "Arch arm64 headless",
+      "inherits": "linux-headless",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "arch-arm64-audio",
+      "displayName": "Arch arm64 audio",
+      "inherits": "linux-audio",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64"
+      }
+    },
+    {
+      "name": "debian-arm64-desktop",
+      "displayName": "Debian ARM64 desktop (target GLES required)",
+      "description": "Native ARM64 or explicit isolated ARM64 toolchain/rootfs with SDL2, EGL and GLES. Cubism is optional and must match the target; absent SDK uses Stub. GPU validation requires the target device.",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-release.json"
+      }
+    },
+    {
+      "name": "ubuntu-arm64-desktop",
+      "displayName": "Ubuntu ARM64 desktop (target GLES required)",
+      "description": "Native ARM64 or explicit isolated ARM64 toolchain/rootfs with SDL2, EGL and GLES. Cubism is optional and must match the target; absent SDK uses Stub. GPU validation requires the target device.",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-release.json"
+      }
+    },
+    {
+      "name": "arch-arm64-desktop",
+      "displayName": "Arch ARM64 desktop (target GLES required)",
+      "description": "Native ARM64 or explicit isolated ARM64 toolchain/rootfs with SDL2, EGL and GLES. Cubism is optional and must match the target; absent SDK uses Stub. GPU validation requires the target device.",
+      "inherits": "linux-desktop",
+      "cacheVariables": {
+        "AGENTLUO_EXPECT_PROCESSOR": "arm64",
+        "AGENTLUO_DEFAULT_PROFILE": "config/profiles/tspi3m-release.json"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "tspi3m-voice",
+      "configurePreset": "tspi3m-voice"
+    },
+    {
+      "name": "voice-headless",
+      "configurePreset": "voice-headless"
+    },
+    {
+      "name": "tspi3m-dev",
+      "configurePreset": "tspi3m-dev"
+    },
+    {
+      "name": "tspi3m-release",
+      "configurePreset": "tspi3m-release"
+    },
+    {
+      "name": "headless-speaker",
+      "configurePreset": "headless-speaker"
+    },
+    {
+      "name": "minimal-pcm-speaker",
+      "configurePreset": "minimal-pcm-speaker"
+    },
+    {
+      "name": "debian-x86_64-headless",
+      "configurePreset": "debian-x86_64-headless"
+    },
+    {
+      "name": "debian-x86_64-audio",
+      "configurePreset": "debian-x86_64-audio"
+    },
+    {
+      "name": "debian-x86_64-desktop",
+      "configurePreset": "debian-x86_64-desktop"
+    },
+    {
+      "name": "debian-arm64-headless",
+      "configurePreset": "debian-arm64-headless"
+    },
+    {
+      "name": "debian-arm64-audio",
+      "configurePreset": "debian-arm64-audio"
+    },
+    {
+      "name": "ubuntu-x86_64-headless",
+      "configurePreset": "ubuntu-x86_64-headless"
+    },
+    {
+      "name": "ubuntu-x86_64-audio",
+      "configurePreset": "ubuntu-x86_64-audio"
+    },
+    {
+      "name": "ubuntu-x86_64-desktop",
+      "configurePreset": "ubuntu-x86_64-desktop"
+    },
+    {
+      "name": "ubuntu-arm64-headless",
+      "configurePreset": "ubuntu-arm64-headless"
+    },
+    {
+      "name": "ubuntu-arm64-audio",
+      "configurePreset": "ubuntu-arm64-audio"
+    },
+    {
+      "name": "arch-x86_64-headless",
+      "configurePreset": "arch-x86_64-headless"
+    },
+    {
+      "name": "arch-x86_64-audio",
+      "configurePreset": "arch-x86_64-audio"
+    },
+    {
+      "name": "arch-x86_64-desktop",
+      "configurePreset": "arch-x86_64-desktop"
+    },
+    {
+      "name": "arch-arm64-headless",
+      "configurePreset": "arch-arm64-headless"
+    },
+    {
+      "name": "arch-arm64-audio",
+      "configurePreset": "arch-arm64-audio"
+    },
+    {
+      "name": "debian-arm64-desktop",
+      "configurePreset": "debian-arm64-desktop"
+    },
+    {
+      "name": "ubuntu-arm64-desktop",
+      "configurePreset": "ubuntu-arm64-desktop"
+    },
+    {
+      "name": "arch-arm64-desktop",
+      "configurePreset": "arch-arm64-desktop"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "tspi3m-voice",
+      "configurePreset": "tspi3m-voice",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tspi3m-dev",
+      "configurePreset": "tspi3m-dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tspi3m-release",
+      "configurePreset": "tspi3m-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "headless-speaker",
+      "configurePreset": "headless-speaker",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "minimal-pcm-speaker",
+      "configurePreset": "minimal-pcm-speaker",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "voice-headless",
+      "configurePreset": "voice-headless",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

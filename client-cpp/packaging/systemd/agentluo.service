@@ -1,0 +1,30 @@
+[Unit]
+Description=Agent LuoTianyi embedded client
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agentluo
+Group=agentluo
+SupplementaryGroups=audio
+ConfigurationDirectory=agentluo
+StateDirectory=agentluo
+CacheDirectory=agentluo
+RuntimeDirectory=agentluo
+ConfigurationDirectoryMode=0750
+StateDirectoryMode=0750
+CacheDirectoryMode=0750
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/agentluo/agentluo.env
+ExecStart=/usr/bin/agentluo-cpp --profile /usr/share/agentluo/profiles/headless.json --module-dir /usr/lib/agentluo/modules --data-dir /var/lib/agentluo --cache-dir /var/cache/agentluo --runtime-dir /run/agentluo
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

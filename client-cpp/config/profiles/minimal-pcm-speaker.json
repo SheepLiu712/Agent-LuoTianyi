@@ -1,0 +1,76 @@
+{
+  "profile": "minimal-pcm-speaker",
+  "modules": [
+    {
+      "id": "pairing",
+      "enabled": true,
+      "config": {
+        "port": 8721,
+        "code_ttl_seconds": 300,
+        "session_ttl_seconds": 86400
+      }
+    },
+    {
+      "id": "auth",
+      "config": {
+        "server_url": "http://127.0.0.1:18765",
+        "auto_login": true
+      }
+    },
+    {
+      "id": "sync_memory",
+      "config": {
+        "character_id": "luotianyi",
+        "max_messages": 128,
+        "max_media_mib": 2
+      }
+    },
+    {
+      "id": "chat_ws",
+      "config": {
+        "auto_connect": true,
+        "ack_timeout_ms": 8000
+      }
+    },
+    {
+      "id": "audio",
+      "config": {
+        "backend": "alsa",
+        "playback_device": "default",
+        "capture_device": "default",
+        "playback_sample_rate": 16000,
+        "playback_channels": 1
+      }
+    },
+    {
+      "id": "call",
+      "config": {
+        "timeout_ms": 10000,
+        "hangup_timeout_ms": 2000
+      }
+    },
+    {
+      "id": "local_ipc",
+      "config": {}
+    },
+    {
+      "id": "diagnostics",
+      "config": {
+        "timeout_ms": 3000
+      }
+    },
+    {
+      "id": "device_health",
+      "config": {
+        "proc_root": "/proc",
+        "sys_root": "/sys",
+        "poll_interval_ms": 1000,
+        "resource_budget": {
+          "min_free_ram_mib": 8,
+          "min_free_disk_mib": 16,
+          "max_temp_c": 85
+        }
+      }
+    }
+  ]
+}
