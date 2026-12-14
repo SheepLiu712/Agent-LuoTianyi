@@ -1,10 +1,10 @@
-from agentluo_cache.network import CachedNetworkMixin
 import os
 import re
 from dataclasses import dataclass, field, fields
 from typing import Callable, List, Tuple
 
 from .data_transfer import DataTransferRequest
+from ..cache.network import CachedNetworkMixin
 from ..safety import credential
 from ..types import ConversationItem
 from ..utils.http_client import HttpClientFactory

@@ -8,5 +8,3 @@ soundfile
 numpy
 PyAudio
 Pillow>=9.1
-
-../shared-client-cache

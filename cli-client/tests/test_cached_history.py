@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from agentluo_cache.cache import CacheInvalidated
-from agentluo_cache.cached_history import CachedHistory
+from cli_client.cache import CacheInvalidated
+from cli_client.cached_history import CachedHistory
 
 
 @pytest.mark.parametrize("custom_directory", [False, True])

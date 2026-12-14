@@ -10,7 +10,7 @@ from .cache import CacheInvalidated, LocalChatCache
 
 
 class CachedHistory:
-    def __init__(self, network, *, root=None, character_id="luotianyi", application="cli"):
+    def __init__(self, network, *, root=None, character_id="luotianyi"):
         self.network = network
         self._identity = (network.base_url, network.user_id, network.message_token)
         self.sync_error = None
@@ -19,7 +19,7 @@ class CachedHistory:
         self._media_locks = {}
         state = self._request("GET", "/history/state", params={"character_id": character_id}).json()
         root = (
-            root or Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "AgentLuo" / f"{application}-cache"
+            root or Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "AgentLuo" / "desktop-cache"
         )
         self.local = LocalChatCache(root, network.base_url, state["user_id"], character_id)
         self.local.apply_state(state, self.local.generation)
