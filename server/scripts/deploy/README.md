@@ -84,6 +84,8 @@ python3 scripts/deploy/deploy.py --config "$INSTALL_DIR/deployments/deploy.toml"
   --instance production --json
 ```
 
+已离线转换并核验轮次索引的实例，在 `deployments/deploy.toml` 对应的实例段设置 `chat_memory_chunker_version = "turn-2048-v1"`，再用包含此选项的部署工具生成计划并执行更新。预检与正式配置使用同一版本。该选项不转换数据，未迁移的实例应省略它，继续使用模板版本。回退时应同时恢复匹配的索引和配置。
+
 检查 `status` 的 `healthy` 为真，再通过客户端发送消息、试听回复。`apply` 会备份配置和迁移涉及的数据库，保留实例密钥与第三方凭据；普通 `config.json` 由发布模板覆盖，因此需要保留的普通配置改动应纳入目标版本模板。配置或凭据在计划生成后变化，需重新生成计划。原版备份位置和恢复说明见[历史部署工具说明](https://github.com/SheepLiu712/Agent-LuoTianyi/blob/d52ade352213ba0fc7440f27f8e163c36415ae2a/server/scripts/deploy/README.md#apply-与-status)，实际操作应核对当前部署记录。
 
 安装器、启动器内部均以自身位置定位服务端根目录。Linux 依赖项目位于 `environment/`，

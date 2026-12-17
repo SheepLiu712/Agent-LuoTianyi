@@ -96,11 +96,16 @@ def declarations(files):
 
 
 def effective_config(config, instance):
-    """Only deployment identity fields vary between instances of the same package."""
+    """实例单独决定监听端口及已离线迁移的记忆索引版本。"""
     result = copy.deepcopy(config)
     result["is_debug"] = instance.get("is_debug", result["is_debug"])
     if type(result["is_debug"]) is not bool:
         raise ValueError("实例 is_debug 必须是布尔值")
     key = "debug_port" if result["is_debug"] else "production_port"
     result["server"][key] = urlsplit(instance["health_url"]).port or 80
+    if "chat_memory_chunker_version" in instance:
+        version = instance["chat_memory_chunker_version"]
+        if version != "turn-2048-v1":
+            raise ValueError("不支持的实例记忆分片版本")
+        result["agent_runtime"]["chat_memory"]["index"]["chunker_version"] = version
     return result
