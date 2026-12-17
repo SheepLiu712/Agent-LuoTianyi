@@ -23,7 +23,7 @@ def validate_query(
     identifier(access.user_id, "user_id", optional=True)
     if access.character_id not in characters:
         raise PermissionError("unknown character")
-    if association not in ("none", "context", "complete_object"):
+    if association not in ("none", "context", "reply", "complete_object"):
         raise ValueError("unsupported association")
     if association != "complete_object" and (type(limit) is not int or not 0 < limit <= maximum):
         raise ValueError("max_candidates must be an explicit positive integer within configured limit")

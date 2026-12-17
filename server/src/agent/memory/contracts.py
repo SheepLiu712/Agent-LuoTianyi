@@ -200,6 +200,7 @@ class MemorySelectionContext:
     present_source_refs: tuple[MemorySourceRef, ...]
     user_profile: str
     previous_content_refs: tuple[MemoryNodeRef, ...] = ()
+    complete_chat_rounds: bool = False
 
 
 @dataclass(frozen=True)

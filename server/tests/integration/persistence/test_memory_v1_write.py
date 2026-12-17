@@ -24,7 +24,7 @@ from src.agent.memory.contracts import (
 )
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.persistence.memory.chroma_index import ChromaMemoryIndex, IndexConfig, initialize_index
-from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS
+from src.infrastructure.persistence.memory.chunking import SONG_WINDOWS, TURN_WINDOWS
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.infrastructure.persistence.memory.rebuild import rebuild_index
 from src.infrastructure.persistence.memory.schema import (
@@ -1076,3 +1076,23 @@ async def test_concurrent_dynamic_retries_keep_one_root_and_one_reply(setup):
         assert first.memory_ids == second.memory_ids
     assert len(records(engine, objects)) == 1
     assert {row["content_kind"] for row in records(engine, contents)} == {"post", "comment"}
+
+
+def test_long_chat_turn_reopens_with_overlap_and_original_text(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'memory.sqlite'}")
+    initialize_schema(engine)
+    config = replace(CONFIG, chunker_version=TURN_WINDOWS)
+    initialize_index(tmp_path / "index", config)
+    value = round_input()
+    long_text = "答辩" * 1024 + "最后一句"
+    value = replace(value, materials=(*value.materials[:2], replace(value.materials[2], text=long_text)))
+    asyncio.run(build(engine, Embeddings(), config).write(ACCESS, value))
+    reopened = build(engine, Embeddings(), config)
+    assert asyncio.run(reopened.write(ACCESS, value)).status != "created"
+    node = next(n for n in records(engine, contents) if n["content_kind"] == "character_turn")
+    assert node["content"] == long_text
+    parts = sorted(
+        (r for r in records(engine, fragments) if r["content_id"] == node["id"]), key=lambda r: r["position"]
+    )
+    assert [p["chunk_text"] for p in parts] == [long_text[:2048], long_text[1920:]]
+    engine.dispose()

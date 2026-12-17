@@ -542,3 +542,40 @@ async def test_select_deduplicates_two_characters_accepting_the_same_public_root
     assert result.items[0].materials[1].speaker_id == access.user_id
     assert [item.reason for item in result.excluded] == ["duplicate"]
     assert rerank.call_args.args[1][0].count("周末计划") == 1
+
+
+@pytest.mark.asyncio
+async def test_reply_reranks_direct_side_and_fills_only_remaining_budget(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    value = round_input()
+    await memory.write(ACCESS, value)
+    batch = await memory.search(ACCESS, query(), max_candidates=1, association="reply")
+    assert len(batch.items) == 1
+    direct = texts(batch)
+    context = replace(CONTEXT, complete_chat_rounds=True)
+    full = await memory.select(ACCESS, (batch,), context, BUDGET)
+    assert [m["text"] for m in json.loads(rerank.call_args.args[1][0])] == direct
+    assert texts(full) == [entry.text for entry in value.materials]
+    limited = await memory.select(ACCESS, (batch,), context, MemoryBudget(10, full.token_count - 1))
+    assert texts(limited) == direct
+    recent = next(entry for entry in value.materials if entry.text not in direct)
+    filtered = await memory.select(ACCESS, (batch,), replace(context, present_source_refs=(recent.source_ref,)), BUDGET)
+    assert texts(filtered) == [entry.text for entry in value.materials if entry != recent]
+
+
+@pytest.mark.asyncio
+async def test_reply_never_evicts_another_hit_to_complete_a_round(backend):
+    configure, _, _ = backend
+    memory = configure()
+    await memory.write(ACCESS, round_input())
+    hit = await memory.search(ACCESS, query(), max_candidates=1, association="reply")
+    await memory.write(ACCESS, fact("slides", "答辩幻灯片共五页"))
+    other = await memory.search(ACCESS, query(kinds=("fact",)), max_candidates=1, association="reply")
+    batches = (hit, other)
+    direct = await memory.select(ACCESS, batches, CONTEXT, BUDGET)
+    assert len(direct.items) == 2
+    result = await memory.select(
+        ACCESS, batches, replace(CONTEXT, complete_chat_rounds=True), MemoryBudget(2, direct.token_count)
+    )
+    assert result == direct
