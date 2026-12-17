@@ -77,6 +77,8 @@ def validate_selection(
 
 def _validate_context(context: MemorySelectionContext) -> None:
     identifier(context.reply_text, "reply_text")
+    if not isinstance(context.complete_chat_rounds, bool):
+        raise TypeError("complete_chat_rounds must be a bool")
     if not isinstance(context.user_profile, str):
         raise TypeError("user_profile must be a string")
     if not isinstance(context.recent_materials, tuple) or not isinstance(context.present_source_refs, tuple):
@@ -315,12 +317,14 @@ def _previous_candidates(refs, fresh, objects, contents, denials):
     return tuple(carried), excluded
 
 
-async def _chat_peers(store, access, items, present):
+async def _chat_peers(store, access, items, present, fresh, requested):
     """仅为入选的单侧聊天记忆读取另一侧，复核权限并去掉近期消息。"""
     direct = [
         unit.materials[0].content_ref.node_id
         for unit in items
-        if unit.object.kind == "chat_round" and len(_content_refs(unit)) == 1
+        if unit.object.kind == "chat_round"
+        and len(_content_refs(unit)) == 1
+        and unit.materials[0].content_ref.node_id in fresh
     ]
     if not direct:
         return {}
@@ -333,6 +337,9 @@ async def _chat_peers(store, access, items, present):
         if not ids:
             continue
         (peer_id,) = ids
+        # 传入过的另一侧可能已被截断或去重，不能从正本还原。
+        if peer_id in requested:
+            continue
         row = allowed[peer_id]
         item = candidate(row, objects[row["object_id"]])
         kept = _merge_supplied([item], item, row, present)
@@ -348,6 +355,7 @@ async def _chat_peers(store, access, items, present):
 def _fill_chat_rounds(result, peers, budget, config):
     """先锁定入选的直接命中，再按重排顺序尝试整侧补齐，不挤掉其他轮次。"""
     items = list(result.items)
+    excluded = list(result.excluded)
     count = result.token_count
     for i, unit in enumerate(items):
         peer = peers.get(unit.materials[0].content_ref.node_id)
@@ -361,7 +369,9 @@ def _fill_chat_rounds(result, peers, budget, config):
         size = _count(trial, result.source_truncated, config)
         if size <= budget.max_tokens:
             items, count = trial, size
-    return replace(result, items=tuple(items), token_count=count)
+        else:
+            excluded.append(ExcludedMemory(peer.materials[0].content_ref, "budget"))
+    return replace(result, items=tuple(items), token_count=count, excluded=tuple(excluded))
 
 
 async def select(
@@ -412,7 +422,11 @@ async def select(
         raise ValueError("assembled rerank input exceeds max_rerank_input_tokens")
     hits = await reranker.rerank(query, texts)
     result = _apply_budget(units, hits, excluded.copy(), source_truncated, budget, config)
-    peers = await _chat_peers(store, access, result.items, present) if context.complete_chat_rounds else {}
+    peers = (
+        await _chat_peers(store, access, result.items, present, fresh, requested)
+        if context.complete_chat_rounds
+        else {}
+    )
     # 补齐可能等待磁盘读取，动态权限复核留在最后一次异步操作。
     verified = await recheck_dynamic_groups(store, dynamic_permissions, access, groups, units, excluded)
     if verified is not units:
