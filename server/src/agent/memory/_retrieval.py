@@ -30,13 +30,15 @@ def search_scope(access: MemoryAccess, query: MemoryQuery) -> SearchScope:
     )
 
 
-def permitted(snapshot: MemorySnapshot | SearchSnapshot, access: MemoryAccess, query: MemoryQuery) -> tuple[dict, dict]:
+def permitted(
+    snapshot: MemorySnapshot | SearchSnapshot, access: MemoryAccess, scopes: tuple[str, ...]
+) -> tuple[dict, dict]:
     """对象与内容均需可见，返回内部字典供本次召回和扩展使用。"""
-    objects = {o["id"]: o for o in snapshot.objects if object_visible(o, access, query.scopes)}
+    objects = {o["id"]: o for o in snapshot.objects if object_visible(o, access, scopes)}
     nodes = {
         n["id"]: n
         for n in snapshot.contents
-        if n["object_id"] in objects and content_visible(n, objects[n["object_id"]], access, query.scopes)
+        if n["object_id"] in objects and content_visible(n, objects[n["object_id"]], access, scopes)
     }
     return objects, nodes
 
@@ -200,7 +202,7 @@ async def retrieve(
         return await complete_object(store, access, query, config, dynamic_permissions)
     await require_song_scope_ready(store, query)
     snapshot = await store.search_snapshot(search_scope(access, query))
-    objects, allowed = permitted(snapshot, access, query)
+    objects, allowed = permitted(snapshot, access, query.scopes)
     seeds = {key: node for key, node in allowed.items() if matches(node, objects[node["object_id"]], query)}
     permitted_ids = await dynamic_allowed(dynamic_permissions, access, objects, seeds, query.scopes)
     seeds = {key: node for key, node in seeds.items() if key in permitted_ids}
@@ -210,12 +212,17 @@ async def retrieve(
     if not query.text.strip():
         await store.verify_ready(set(seeds))
     direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
-    latest = await store.read_recalled(set(direct), include_related=association == "context", event_id=query.event_id)
-    objects, allowed = permitted(latest, access, query)
+    latest = await store.read_recalled(
+        set(direct), include_related=association in ("context", "reply"), event_id=query.event_id
+    )
+    objects, allowed = permitted(latest, access, query.scopes)
     direct = [
         key for key in direct if key in allowed and matches(allowed[key], objects[allowed[key]["object_id"]], query)
     ]
-    related = context_by_hit(direct, allowed, objects, access.character_id) if association == "context" else {}
+    origins = direct
+    if association == "reply":
+        origins = [key for key in direct if objects[allowed[key]["object_id"]]["kind"] != "chat_round"]
+    related = context_by_hit(origins, allowed, objects, access.character_id) if association != "none" else {}
     considered = set(direct)
     considered.update(key for members in related.values() for key in members)
     nodes = {key: allowed[key] for key in considered}
@@ -258,7 +265,7 @@ def validate_exact_target(query: MemoryQuery, objects: dict, matched) -> None:
 
 async def complete_object(store, access, query, config, dynamic_permissions) -> MemoryCandidates:
     snapshot = await store.search_snapshot(search_scope(access, query), full=True)
-    objects, allowed = permitted(snapshot, access, query)
+    objects, allowed = permitted(snapshot, access, query.scopes)
     obj = objects.get(query.object_ref.node_id)
     if obj is None:
         raise PermissionError("object missing or inaccessible")
@@ -279,7 +286,7 @@ async def complete_object(store, access, query, config, dynamic_permissions) -> 
 async def locate_citywalk(store, access, query: MemoryQuery, clue: str) -> tuple[MemoryNodeRef, ...]:
     """在授权且符合日期的活动中按站点线索定位，返回完整的匹配集合。"""
     snapshot = await store.search_snapshot(search_scope(access, query), full=True)
-    objects, allowed = permitted(snapshot, access, query)
+    objects, allowed = permitted(snapshot, access, query.scopes)
     locations: dict[str, set[str]] = defaultdict(set)
     for node in allowed.values():
         obj = objects[node["object_id"]]

@@ -323,7 +323,9 @@ def _selection_context(
         for entry in snapshot.entries
         if entry.source in speakers and entry.content.text.strip()
     )
-    return MemorySelectionContext(topic, recent, tuple(entry.source_ref for entry in recent), user.profile.description)
+    return MemorySelectionContext(
+        topic, recent, tuple(entry.source_ref for entry in recent), user.profile.description, complete_chat_rounds=True
+    )
 
 
 @dataclass(frozen=True)
@@ -377,7 +379,7 @@ class ChatMemoryPipeline:
                     if len(refs) == 1:
                         query = replace(scoped, text=query.text, object_ref=refs[0])
             return await self.retrieval.search_memory(
-                invocation, query=query, max_candidates=self.max_candidates, association="context"
+                invocation, query=query, max_candidates=self.max_candidates, association="reply"
             )
 
     def _index_lock(self, invocation: SkillInvocation) -> asyncio.Lock:

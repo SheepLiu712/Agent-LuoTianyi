@@ -705,12 +705,12 @@ async def test_a01_a23_multi_input_round_and_cross_session_select_once(setup):
         "周五答辩",
         "到时候一起检查",
     ]
-    # 拼接近期文本会影响种子排名，两次 context 召回仍需稳定补全同一轮。
+    # 每次只取直接命中的一侧，整理后在回复中保留整轮。
     await reopened.deliver(req, ctx)
     reopened.select.assert_awaited_once()
     reopened.rerank.assert_awaited_once()
     batches, _, _ = last_selection(reopened)
-    assert all(set(texts(batch)) == set(QUESTION + SAY) for batch in batches)
+    assert all(tuple(texts(batch)) in (QUESTION, SAY) for batch in batches)
     [item] = selected_prompt(reopened)
     frozen = original.rounds.get_round(first.request_id)
     assert [entry["text"] for entry in item["materials"]] == list(QUESTION + SAY)
@@ -991,7 +991,7 @@ async def test_a09_search_and_selection_preserve_truncation_in_reply_prompt(setu
         "tiny_selection": {"max_returned_nodes": 1},
     }
     budget = MemoryBudget(10, 1) if limit == "tiny_selection" else None
-    env, _ = configure(maximum=1, limits=limits[limit], budget=budget)
+    env, _ = configure(maximum=2, limits=limits[limit], budget=budget)
     ctx = await env.context()
     req = await env.batch(ctx, prefix)
     snapshot = ctx.conversation.read()
@@ -1006,7 +1006,8 @@ async def test_a09_search_and_selection_preserve_truncation_in_reply_prompt(setu
         assert items == []
     else:
         [item] = items
-        [material] = item["materials"]
+        material, *peers = item["materials"]
+        assert [m["text"] for m in peers] == list(SAY)
         if limit == "single_node":
             assert material["text"].startswith(prefix) and long_text.startswith(material["text"])
         else:
@@ -1302,9 +1303,10 @@ async def test_a28_a31_candidate_capacity_association_and_independent_selection_
 
 
 @pytest.mark.parametrize("remove", [True, False])
-async def test_a33_invalidated_direct_hit_keeps_associated_character_side(setup, remove):
+@pytest.mark.parametrize("maximum", [1, 2])
+async def test_a33_invalidated_direct_hit_keeps_only_independently_recalled_side(setup, remove, maximum):
     configure, _ = setup
-    env, engine = configure(maximum=1)
+    env, engine = configure(maximum=maximum)
     await write_round(env)
     ctx = await env.context()
     req = await env.batch(ctx, "周五答辩")
@@ -1319,6 +1321,10 @@ async def test_a33_invalidated_direct_hit_keeps_associated_character_side(setup,
             db.execute(update(contents).where(contents.c.id == user_node["id"]).values(subject_user_id="other-user"))
     await env.deliver(req, ctx)
     (batch,), _, _ = last_selection(env)
+    if maximum == 1:
+        assert [entry.content_kind for entry in batch.items] == ["user_turn"]
+        assert selected_prompt(env) == []
+        return
     assert [entry.content_kind for entry in batch.items] == ["user_turn", "character_turn"]
     [item] = selected_prompt(env)
     assert [material["text"] for material in item["materials"]] == list(SAY)

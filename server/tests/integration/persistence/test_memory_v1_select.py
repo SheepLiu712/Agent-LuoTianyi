@@ -347,6 +347,7 @@ async def test_select_rejects_invalid_arguments_and_candidate_identity_before_mo
         (ACCESS, (batch,), {}, BUDGET, TypeError),
         (ACCESS, (batch,), replace(CONTEXT, reply_text=" "), BUDGET, ValueError),
         (ACCESS, (batch,), replace(CONTEXT, present_source_refs=("u1",)), BUDGET, TypeError),
+        (ACCESS, (batch,), replace(CONTEXT, complete_chat_rounds="false"), BUDGET, TypeError),
         (ACCESS, (batch,), CONTEXT, MemoryBudget(True, 100), ValueError),
         (ACCESS, (batch,), CONTEXT, MemoryBudget(1, 0), ValueError),
     ):
@@ -542,3 +543,62 @@ async def test_select_deduplicates_two_characters_accepting_the_same_public_root
     assert result.items[0].materials[1].speaker_id == access.user_id
     assert [item.reason for item in result.excluded] == ["duplicate"]
     assert rerank.call_args.args[1][0].count("周末计划") == 1
+
+
+@pytest.mark.asyncio
+async def test_reply_reranks_direct_side_and_fills_only_remaining_budget(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    value = round_input()
+    await memory.write(ACCESS, value)
+    batch = await memory.search(ACCESS, query(), max_candidates=1, association="reply")
+    assert len(batch.items) == 1
+    direct = texts(batch)
+    context = replace(CONTEXT, complete_chat_rounds=True)
+    full = await memory.select(ACCESS, (batch,), context, BUDGET)
+    assert [m["text"] for m in json.loads(rerank.call_args.args[1][0])] == direct
+    assert texts(full) == [entry.text for entry in value.materials]
+    limited = await memory.select(ACCESS, (batch,), context, MemoryBudget(10, full.token_count - 1))
+    assert texts(limited) == direct
+    recent = next(entry for entry in value.materials if entry.text not in direct)
+    filtered = await memory.select(ACCESS, (batch,), replace(context, present_source_refs=(recent.source_ref,)), BUDGET)
+    assert texts(filtered) == [entry.text for entry in value.materials if entry != recent]
+
+
+@pytest.mark.asyncio
+async def test_reply_never_evicts_another_hit_to_complete_a_round(backend):
+    configure, _, _ = backend
+    memory = configure()
+    await memory.write(ACCESS, round_input())
+    hit = await memory.search(ACCESS, query(), max_candidates=1, association="reply")
+    await memory.write(ACCESS, fact("slides", "答辩幻灯片共五页"))
+    other = await memory.search(ACCESS, query(kinds=("fact",)), max_candidates=1, association="reply")
+    batches = (hit, other)
+    direct = await memory.select(ACCESS, batches, CONTEXT, BUDGET)
+    assert len(direct.items) == 2
+    result = await memory.select(
+        ACCESS, batches, replace(CONTEXT, complete_chat_rounds=True), MemoryBudget(2, direct.token_count)
+    )
+    assert result.items == direct.items and result.token_count == direct.token_count
+    assert [x.reason for x in result.excluded] == ["budget"]
+
+
+@pytest.mark.asyncio
+async def test_reply_does_not_expand_previous_only_or_restore_clipped_peer(backend):
+    configure, _, _ = backend
+    memory = configure()
+    value = round_input()
+    await memory.write(ACCESS, value)
+    batch = await memory.search(ACCESS, query(), max_candidates=1)
+    by_kind = {item.content_kind: item for item in batch.items}
+    user, character = by_kind["user_turn"], by_kind["character_turn"]
+    context = replace(CONTEXT, complete_chat_rounds=True)
+    previous = replace(context, previous_content_refs=(user.materials[0].content_ref,))
+    carried = await memory.select(ACCESS, (), previous, BUDGET)
+    assert texts(carried) == [entry.text for entry in user.materials]
+    clipped = replace(character, materials=character.materials[:1], truncated=True)
+    supplied = MemoryCandidates((user, clipped), True, ("token_limit",))
+    recent = replace(context, present_source_refs=(value.materials[2].source_ref,))
+    result = await memory.select(ACCESS, (supplied,), recent, BUDGET)
+    assert texts(result) == texts(carried)
+    assert result.source_truncated

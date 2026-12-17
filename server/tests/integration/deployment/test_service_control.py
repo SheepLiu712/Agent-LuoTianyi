@@ -238,3 +238,17 @@ def test_environment_lock_honors_platform_markers_and_optional_extras(control):
         ]
     }
     assert selected_dependencies(lock) == {"core": "1", "jaraco-functools": "3"}
+
+
+def test_release_uses_turn_index_only_for_migrated_instance(monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER / "scripts/deploy/release"))
+    from release_contract import effective_config
+
+    config = json.loads((SERVER / "config/config.json.template").read_text(encoding="utf-8"))
+    instance = {"health_url": "http://127.0.0.1:12345/health"}
+    migrated = effective_config(config, dict(instance, chat_memory_chunker_version="turn-2048-v1"))
+    assert migrated["agent_runtime"]["chat_memory"]["index"]["chunker_version"] == "turn-2048-v1"
+    legacy = effective_config(config, instance)
+    assert legacy["agent_runtime"]["chat_memory"]["index"]["chunker_version"] == "memory-v1-song-window-v1"
+    with pytest.raises(ValueError, match="记忆分片版本"):
+        effective_config(config, dict(instance, chat_memory_chunker_version="unknown"))
