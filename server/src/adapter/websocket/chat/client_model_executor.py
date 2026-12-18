@@ -113,7 +113,7 @@ class ClientLLMExecutor:
         normalized_kind = str(model_kind or "").strip().lower()
         if normalized_kind not in {"llm", "vlm"}:
             raise ValueError(f"unsupported client model kind: {model_kind}")
-        ws_connection = await self._request_connection(
+        ws_connection, prompt = await self._prepare_request(
             user_id, model_type, stream, prompt, normalized_kind, image_base64
         )
         if ws_connection is None:
@@ -178,25 +178,28 @@ class ClientLLMExecutor:
             "response_time_s": (time.perf_counter() - started),
         }
 
-    async def _request_connection(self, user_id, model_type, stream, prompt, normalized_kind, image_base64):
+    async def _prepare_request(self, user_id, model_type, stream, prompt, normalized_kind, image_base64):
         try:
             ws_connection = self._delegation_connection(user_id, model_type, stream)
             if ws_connection is None:
-                return None
-            self._validate_prompt(ws_connection, prompt, normalized_kind, image_base64)
+                return None, prompt
+            if isinstance(prompt, list):
+                if normalized_kind != "llm" or image_base64:
+                    raise ValueError("多消息委托仅支持文本模型")
+                if ws_connection.client_mode.get("messages") is not True:
+                    prompt = self._legacy_prompt(ws_connection, model_type, stream, prompt)
         except ClientLLMError as error:
             if stream:
                 await self.notify_user(user_id, f"{error}或关闭对应模型代执行", connection=error.connection)
             raise
-        return ws_connection
+        return ws_connection, prompt
 
     @staticmethod
-    def _validate_prompt(ws_connection, prompt, normalized_kind, image_base64):
-        if isinstance(prompt, list):
-            if normalized_kind != "llm" or image_base64:
-                raise ValueError("多消息委托仅支持文本模型")
-            if ws_connection.client_mode.get("messages") is not True:
-                raise ClientLLMError("客户端版本不支持多消息模型委托，请更新客户端", connection=ws_connection)
+    def _legacy_prompt(connection, model_type, stream, messages) -> str:
+        # 旧客户端将 prompt 作为单条 system 发送。不能提升其他角色的权限。
+        if stream and model_type == "main_chat" and messages and all(m["role"] == "system" for m in messages):
+            return "\n\n".join(m["content"] for m in messages)
+        raise ClientLLMError("客户端版本不支持多消息模型委托，请更新客户端", connection=connection)
 
     def _delegation_connection(self, user_id, model_type, stream):
         if not model_type:

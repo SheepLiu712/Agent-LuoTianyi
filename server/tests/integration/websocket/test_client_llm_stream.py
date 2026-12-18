@@ -24,7 +24,8 @@ class Connection:
 
 
 @pytest.mark.asyncio
-async def test_multi_message_delegation_requires_capability_and_preserves_order(monkeypatch):
+@pytest.mark.parametrize("role", ["user", "assistant"])
+async def test_mixed_roles_require_messages_capability_and_preserve_order(monkeypatch, role):
     connection, executor, module = setup()
     monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
     records = []
@@ -33,7 +34,7 @@ async def test_multi_message_delegation_requires_capability_and_preserves_order(
         "src.infrastructure.models.llm.module.get_observability_service",
         lambda: SimpleNamespace(record_llm_call=lambda **row: records.append(row)),
     )
-    messages = [{"role": "system", "content": text} for text in ("固定人格", "动态材料")]
+    messages = [{"role": "system", "content": "固定人格"}, {"role": role, "content": "动态材料"}]
     with pytest.raises(ClientLLMError, match="更新客户端"):
         await module.generate_rendered(messages)
     (notice,) = connection.events
@@ -76,7 +77,8 @@ def setup():
 
 
 @pytest.mark.asyncio
-async def test_module_delivers_client_delta_before_final_and_keeps_usage(monkeypatch):
+@pytest.mark.parametrize("segmented", [False, True])
+async def test_module_delivers_client_delta_before_final_and_keeps_usage(monkeypatch, segmented):
     connection, executor, module = setup()
     monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
     delivered, first = [], asyncio.Event()
@@ -85,8 +87,15 @@ async def test_module_delivers_client_delta_before_final_and_keeps_usage(monkeyp
         delivered.append(text)
         first.set()
 
-    task = asyncio.create_task(module.generate_response(on_delta=delta))
-    await connection.requested.wait()
+    if segmented:
+        messages = [{"role": "system", "content": text} for text in ("固定人格", "动态材料\n保留换行")]
+        task = asyncio.create_task(module.generate_rendered(messages, on_delta=delta))
+    else:
+        task = asyncio.create_task(module.generate_response(on_delta=delta))
+    await asyncio.wait_for(connection.requested.wait(), 1)
+    request = connection.events[0]["payload"]
+    assert "messages" not in request
+    assert request["prompt"] == ("固定人格\n\n动态材料\n保留换行" if segmented else "prompt")
     request_id = connection.events[0]["payload"]["request_id"]
     assert connection.events[0]["payload"]["stream"] is True
     executor.on_llm_response({"request_id": request_id, "sequence": 0, "delta": "旧连接"}, connection=object())

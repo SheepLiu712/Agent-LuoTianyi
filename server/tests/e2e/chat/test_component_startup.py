@@ -227,7 +227,8 @@ def receive_delegation(ws):
     raise AssertionError("客户端未收到主聊天委托")
 
 
-def test_concurrent_client_reply_routes_and_metrics(component_server):
+@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "mixed"])
+def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
     """两名用户同时等待模型结果，逆序回包仍须各自收到本轮回复。"""
     url, http, root = component_server
     headers = admin_login(http, url, root)
@@ -241,14 +242,23 @@ def test_concurrent_client_reply_routes_and_metrics(component_server):
         markers = {user: uuid4().hex for user in users}
         for user, ws in clients.items():
             payload = {"message": markers[user], "llm_mode": {"types": ["main_chat"], "messages": True, "stream": True}}
+            if legacy and user == users[0]:
+                del payload["llm_mode"]["messages"]
             ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
         requests_by_user = {user: receive_delegation(ws) for user, ws in clients.items()}
         tokens = {"context_one": 101, "context_two": 202}
         for user in reversed(users):
             request = requests_by_user[user]
             assert request["type"] == "main_chat" and request["stream"]
-            assert [m["role"] for m in request["messages"]] == ["system", "system"]
-            prompt = request["messages"][1]["content"]
+            if legacy and user == users[0]:
+                assert "messages" not in request
+                prompt = request["prompt"]
+                assert prompt.startswith("reply_glm_v471\n\n")
+            else:
+                assert "prompt" not in request
+                assert [m["role"] for m in request["messages"]] == ["system", "system"]
+                assert request["messages"][0]["content"] == "reply_glm_v471"
+                prompt = request["messages"][1]["content"]
             assert [u for u in users if markers[u] in prompt] == [user]
             answer = f"[中性]收到{user}"
             final = {"done": True, "content": answer, "usage": {"total_tokens": tokens[user]}}
