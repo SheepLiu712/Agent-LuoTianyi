@@ -193,8 +193,8 @@
     },
     {
       "path": "res/agent/prompts/dynamic_reply_prompt.json",
-      "size": 1595,
-      "sha256": "be83739419dc7395e03f5fa83385f349c3b0e0330901098eb382404adb9d1677"
+      "size": 1805,
+      "sha256": "43c0fe3cf8919228c409ffa96ae9b503127ce87ad32bc141982a71aabba6924a"
     },
     {
       "path": "res/agent/prompts/event_store_prompt.json",
