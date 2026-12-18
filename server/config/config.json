@@ -343,7 +343,7 @@
                         "llm": {
                             "name": "qwen3.8-flash",
                             "enable_thinking": false,
-                            "use_json": false,
+                            "use_json": true,
                             "params": {},
                             "client_model_type": "assistance"
                         },

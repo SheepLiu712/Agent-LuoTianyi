@@ -349,7 +349,8 @@
                     "llm_module": {
                         "llm": {
                             "name": "qwen3.8-flash",
-                            "enable_thinking": false
+                            "enable_thinking": false,
+                            "use_json": true
                         },
                         "prompt_name": "user_profile_update_prompt"
                     }

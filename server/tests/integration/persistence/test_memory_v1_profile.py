@@ -49,7 +49,7 @@ def profiles(tmp_path):
         )
     cache = RedisBuffer()
     store = UserStore({}, sessions, cache)
-    model = AsyncMock(return_value="P2")
+    model = AsyncMock(return_value='{"add":[],"correct":[{"old":"P1","new":"P2","quote":"近期的对话"}]}')
     llm = type("ProfileModel", (), {"generate_response": model})()
     memory = Memory(
         character_ids=frozenset({"luotianyi", "miku"}),
@@ -116,7 +116,7 @@ async def test_a24_concurrent_connections_commit_same_proposal_once(profiles):
 @pytest.mark.asyncio
 async def test_a24_profile_access_and_model_proposal(profiles):
     memory, store, model = profiles
-    history = ProfileHistory("先前的对话", ("用户：近期的对话",))
+    history = ProfileHistory("先前的对话", ("用户：P1 已改为 P2，近期的对话",))
     with pytest.raises(ValueError):
         await memory.commit_user_profile(OWNER, ProfileProposal("u", " \n "))
     with pytest.raises(ValueError):
@@ -158,12 +158,12 @@ async def test_batch_profile_script_updates_only_requested_user_and_preserves_em
     with store.sql_session_factory.begin() as db:
         db.add_all(
             (
-                Conversation(uuid="1", user_id="u", source="user", type="text", content="先前的消息"),
+                Conversation(uuid="1", user_id="u", source="user", type="text", content="P1 已改为 P2，先前的消息"),
                 Conversation(uuid="2", user_id="u", source="user", type="text", content="稍后的消息"),
                 Conversation(uuid="3", user_id="other", source="user", type="text", content="另一位用户的消息"),
             )
         )
-    model.side_effect = ["  P2  ", ""]
+    model.side_effect = ['{"add":[],"correct":[{"old":"P1","new":"P2","quote":"先前的消息"}]}', '{"add":[],"correct":[]}']
     monkeypatch.setattr(script, "load_config", lambda *args, **kwargs: {})
     monkeypatch.setattr(script, "init_sql_db", lambda *args: store.sql_session_factory)
     monkeypatch.setattr(

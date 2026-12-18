@@ -183,18 +183,18 @@
     },
     {
       "path": "res/agent/prompts/diary_prompt.json",
-      "size": 1557,
-      "sha256": "eb9da0df40d091436d6ac6b88a01095df2bc3779da984819b48401cf4d2b5fc6"
+      "size": 1173,
+      "sha256": "552f1a4bfa7e452030985e056e9bfa34c0e7f8906b0b878df5eac89fd47ef46c"
     },
     {
       "path": "res/agent/prompts/dynamic_post_prompt.json",
-      "size": 873,
-      "sha256": "89957bbf4379646edc7d09e510fb5fcf70581e3b7390eddab85a4996a9cf6406"
+      "size": 1338,
+      "sha256": "3705de296b346e998ce53224fd83afa19b737d82feb68ad9ce0387ebbeff427e"
     },
     {
       "path": "res/agent/prompts/dynamic_reply_prompt.json",
-      "size": 1772,
-      "sha256": "a9d6d7fbecbacbd198d97973ecfa1dd4f7b34e2d1564f154686e3c94dec3fbf6"
+      "size": 1595,
+      "sha256": "be83739419dc7395e03f5fa83385f349c3b0e0330901098eb382404adb9d1677"
     },
     {
       "path": "res/agent/prompts/event_store_prompt.json",
@@ -258,8 +258,8 @@
     },
     {
       "path": "res/agent/prompts/user_profile_update_prompt.json",
-      "size": 1517,
-      "sha256": "e361511b5e6d7096d60dab5eb69920240bd7b4e08deef62130c80dca3ef6ccc6"
+      "size": 2093,
+      "sha256": "0bb94173fbc768c5c3eb4715b155dad460dbf8a791b83eb71e1dce0440bc7e32"
     },
     {
       "path": "res/agent/prompts/vision_interaction_prompt.json",

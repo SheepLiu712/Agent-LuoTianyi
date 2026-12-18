@@ -1,5 +1,6 @@
-"""沿用已有模型与规范化规则生成完整用户画像。"""
+"""仅将有对话依据的局部变更合并到旧画像。"""
 
+import json
 import re
 
 from src.infrastructure.models.llm.module import LLMModule
@@ -34,44 +35,80 @@ class UserProfileUpdater:
             logger.warning(f"User profile update LLM call failed: {e}")
             return ""
 
-        normalized = self._normalize_response(response)
-        if not normalized:
+        try:
+            return _apply_changes(response, current_profile or "", history.recent_conversation)
+        except ValueError as exc:
+            logger.warning("画像变更无效，本轮不写入: %s", exc)
             return ""
 
-        if normalized == (current_profile or "").strip():
-            return ""
 
-        return normalized
+def _apply_changes(response: str, current: str, recent: tuple[str, ...]) -> str:
+    """校验整批变更，原文位置始终以同一份旧画像为准。"""
+    if not isinstance(response, str):
+        raise ValueError("模型未返回文本")
+    if response.strip().lower() in {"no_update", "无需更新"}:
+        return ""
+    data = json.loads(response)
+    if not isinstance(data, dict) or set(data) != {"add", "correct"}:
+        raise ValueError("需要新增和纠正两组变更")
+    if not all(isinstance(group, list) for group in data.values()):
+        raise ValueError("变更必须是数组")
 
-    def _normalize_response(self, response: str) -> str:
-        text = (response or "").strip()
-        if not text:
-            return ""
+    statements = _user_statements(recent)
+    edits = [_correction(item, current, statements) for item in data["correct"]]
+    additions = [_validated_fact(item, statements, {"new", "quote"}) for item in data["add"]]
+    return _merge(current, edits, additions)
 
-        lowered = text.lower()
-        no_update_tokens = {
-            "no_update",
-            "none",
-            "null",
-            "无需更新",
-            "不需要更新",
-            "无需修改",
-            "不需要修改",
-            "无",
-            "空",
-            "保持不变",
-        }
-        if lowered in no_update_tokens:
-            logger.debug(f"User profile update response indicates no update needed: '{response}'")
-            return ""
 
-        # 去掉可能的 markdown 包装
-        if text.startswith("```"):
-            text = text.strip("`")
-            text = re.sub(r"^(text|markdown)\s*", "", text, flags=re.IGNORECASE).strip()
+def _user_statements(recent: tuple[str, ...]) -> list[str]:
+    # 普通聊天、通话及批量历史的来源标记不同，角色回复不能充当用户自述。
+    statements = []
+    for line in recent:
+        # 通话旧格式可能把用户和已播放的角色回复放在同一个轮次。
+        utterance = line.split("\n角色：", 1)[0]
+        match = re.match(r"^(?:\[[^\]]+\] )?(?:user(?:/[^:]+)?|用户)[:：][ \t]*(.*)", utterance, re.DOTALL)
+        if match:
+            statements.append(match[1])
+    return statements
 
-        # 归一化空白
-        return "\n".join([line.rstrip() for line in text.splitlines()]).strip()
+
+def _validated_fact(item: object, statements: list[str], fields: set[str]) -> str:
+    if not isinstance(item, dict) or set(item) != fields:
+        raise ValueError("变更字段不符合约定")
+    if not all(isinstance(value, str) and value.strip() for value in item.values()):
+        raise ValueError("变更字段必须是非空文本")
+    quote = item["quote"].strip()
+    if not any(quote in statement for statement in statements):
+        raise ValueError("未在用户原话中找到引文")
+    return item["new"].strip()
+
+
+def _correction(item: dict, current: str, statements: list[str]) -> tuple[int, int, str]:
+    new = _validated_fact(item, statements, {"old", "new", "quote"})
+    old, quote = item["old"].strip(), item["quote"].strip()
+    if re.search(r"[，,。；;、\n]", old) or current.count(old) != 1:
+        raise ValueError("修正必须唯一定位到一个旧事实")
+    if not any(old in statement and quote in statement for statement in statements):
+        raise ValueError("用户未在纠正时提及被替换的旧事实")
+    start = current.index(old)
+    return start, start + len(old), new
+
+
+def _merge(current: str, edits: list[tuple[int, int, str]], additions: list[str]) -> str:
+    result = current
+    boundary = len(current)
+    for start, end, new in sorted(edits, reverse=True):
+        if end > boundary:
+            raise ValueError("修正范围重叠")
+        result = result[:start] + new + result[end:]
+        boundary = start
+    for addition in additions:
+        if addition not in current and addition not in result and not any(new in addition for _, _, new in edits):
+            separator = "。" if result and result[-1] not in "。；！？" else ""
+            result += separator + addition
+    if len(result) > 200:
+        raise ValueError("合并后超过 200 字")
+    return result if result != current else ""
 
 
 def validate_profile_history(history: ProfileHistory) -> None:
