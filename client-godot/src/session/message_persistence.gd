@@ -10,7 +10,6 @@ const StorageTicket = preload("res://src/storage/sqlite_worker.gd").Ticket
 const DEFAULT_LIMIT := 30
 const CODE_STORAGE_UNAVAILABLE := "STORAGE_UNAVAILABLE"
 const CODE_CACHE_WRITE_FAILED := "CACHE_WRITE_FAILED"
-const CODE_LOCAL_MESSAGE_MISSING := "LOCAL_MESSAGE_MISSING"
 const ROLE_USER := "user"
 const ROLE_AGENT := "agent"
 const ROLE_ASSISTANT := "assistant"
@@ -72,18 +71,13 @@ func save_local_async(message: Dictionary, entry: Dictionary = {}) -> Dictionary
 
 
 func update_local_async(message_id: String, patch: Dictionary) -> Dictionary:
-	var result: Dictionary = await _submit_write_async(
+	return await _submit_write_async(
 		SQLiteWorker.OP_UPDATE_LOCAL,
 		{
 			"message_id": message_id,
 			"patch": patch.duplicate(true),
 		}
 	)
-	# committed 先落库会删掉本地副本，投递回执随后仍可能补写状态。
-	# 行已不存在说明这次补写已无意义，按幂等成功处理，避免污染 ERROR 与退出丢弃计数。
-	if not bool(result.get("ok", false)) and str(result.get("code", "")) == CODE_LOCAL_MESSAGE_MISSING:
-		return Result.ok({"missing": true})
-	return result
 
 
 func delete_local_async(message_id: String) -> Dictionary:

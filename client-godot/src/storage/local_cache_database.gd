@@ -851,6 +851,12 @@ func _ensure_state_rows() -> Dictionary:
 
 ## 重启恢复：sending 一律显式失败且不重发；waiting_history 超过 24 小时过期。
 func _recover_delivery() -> Dictionary:
+	var indexed: Dictionary = _access.execute(Schema.REQUEST_INDEX)
+	if not indexed.ok:
+		return indexed
+	var cleaned: Dictionary = _access.execute(Schema.REMOVE_CONFIRMED_REPLIES)
+	if not cleaned.ok:
+		return cleaned
 	var now := MessageTime.get_now_ms()
 	var sending: Dictionary = _access.execute(Schema.RECOVER_SENDING, [now])
 	if not sending.ok:

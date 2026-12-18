@@ -85,12 +85,7 @@ func apply_committed(item: Dictionary, expected_epoch: String = "") -> Dictionar
 	var latest: Dictionary = _access.execute(Schema.UPDATE_LATEST_INDEX, [index])
 	if not latest.ok:
 		return latest
-	var removed: Dictionary = _local_store.remove_confirmed_local([
-		{
-			"id": str(item.get("uuid", "")),
-			"client_request_id": str(item.get("client_request_id", "")),
-		},
-	])
+	var removed: Dictionary = _local_store.remove_confirmed_local([_local_store.build_server_entry(item, index)])
 	if not removed.ok:
 		return removed
 	return _success({"removed": removed.get("data", {}).get("ids", [])})
