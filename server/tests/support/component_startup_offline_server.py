@@ -59,7 +59,7 @@ def _rewrite_models(node, prompts: Path) -> None:
         for name, value in node.items():
             if name == "api_key":
                 node[name] = "offline-interface-placeholder"
-            elif name == "client_model_type":
+            elif name == "client_model_type" and value != "main_chat":
                 node[name] = ""
             elif value == "$BAILIAN_DECISION_ENDPOINT":
                 node[name] = "https://offline.invalid/compatible-mode/v1/systemone"

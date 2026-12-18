@@ -15,6 +15,7 @@ from src.infrastructure.observability.service import (
     get_trace_context,
     new_trace_id,
     set_observability_service,
+    trace_context_scope,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "get_trace_context",
     "new_trace_id",
     "set_observability_service",
+    "trace_context_scope",
 ]

@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 from uuid import uuid4
 
@@ -196,6 +198,10 @@ def connect_chat(url, username, token):
 
 def send_text(ws, text):
     ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": {"message": text}}))
+    return receive_reply(ws)
+
+
+def receive_reply(ws):
     packets = []
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -209,6 +215,73 @@ def send_text(ws, text):
                 assert sum(p["is_final_package"] for p in packets) == 1
                 return "".join(p["text"] for p in packets), packets[0]["uuid"]
     raise AssertionError("reply did not finish")
+
+
+def receive_delegation(ws):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        event = json.loads(ws.recv())
+        assert event["type"] not in {"error", "agent_message"}, event["type"]
+        if event["type"] == "llm_request":
+            return event["payload"]
+    raise AssertionError("客户端未收到主聊天委托")
+
+
+def test_concurrent_client_reply_routes_and_metrics(component_server):
+    """两名用户同时等待模型结果，逆序回包仍须各自收到本轮回复。"""
+    url, http, root = component_server
+    headers = admin_login(http, url, root)
+    users = ("context_one", "context_two")
+    with ExitStack() as stack:
+        clients = {}
+        for user in users:
+            token = register_login(http, url, headers, user)
+            clients[user] = connect_chat(url, user, token)
+            stack.callback(clients[user].close)
+        markers = {user: uuid4().hex for user in users}
+        for user, ws in clients.items():
+            payload = {"message": markers[user], "llm_mode": {"types": ["main_chat"], "messages": True, "stream": True}}
+            ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
+        requests_by_user = {user: receive_delegation(ws) for user, ws in clients.items()}
+        tokens = {"context_one": 101, "context_two": 202}
+        for user in reversed(users):
+            request = requests_by_user[user]
+            assert request["type"] == "main_chat" and request["stream"]
+            assert [m["role"] for m in request["messages"]] == ["system", "system"]
+            prompt = request["messages"][1]["content"]
+            assert [u for u in users if markers[u] in prompt] == [user]
+            answer = f"[中性]收到{user}"
+            final = {"done": True, "content": answer, "usage": {"total_tokens": tokens[user]}}
+            for seq, chunk in enumerate(({"delta": answer}, final)):
+                payload = {"request_id": request["request_id"], "sequence": seq, **chunk}
+                clients[user].send(json.dumps({"type": "llm_response", "payload": payload}))
+        for user, ws in clients.items():
+            assert receive_reply(ws)[0] == f"收到{user}"
+
+        main = stack.enter_context(closing(sqlite3.connect(root / "data/database/isolated.sqlite")))
+        metrics = stack.enter_context(closing(sqlite3.connect(root / "runtime/observability.sqlite")))
+        expected = {
+            main.execute("SELECT uuid FROM users WHERE username=?", (u,)).fetchone()[0]: tokens[u] for u in users
+        }
+        rows = metrics.execute(
+            "SELECT user_id,trace_id,interface_name,success,total_tokens FROM llm_call_metrics "
+            "WHERE module_name='skill.reply.generate.luotianyi'"
+        ).fetchall()
+        assert len(rows) == 2 and {row[0]: row[4] for row in rows} == expected
+        assert len({row[1] for row in rows}) == 2
+        for _, trace, interface, success, _ in rows:
+            assert trace.startswith("chat:") and interface == "client" and success
+            # wait 由异步指标线程提交，客户端收到回复时不保证该记录已经可见。
+            deadline = time.monotonic() + 3
+            while True:
+                phases = [
+                    row[0] for row in metrics.execute("SELECT span_name FROM pipeline_spans WHERE trace_id=?", (trace,))
+                ]
+                if "chat.v2.wait" in phases or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            for phase in ("chat.v2.wait", "chat.v2.topic", "chat.v2.retrieval"):
+                assert phases.count(phase) == 1, phases
 
 
 def upload_voice(ws, data):

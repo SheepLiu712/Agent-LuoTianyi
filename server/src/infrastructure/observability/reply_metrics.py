@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 from src.infrastructure.observability import get_observability_service
-from src.infrastructure.observability.stage_timing import stage_timing
+from src.infrastructure.observability.stage_timing import trace_timing
 from src.utils.logger import get_logger
 
 _current = ContextVar("chat_reply_metrics", default=None)
@@ -33,9 +33,13 @@ def record_duration(identity, name, start, end=None, status="success", **metadat
         get_logger(__name__).warning("Reply timing persistence failed type=%s", type(error).__name__)
 
 
+def chat_trace_id(request_id: str) -> str:
+    return f"chat:{request_id}"
+
+
 class ChatReplyTiming:
     def __init__(self, request_id, ready_at):
-        self.identity = f"chat:{request_id}"
+        self.identity = chat_trace_id(request_id)
         self.ready_at = ready_at
         self.generated_at = self.llm_started = None
         self.delivered = False
@@ -88,5 +92,5 @@ def chat_phase(name):
     if timing is None:
         yield
     else:
-        with stage_timing(timing.identity, f"chat.v2.{name}"):
+        with trace_timing(timing.identity, f"chat.v2.{name}"):
             yield
