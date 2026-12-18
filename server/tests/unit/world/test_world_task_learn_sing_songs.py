@@ -1291,8 +1291,9 @@ def test_wishlist_removes_slashes_before_persisting(tmp_path):
     assert [entry.safe_name for entry in restored.get_pending()] == ["110000的光芒"]
 
 
-@pytest.mark.parametrize("empty", [False, True])
-def test_song_workflow_resumes_with_managed_segmentation(monkeypatch, tmp_path, empty):
+@pytest.mark.parametrize("failure", [None, "SL070", "SL091"])
+def test_song_workflow_resumes_with_managed_segmentation(monkeypatch, tmp_path, failure):
+    from src.world.learn_sing_songs.song_learner.src.pipeline import make_llm_lrc
     from src.world.learn_sing_songs.song_learner.src.pipeline.workflow_status import WorkflowStatus
 
     monkeypatch.setattr(AutoSongLearner, "_check_songlearner_models", lambda self: True)
@@ -1321,16 +1322,18 @@ def test_song_workflow_resumes_with_managed_segmentation(monkeypatch, tmp_path, 
 
     async def segment(*, lyrics):
         calls.append(lyrics)
-        return "" if empty else lyrics
+        if failure == "SL091":
+            monkeypatch.setattr(make_llm_lrc, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+        return "" if failure == "SL070" else lyrics
 
     learner.segmentation = SimpleNamespace(generate_response=segment)
     result = learner._learn_via_songlearner("星光")
     assert calls == ["歌词"]
-    assert WorkflowStatus(directory).is_completed("generate_llm_lrc") is (not empty)
-    if empty:
+    assert WorkflowStatus(directory).is_completed("generate_llm_lrc") is (not failure)
+    if failure:
         assert result is None
         assert not (directory / "星光.llm.lrc").exists()
-        assert "SL070" in (tmp_path / "metadata.json").read_text("utf8")
+        assert failure in (tmp_path / "metadata.json").read_text("utf8")
     else:
         assert result == "星光"
         assert json.loads((directory / "星光.json").read_text("utf8"))["segments"]

@@ -10,6 +10,7 @@ Songlearner pipeline only:
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import os
@@ -385,8 +386,11 @@ class AutoSongLearner:
                 if self.segmentation is None:
                     raise RuntimeError("学歌分段模块未注册")
                 try:
-                    generate_llm_lrc(directory, module=self.segmentation)
+                    generate_llm_lrc(directory, module=self.segmentation, deadline=deadline)
                     WorkflowStatus(directory).mark_completed("generate_llm_lrc")
+                except asyncio.TimeoutError:
+                    self._record_workflow_failure(safe_name, actual, "SL091 timeout: 学歌分段超时")
+                    return None
                 except Exception as exc:
                     self.logger.exception("歌词分段失败: %s", actual)
                     self._record_workflow_failure(safe_name, actual, f"SL070 generate_llm_lrc: {exc}")
@@ -394,7 +398,11 @@ class AutoSongLearner:
 
                 # 以下载后的实际歌名从断点继续，不重复下载或推理。
                 first_stdout = proc.stdout
-                proc = run_audio(actual, deadline - time.monotonic())
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._record_workflow_failure(safe_name, actual, "SL091 timeout: 学歌流程超时")
+                    return None
+                proc = run_audio(actual, remaining)
                 if proc.stdout.rstrip().rpartition("\n")[2].startswith("[SEGMENT] "):
                     raise RuntimeError("学歌分段断点未生效")
                 proc.stdout = first_stdout + proc.stdout

@@ -88,8 +88,8 @@ def _correction(item: dict, current: str, statements: list[str]) -> tuple[int, i
     old, quote = item["old"].strip(), item["quote"].strip()
     if re.search(r"[，,。；;、\n]", old) or current.count(old) != 1:
         raise ValueError("修正必须唯一定位到一个旧事实")
-    if not any(old in statement and quote in statement for statement in statements):
-        raise ValueError("用户未在纠正时提及被替换的旧事实")
+    if old not in quote or new not in quote:
+        raise ValueError("纠正引文必须包含旧值和新值")
     start = current.index(old)
     return start, start + len(old), new
 
@@ -102,8 +102,10 @@ def _merge(current: str, edits: list[tuple[int, int, str]], additions: list[str]
             raise ValueError("修正范围重叠")
         result = result[:start] + new + result[end:]
         boundary = start
+    facts = {fact.strip() for fact in re.split(r"[，,。；;！？\n]", result)}
     for addition in additions:
-        if addition not in current and addition not in result and not any(new in addition for _, _, new in edits):
+        if addition not in facts:
+            facts.add(addition)
             separator = "。" if result and result[-1] not in "。；！？" else ""
             result += separator + addition
     if len(result) > 200:

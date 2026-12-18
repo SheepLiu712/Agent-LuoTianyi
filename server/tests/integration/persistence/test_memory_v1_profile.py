@@ -49,7 +49,7 @@ def profiles(tmp_path):
         )
     cache = RedisBuffer()
     store = UserStore({}, sessions, cache)
-    model = AsyncMock(return_value='{"add":[],"correct":[{"old":"P1","new":"P2","quote":"近期的对话"}]}')
+    model = AsyncMock(return_value='{"add":[],"correct":[{"old":"P1","new":"P2","quote":"P1 已改为 P2"}]}')
     llm = type("ProfileModel", (), {"generate_response": model})()
     memory = Memory(
         character_ids=frozenset({"luotianyi", "miku"}),
@@ -163,7 +163,7 @@ async def test_batch_profile_script_updates_only_requested_user_and_preserves_em
                 Conversation(uuid="3", user_id="other", source="user", type="text", content="另一位用户的消息"),
             )
         )
-    model.side_effect = ['{"add":[],"correct":[{"old":"P1","new":"P2","quote":"先前的消息"}]}', '{"add":[],"correct":[]}']
+    model.side_effect = ['{"add":[],"correct":[{"old":"P1","new":"P2","quote":"P1 已改为 P2"}]}', '{"add":[],"correct":[]}']
     monkeypatch.setattr(script, "load_config", lambda *args, **kwargs: {})
     monkeypatch.setattr(script, "init_sql_db", lambda *args: store.sql_session_factory)
     monkeypatch.setattr(

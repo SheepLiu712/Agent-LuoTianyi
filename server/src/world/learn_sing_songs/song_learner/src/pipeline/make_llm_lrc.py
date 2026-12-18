@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 SERVER_ROOT = Path(__file__).resolve().parents[6]
@@ -90,7 +91,9 @@ def standalone_module(prompt_file: Path):
     return register_segmentation(service, learner, "cli", prompt_file)
 
 
-def generate_llm_lrc(song_dir: Path, prompt_json: Path = DEFAULT_PROMPT, *, module=None) -> Path:
+def generate_llm_lrc(
+    song_dir: Path, prompt_json: Path = DEFAULT_PROMPT, *, module=None, deadline: float | None = None
+) -> Path:
     song_dir = Path(song_dir).expanduser().resolve()
     if not song_dir.exists() or not song_dir.is_dir():
         raise NotADirectoryError(f"歌曲目录不存在或不是目录: {song_dir}")
@@ -106,7 +109,19 @@ def generate_llm_lrc(song_dir: Path, prompt_json: Path = DEFAULT_PROMPT, *, modu
 
     if module is None:
         module = standalone_module(Path(prompt_json).expanduser().resolve())
-    llm_text = asyncio.run(module.generate_response(lyrics=clear_lyrics)).strip()
+
+    async def generate() -> str:
+        if deadline is None:
+            return await module.generate_response(lyrics=clear_lyrics)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        return await asyncio.wait_for(module.generate_response(lyrics=clear_lyrics), timeout=remaining)
+
+    llm_text = asyncio.run(generate()).strip()
+    # 同步供应商请求可能在取消之后才返回，不让迟到的结果进入断点。
+    if deadline is not None and time.monotonic() >= deadline:
+        raise asyncio.TimeoutError
     if not llm_text:
         raise ValueError("歌词分段模型返回空内容")
 
