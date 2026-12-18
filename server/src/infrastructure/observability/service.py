@@ -59,6 +59,20 @@ def get_trace_context() -> dict[str, str | None]:
     }
 
 
+@contextmanager
+def trace_context_scope(*, trace_id: str, user_id: str | None, topic_id: str | None = None):
+    """只绑定本次调用的身份，不依赖指标服务，也不创建计时记录。"""
+    trace_token = _current_trace_id.set(trace_id)
+    user_token = _current_user_id.set(user_id)
+    topic_token = _current_topic_id.set(topic_id)
+    try:
+        yield
+    finally:
+        _current_topic_id.reset(topic_token)
+        _current_user_id.reset(user_token)
+        _current_trace_id.reset(trace_token)
+
+
 @dataclass
 class SpanTimer:
     service: "ObservabilityService | None"
@@ -73,38 +87,30 @@ class SpanTimer:
         self._start_ts = _utc_now_iso()
         self._status = "success"
         self._error: str | None = None
-        self._trace_token = _current_trace_id.set(self.trace_id)
-        self._user_token = _current_user_id.set(self.user_id)
-        self._topic_token = _current_topic_id.set(self.topic_id)
 
     def fail(self, exc: BaseException) -> None:
         self._status = "error"
         self._error = f"{exc.__class__.__name__}: {exc}"
 
     def finish(self, *, extra_metadata: dict[str, Any] | None = None) -> None:
-        try:
-            if self.service is None:
-                return
-            metadata = dict(self.metadata or {})
-            if extra_metadata:
-                metadata.update(extra_metadata)
-            if self._error:
-                metadata["error"] = self._error
-            self.service.record_pipeline_span(
-                trace_id=self.trace_id,
-                span_name=self.span_name,
-                start_ts=self._start_ts,
-                end_ts=_utc_now_iso(),
-                duration_ms=(time.perf_counter() - self._start_monotonic) * 1000.0,
-                user_id=self.user_id,
-                topic_id=self.topic_id,
-                status=self._status,
-                metadata=metadata,
-            )
-        finally:
-            _current_trace_id.reset(self._trace_token)
-            _current_user_id.reset(self._user_token)
-            _current_topic_id.reset(self._topic_token)
+        if self.service is None:
+            return
+        metadata = dict(self.metadata or {})
+        if extra_metadata:
+            metadata.update(extra_metadata)
+        if self._error:
+            metadata["error"] = self._error
+        self.service.record_pipeline_span(
+            trace_id=self.trace_id,
+            span_name=self.span_name,
+            start_ts=self._start_ts,
+            end_ts=_utc_now_iso(),
+            duration_ms=(time.perf_counter() - self._start_monotonic) * 1000.0,
+            user_id=self.user_id,
+            topic_id=self.topic_id,
+            status=self._status,
+            metadata=metadata,
+        )
 
 
 class ObservabilityService(UsageMetricsStore):
@@ -165,13 +171,14 @@ class ObservabilityService(UsageMetricsStore):
             topic_id=topic_id,
             metadata=metadata,
         )
-        try:
-            yield timer
-        except Exception as exc:
-            timer.fail(exc)
-            raise
-        finally:
-            timer.finish()
+        with trace_context_scope(trace_id=trace_id, user_id=user_id, topic_id=topic_id):
+            try:
+                yield timer
+            except Exception as exc:
+                timer.fail(exc)
+                raise
+            finally:
+                timer.finish()
 
     def record_llm_call(
         self,

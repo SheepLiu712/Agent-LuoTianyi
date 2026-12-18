@@ -33,9 +33,13 @@ def record_duration(identity, name, start, end=None, status="success", **metadat
         get_logger(__name__).warning("Reply timing persistence failed type=%s", type(error).__name__)
 
 
+def chat_trace_id(request_id: str) -> str:
+    return f"chat:{request_id}"
+
+
 class ChatReplyTiming:
     def __init__(self, request_id, ready_at):
-        self.identity = f"chat:{request_id}"
+        self.identity = chat_trace_id(request_id)
         self.ready_at = ready_at
         self.generated_at = self.llm_started = None
         self.delivered = False

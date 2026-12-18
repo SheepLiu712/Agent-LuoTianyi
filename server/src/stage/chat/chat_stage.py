@@ -33,7 +33,8 @@ from src.domain.stage.lifecycle import (
     StageTerminationOwner,
 )
 from src.domain.stage.transport import StageOutputSink
-from src.infrastructure.observability.reply_metrics import ChatReplyTiming, chat_reply_scope
+from src.infrastructure.observability import trace_context_scope
+from src.infrastructure.observability.reply_metrics import ChatReplyTiming, chat_reply_scope, chat_trace_id
 from src.infrastructure.observability.stage_timing import stage_timing
 from src.utils.logger import get_logger
 
@@ -723,7 +724,10 @@ class ChatStage:
                     AgentPresentationChanged(interaction_id=self.interaction_id, state=AgentPresentationState.LISTENING)
                 )
             attempt = self._attempts.get(request.request_id)
-            with chat_reply_scope(attempt.timing if attempt else None):
+            with (
+                trace_context_scope(trace_id=chat_trace_id(request.request_id), user_id=request.interaction.user_id),
+                chat_reply_scope(attempt.timing if attempt else None),
+            ):
                 report = await self._agent.handle_stimulus(request, sink, context=self.context)
             pending_ids = tuple(item.stimulus_id for item in request.interaction.pending_stimuli)
             if (
@@ -1083,7 +1087,8 @@ class ChatStage:
         cleanup_tokens.append(request.cancellation)
         sink = _TerminationPlanSink(self, request)
         try:
-            report = await self._agent.handle_stimulus(request, sink, context=self.context)
+            with trace_context_scope(trace_id=chat_trace_id(request.request_id), user_id=request.interaction.user_id):
+                report = await self._agent.handle_stimulus(request, sink, context=self.context)
         finally:
             sink.closed = True
         if (
