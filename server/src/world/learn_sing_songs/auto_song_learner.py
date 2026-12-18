@@ -108,6 +108,7 @@ class AutoSongLearner:
         )
         self.songlearner_resource_dir = resolve_server_path(config.get("songlearner_resource_dir", "res/song_learner"))
         self.work_dir = resolve_server_path(config.get("work_dir", ".runtime/song_learner"))
+        self.segmentation = None
         self.prompt_file = resolve_server_path(
             config.get("prompt_file", "res/agent/prompts/song_segmentation_prompt.json")
         )
@@ -342,19 +343,17 @@ class AutoSongLearner:
         self.logger.info(f"[Songlearner] 开始学习: {safe_name}")
         env = self._build_songlearner_env()
 
-        try:
-            self.work_dir.mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
+        def run_audio(name: str, timeout: float) -> subprocess.CompletedProcess:
+            return subprocess.run(
                 [
                     sys.executable,
                     str(runner),
-                    safe_name,
+                    name,
+                    "--defer_segmentation",
                     "--output_dir",
                     str(self.songs_dir),
                     "--resource_root",
                     str(self.songlearner_resource_dir),
-                    "--prompt_json",
-                    str(self.prompt_file),
                     "--credential_file",
                     str(self._credential_file),
                     "--no_auto_login",
@@ -366,9 +365,39 @@ class AutoSongLearner:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.SONGELEARNER_TIMEOUT,
+                timeout=timeout,
                 env=env,
             )
+
+        try:
+            self.work_dir.mkdir(parents=True, exist_ok=True)
+            deadline = time.monotonic() + self.SONGELEARNER_TIMEOUT
+            proc = run_audio(safe_name, self.SONGELEARNER_TIMEOUT)
+            marker = proc.stdout.rstrip().rpartition("\n")[2] if not proc.returncode else ""
+            if marker.startswith("[SEGMENT] "):
+                from .song_learner.src.pipeline.make_llm_lrc import generate_llm_lrc
+                from .song_learner.src.pipeline.workflow_status import WorkflowStatus
+
+                actual = marker.removeprefix("[SEGMENT] ")
+                directory = (self.songs_dir / actual).resolve()
+                if directory.parent != self.songs_dir.resolve() or directory.name != actual:
+                    raise ValueError(f"非法学歌目录: {actual}")
+                if self.segmentation is None:
+                    raise RuntimeError("学歌分段模块未注册")
+                try:
+                    generate_llm_lrc(directory, module=self.segmentation)
+                    WorkflowStatus(directory).mark_completed("generate_llm_lrc")
+                except Exception as exc:
+                    self.logger.exception("歌词分段失败: %s", actual)
+                    self._record_workflow_failure(safe_name, actual, f"SL070 generate_llm_lrc: {exc}")
+                    return None
+
+                # 以下载后的实际歌名从断点继续，不重复下载或推理。
+                first_stdout = proc.stdout
+                proc = run_audio(actual, deadline - time.monotonic())
+                if proc.stdout.rstrip().rpartition("\n")[2].startswith("[SEGMENT] "):
+                    raise RuntimeError("学歌分段断点未生效")
+                proc.stdout = first_stdout + proc.stdout
         except subprocess.TimeoutExpired:
             self._handle_failure(safe_name, "SL091 timeout: Songlearner 流水线执行超时（>20分钟）")
             return None
@@ -380,17 +409,7 @@ class AutoSongLearner:
                 f"[Songlearner] 流水线返回非零退出码 {proc.returncode}\n"
                 f"stderr: {proc.stderr[-500:] if proc.stderr else ''}"
             )
-            if redirected_name and get_unified_song_name(redirected_name) != get_unified_song_name(safe_name):
-                self.wishlist.mark_redirected(
-                    safe_name,
-                    redirected_name,
-                    redirected_status="awaiting_audio",
-                    reason=failure_reason,
-                )
-                redirected_status = self._handle_failure(redirected_name, failure_reason, create_if_missing=True)
-                self.wishlist.update_redirect_status(safe_name, redirected_status, failure_reason)
-            else:
-                self._handle_failure(safe_name, failure_reason)
+            self._record_workflow_failure(safe_name, redirected_name, failure_reason)
             return None
 
         for line in proc.stdout.splitlines():
@@ -423,6 +442,19 @@ class AutoSongLearner:
                 return None
 
         return self._finalize_song(safe_name, learned_name, sl_output)
+
+    def _record_workflow_failure(self, safe_name: str, redirected_name: str, failure_reason: str) -> None:
+        if redirected_name and get_unified_song_name(redirected_name) != get_unified_song_name(safe_name):
+            self.wishlist.mark_redirected(
+                safe_name,
+                redirected_name,
+                redirected_status="awaiting_audio",
+                reason=failure_reason,
+            )
+            redirected_status = self._handle_failure(redirected_name, failure_reason, create_if_missing=True)
+            self.wishlist.update_redirect_status(safe_name, redirected_status, failure_reason)
+        else:
+            self._handle_failure(safe_name, failure_reason)
 
     def _format_songlearner_failure(self, proc: subprocess.CompletedProcess) -> str:
         stderr = proc.stderr or ""
@@ -479,9 +511,7 @@ class AutoSongLearner:
         if existing_pythonpath:
             pythonpath_parts.append(existing_pythonpath)
         return {
-            **os.environ,
-            "QWEN_API_KEY": os.environ.get("QWEN_API_KEY", ""),
-            "SILICONFLOW_API_KEY": os.environ.get("SILICONFLOW_API_KEY", ""),
+            **{key: value for key, value in os.environ.items() if key != "QWEN_API_KEY"},
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONPATH": os.pathsep.join(pythonpath_parts),

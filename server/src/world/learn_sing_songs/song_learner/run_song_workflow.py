@@ -122,6 +122,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--prompt_json", default=str(resolve_server_path("res/agent/prompts/song_segmentation_prompt.json"))
     )
+    parser.add_argument("--defer_segmentation", action="store_true", help="交由服务端完成歌词分段")
     parser.add_argument("song_name", help="歌曲名，例如：万古生香")
     parser.add_argument(
         "--output_dir",
@@ -397,6 +398,10 @@ def main() -> None:
             status.mark_completed("generate_clear_lrc")
     except Exception as exc:
         raise_step_error(60, "generate_clear_lrc", exc)
+
+    if args.defer_segmentation and not status.is_completed("generate_llm_lrc"):
+        print(f"[SEGMENT] {safe_song_name}")
+        return
 
     # Step 5: clear.lrc -> llm.lrc。
     try:

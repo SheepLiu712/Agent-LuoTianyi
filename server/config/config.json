@@ -44,19 +44,6 @@
                 "can_enable_thinking": true,
                 "can_use_json": true
             },
-            "qwen3.5-plus": {
-                "api_type": "openai",
-                "model": "qwen3.5-plus",
-                "api_key": "$QWEN_API_KEY",
-                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                "can_enable_thinking": true,
-                "can_use_json": true,
-                "default_params": {
-                    "temperature": 0.7,
-                    "max_tokens": 8192,
-                    "top_p": 0.9
-                }
-            },
             "qwen3.6-flash": {
                 "api_type": "openai",
                 "model": "qwen3.6-flash",
@@ -160,7 +147,7 @@
             "llm_module": {
                 "label": "事件匹配",
                 "llm": {
-                    "name": "dsv4-flash",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": false,
                     "use_json": true,
                     "params": {},
@@ -274,7 +261,7 @@
             "singing": {
                 "song_emotion_tagger": {
                     "llm": {
-                        "name": "dsv4-flash",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": true,
                         "params": {},
@@ -314,7 +301,7 @@
                 "dynamic_composer": {
                     "llm_module": {
                         "llm": {
-                            "name": "dsv4-flash",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {},
@@ -327,7 +314,7 @@
                     "llm_module": {
                         "label": "动态回复",
                         "llm": {
-                            "name": "dsv4-flash",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": true,
                             "params": {},
@@ -339,7 +326,7 @@
                 "diary_composer": {
                     "llm_module": {
                         "llm": {
-                            "name": "dsv4-flash",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {},
@@ -354,7 +341,7 @@
                 "user_profile": {
                     "llm_module": {
                         "llm": {
-                            "name": "dsv4-flash",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {},
@@ -370,7 +357,7 @@
                     "context_stale_after_days": 5,
                     "llm_module": {
                         "llm": {
-                            "name": "dsv4-flash",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {},
@@ -424,20 +411,6 @@
                         },
                         "model_context_window": 128000,
                         "reply_output_reserve": 8192
-                    },
-                    "legacy_qwen35": {
-                        "llm_module": {
-                            "llm": {
-                                "name": "qwen3.5-plus",
-                                "enable_thinking": false,
-                                "use_json": false,
-                                "params": {},
-                                "client_model_type": "main_chat"
-                            },
-                            "prompt_name": "topic_reply_prompt"
-                        },
-                        "model_context_window": 128000,
-                        "reply_output_reserve": 8192
                     }
                 }
             },
@@ -450,7 +423,7 @@
             "call_summary": {
                 "llm_module": {
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": false,
                         "params": {
@@ -588,7 +561,7 @@
                 "use_llm_environment_feedback": false,
                 "fail_on_error": true,
                 "llm": {
-                    "name": "dsv4-flash",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": true,
                     "use_json": false,
                     "params": {},
@@ -599,7 +572,7 @@
                 "json": {
                     "label": "城市漫步决策",
                     "llm": {
-                        "name": "dsv4-flash",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": true,
                         "params": {},
@@ -609,7 +582,7 @@
                 },
                 "text": {
                     "llm": {
-                        "name": "dsv4-flash",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": false,
                         "params": {},
@@ -633,7 +606,7 @@
                 "fail_on_error": true,
                 "llm_module": {
                     "llm": {
-                        "name": "dsv4-flash",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": false,
                         "params": {},
@@ -676,7 +649,7 @@
                 "use_llm": false,
                 "llm_module": {
                     "llm": {
-                        "name": "dsv4-flash",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": false,
                         "params": {},
@@ -699,7 +672,14 @@
             "songlearner_resource_dir": "res/song_learner",
             "prompt_file": "res/agent/prompts/song_segmentation_prompt.json",
             "qq_credential_file": "config/qq_music_credential.json",
-            "qq_credential_refresh_before_seconds": 86400
+            "qq_credential_refresh_before_seconds": 86400,
+            "llm_module": {
+                "llm": {
+                    "name": "qwen3.8-flash",
+                    "enable_thinking": true
+                },
+                "prompt_name": "song_segmentation_prompt"
+            }
         },
         "qq_music_credential_refresh": {
             "enabled": true,
@@ -727,7 +707,7 @@
             "llm_module": {
                 "label": "B站动态解析",
                 "llm": {
-                    "name": "dsv4-flash",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": false,
                     "use_json": true,
                     "params": {},

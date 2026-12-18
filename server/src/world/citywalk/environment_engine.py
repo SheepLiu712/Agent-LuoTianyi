@@ -29,19 +29,17 @@ class CitywalkEnvironmentEngine:
 
         self.enabled = bool(env_cfg.get("enabled", True))
         self.fail_on_error = bool(env_cfg.get("fail_on_error", True))
-        self.model = llm_cfg.get("model", "qwen3.5-plus")
-        self.base_url = llm_cfg.get("base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.model = llm_cfg.get("name") or llm_cfg.get("model", "qwen3.8-flash")
         self.temperature = float(llm_cfg.get("temperature", 0.7))
         self.max_tokens = int(llm_cfg.get("max_tokens", 512))
         self.max_retries = int(llm_cfg.get("max_retries", 2))
         self.request_timeout = float(llm_cfg.get("request_timeout_seconds", 45))
         self.vlm_model = str(llm_cfg.get("vlm_model", "qwen3-vl-plus"))
 
-        api_key = str(llm_cfg.get("api_key", "")).strip()
         self.client = llm_client
         if self.enabled and self.client is None and self.fail_on_error:
             raise LLMEnvironmentError(
-                "CitywalkEnvironmentEngine未初始化LLM客户端，请检查decision.environment.llm.api_key是否已由load_config替换。"
+                "城市漫步环境模拟缺少模型服务，请检查 world.citywalk.llm_modules.json 的注册。"
             )
 
     def _sample_food(self) -> str:
@@ -172,7 +170,7 @@ class CitywalkEnvironmentEngine:
                 self.logger.warning("环境LLM第%s次失败: %s", attempt + 1, exc)
 
         detail = (
-            f"环境LLM多次失败 model={self.model}, base_url={self.base_url}, "
+            f"环境LLM多次失败 model={self.model}, "
             f"retries={self.max_retries}, reason={last_error}"
         )
         raise LLMEnvironmentError(detail)

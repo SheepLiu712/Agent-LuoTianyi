@@ -118,7 +118,7 @@ journalctl -u agentluo.service -n 100 --no-pager
 
 ### 切换聊天回复模型
 
-在当前实例配置的 `agent_runtime.skills.reply` 中，将 `active_profile` 设为 `glm_v471`（默认）、`qwen_v494q_r1`（经济型）或迁移期间的 `legacy_qwen35`，重启业务运行时后核对启动日志中的角色、配置、模型和提示词。每项 `profiles` 配置独立绑定模型、提示词、采样参数和容量限制。请求失败不会切换配置。旧实例的单个 `llm_module` 仍可使用。迁移时同步引入配置模板中的 GLM 接口、完整的 Reply 节点和两份提示词资源，保留实例自己的密钥与其他技能配置。
+在当前实例配置的 `agent_runtime.skills.reply` 中，将 `active_profile` 设为 `glm_v471`（默认）或 `qwen_v494q_r1`（经济型），重启业务运行时后核对启动日志中的角色、配置、模型和提示词。每项 `profiles` 配置独立绑定模型、提示词、采样参数和容量限制。请求失败不会切换配置。旧实例的单个 `llm_module` 仍可使用。迁移时同步引入配置模板中的 GLM 接口、完整的 Reply 节点和两份提示词资源，保留实例自己的密钥与其他技能配置。
 
 普通聊天和主动发言使用选中的配置。新版提示词的 `messages` 按顺序发送静态人格和动态材料，只有选定实际唱段时才加入独占一行的 `<sing/>` 协议。旧提示词的 `template` 数组仍按换行拼成一条文本。
 
