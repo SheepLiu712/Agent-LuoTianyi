@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 from src.infrastructure.observability import get_observability_service
-from src.infrastructure.observability.stage_timing import stage_timing
+from src.infrastructure.observability.stage_timing import trace_timing
 from src.utils.logger import get_logger
 
 _current = ContextVar("chat_reply_metrics", default=None)
@@ -92,5 +92,5 @@ def chat_phase(name):
     if timing is None:
         yield
     else:
-        with stage_timing(timing.identity, f"chat.v2.{name}"):
+        with trace_timing(timing.identity, f"chat.v2.{name}"):
             yield

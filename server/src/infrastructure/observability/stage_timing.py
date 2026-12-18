@@ -9,8 +9,13 @@ from src.infrastructure.observability import get_observability_service
 from src.utils.logger import get_logger
 
 
-@contextmanager
 def stage_timing(interaction_id, name, **metadata):
+    return trace_timing(f"stage:{interaction_id}", name, **metadata)
+
+
+@contextmanager
+def trace_timing(trace_id, name, **metadata):
+    """沿用调用方的完整追踪编号，避免为聊天阶段重复添加前缀。"""
     service = get_observability_service()
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     clock = time.perf_counter()
@@ -27,7 +32,7 @@ def stage_timing(interaction_id, name, **metadata):
         if service is not None:
             try:
                 service.record_pipeline_span(
-                    trace_id=f"stage:{interaction_id}",
+                    trace_id=trace_id,
                     span_name=name,
                     start_ts=started,
                     end_ts=ended,

@@ -238,8 +238,9 @@ def test_concurrent_client_reply_routes_and_metrics(component_server):
             token = register_login(http, url, headers, user)
             clients[user] = connect_chat(url, user, token)
             stack.callback(clients[user].close)
+        markers = {user: uuid4().hex for user in users}
         for user, ws in clients.items():
-            payload = {"message": user, "llm_mode": {"types": ["main_chat"], "messages": True, "stream": True}}
+            payload = {"message": markers[user], "llm_mode": {"types": ["main_chat"], "messages": True, "stream": True}}
             ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
         requests_by_user = {user: receive_delegation(ws) for user, ws in clients.items()}
         tokens = {"context_one": 101, "context_two": 202}
@@ -247,7 +248,8 @@ def test_concurrent_client_reply_routes_and_metrics(component_server):
             request = requests_by_user[user]
             assert request["type"] == "main_chat" and request["stream"]
             assert [m["role"] for m in request["messages"]] == ["system", "system"]
-            assert user in request["messages"][1]["content"]
+            prompt = request["messages"][1]["content"]
+            assert [u for u in users if markers[u] in prompt] == [user]
             answer = f"[中性]收到{user}"
             final = {"done": True, "content": answer, "usage": {"total_tokens": tokens[user]}}
             for seq, chunk in enumerate(({"delta": answer}, final)):
@@ -269,9 +271,17 @@ def test_concurrent_client_reply_routes_and_metrics(component_server):
         assert len({row[1] for row in rows}) == 2
         for _, trace, interface, success, _ in rows:
             assert trace.startswith("chat:") and interface == "client" and success
-            assert metrics.execute(
-                "SELECT count(*) FROM pipeline_spans WHERE trace_id=? AND span_name='chat.v2.wait'", (trace,)
-            ).fetchone() == (1,)
+            # wait 由异步指标线程提交，客户端收到回复时不保证该记录已经可见。
+            deadline = time.monotonic() + 3
+            while True:
+                phases = [
+                    row[0] for row in metrics.execute("SELECT span_name FROM pipeline_spans WHERE trace_id=?", (trace,))
+                ]
+                if "chat.v2.wait" in phases or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            for phase in ("chat.v2.wait", "chat.v2.topic", "chat.v2.retrieval"):
+                assert phases.count(phase) == 1, phases
 
 
 def upload_voice(ws, data):

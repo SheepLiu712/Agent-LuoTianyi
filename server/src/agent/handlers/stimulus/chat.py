@@ -33,8 +33,8 @@ from src.agent.skills.cognitive import (
 )
 from src.agent.skills.contracts import SingingCue
 from src.agent.skills.invocation import handling_invocation
-from src.infrastructure.observability.reply_metrics import chat_phase
-from src.infrastructure.observability.stage_timing import stage_timing
+from src.infrastructure.observability.reply_metrics import chat_phase, chat_trace_id
+from src.infrastructure.observability.stage_timing import trace_timing
 from src.utils.enum_type import ConversationSource
 from src.utils.logger import get_logger
 
@@ -81,7 +81,7 @@ class ChatPreprocessingHandler:
     async def handle(self, request: d.HandleStimulusRequest, plans: PlanEmitter) -> d.HandlingReport:
         """文本先理解并落库，再返回 READY 结果；不交付计划，不消费本批输入。"""
         if isinstance(request.stimulus, (d.TextMessage, d.ImageMessage, d.VoiceMessage)):
-            with stage_timing(request.request_id, "chat.v2.input"):
+            with trace_timing(chat_trace_id(request.request_id), "chat.v2.input"):
                 return await self._prepare(request, plans)
         return await self._prepare(request, plans)
 
