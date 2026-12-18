@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from openai import OpenAI
 
+from src.infrastructure.models.llm.prompts import RenderedPrompt
 from src.infrastructure.models.response_parsing import extract_openai_response
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
@@ -58,15 +59,24 @@ def _is_content_inspection_failure(error: Any) -> bool:
     )
 
 
+def build_messages(prompt: RenderedPrompt, default_role: str):
+    return [{"role": default_role, "content": prompt}] if isinstance(prompt, str) else prompt
+
+
 class LLMAPIInterface(ABC):
     default_parameters: Dict[str, Any] = {}
 
-    def stream_response(self, prompt: str, params: Dict[str, Any], **kwargs):
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], **kwargs):
         raise NotImplementedError("该模型接口不支持流式输出")
 
     @abstractmethod
     async def generate_response(
-        self, prompt: str, params: Dict[str, Any], enable_thinking: bool = False, use_json: bool = False, **kwargs
+        self,
+        prompt: RenderedPrompt,
+        params: Dict[str, Any],
+        enable_thinking: bool = False,
+        use_json: bool = False,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         生成LLM的响应 (异步)
@@ -144,14 +154,14 @@ class OpenAIAPIInterface(LLMAPIInterface):
                 os.environ["SSL_CERT_FILE"] = self._ssl_cert_file
         return self.client
 
-    def stream_response(self, prompt: str, params: Dict[str, Any], enable_thinking=False, use_json=False):
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], enable_thinking=False, use_json=False):
         from .streaming import stream_completion
 
         payload = {
             **self.default_parameters,
             **params,
             "model": self.model,
-            "messages": [{"role": "system", "content": prompt}],
+            "messages": build_messages(prompt, "system"),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -164,7 +174,12 @@ class OpenAIAPIInterface(LLMAPIInterface):
         )
 
     async def generate_response(
-        self, prompt: str, params: Dict[str, Any], enable_thinking: bool = False, use_json: bool = False, **kwargs
+        self,
+        prompt: RenderedPrompt,
+        params: Dict[str, Any],
+        enable_thinking: bool = False,
+        use_json: bool = False,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         使用 asyncio.to_thread 包装阻塞的同步调用
@@ -195,9 +210,7 @@ class OpenAIAPIInterface(LLMAPIInterface):
                     )
 
                 # 放入线程池执行
-                ret = await complete_owned(
-                    asyncio.to_thread(_do_request, [{"role": "system", "content": prompt}], use_json)
-                )
+                ret = await complete_owned(asyncio.to_thread(_do_request, build_messages(prompt, "system"), use_json))
 
                 elapsed = time.time() - st_time
                 extracted = self._extract_content(ret, elapsed=elapsed)
@@ -296,13 +309,13 @@ class RequestsAPIInterface(LLMAPIInterface):
         self.logger = get_logger(__name__)
         self._init_parameters()
 
-    def stream_response(self, prompt: str, params: Dict[str, Any], enable_thinking=False, use_json=False):
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], enable_thinking=False, use_json=False):
         from .streaming import stream_completion
 
         payload = {
             **self.payload,
             **params,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": build_messages(prompt, "user"),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -310,24 +323,22 @@ class RequestsAPIInterface(LLMAPIInterface):
             payload["response_format"] = {"type": "json_object"}
         return stream_completion(self.url, self.api_key, payload, self.request_timeout)
 
-    async def generate_response(self, prompt: str, use_json: bool = False, **kwargs) -> Dict[str, Any]:
+    async def generate_response(self, prompt: RenderedPrompt, use_json: bool = False, **kwargs) -> Dict[str, Any]:
         # 实现调用SiliconFlow API生成响应的逻辑
         if not self.api_key:
             raise RuntimeError(
                 "服务端未配置 LLM API Key（该接口处于客户端模式），且本次调用未启用客户端执行，无法完成调用"
             )
         last_exception = None
-        self.payload["messages"] = [{"role": "user", "content": prompt}]
+        payload = {**self.payload, "messages": build_messages(prompt, "user")}
         if use_json:
-            self.payload["response_format"] = {"type": "json_object"}
+            payload["response_format"] = {"type": "json_object"}
         for attempt in range(self.max_retries):
             try:
                 st_time = time.time()
 
                 def _do_request():
-                    return requests.post(
-                        self.url, headers=self.headers, json=self.payload, timeout=self.request_timeout
-                    )
+                    return requests.post(self.url, headers=self.headers, json=payload, timeout=self.request_timeout)
 
                 ret = await complete_owned(asyncio.to_thread(_do_request))
                 if not 200 <= ret.status_code < 300:

@@ -53,7 +53,9 @@ export async function fetchClientModelTypes(
 }
 
 interface BuildPayloadOptions {
-  prompt: string;
+  prompt?: unknown;
+  messages?: unknown;
+  modelKind?: string;
   model: string;
   params?: Record<string, unknown>;
   enableThinking?: boolean;
@@ -72,7 +74,18 @@ export function buildChatCompletionsPayload(options: BuildPayloadOptions): Recor
   } = options;
 
   let messages: unknown[];
-  if (imageBase64) {
+  if (options.messages !== undefined) {
+    const items = options.messages;
+    if (prompt !== undefined || imageBase64 !== undefined || (options.modelKind ?? 'llm') !== 'llm'
+      || !Array.isArray(items) || !items.length || !items.every(item =>
+        item && Object.keys(item).length === 2 && ['system', 'user', 'assistant'].includes(item.role)
+        && typeof item.content === 'string')) {
+      throw new Error('无效的多消息模型请求');
+    }
+    messages = items;
+  } else if (typeof prompt !== 'string') {
+    throw new Error('缺少模型提示词');
+  } else if (imageBase64) {
     messages = [
       {
         role: 'user',
@@ -99,8 +112,8 @@ export function buildChatCompletionsPayload(options: BuildPayloadOptions): Recor
       body[key] = value;
     }
   }
-  if (enableThinking) {
-    body.enable_thinking = true;
+  if (enableThinking || options.messages !== undefined) {
+    body.enable_thinking = enableThinking;
   }
   if (useJson) {
     body.response_format = { type: 'json_object' };

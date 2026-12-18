@@ -127,6 +127,7 @@ class ProactiveSpeechHandler:
             self._skills.reply.generate(
                 invocation.character_id,
                 scene="chat",
+                proactive=True,
                 user_context=user_context,
                 reply_topic=reply_topic,
                 conversation_history=conversation_history,

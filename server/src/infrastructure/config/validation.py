@@ -474,11 +474,37 @@ class RuntimeConfigValidator:
             return [ValidationItem("core", "call_transport.realtime_speech", "error", str(error))]
         return []
 
+    def _validate_reply_profiles(self, config, llms):
+        profiles = self._get(config, "agent_runtime.skills.reply.profiles")
+        directory = self._get(config, "llm_service.prompt_manager.template_dir")
+        if not isinstance(profiles, dict) or not directory:
+            return []
+        from src.infrastructure.models.llm.prompts import PromptManager
+
+        try:
+            manager = PromptManager({"template_dir": str(self._resolve_path(directory))})
+        except ValueError as exc:
+            return [ValidationItem("core", "reply.prompts", "error", str(exc))]
+        result = []
+        for name, profile in profiles.items():
+            module = self._get(profile, "llm_module")
+            if not isinstance(module, dict):
+                continue
+            result.append(self._module_item("llm", f"reply.{name}", self._get(module, "llm.name"), llms))
+            prompt = module.get("prompt_name")
+            if isinstance(prompt, str) and not manager.get_template(prompt):
+                result.append(ValidationItem("core", f"reply.{name}", "error", f"未知提示词 {prompt}"))
+        return result
+
     def _validate_core_modules(self, config: dict[str, Any]) -> list[ValidationItem]:
         result: list[ValidationItem] = []
         llms = set((config.get("llm_service", {}).get("available_llms") or {}).keys())
         vlms = set((config.get("llm_service", {}).get("available_vlms") or {}).keys())
+        result.extend(self._validate_reply_profiles(config, llms))
         for name, path in self.CORE_LLM_MODULE_PATHS.items():
+            if name == "agent.main_chat" and self._get(config, "agent_runtime.skills.reply.profiles"):
+                active = self._get(config, "agent_runtime.skills.reply.active_profile")
+                path = f"agent_runtime.skills.reply.profiles.{active}.llm_module"
             raw_name = self._get(config, f"{path}.llm.name")
             llm_name = raw_name.strip() if isinstance(raw_name, str) else ""
             result.append(self._module_item("llm", name, llm_name, llms))

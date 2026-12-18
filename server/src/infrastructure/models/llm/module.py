@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 from src.infrastructure.models.client_execution import ClientLLMExecutionError, ClientModelExecutor, notify_fallback
 from src.infrastructure.models.llm.errors import provider_error_details
 from src.infrastructure.models.llm.interface import LLMAPIInterface
-from src.infrastructure.models.llm.prompts import PromptTemplate
+from src.infrastructure.models.llm.prompts import Prompt, RenderedPrompt
 from src.infrastructure.observability import get_observability_service, get_trace_context
 from src.utils.logger import get_logger
 
@@ -15,7 +15,7 @@ class LLMModule:
         self,
         module_name: str,
         llm_config: dict,
-        prompt_template: PromptTemplate,
+        prompt_template: Prompt,
         interface: LLMAPIInterface,
         client_llm_executor: ClientModelExecutor | None = None,
         *,
@@ -31,7 +31,7 @@ class LLMModule:
         if type(self.stream) is not bool:
             raise TypeError("llm.stream 必须为布尔值")
         self.llm_client: LLMAPIInterface = interface
-        self.prompt_template: PromptTemplate = prompt_template
+        self.prompt_template: Prompt = prompt_template
         self.client_llm_executor = client_llm_executor
         self.client_model_type = str(llm_config.get("client_model_type") or "").strip()
 
@@ -41,9 +41,13 @@ class LLMModule:
         self._recent_response = None  # 存储最近一次的响应结果
 
     async def generate_response(self, *, on_delta=None, **kwargs) -> str:
+        prompt = self.prompt_template.render(**kwargs)
+        return await self.generate_rendered(prompt, on_delta=on_delta)
+
+    async def generate_rendered(self, prompt: RenderedPrompt, *, on_delta=None) -> str:
+        """直接发送已完成容量校验的同一份消息。"""
         if on_delta is not None and not self.stream:
             raise ValueError("增量回调要求在创建 LLMModule 时启用 stream")
-        prompt = self.prompt_template.render(**kwargs)
         observability = get_observability_service()
         trace_context = get_trace_context()
         interface_info = self.llm_client.get_interface_info()
@@ -74,6 +78,8 @@ class LLMModule:
                     user_id=trace_context.get("user_id"),
                     metadata={
                         "enable_thinking": self.enable_thinking,
+                        "prompt": getattr(self.prompt_template, "name", ""),
+                        "version": getattr(self.prompt_template, "version", ""),
                         "use_json": self.use_json,
                     },
                 )
@@ -99,7 +105,7 @@ class LLMModule:
                 )
             raise
 
-    async def _generate_stream(self, prompt: str, on_delta) -> Dict[str, Any]:
+    async def _generate_stream(self, prompt: RenderedPrompt, on_delta) -> Dict[str, Any]:
         if self.client_model_type and self.client_llm_executor is not None:
             response = await self.client_llm_executor.delegate(
                 get_trace_context().get("user_id"),
@@ -134,7 +140,7 @@ class LLMModule:
             raise RuntimeError("模型流未返回正文")
         return {"content": "".join(parts), "usage": usage, "response_time_s": time.perf_counter() - started}
 
-    async def _generate(self, prompt: str) -> Dict[str, Any]:
+    async def _generate(self, prompt: RenderedPrompt) -> Dict[str, Any]:
         """优先按客户端模型类型委托；未配置/未启用时用服务端接口直连。"""
         if self.client_model_type and self.client_llm_executor is not None:
             user_id = get_trace_context().get("user_id")

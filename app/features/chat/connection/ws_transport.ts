@@ -43,7 +43,7 @@ export interface WsCallbacks {
   onLlmRequest?: (
     payload: Record<string, unknown>, onDelta?: (text: string) => void | Promise<void>, signal?: AbortSignal,
   ) => Promise<Record<string, unknown> | null>;
-  getLlmMode?: () => Promise<{ types: string[]; stream?: boolean }>;
+  getLlmMode?: () => Promise<{ types: string[]; stream?: boolean; messages?: boolean }>;
   onChatReady?: (payload: { characterId: string; interactionId: string }) => void;
 }
 

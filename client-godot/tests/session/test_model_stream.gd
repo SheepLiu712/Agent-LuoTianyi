@@ -33,6 +33,7 @@ class LocalSse:
 	var connections: Array[Dictionary] = []
 	var release_tail: bool = false
 	var split_count: int = 0
+	var received_body: Dictionary = {}
 
 	func _process(_delta: float) -> void:
 		while server.is_connection_available():
@@ -52,6 +53,10 @@ class LocalSse:
 		if not request.contains("\r\n\r\n"):
 			return
 		if not connection.has("chunks"):
+			var body: Variant = JSON.parse_string(request.get_slice("\r\n\r\n", 1))
+			if not body is Dictionary:
+				return
+			received_body = body
 			connection["chunks"] = _chunks()
 		var chunks: Array[PackedByteArray] = connection.get("chunks", [])
 		var step: int = int(connection.get("step", 0))
@@ -98,6 +103,13 @@ func _run_all() -> void:
 	transport.push_event("llm_request", _request("normal", "normal"))
 	await _wait_for(func() -> bool: return _responses(transport, "normal").size() == 3, "stream done")
 	_assert_stream(_responses(transport, "normal"))
+	var request := _request("messages", "")
+	request.erase("prompt")
+	request["messages"] = [{"role": "system", "content": "persona"}, {"role": "system", "content": "context"}]
+	transport.push_event("llm_request", request)
+	await _wait_for(func() -> bool: return _responses(transport, "messages").size() == 3, "messages done")
+	_eq(source.received_body.get("messages"), request["messages"], "keep ordered messages")
+	_assert_stream(_responses(transport, "messages"), "messages")
 	await _cancel_and_stop(transport, executor, source)
 	await _frames(3)
 	_eq(executor.get_child_count(), 0, "no residual HTTP/SSE nodes")
@@ -128,13 +140,13 @@ func _responses(transport: TransportFake, request_id: String) -> Array[Dictionar
 	return responses
 
 
-func _assert_stream(responses: Array[Dictionary]) -> void:
+func _assert_stream(responses: Array[Dictionary], id: String = "normal") -> void:
 	_eq(responses.size(), 3, "two deltas followed by done")
 	if responses.size() != 3:
 		return
-	_eq(responses[0], {"request_id": "normal", "sequence": 0, "delta": "你好🌟", "done": false},
+	_eq(responses[0], {"request_id": id, "sequence": 0, "delta": "你好🌟", "done": false},
 		"UTF-8 bytes split across writes survive intact")
-	_eq(responses[1], {"request_id": "normal", "sequence": 1, "delta": "尾", "done": false}, "second delta")
+	_eq(responses[1], {"request_id": id, "sequence": 1, "delta": "尾", "done": false}, "second delta")
 	_eq(responses[2].get("sequence", -1), 2, "terminal sequence follows deltas")
 	_eq(responses[2].get("done", false), true, "terminal done")
 	_eq(responses[2].get("content", ""), "你好🌟尾", "complete content")

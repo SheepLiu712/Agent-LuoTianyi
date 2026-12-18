@@ -21,7 +21,7 @@ logger = get_logger("llm_client")
 
 def build_chat_completions_payload(
     *,
-    prompt: str,
+    prompt: str | list[dict[str, str]],
     model: str,
     params: Optional[Dict[str, Any]] = None,
     enable_thinking: bool = False,
@@ -30,7 +30,17 @@ def build_chat_completions_payload(
 ) -> Dict[str, Any]:
     """根据服务端下发的请求构造 chat/completions 请求体。"""
     params = params or {}
-    if image_base64:
+    if isinstance(prompt, list):
+        if image_base64 is not None or not prompt or any(
+            not isinstance(item, dict)
+            or set(item) != {"role", "content"}
+            or item["role"] not in ("system", "user", "assistant")
+            or not isinstance(item["content"], str)
+            for item in prompt
+        ):
+            raise ValueError("无效的多消息模型请求")
+        messages = prompt
+    elif image_base64:
         messages = [
             {
                 "role": "user",
@@ -57,8 +67,8 @@ def build_chat_completions_payload(
     for key, value in params.items():
         if key not in payload:
             payload[key] = value
-    if enable_thinking:
-        payload["enable_thinking"] = True
+    if enable_thinking or isinstance(prompt, list):
+        payload["enable_thinking"] = enable_thinking
     if use_json:
         payload["response_format"] = {"type": "json_object"}
     return payload

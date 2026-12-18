@@ -23,7 +23,7 @@ from src.domain.agent import CancellationToken
 from src.infrastructure.models.llm import interface as llm_api
 from src.infrastructure.models.llm import module as llm_module
 from src.infrastructure.models.llm.module import LLMModule
-from src.infrastructure.models.llm.prompts import PromptTemplate
+from src.infrastructure.models.llm.prompts import MessagePromptTemplate, PromptTemplate
 from src.infrastructure.models.rerank.interface import BailianRerankInterface, RerankHit
 from src.infrastructure.observability import ObservabilityService
 
@@ -437,7 +437,8 @@ async def test_capacity_uses_real_template_for_equal_and_negative_headroom_witho
     config = json.loads((SERVER / "config/config.json.template").read_text(encoding="utf-8"))
     runtime = config["agent_runtime"]
     settings = runtime["skills"]["reply"]
-    name = settings.get("characters", {}).get("luotianyi", {}).get("llm_module", settings["llm_module"])["llm"]["name"]
+    settings = settings["profiles"][settings["active_profile"]]
+    name = settings["llm_module"]["llm"]["name"]
     interface = config["llm_service"]["available_llms"][name]
     interface["api_key"] = "keep-out-of-report"
     args = _args(tmp_path, "reply-capacity", config)
@@ -448,15 +449,15 @@ async def test_capacity_uses_real_template_for_equal_and_negative_headroom_witho
         pytest.fail("容量探针不得生成模型回复")
 
     renders = []
-    original_render = PromptTemplate.render
+    original_render = MessagePromptTemplate.render
 
     def render(template, **kwargs):
         text = original_render(template, **kwargs)
-        renders.append(text)
+        renders.append("\n".join(m["content"] for m in text))
         return text
 
     monkeypatch.setattr(LLMModule, "generate_response", forbidden)
-    monkeypatch.setattr(PromptTemplate, "render", render)
+    monkeypatch.setattr(MessagePromptTemplate, "render", render)
     first = await probe.run(args)
     assert len(renders) == 4
     assert all("2026-12-11 12:00:00" in text for text in renders)
@@ -472,7 +473,7 @@ async def test_capacity_uses_real_template_for_equal_and_negative_headroom_witho
     settings["reply_output_reserve"] = 1
     settings["reply_prompt_limit"] = measured + 100
     settings["model_context_window"] = measured + 16
-    module_settings = settings.get("characters", {}).get("luotianyi", {}).get("llm_module", settings["llm_module"])
+    module_settings = settings["llm_module"]
     module_settings["llm"]["params"] = {"max_tokens": 16}
     args.config.write_text(json.dumps(config), encoding="utf-8")
     equal = await probe.run(args)

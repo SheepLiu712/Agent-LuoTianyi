@@ -45,6 +45,10 @@ def _copy_locked_bundle(resource_dir: Path) -> None:
 
 
 def _write_prompt(prompts: Path, name: str) -> None:
+    if name.startswith("reply_"):
+        messages = [{"role": "system", "content": name}, {"role": "system", "template": "{{ reply_topic }}"}]
+        (prompts / f"{name}.json").write_text(json.dumps({"name": name, "messages": messages}), encoding="utf-8")
+        return
     variables = {"topic_reply_prompt": "{{ reply_topic }}", "singing_selection_prompt": "{{ planning_context }}"}
     template = f"{name} {variables.get(name, '')}"
     (prompts / f"{name}.json").write_text(json.dumps({"name": name, "template": template}), encoding="utf-8")
@@ -177,7 +181,10 @@ class OfflineInterface:
     def set_parameters(self, **params):
         self.default_parameters = params
 
-    def answer(self, prompt: str) -> str:
+    def answer(self, prompt) -> str:
+        if isinstance(prompt, list):
+            assert [item["role"] for item in prompt] == ["system", "system"]
+            prompt = " ".join(item["content"] for item in prompt)
         name = prompt.split(" ", 1)[0]
         self.calls.append(name)
         if name == "singing_selection_prompt":

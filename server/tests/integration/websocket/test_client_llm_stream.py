@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.adapter.websocket.chat._protocol_translate import update_model_types
 from src.adapter.websocket.chat.client_model_executor import ClientLLMError, ClientLLMExecutor
 from src.infrastructure.models.llm.module import LLMModule
 
@@ -20,6 +21,27 @@ class Connection:
     async def send(self, event):
         self.events.append(json.loads(event))
         self.requested.set()
+
+
+@pytest.mark.asyncio
+async def test_multi_message_delegation_requires_capability_and_preserves_order(monkeypatch):
+    connection, executor, module = setup()
+    monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
+    messages = [{"role": "system", "content": text} for text in ("固定人格", "动态材料")]
+    with pytest.raises(ClientLLMError, match="更新客户端"):
+        await module.generate_rendered(messages)
+    assert not connection.events
+    update_model_types(connection, {"llm_mode": {"types": ["main_chat"], "stream": True, "messages": True}})
+    task = asyncio.create_task(module.generate_rendered(messages))
+    await asyncio.wait_for(connection.requested.wait(), 1)
+    payload = connection.events[0]["payload"]
+    assert "prompt" not in payload and payload["messages"] == messages
+    request_id = payload["request_id"]
+    executor.on_llm_response({"request_id": request_id, "sequence": 0, "delta": "好呀"}, connection=connection)
+    executor.on_llm_response(
+        {"request_id": request_id, "sequence": 1, "done": True, "content": "好呀"}, connection=connection
+    )
+    assert await task == "好呀"
 
 
 def setup():

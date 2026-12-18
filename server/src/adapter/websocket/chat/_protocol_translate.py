@@ -111,8 +111,9 @@ def update_model_types(binding, raw_payload):
         binding.client_mode = {
             "types": [item.strip() for item in types if isinstance(item, str) and item.strip()],
         }
-        if mode.get("stream") is True:
-            binding.client_mode["stream"] = True
+        for capability in ("stream", "messages"):
+            if mode.get(capability) is True:
+                binding.client_mode[capability] = True
 
 
 def payloads(output: d.AgentOutput) -> Iterator[dict[str, object]]:
