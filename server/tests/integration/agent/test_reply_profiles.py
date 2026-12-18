@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -42,6 +43,11 @@ def _skill(active):
 )
 async def test_switch_keeps_messages_and_singing_in_sync(monkeypatch, active, model, temperature):
     requests = []
+    records = []
+    monkeypatch.setattr(
+        "src.infrastructure.models.llm.module.get_observability_service",
+        lambda: SimpleNamespace(record_llm_call=lambda **row: records.append(row)),
+    )
 
     async def send(client, request, **kwargs):
         body = json.loads(request.content)
@@ -49,6 +55,8 @@ async def test_switch_keeps_messages_and_singing_in_sync(monkeypatch, active, mo
         answer = "[欣喜]好呀！" if len(requests) == 1 else "[欣喜]好呀！\n<sing/>\n[温柔]喜欢吗？"
         chunks = [{"choices": [{"delta": {"content": char}}]} for char in answer]
         chunks.append({"choices": [{"finish_reason": "stop"}]})
+        usage = {"prompt_tokens": 2000, "prompt_tokens_details": {"cached_tokens": 0 if len(requests) == 1 else 1024}}
+        chunks.append({"choices": [], "usage": usage})
         text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
         return httpx.Response(200, request=request, text=text + "data: [DONE]\n\n")
 
@@ -68,6 +76,8 @@ async def test_switch_keeps_messages_and_singing_in_sync(monkeypatch, active, mo
         )
         outputs.append([item async for item in stream])
     assert len(requests) == 2
+    assert [r["metadata"]["cached_tokens"] for r in records] == [0, 1024]
+    assert all(r["metadata"]["execution"] == "server" and r["model_name"] == model for r in records)
     for body in requests:
         assert body["model"] == model and body["temperature"] == temperature
         assert body["enable_thinking"] is False and body["stream_options"] == {"include_usage": True}

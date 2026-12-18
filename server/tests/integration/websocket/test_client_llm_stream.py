@@ -27,10 +27,22 @@ class Connection:
 async def test_multi_message_delegation_requires_capability_and_preserves_order(monkeypatch):
     connection, executor, module = setup()
     monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
+    records = []
+    module.prompt_template.version = "V4.7.1"
+    monkeypatch.setattr(
+        "src.infrastructure.models.llm.module.get_observability_service",
+        lambda: SimpleNamespace(record_llm_call=lambda **row: records.append(row)),
+    )
     messages = [{"role": "system", "content": text} for text in ("固定人格", "动态材料")]
     with pytest.raises(ClientLLMError, match="更新客户端"):
         await module.generate_rendered(messages)
-    assert not connection.events
+    (notice,) = connection.events
+    assert notice["type"] == "error" and notice["payload"]["code"] == "LLM_CLIENT_ERROR"
+    assert "更新客户端" in notice["payload"]["message"] and "关闭" in notice["payload"]["message"]
+    assert len(records) == 1 and not records[0]["success"]
+    assert records[0]["metadata"]["version"] == "V4.7.1"
+    connection.events.clear()
+    connection.requested.clear()
     update_model_types(connection, {"llm_mode": {"types": ["main_chat"], "stream": True, "messages": True}})
     task = asyncio.create_task(module.generate_rendered(messages))
     await asyncio.wait_for(connection.requested.wait(), 1)
@@ -42,6 +54,9 @@ async def test_multi_message_delegation_requires_capability_and_preserves_order(
         {"request_id": request_id, "sequence": 1, "done": True, "content": "好呀"}, connection=connection
     )
     assert await task == "好呀"
+    assert len(records) == 2 and records[1]["success"]
+    assert all(row["model_name"] is None and row["metadata"]["execution"] == "client" for row in records)
+    assert records[1]["metadata"]["cached_tokens"] is None
 
 
 def setup():

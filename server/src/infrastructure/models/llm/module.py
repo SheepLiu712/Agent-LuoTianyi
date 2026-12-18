@@ -53,12 +53,25 @@ class LLMModule:
         interface_info = self.llm_client.get_interface_info()
         interface_name = self.config.get("name") or interface_info.get("type")
         model_name = interface_info.get("model")
+        metadata = {
+            "enable_thinking": self.enable_thinking,
+            "prompt": getattr(self.prompt_template, "name", ""),
+            "version": getattr(self.prompt_template, "version", ""),
+            "use_json": self.use_json,
+        }
         started = time.perf_counter()
         try:
-            response = await self._generate_stream(prompt, on_delta) if self.stream else await self._generate(prompt)
+            response = (
+                await self._generate_stream(prompt, on_delta, metadata) if self.stream else await self._generate(prompt)
+            )
             latency_ms = (time.perf_counter() - started) * 1000.0
             self._recent_response = response  # 存储最近一次的响应结果
             token_usage = response.get("usage", {}) or {}
+            if self.stream:
+                details = token_usage.get("prompt_tokens_details")
+                metadata["cached_tokens"] = details.get("cached_tokens") if isinstance(details, dict) else None
+                metadata["input_tokens"] = token_usage.get("prompt_tokens")
+                metadata["output_tokens"] = token_usage.get("completion_tokens")
             self.logger.debug(
                 f"Token usage - Prompt: {token_usage.get('prompt_tokens', 0)}, "
                 f"Completion: {token_usage.get('completion_tokens', 0)}, Total: {token_usage.get('total_tokens', 0)}"
@@ -67,8 +80,8 @@ class LLMModule:
             if observability is not None:
                 observability.record_llm_call(
                     module_name=self.name,
-                    interface_name=interface_name,
-                    model_name=model_name,
+                    interface_name="client" if metadata.get("execution") == "client" else interface_name,
+                    model_name=None if metadata.get("execution") == "client" else model_name,
                     latency_ms=latency_ms,
                     success=True,
                     prompt_tokens=token_usage.get("prompt_tokens", 0),
@@ -76,12 +89,7 @@ class LLMModule:
                     total_tokens=token_usage.get("total_tokens", 0),
                     trace_id=trace_context.get("trace_id"),
                     user_id=trace_context.get("user_id"),
-                    metadata={
-                        "enable_thinking": self.enable_thinking,
-                        "prompt": getattr(self.prompt_template, "name", ""),
-                        "version": getattr(self.prompt_template, "version", ""),
-                        "use_json": self.use_json,
-                    },
+                    metadata=metadata,
                 )
             return response["content"]
         except Exception as exc:
@@ -94,10 +102,11 @@ class LLMModule:
             if observability is not None:
                 observability.record_llm_call(
                     module_name=self.name,
-                    interface_name=interface_name,
-                    model_name=model_name,
+                    interface_name="client" if metadata.get("execution") == "client" else interface_name,
+                    model_name=None if metadata.get("execution") == "client" else model_name,
                     latency_ms=(time.perf_counter() - started) * 1000.0,
                     success=False,
+                    metadata=metadata,
                     error_type=exc.__class__.__name__,
                     error_message=provider_error_details(exc),
                     trace_id=trace_context.get("trace_id"),
@@ -105,8 +114,9 @@ class LLMModule:
                 )
             raise
 
-    async def _generate_stream(self, prompt: RenderedPrompt, on_delta) -> Dict[str, Any]:
+    async def _generate_stream(self, prompt: RenderedPrompt, on_delta, metadata) -> Dict[str, Any]:
         if self.client_model_type and self.client_llm_executor is not None:
+            metadata["execution"] = "client"
             response = await self.client_llm_executor.delegate(
                 get_trace_context().get("user_id"),
                 module=self.name,
@@ -122,6 +132,7 @@ class LLMModule:
             if response is not None:
                 return response
         started = time.perf_counter()
+        metadata["execution"] = "server"
         parts, usage = [], {}
         async with aclosing(
             self.llm_client.stream_response(

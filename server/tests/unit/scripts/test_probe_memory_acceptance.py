@@ -457,6 +457,7 @@ async def test_capacity_uses_real_template_for_equal_and_negative_headroom_witho
         return text
 
     monkeypatch.setattr(LLMModule, "generate_response", forbidden)
+    monkeypatch.setattr(LLMModule, "generate_rendered", forbidden)
     monkeypatch.setattr(MessagePromptTemplate, "render", render)
     first = await probe.run(args)
     assert len(renders) == 4
