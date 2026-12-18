@@ -1,5 +1,7 @@
 extends "res://tests/support/test_harness.gd"
 
+const NativeFactory = preload("res://src/platform/native_decoder_factory.gd")
+const Cache = preload("res://src/storage/audio_cache.gd")
 const Chat = preload("res://src/session/chat_session.gd")
 const Log = preload("res://src/logging/client_log.gd")
 const Audio = preload("res://src/media/reply_audio.gd")
@@ -19,6 +21,8 @@ func _run_all() -> void:
 	var logger: Log = Log.new("user://logs-test")
 	await _audio_receive_and_volume(logger)
 	await _session_errors_and_ephemeral(logger)
+	await _long_reply(logger)
+	_receive_limit(logger)
 	logger.finish()
 
 
@@ -81,3 +85,65 @@ func _session_errors_and_ephemeral(logger: Log) -> void:
 	chat.stop()
 	chat.queue_free()
 	await _frames(2)
+
+
+func _long_reply(logger: Log) -> void:
+	var transport := TransportFake.new()
+	var cache := Cache.new(_temp_dir("long-reply"), logger)
+	var media := Audio.new(logger, Callable(), cache, NativeFactory.new())
+	var chat := Chat.new(transport, logger, media)
+	var started: Array[String] = []
+	media.state_changed.connect(func(state: Dictionary) -> void:
+		if state.is_playing:
+			started.append(state.active_id)
+	)
+	root.add_child(chat)
+	await _frames(1)
+	chat.start({"server": "http://127.0.0.1", "username": "test", "user_id": "fixture-id"})
+	transport.accept_connection(true, true, true)
+	_eq(media.set_scope("a".repeat(64)), OK, "open isolated audio cache")
+	# 单声道、16 kHz、16 位的短 WAV，按包交给正式解码器。
+	var wav := "524946466401000057415645666d74201000000001000100803e0000007d0000020010006461746140010000".hex_decode()
+	wav.resize(364)
+	var ids: Array[String] = []
+	for i in range(25):
+		var id := "line-%d" % i
+		ids.append(id)
+		transport.push_agent_reply(id, id, {"audio": Marshalls.raw_to_base64(wav.slice(0, 100)), "final": false})
+		transport.push_agent_reply(id, "", {
+			"audio": Marshalls.raw_to_base64(wav.slice(100)), "playback_required": true,
+		})
+	_eq(transport.sent.size(), 0, "queued sentences must not send premature receipts")
+	_check(media.get_message_audio(ids.back()).available, "last sentence cached before playback")
+	var deadline := Time.get_ticks_msec() + 10000
+	while transport.sent.size() < ids.size() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	_eq(started, ids, "every sentence starts once in order")
+	var completed: Array[String] = []
+	for packet: Dictionary in transport.sent:
+		if packet.type == "playback.completed":
+			completed.append(packet.payload.message_id)
+	_eq(completed, ids, "one successful receipt per sentence in order")
+	_eq(media.get_state().queued, 0, "all sentences released")
+	chat.stop()
+	chat.queue_free()
+	await create_timer(0.5).timeout
+
+
+func _receive_limit(logger: Log) -> void:
+	var media := Audio.new(logger)
+	root.add_child(media)
+	var failures: Array[String] = []
+	media.playback_finished.connect(func(id: String, code: String) -> void:
+		if code == "BUFFER_LIMIT":
+			failures.append(id)
+	)
+	for i in range(17):
+		media.append_reply_audio(str(i), "")
+	_eq(failures, ["16"], "reject excess simultaneous unfinished streams")
+	media.append_reply_audio("0", "", {"is_final": true})
+	media.append_reply_audio("next", "")
+	_eq(failures, ["16"], "received tail releases a slot before playback")
+	media.reset()
+	_eq(media.get_state().queued, 0, "reset discards unfinished streams")
+	media.free()
