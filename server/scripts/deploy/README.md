@@ -216,7 +216,7 @@ systemctl status agentluo-dev.service --no-pager
 
 `release/resources.lock.json` 列出运行所需的小资源（Prompt、当前人设、预制语音、管理页面和源码内算法数据），记录路径、大小与 SHA-256。新增或修改这些资源时，必须同时审查并更新清单。预制语音来自现有生产使用的清单及音频，不包含账号数据。
 
-学歌分段 Prompt 位于 `res/agent/prompts/song_segmentation_prompt.json`，可通过 `world.auto_song_learner.prompt_file` 指定；自动流水线显式将该文件传给子进程。这份 Prompt 随代码资源发布。
+学歌分段 Prompt 位于 `res/agent/prompts/song_segmentation_prompt.json`，可通过 `world.auto_song_learner.prompt_file` 指定；音频子进程在分段前保存进度，服务端通过 `world.auto_song_learner.llm_module` 注册分段模型并生成歌词，随后子进程继续处理。独立运行分段脚本时从实例配置加载同一模型服务，模型、接口地址和思考模式统一由配置指定。这份 Prompt 随代码资源发布。
 
 `release/assets.lock.json` 记录现有模型资产基线 `production-baseline-20261110`，包含模型、词典、模型配套配置与参考音频，不包含压缩安装包、QQ 凭据、歌曲库或用户数据。这个文件不会下载资产，也不把模型提交进 Git。发布包可引用该资产版本。
 

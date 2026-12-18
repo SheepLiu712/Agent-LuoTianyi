@@ -45,9 +45,7 @@ DEFAULT_CITYWALK_CONFIG: Dict[str, Any] = {
         "fail_on_error": True,
         "llm": {
             "api_type": "openai",
-            "model": "qwen3.5-plus",
-            "api_key": "$QWEN_API_KEY",
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "model": "qwen3.8-flash",
             "temperature": 0.7,
             "max_tokens": 512,
             "max_retries": 2,
@@ -58,9 +56,7 @@ DEFAULT_CITYWALK_CONFIG: Dict[str, Any] = {
             "fail_on_error": True,
             "llm": {
                 "api_type": "openai",
-                "model": "qwen3.5-plus",
-                "api_key": "$QWEN_API_KEY",
-                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen3.8-flash",
                 "temperature": 0.7,
                 "max_tokens": 512,
                 "max_retries": 2,

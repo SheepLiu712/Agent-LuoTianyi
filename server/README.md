@@ -118,7 +118,7 @@ journalctl -u agentluo.service -n 100 --no-pager
 
 ### 切换聊天回复模型
 
-在当前实例配置的 `agent_runtime.skills.reply` 中，将 `active_profile` 设为 `glm_v471`（默认）、`qwen_v494q_r1`（经济型）或迁移期间的 `legacy_qwen35`，重启业务运行时后核对启动日志中的角色、配置、模型和提示词。每项 `profiles` 配置独立绑定模型、提示词、采样参数和容量限制。请求失败不会切换配置。旧实例的单个 `llm_module` 仍可使用。迁移时同步引入配置模板中的 GLM 接口、完整的 Reply 节点和两份提示词资源，保留实例自己的密钥与其他技能配置。
+在当前实例配置的 `agent_runtime.skills.reply` 中，将 `active_profile` 设为 `glm_v471`（默认）或 `qwen_v494q_r1`（经济型），重启业务运行时后核对启动日志中的角色、配置、模型和提示词。每项 `profiles` 配置独立绑定模型、提示词、采样参数和容量限制。请求失败不会切换配置。旧实例的单个 `llm_module` 仍可使用。迁移时同步引入配置模板中的 GLM 接口、完整的 Reply 节点和两份提示词资源，保留实例自己的密钥与其他技能配置。
 
 普通聊天和主动发言使用选中的配置。新版提示词的 `messages` 按顺序发送静态人格和动态材料，只有选定实际唱段时才加入独占一行的 `<sing/>` 协议。旧提示词的 `template` 数组仍按换行拼成一条文本。
 
@@ -437,6 +437,8 @@ TTS 数值由父进程后台批量写 SQLite，音频路径不等待数据库提
 ### Embedding 请求与维护降级
 
 向量库的 `embedding_model` 配置可设置 `connect_timeout_seconds`（默认 5）、`read_timeout_seconds`（默认 10）、`request_timeout_seconds`（单次完整请求默认 10）、`total_timeout_seconds`（整批含重试默认 30）和 `max_attempts`（默认 3，允许 1–5）。每次重试仍受整批预算约束；查询与维护共用此策略。环境代理与 NO_PROXY 继续由 HTTP 客户端读取，不写死代理。
+
+画像更新由 `src/agent/memory/_profile.py` 中的 `UserProfileUpdater` 处理。模型通过 `user_profile_update_prompt.json` 返回新增事实和原位纠正两组变更，服务端校验用户引文、旧值定位和合并长度，保留未修改的内容。纠正需要用户在同一条消息提及旧词组。无效变更整批不写入。更新存量实例时请同步发布提示词和代码，并开启 `agent_runtime.skills.cognitive_maintenance.user_profile.llm_module.llm.use_json`。存量画像无需转换。
 
 维护候选先整批生成向量，再持久化。Embedding 耗尽重试时本次记忆跳过，画像、摘要与进度仍更新；日志 `Maintenance memory skipped` 保存批次 ID、候选数、原因、尝试数及 HTTP 状态，不记录记忆正文或密钥。不会自动补写已跳过的批次。数据库错误仍使维护失败。回复前检索最终失败的处理方式未改变。
 

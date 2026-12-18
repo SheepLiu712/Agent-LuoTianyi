@@ -250,7 +250,7 @@ class CitywalkTask(WorldTask):
 
         modules_cfg = self.config.get("llm_modules", {})
         decision_llm_cfg = dict(self.config.get("decision", {}).get("llm", {}))
-        model_name = decision_llm_cfg.get("name") or decision_llm_cfg.get("model") or "qwen3.5-plus"
+        model_name = decision_llm_cfg.get("name") or decision_llm_cfg.get("model") or "qwen3.8-flash"
         decision_llm_cfg["name"] = model_name
         decision_llm_cfg.pop("model", None)
 

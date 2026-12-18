@@ -1,5 +1,4 @@
 import json
-import os
 import random
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,8 +39,7 @@ class CitywalkSessionRunner:
 
         decision_cfg = config.get("decision", {})
         llm_cfg = decision_cfg.get("llm", {})
-        self.model = str(llm_cfg.get("model", "qwen3.5-plus"))
-        self.base_url = str(llm_cfg.get("base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
+        self.model = str(llm_cfg.get("name") or llm_cfg.get("model", "qwen3.8-flash"))
         self.temperature = float(llm_cfg.get("temperature", 0.4))
         self.max_tokens = int(llm_cfg.get("max_tokens", 1024))
         self.max_retries = int(llm_cfg.get("max_retries", 2))
@@ -309,16 +307,6 @@ class CitywalkSessionRunner:
                 "image_description": image_desc,
             }
         
-
-    def _resolve_api_key(self, raw: str) -> str:
-        if not raw:
-            return ""
-        if raw.startswith("$"):
-            env_name = raw[1:]
-            if env_name.startswith("{") and env_name.endswith("}"):
-                env_name = env_name[1:-1]
-            return str(os.environ.get(env_name, "")).strip()
-        return raw
 
     def _parse_json_response(self, text: str) -> Dict[str, Any]:
         content = (text or "").strip()

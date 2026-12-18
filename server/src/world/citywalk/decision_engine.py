@@ -60,25 +60,14 @@ class CitywalkDecisionEngine:
         self.max_tokens = int(llm_cfg.get("max_tokens", 512))
         self.max_retries = int(llm_cfg.get("max_retries", 2))
         self.request_timeout = float(llm_cfg.get("request_timeout_seconds", 45))
-        self.model = llm_cfg.get("model", "qwen3.5-plus")
-        self.base_url = llm_cfg.get("base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.model = llm_cfg.get("name") or llm_cfg.get("model", "qwen3.8-flash")
 
         persona_path = decision_cfg.get("persona_path", "res/agent/persona/persona.json")
         self.persona = self._load_persona(persona_path)
 
-        api_key = str(llm_cfg.get("api_key", "")).strip()
         self.client = llm_client
-        if api_key.startswith("$"):
-            self.logger.warning(
-                "检测到未替换的QWEN API占位符，请使用helpers.load_config加载配置后再初始化CitywalkDecisionEngine。"
-            )
-            api_key = ""
-
         if self.enabled and self.client is None:
-            message = (
-                "CitywalkDecisionEngine未初始化LLM客户端，请检查decision.llm.api_key是否已由load_config替换，"
-                "以及base_url/model配置是否可用。"
-            )
+            message = "城市漫步决策缺少模型服务，请检查 world.citywalk.llm_modules.json 的注册。"
             if self.fail_on_error:
                 raise LLMDecisionError(message)
             self.logger.warning(message)
@@ -370,7 +359,7 @@ class CitywalkDecisionEngine:
                 self.logger.warning("LLM决策第%s次失败: %s", attempt + 1, exc)
 
         detail = (
-            f"决策LLM多次失败 model={self.model}, base_url={self.base_url}, "
+            f"决策LLM多次失败 model={self.model}, "
             f"retries={self.max_retries}, reason={last_error}"
         )
         raise LLMDecisionError(detail)
