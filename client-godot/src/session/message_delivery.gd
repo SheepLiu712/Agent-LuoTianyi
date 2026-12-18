@@ -222,7 +222,7 @@ func deliver_async(message: Dictionary, entry: Dictionary) -> void:
 	_delivering[id] = true
 	var raw_payload: Variant = entry.get("payload")
 	var payload: Dictionary = raw_payload.duplicate(true) if raw_payload is Dictionary else {}
-	payload["llm_mode"] = {"types": _model_types(), "stream": true}
+	payload["llm_mode"] = {"types": _model_types(), "stream": true, "messages": true}
 	add_history_epoch(payload)
 	var wire: String = _transport.send_event(str(entry.get("event", "")), payload, true, false, id)
 	if wire.is_empty():

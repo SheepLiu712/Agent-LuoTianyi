@@ -279,13 +279,29 @@ func _validate_request(request: Dictionary, config: Dictionary) -> Dictionary:
 	if request.get("model_kind") != config.get("model_kind"):
 		return _failure(CODE_MODEL_KIND_MISMATCH, "request model_kind does not match config")
 	if (
-		not request.get("prompt") is String
+		not _valid_prompt(request)
 		or not request.get("params", {}) is Dictionary
 		or not request.get("use_json", false) is bool
 		or not request.get("enable_thinking", false) is bool
 	):
 		return _failure(CODE_INVALID_INPUT, "prompt, params, use_json or enable_thinking has an invalid type")
 	return {"ok": true}
+
+
+func _valid_prompt(request: Dictionary) -> bool:
+	if not request.has("messages"):
+		return request.get("prompt") is String
+	if request.has("prompt") or request.get("model_kind") != "llm" or request.has("image_base64"):
+		return false
+	var messages: Variant = request["messages"]
+	if not messages is Array or messages.is_empty():
+		return false
+	for item: Variant in messages:
+		if not item is Dictionary or item.size() != 2 or not item.get("content") is String:
+			return false
+		if item.get("role") not in ["system", "user", "assistant"]:
+			return false
+	return true
 
 
 func _validate_media(
@@ -321,7 +337,11 @@ func _request_body(
 	body.merge(params, true)
 	body["model"] = config.get("model")
 	body["stream"] = is_streaming
-	body["messages"] = _build_messages(str(request.get("prompt", "")), image)
+	if request.has("messages"):
+		body["messages"] = request["messages"]
+		body["enable_thinking"] = should_enable_thinking
+	else:
+		body["messages"] = _build_messages(str(request.get("prompt", "")), image)
 	if should_enable_thinking:
 		body["enable_thinking"] = true
 	if should_use_json:

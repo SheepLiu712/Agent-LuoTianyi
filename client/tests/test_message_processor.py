@@ -54,6 +54,23 @@ def config(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_forward_reply_messages(processor, config, monkeypatch):
+    messages = [{"role": "system", "content": item} for item in ("固定人格", "当前话题")]
+    calls = []
+
+    async def fake_call(**kwargs):
+        calls.append(kwargs["payload"])
+        return {"content": "你好", "usage": {}}
+
+    monkeypatch.setattr(message_processor_module, "call_llm_api_async", fake_call)
+    request = {"type": "main_chat", "request_id": "test", "messages": messages}
+    assert (await processor.process_llm_request(request))["content"] == "你好"
+    assert calls[0]["messages"] == messages and not calls[0]["enable_thinking"]
+    assert "error" in await processor.process_llm_request(dict(request, prompt="重复"))
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_process_text_request_uses_saved_config_and_merges_params(processor, config, monkeypatch):
     captured = {}
 
@@ -184,7 +201,7 @@ async def test_process_request_rejects_missing_thinking_capability(processor, co
 
 
 def test_get_llm_mode_reads_both_module_states(processor, config):
-    assert processor.get_llm_mode() == {"types": ["main_chat", "image_understanding"], "stream": True}
+    assert processor.get_llm_mode() == {"types": ["main_chat", "image_understanding"], "stream": True, "messages": True}
 
 
 @pytest.mark.asyncio

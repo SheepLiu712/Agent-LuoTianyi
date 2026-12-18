@@ -361,7 +361,7 @@ def _module_config(config, character_id, module):
         return SkillsConfig.require_singing_selection(skills["singing_selection"])
     reply = skills["reply"]
     merged = {**reply, **reply.get("characters", {}).get(character_id, {})}
-    return SkillsConfig.require_model(merged, f"agent_runtime.skills.reply.{character_id}")
+    return SkillsConfig.resolve_reply_profile(merged)["llm_module"]
 
 
 async def _run_singing_plan(args, config, cases, version, singing, invocation, catalog, library_sha):
@@ -443,7 +443,11 @@ async def _run_reply_capacity(args, config, cases, version, catalog, library_sha
     )
     module = service.llm_modules[f"skill.reply.generate.{args.character_id}"]
     public.update(
-        template_sha256=digest(module.prompt_template.template_str),
+        template_sha256=digest(
+            module.prompt_template.messages
+            if hasattr(module.prompt_template, "messages")
+            else module.prompt_template.template_str
+        ),
         persona_sha256=hashlib.sha256(Path(profile_files["static_variables_file"]).read_bytes()).hexdigest(),
     )
     report = new_report(

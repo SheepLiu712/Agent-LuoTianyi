@@ -37,8 +37,17 @@ class ReplyPromptCapacity:
 
 def measure_reply_prompt_capacity(resource: ReplyResources, prompt: dict, count_tokens) -> ReplyPromptCapacity:
     """渲染并计量发送给模型的完整提示，同时计入实际生效的输出预留。"""
+    rendered = resource.llm.prompt_template.render(**prompt)
+    return _measure_rendered(resource, rendered, count_tokens)
+
+
+def _measure_rendered(resource, rendered, count_tokens):
     config = resource.config
-    measured = count_tokens(resource.llm.prompt_template.render(**prompt))
+    if isinstance(rendered, str):
+        measured = count_tokens(rendered)
+    else:
+        # 分词器仅接收文本，按角色与正文计量，另为每段边界及回复起始标记预留空间。
+        measured = 8 + sum(count_tokens(m["role"]) + count_tokens(m["content"]) + 8 for m in rendered)
     window = config.get("model_context_window", 128_000)
     params = getattr(resource.llm, "params", {})
     reserve = max(
@@ -62,13 +71,21 @@ class ReplySkill:
         self._count_tokens = count_tokens
         for character_id, profile in characters.items():
             character_config = {**config, **config.get("characters", {}).get(character_id, {})}
-            module_config = SkillsConfig.require_model(character_config, f"agent_runtime.skills.reply.{character_id}")
+            selected = SkillsConfig.resolve_reply_profile(character_config)
+            module_config = selected["llm_module"]
+            get_logger(__name__).info(
+                "Reply character=%s profile=%s model=%s prompt=%s",
+                character_id,
+                character_config.get("active_profile", "legacy"),
+                module_config["llm"]["name"],
+                module_config.get("prompt_name"),
+            )
             module = llm_service.register_llm_module(
                 f"skill.reply.generate.{character_id}",
                 {**module_config, "llm": {**module_config["llm"], "stream": True, "use_json": False}},
                 stream=True,
             )
-            self._resources[character_id] = ReplyResources(character_config, module, profile)
+            self._resources[character_id] = ReplyResources(selected, module, profile)
 
     def narratives(self) -> dict[str, CharacterNarrative]:
         """提供已校验的人设资料，供其他内容生成能力共享。"""
@@ -91,6 +108,7 @@ class ReplySkill:
         user_context: UserContextSnapshot,
         conversation_history: str,
         current_time: str,
+        proactive: bool = False,
         memory_hits: list[str] | None = None,
         singing_context: tuple[SingingCatalogDisplay, ...] | None = None,
     ) -> ReplyPromptCapacity:
@@ -106,6 +124,7 @@ class ReplySkill:
             memory_hits,
             singing_context,
             current_time=current_time,
+            proactive=proactive,
         )
         return measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
 
@@ -115,6 +134,7 @@ class ReplySkill:
         *,
         reply_topic: str,
         scene: Literal["chat", "call"] = "chat",
+        proactive: bool = False,
         user_context: UserContextSnapshot,
         conversation_history: str = "",
         fact_hits: list[str] | None = None,
@@ -134,8 +154,10 @@ class ReplySkill:
             fact_hits,
             memory_hits,
             singing_context,
+            proactive=proactive,
         )
-        self._check_capacity(character_id, resource, prompt)
+        rendered = resource.llm.prompt_template.render(**prompt)
+        self._check_capacity(character_id, resource, rendered)
         queue: asyncio.Queue[ReplyDraft | SingingCue] = asyncio.Queue(maxsize=1)
         available = asyncio.Event()
 
@@ -147,7 +169,7 @@ class ReplySkill:
         async def produce():
             try:
                 segment = singing_context.segment if isinstance(singing_context, SingingResolution) else None
-                await self._generate(resource, prompt, emit, segment)
+                await self._generate(resource, prompt, rendered, emit, segment)
             except Exception as error:
                 get_logger(__name__).error(
                     "回复生成失败 character_id=%s error_type=%s", character_id, type(error).__name__
@@ -183,7 +205,9 @@ class ReplySkill:
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
-    def _prompt(resource, scene, user, topic, history, facts, memories, singing_context, *, current_time=None):
+    def _prompt(
+        resource, scene, user, topic, history, facts, memories, singing_context, *, current_time=None, proactive=False
+    ):
         prompt = asdict(
             resource.prompt_assembler.build(
                 scene=scene,
@@ -202,11 +226,12 @@ class ReplySkill:
             )
         )
 
+        prompt["proactive"] = proactive
         prompt["singing_required"] = isinstance(singing_context, SingingResolution) and singing_context.kind == "sing"
         return prompt
 
     def _check_capacity(self, character_id, resource, prompt):
-        capacity = measure_reply_prompt_capacity(resource, prompt, self._count_tokens)
+        capacity = _measure_rendered(resource, prompt, self._count_tokens)
         if capacity.headroom < 0:
             model = resource.llm.llm_client.get_interface_info().get("model")
             message = (
@@ -218,7 +243,7 @@ class ReplySkill:
             raise ReplyPromptCapacityError(message)
 
     @staticmethod
-    async def _generate(resource, prompt, emit, segment):
+    async def _generate(resource, prompt, rendered, emit, segment):
         mark_chat_generation("started")
         parser = StreamingReplyParser(resource.response_parser, segment=segment)
 
@@ -226,7 +251,9 @@ class ReplySkill:
             for draft in parser.feed(text):
                 await emit(draft)
 
-        if getattr(resource.llm, "stream", False):
+        if isinstance(rendered, list):
+            await resource.llm.generate_rendered(rendered, on_delta=delta)
+        elif getattr(resource.llm, "stream", False):
             await resource.llm.generate_response(on_delta=delta, **prompt)
         else:
             await delta(await resource._call_llm(**prompt))

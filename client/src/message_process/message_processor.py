@@ -443,14 +443,24 @@ class MessageProcessor:
             return {"request_id": request_id, "error": "当前客户端模型未声明 JSON 输出能力"}
         if enable_thinking and not bool(capabilities.get("can_enable_thinking")):
             return {"request_id": request_id, "error": "当前客户端模型未声明 thinking 能力"}
-        body = build_chat_completions_payload(
-            prompt=payload.get("prompt", ""),
-            model=model,
-            params={**(payload.get("params") or {}), **(config.get("params") or {})},
-            enable_thinking=enable_thinking,
-            use_json=use_json,
-            image_base64=payload.get("image_base64"),
-        )
+        if ("prompt" in payload) == ("messages" in payload):
+            return {"request_id": request_id, "error": "请提供唯一的 prompt 或 messages"}
+        prompt = payload.get("prompt") if "prompt" in payload else payload["messages"]
+        if "messages" in payload and (required_kind != "llm" or not isinstance(prompt, list)):
+            return {"request_id": request_id, "error": "多消息请求仅支持文本消息列表"}
+        if "prompt" in payload and not isinstance(prompt, str):
+            return {"request_id": request_id, "error": "prompt 必须为字符串"}
+        try:
+            body = build_chat_completions_payload(
+                prompt=prompt,
+                model=model,
+                params={**(payload.get("params") or {}), **(config.get("params") or {})},
+                enable_thinking=enable_thinking,
+                use_json=use_json,
+                image_base64=payload.get("image_base64"),
+            )
+        except ValueError as exc:
+            return {"request_id": request_id, "error": str(exc)}
         streaming = {}
         if payload.get("stream") is True:
             if on_delta is None:
@@ -477,6 +487,7 @@ class MessageProcessor:
         modules = llm_key_storage.get_llm_modules_config()
         return {
             "stream": True,
+            "messages": True,
             "types": [
                 str(type_id)
                 for type_id, entry in modules.items()

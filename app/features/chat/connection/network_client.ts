@@ -26,7 +26,7 @@ export interface ConnectCallbacks {
   onLlmRequest?: (
     payload: Record<string, unknown>, onDelta?: (text: string) => void | Promise<void>, signal?: AbortSignal,
   ) => Promise<Record<string, unknown> | null>;
-  getLlmMode?: () => Promise<{ types: string[]; stream?: boolean }>;
+  getLlmMode?: () => Promise<{ types: string[]; stream?: boolean; messages?: boolean }>;
 }
 
 function sanitizeBase64(input: string) {

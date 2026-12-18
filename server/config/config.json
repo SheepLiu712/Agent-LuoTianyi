@@ -82,6 +82,14 @@
                     "max_tokens": 8192,
                     "top_p": 0.9
                 }
+            },
+            "glm-5.2": {
+                "api_type": "openai",
+                "model": "glm-5.2",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "can_enable_thinking": true,
+                "can_use_json": true
             }
         },
         "available_audio_models": {
@@ -377,18 +385,61 @@
                 }
             },
             "reply": {
-                "llm_module": {
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": false,
-                        "params": {},
-                        "client_model_type": "main_chat"
+                "active_profile": "glm_v471",
+                "profiles": {
+                    "glm_v471": {
+                        "llm_module": {
+                            "llm": {
+                                "name": "glm-5.2",
+                                "enable_thinking": false,
+                                "use_json": false,
+                                "stream": true,
+                                "params": {
+                                    "temperature": 0.5,
+                                    "top_p": 0.9,
+                                    "max_tokens": 8192
+                                },
+                                "client_model_type": "main_chat"
+                            },
+                            "prompt_name": "reply_glm_v471"
+                        },
+                        "model_context_window": 128000,
+                        "reply_output_reserve": 8192
                     },
-                    "prompt_name": "topic_reply_prompt"
-                },
-                "model_context_window": 128000,
-                "reply_output_reserve": 8192
+                    "qwen_v494q_r1": {
+                        "llm_module": {
+                            "llm": {
+                                "name": "qwen3.8-flash",
+                                "enable_thinking": false,
+                                "use_json": false,
+                                "stream": true,
+                                "params": {
+                                    "temperature": 0.7,
+                                    "top_p": 0.9,
+                                    "max_tokens": 8192
+                                },
+                                "client_model_type": "main_chat"
+                            },
+                            "prompt_name": "reply_qwen_v494q_r1"
+                        },
+                        "model_context_window": 128000,
+                        "reply_output_reserve": 8192
+                    },
+                    "legacy_qwen35": {
+                        "llm_module": {
+                            "llm": {
+                                "name": "qwen3.5-plus",
+                                "enable_thinking": false,
+                                "use_json": false,
+                                "params": {},
+                                "client_model_type": "main_chat"
+                            },
+                            "prompt_name": "topic_reply_prompt"
+                        },
+                        "model_context_window": 128000,
+                        "reply_output_reserve": 8192
+                    }
+                }
             },
             "jargon_recognition": {
                 "song_entity_linker": {

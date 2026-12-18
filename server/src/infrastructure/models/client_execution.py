@@ -38,7 +38,7 @@ class ClientModelExecutor(Protocol):
         *,
         module: str,
         model_type: str,
-        prompt: str,
+        prompt: str | list[dict[str, str]],
         params: Optional[Dict[str, Any]],
         model_kind: str = "llm",
         enable_thinking: bool = False,

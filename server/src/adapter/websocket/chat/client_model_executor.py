@@ -95,7 +95,7 @@ class ClientLLMExecutor:
         *,
         module: str,
         model_type: str,
-        prompt: str,
+        prompt: str | list[dict[str, str]],
         params: Optional[Dict[str, Any]],
         model_kind: str = "llm",
         enable_thinking: bool = False,
@@ -113,10 +113,11 @@ class ClientLLMExecutor:
         normalized_kind = str(model_kind or "").strip().lower()
         if normalized_kind not in {"llm", "vlm"}:
             raise ValueError(f"unsupported client model kind: {model_kind}")
-        ws_connection = self._delegation_connection(user_id, model_type, stream)
+        ws_connection = await self._request_connection(
+            user_id, model_type, stream, prompt, normalized_kind, image_base64
+        )
         if ws_connection is None:
             return None
-
         self._user_connections[user_id] = ws_connection
 
         request_id = f"llm-{uuid.uuid4().hex[:16]}"
@@ -131,7 +132,7 @@ class ClientLLMExecutor:
             "module": module,
             "type": model_type,
             "model_kind": normalized_kind,
-            "prompt": prompt,
+            ("prompt" if isinstance(prompt, str) else "messages"): prompt,
             "params": dict(params or {}),
             "enable_thinking": bool(enable_thinking),
             "use_json": bool(use_json),
@@ -176,6 +177,26 @@ class ClientLLMExecutor:
             "usage": (result or {}).get("usage"),
             "response_time_s": (time.perf_counter() - started),
         }
+
+    async def _request_connection(self, user_id, model_type, stream, prompt, normalized_kind, image_base64):
+        try:
+            ws_connection = self._delegation_connection(user_id, model_type, stream)
+            if ws_connection is None:
+                return None
+            self._validate_prompt(ws_connection, prompt, normalized_kind, image_base64)
+        except ClientLLMError as error:
+            if stream:
+                await self.notify_user(user_id, f"{error}或关闭对应模型代执行", connection=error.connection)
+            raise
+        return ws_connection
+
+    @staticmethod
+    def _validate_prompt(ws_connection, prompt, normalized_kind, image_base64):
+        if isinstance(prompt, list):
+            if normalized_kind != "llm" or image_base64:
+                raise ValueError("多消息委托仅支持文本模型")
+            if ws_connection.client_mode.get("messages") is not True:
+                raise ClientLLMError("客户端版本不支持多消息模型委托，请更新客户端", connection=ws_connection)
 
     def _delegation_connection(self, user_id, model_type, stream):
         if not model_type:

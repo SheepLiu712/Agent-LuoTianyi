@@ -48,7 +48,7 @@ class SkillsConfig:
         cls._validate_skill_nodes(values)
         if type(values.get("speaking", {}).get("enabled", True)) is not bool:
             raise TypeError("agent_runtime.skills.speaking.enabled 必须是布尔值")
-        cls.require_model(values.get("reply", {}), "agent_runtime.skills.reply")
+        cls.resolve_reply_profile(values.get("reply", {}))
         cls.require_singing_selection(values.get("singing_selection", {}))
         maintenance = values.get("cognitive_maintenance", {})
         cls.require_model(
@@ -96,6 +96,64 @@ class SkillsConfig:
                     f"agent_runtime.character_registry.characters.{character_id}.reflex.touch 已停用，"
                     "请迁移到 agent_runtime.skills.touch_reaction.characters"
                 )
+
+    @classmethod
+    def resolve_reply_profile(cls, config: dict) -> dict:
+        path = "agent_runtime.skills.reply"
+        if not isinstance(config, dict):
+            raise ValueError(f"{path} 必须是字典")
+        if "profiles" not in config and "active_profile" not in config:
+            cls.require_model(config, path)
+            return config
+        profiles = config.get("profiles")
+        if not isinstance(profiles, dict) or not profiles or "llm_module" in config:
+            raise ValueError(f"{path}.profiles 必须是非空字典，不能与 llm_module 混用")
+        for name, profile in profiles.items():
+            cls._validate_reply_profile(profile, f"{path}.profiles.{name}")
+        cls._validate_reply_characters(config.get("characters", {}), profiles, path)
+        active = config.get("active_profile")
+        if not isinstance(active, str) or not active.strip() or active not in profiles:
+            raise ValueError(f"{path}.active_profile 无效: {active}")
+        return profiles[active]
+
+    @staticmethod
+    def _validate_reply_characters(characters, profiles, path):
+        if not isinstance(characters, dict):
+            raise ValueError(f"{path}.characters 必须是字典")
+        for key, override in characters.items():
+            if not isinstance(override, dict) or not isinstance(override.get("active_profile"), str):
+                raise ValueError(f"{path}.characters.{key}.active_profile 无效")
+            if set(override) != {"active_profile"} or override["active_profile"] not in profiles:
+                raise ValueError(f"{path}.characters.{key} 只能选择已有的 active_profile")
+
+    @classmethod
+    def _validate_reply_profile(cls, profile, path):
+        module = cls.require_model(profile, path)
+        if not isinstance(module.get("prompt_name"), str) or not module["prompt_name"].strip():
+            raise ValueError(f"{path}.llm_module.prompt_name 缺失")
+        llm = module["llm"]
+        if llm.get("stream", True) is not True or llm.get("use_json", False) is not False:
+            raise ValueError(f"{path} 要求流式文本输出")
+        params = llm.get("params", {})
+        if not isinstance(params, dict) or type(llm.get("enable_thinking", False)) is not bool:
+            raise ValueError(f"{path} 生成参数错误")
+        window = profile.get("model_context_window", 128000)
+        reserve = profile.get("reply_output_reserve", 8192)
+        capacities = (
+            window,
+            reserve,
+            profile.get("reply_prompt_limit", window),
+            params.get("max_tokens", reserve),
+            params.get("max_completion_tokens", reserve),
+        )
+        if any(type(n) is not int or n <= 0 for n in capacities):
+            raise ValueError(f"{path} 容量参数必须为正整数")
+        if max(reserve, params.get("max_tokens", reserve), params.get("max_completion_tokens", reserve)) >= window:
+            raise ValueError(f"{path} 未保留输入容量")
+        for key, upper in (("temperature", 2), ("top_p", 1)):
+            value = params.get(key, 1)
+            if type(value) not in (float, int) or not 0 <= value <= upper:
+                raise ValueError(f"{path}.llm_module.llm.params.{key} 无效")
 
     @staticmethod
     def require_model(config: dict[str, Any], path: str) -> dict[str, Any]:

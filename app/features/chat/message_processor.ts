@@ -562,7 +562,9 @@ export class MessageProcessor {
         return { request_id: requestId, error: requirementError };
       }
       const body = buildChatCompletionsPayload({
-        prompt: String(payload.prompt || ''),
+        prompt: payload.prompt,
+        messages: payload.messages,
+        modelKind: requiredKind,
         model: cfg.model,
         params: { ...((payload.params || {}) as Record<string, unknown>), ...cachedParams },
         enableThinking,
@@ -593,6 +595,7 @@ export class MessageProcessor {
     const cfg = await getLlmModulesConfig();
     return {
       stream: true,
+      messages: true,
       types: Object.entries(cfg)
         .filter(([, entry]) => entry.enabled)
         .map(([key]) => key),
