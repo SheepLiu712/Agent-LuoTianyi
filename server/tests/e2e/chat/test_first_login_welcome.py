@@ -155,6 +155,7 @@ async def test_first_login_waits_for_ready_then_emits_two_persistent_final_packa
     assert b"".join(base64.b64decode(packet["audio"]) for packet in second) == second_audio
     assert factory.context is not None
     entries = factory.context.conversation.entries
+    assert [first[0]["uuid"], second[0]["uuid"]] == [entry.entry_id for entry in entries]
     assert [entry.source for entry in entries] == ["agent", "agent"]
     assert [entry.content.text for entry in entries] == ["欢迎一", "欢迎二"]
     assert all(isinstance(entry.timestamp, datetime) and entry.timestamp.tzinfo is None for entry in entries)

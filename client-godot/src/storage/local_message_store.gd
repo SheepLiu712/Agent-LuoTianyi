@@ -22,6 +22,13 @@ func save_local(message: Dictionary, entry: Dictionary = {}) -> Dictionary:
 	var valid := _valid_local(message)
 	if not valid.ok:
 		return valid
+	# 正式消息可能先于播放队列中的正文到达。迟到的分片不能重建本地尾部。
+	if _role_of(message) == "agent":
+		var confirmed: Dictionary = _access.query(Schema.HAS_AGENT_MESSAGE, [message.id])
+		if not confirmed.ok:
+			return confirmed
+		if not _access.get_first_row(confirmed).is_empty():
+			return _success()
 	var existing_result: Dictionary = _access.query(
 		Schema.READ_LOCAL_BY_ID, [str(message.get("id", ""))]
 	)
@@ -50,6 +57,12 @@ func update_local(message_id: String, patch: Dictionary) -> Dictionary:
 		return existing_result
 	var existing: Dictionary = _access.get_first_row(existing_result)
 	if existing.is_empty():
+		# 正式提交已移除用户回显时，迟到的回执没有状态需要补写。
+		var confirmed: Dictionary = _access.query(Schema.HAS_USER_REQUEST, [message_id])
+		if not confirmed.ok:
+			return confirmed
+		if not _access.get_first_row(confirmed).is_empty():
+			return _success({"missing": true})
 		return _failure("LOCAL_MESSAGE_MISSING")
 	if patch.has("state") and not str(patch.get("state", "")) in STATES:
 		return _failure("INVALID_INPUT")
@@ -129,7 +142,7 @@ func build_server_entry(row: Dictionary, server_index: int) -> Dictionary:
 		"content": "" if kind == "image" else str(row.get("content", "")),
 		"sent_ts_ms": MessageTime.convert_to_display_ms(row.get("timestamp")),
 		"server_uuid": uuid,
-		"client_request_id": str(row.get("client_request_id", "")),
+		"client_request_id": str(row.client_request_id) if row.get("client_request_id") != null else "",
 	}
 
 
