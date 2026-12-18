@@ -186,10 +186,35 @@ const READ_SCOPE_KEY := "SELECT scope_key FROM sync_state WHERE id=1"
 const READ_REVISION := "SELECT revision FROM sync_state WHERE id=1"
 const READ_NEXT_END := "SELECT next_end FROM sync_state WHERE id=1"
 
+const REQUEST_INDEX := """
+CREATE INDEX IF NOT EXISTS messages_request ON messages(client_request_id) WHERE client_request_id <> ''
+"""
+const HAS_USER_REQUEST := """
+SELECT 1 FROM messages WHERE client_request_id <> '' AND client_request_id=? AND role='user' LIMIT 1
+"""
+const HAS_AGENT_MESSAGE := "SELECT 1 FROM messages WHERE id=? AND role='agent'"
+const REMOVE_CONFIRMED_REPLIES := """
+DELETE FROM local_messages WHERE role='agent' AND state='received'
+AND EXISTS (SELECT 1 FROM messages WHERE messages.id=local_messages.id AND messages.role='agent')
+"""
+
+# 旧版首登的两条欢迎语分别生成了历史与播放标识。仅当两条均与开头的正式记录
+# 写入与发包时间相差不超过 5 秒、同序、同文时隐藏本地副本，保留原行，不按正文删除其他对话。
+const LOCAL_TAIL := """
+WITH welcome AS (
+ SELECT l.id FROM local_messages l JOIN messages m ON m.server_index=l.local_seq
+ WHERE l.local_seq IN (1,2) AND l.role='agent' AND m.role='agent'
+ AND l.kind='text' AND m.kind='text' AND l.state='received' AND l.stream_complete=1
+ AND l.content=m.content AND abs(l.sent_ts_ms-m.sent_ts_ms)<=5000
+), tail AS NOT MATERIALIZED (
+ SELECT * FROM local_messages WHERE (SELECT count(*) FROM welcome)<>2 OR id NOT IN (SELECT id FROM welcome)
+)
+"""
+
 # 本地尾部有界读取：最近一页加上所有未完成/失败行，避免长期失败记录拖慢每次上翻。
-const READ_ALL_LOCAL := """
-SELECT * FROM local_messages
-WHERE local_seq IN (SELECT local_seq FROM local_messages ORDER BY local_seq DESC LIMIT %d)
+const READ_ALL_LOCAL := LOCAL_TAIL + """
+SELECT * FROM tail
+WHERE local_seq IN (SELECT local_seq FROM tail ORDER BY local_seq DESC LIMIT %d)
    OR state IN ('pending','waiting_history','sending','failed')
 ORDER BY local_seq ASC
 """ % LOCAL_TAIL_LIMIT
@@ -199,8 +224,8 @@ const READ_LOCAL_BY_ID := "SELECT * FROM local_messages WHERE id=?"
 const READ_LOCAL_BY_REQUEST := """
 SELECT * FROM local_messages WHERE id=? OR (server_uuid<>'' AND server_uuid=?) LIMIT 1
 """
-const READ_LOCAL_BEFORE := """
-SELECT * FROM local_messages WHERE local_seq < ?
+const READ_LOCAL_BEFORE := LOCAL_TAIL + """
+SELECT * FROM tail WHERE local_seq < ?
 ORDER BY local_seq DESC LIMIT ?
 """
 

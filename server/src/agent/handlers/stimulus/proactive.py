@@ -51,10 +51,11 @@ class FirstLoginHandler:
                     error_code=d.HandlingErrorCode.DEPENDENCY_UNAVAILABLE,
                 )
 
+            message_id = str(uuid4())
             await plans.context.conversation.append(
                 (
                     ConversationEntry(
-                        entry_id=str(uuid4()),
+                        entry_id=message_id,
                         timestamp=datetime.now(),  # noqa: DTZ005 - conversation storage uses local naive timestamps
                         source="agent",
                         content=TextContent(prepared.text),
@@ -67,6 +68,7 @@ class FirstLoginHandler:
                     actions=(
                         d.Say(
                             action_id=str(uuid4()),
+                            message_id=message_id,
                             content=prepared.text,
                             sound_content=None,
                             prepared_audio_ref=d.MediaRef(media_id=name),

@@ -21,6 +21,8 @@ const SKIPPED := "SKIPPED"
 class StreamState:
 	extends RefCounted
 	var is_final := false
+	var waiting_bytes := PackedByteArray()
+	var read_offset := 0
 	var is_stopped := false
 	var code := ""
 	var decoder: DecoderFactory.StreamDecoder
@@ -242,6 +244,10 @@ func append_reply_audio(
 func play_reply(id: String) -> void:
 	if _active.is_empty() and _streams.has(id):
 		_active = id
+		var item: StreamState = _streams[id]
+		# 接收中转为播放时沿用已有解码器，避免重复播放前缀。
+		if not item.is_final:
+			item.waiting_bytes.clear()
 		state_changed.emit(get_state())
 
 
@@ -410,6 +416,7 @@ func stop_replay() -> void:
 func _silence_queued_streams() -> void:
 	for item: StreamState in _streams.values():
 		item.is_stopped = true
+		item.waiting_bytes.clear()
 		if item.decoder != null:
 			item.decoder.read_frames(item.decoder.get_status().get("queued_frames", 0))
 
@@ -460,6 +467,7 @@ func _end_receive(id: String) -> void:
 func _fail(id: String, code: String, detail: String = "") -> void:
 	var item: StreamState = _streams[id]
 	item.code = code
+	item.waiting_bytes.clear()
 	_error_details[id] = detail
 	if _cache != null:
 		_cache.abort(id)
@@ -503,6 +511,8 @@ func _expire_streams(now: int) -> void:
 
 
 func _pump_active(item: StreamState, now: int) -> void:
+	if not item.waiting_bytes.is_empty() and not _restore_chunk(item):
+		return
 	if item.decoder == null or item.is_stopped or not _is_auto_play_enabled:
 		if item.is_final:
 			_complete()
@@ -547,11 +557,24 @@ func _notify_all_audio() -> void:
 		_notify_audio(id)
 
 
+func _stream_limit() -> String:
+	if _streams.size() >= AudioLimits.MAX_PENDING_REPLIES:
+		return "pending reply limit reached"
+	var receiving := 0
+	for item: StreamState in _streams.values():
+		if not item.is_final:
+			receiving += 1
+	if receiving >= AudioLimits.MAX_RECEIVING_STREAMS:
+		return "concurrent audio receive limit reached"
+	return ""
+
+
 func _ensure_stream(id: String) -> bool:
 	if not _streams.has(id):
-		if _streams.size() >= AudioLimits.MAX_ACTIVE_STREAMS:
+		var limit := _stream_limit()
+		if not limit.is_empty():
 			_completed[id] = true
-			_error_details[id] = "audio stream limit of 16 reached"
+			_error_details[id] = limit
 			_log("audio_error", id, {"code": "BUFFER_LIMIT", "detail": _error_details[id]})
 			_log(
 				"audio_receive_finished", id, {"code": "BUFFER_LIMIT", "detail": _error_details[id]}
@@ -579,6 +602,8 @@ func _append_encoded(id: String, item: StreamState, encoded: String) -> bool:
 		_fail(id, "INVALID_BASE64", "audio fragment failed base64 round-trip")
 		return false
 	_log("audio_received", id, {"bytes": bytes.size()})
+	if id != _active and not item.is_stopped and not _queue_bytes(id, item, bytes):
+		return false
 	_append_cache(id, item, bytes)
 	if not _ensure_decoder(id, item):
 		return false
@@ -601,6 +626,37 @@ func _append_encoded(id: String, item: StreamState, encoded: String) -> bool:
 	if item.is_stopped or not _is_auto_play_enabled:
 		item.decoder.read_frames(status.get("queued_frames", 0))
 	return _check_queued_frames(id)
+
+
+# 等待播放时只保留原始字节，不依赖磁盘缓存，临时语音也能按序播放。
+func _queue_bytes(id: String, item: StreamState, bytes: PackedByteArray) -> bool:
+	var total := bytes.size()
+	for other: StreamState in _streams.values():
+		total += other.waiting_bytes.size()
+	if total > AudioLimits.MAX_WAITING_BYTES:
+		_fail(id, "BUFFER_LIMIT", "waiting audio exceeds 16 MiB")
+		return false
+	item.waiting_bytes.append_array(bytes)
+	return true
+
+
+# 每帧至多补一块，避免长句轮到播放时在主线程一次性重新解码整句。
+func _restore_chunk(item: StreamState) -> bool:
+	if not _ensure_decoder(_active, item):
+		return false
+	var status := item.decoder.get_status()
+	if int(status.get("queued_frames", 0)) >= AudioLimits.PUSH_CHUNK_FRAMES:
+		return true
+	var chunk := item.waiting_bytes.slice(item.read_offset, item.read_offset + AudioLimits.READ_CHUNK_BYTES)
+	item.read_offset += chunk.size()
+	status = item.decoder.append(chunk)
+	if status.get("ok", false) and item.read_offset == item.waiting_bytes.size():
+		item.waiting_bytes.clear()
+		status = item.decoder.finish()
+	if not status.get("ok", false):
+		_fail(_active, status.get("code", "AUDIO_ERROR"), "cannot decode queued audio")
+		return false
+	return _check_queued_frames(_active)
 
 
 func _append_cache(id: String, item: StreamState, bytes: PackedByteArray) -> void:
@@ -643,6 +699,8 @@ func _finish_receive(id: String, item: StreamState) -> void:
 			)
 			return
 		_commit_cache(id, item, status)
+		if id != _active:
+			item.decoder = null
 	_end_receive(id)
 
 
@@ -724,7 +782,7 @@ func _pump_playback(item: StreamState, status: Dictionary, now: int) -> void:
 			return
 		_pushed += frames.size()
 		_drain_at = 0
-	elif item.is_final and buffered == 0:
+	elif item.is_final and item.waiting_bytes.is_empty() and buffered == 0:
 		if _drain_at == 0:
 			_drain_at = (
 				now
