@@ -199,13 +199,13 @@ AND EXISTS (SELECT 1 FROM messages WHERE messages.id=local_messages.id AND messa
 """
 
 # 旧版首登的两条欢迎语分别生成了历史与播放标识。仅当两条均与开头的正式记录
-# 同秒、同序、同文时隐藏本地副本，保留原行，不按正文删除其他对话。
+# 写入与发包时间相差不超过 5 秒、同序、同文时隐藏本地副本，保留原行，不按正文删除其他对话。
 const LOCAL_TAIL := """
 WITH welcome AS (
  SELECT l.id FROM local_messages l JOIN messages m ON m.server_index=l.local_seq
  WHERE l.local_seq IN (1,2) AND l.role='agent' AND m.role='agent'
  AND l.kind='text' AND m.kind='text' AND l.state='received' AND l.stream_complete=1
- AND l.content=m.content AND l.sent_ts_ms/1000=m.sent_ts_ms/1000
+ AND l.content=m.content AND abs(l.sent_ts_ms-m.sent_ts_ms)<=5000
 ), tail AS NOT MATERIALIZED (
  SELECT * FROM local_messages WHERE (SELECT count(*) FROM welcome)<>2 OR id NOT IN (SELECT id FROM welcome)
 )

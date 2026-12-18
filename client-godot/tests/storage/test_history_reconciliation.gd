@@ -22,7 +22,9 @@ func _run_all() -> void:
 	})).ok, "set scope")
 	for index in [1, 2]:
 		var welcome := _item(index)
-		store.save_live(_live("old-%d" % index, welcome))
+		var playback := _live("old-%d" % index, welcome)
+		playback.timestamp += index - 1
+		store.save_live(playback)
 		_check((await store.apply_committed_async(welcome, EPOCH)).ok, "welcome committed")
 	store.save_live(_live("m3", _item(3)))
 	_check((await store.apply_committed_async(_item(3), EPOCH)).ok, "commit after stream")
