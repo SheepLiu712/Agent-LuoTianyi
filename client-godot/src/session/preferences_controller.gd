@@ -19,6 +19,7 @@ const PHASE_NAMES: Dictionary[int, String] = {
 	Phase.ERROR: "error",
 }
 const FIELDS := ["address", "expression", "wish", "proposal"]
+var _discard_after_save := false
 var _rejected: Dictionary = {}
 var _revision := ""
 var _http: JsonRequest
@@ -77,6 +78,7 @@ func edit(fields: Dictionary) -> void:
 
 func discard() -> void:
 	if _state.phase == Phase.SAVING:
+		_discard_after_save = true
 		return
 	_state.fields = _baseline.duplicate()
 	_state.feedback = {}
@@ -127,6 +129,10 @@ func save_async(clear_key := "", retry_key := "") -> void:
 	else:
 		_state.feedback = reply if not reply.is_empty() else {"message": "无法确认结果，请重新读取并核对草稿。"}
 		_state.phase = Phase.ERROR if reply.get("code", "") in ["", "CONFLICT", "UNAVAILABLE", "PROCESSING"] else Phase.READY
+	if _discard_after_save:
+		_discard_after_save = false
+		discard()
+		return
 	_notify()
 
 
@@ -138,7 +144,7 @@ func _accept(reply: Dictionary, clear_key: String) -> void:
 		var value: String = effective.get(key) if effective.get(key) is String else ""
 		if choice == "rejected":
 			_rejected[key] = _state.fields[key]
-		elif choice == "accepted" or key == clear_key:
+		elif choice == "accepted" or (key == clear_key and key != "proposal"):
 			_rejected.erase(key)
 			_state.fields[key] = value
 		elif _state.fields.get(key) == _baseline.get(key):
@@ -163,6 +169,7 @@ func get_state() -> Dictionary:
 
 func stop() -> void:
 	_generation += 1
+	_discard_after_save = false
 	_http.cancel()
 	_session = {}
 	_baseline = {}

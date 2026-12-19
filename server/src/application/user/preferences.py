@@ -23,6 +23,7 @@ MESSAGES = {
     "UNAVAILABLE": "无法确认本次结果，请重新读取生效值",
     "INVALID": "请只提交有变化的非空内容",
     "CLEARED": "已清除",
+    "STORAGE": "保存失败，请稍后重试",
     "FAILED": "审核失败，未保存",
 }
 
@@ -62,9 +63,14 @@ class PreferencesService:
         conflict = dict(notice(call, "CONFLICT"), request_id=rid)
         result = await self._decide(call, state, base, changes, target)
         result["request_id"] = rid
-        committed = await asyncio.to_thread(
-            self.store.finish, uid, rid, base, state if "effective" in result else None, result, conflict
-        )
+        try:
+            committed = await asyncio.to_thread(
+                self.store.finish, uid, rid, base, state if "effective" in result else None, result, conflict
+            )
+        except ReviewError as error:
+            logger.error("偏好提交失败 trace=%s code=%s", call.trace_id, error.code)
+            failed = dict(notice(call, error.code), request_id=rid)
+            committed = await asyncio.to_thread(self.store.finish, uid, rid, base, None, failed, conflict)
         if "effective" in committed:
             await self._refresh(uid, call.trace_id)
         return committed

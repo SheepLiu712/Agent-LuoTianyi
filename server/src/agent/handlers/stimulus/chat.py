@@ -242,7 +242,7 @@ class ChatReplyHandler:
         invocation = handling_invocation(request, plans.context, allow_client=True)
         invocation.require_user_id()
         snapshot = plans.context.conversation.read()
-        user = plans.context.user.read()
+        user = await plans.context.user.current()
         memory = self._skills.memory
         prepared = self._buffer.collect(plans.context, request.prepared_inputs) if self._buffer is not None else ()
         if memory is not None:

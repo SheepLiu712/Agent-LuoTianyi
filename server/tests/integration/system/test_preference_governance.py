@@ -22,8 +22,8 @@ from src.infrastructure.persistence.preferences import PreferenceStore
 from src.web.http import routes
 
 
-def verdict(message="小林，好呀！", exit_old=False, **decisions):
-    return json.dumps(dict(message=message, decisions=decisions, exit_old=exit_old))
+def verdict(message="小林，好呀！", exit_old=False, evidence=None, **decisions):
+    return json.dumps(dict(message=message, decisions=decisions, exit_old=exit_old, agreement_evidence=evidence))
 
 
 @pytest.fixture
@@ -64,9 +64,9 @@ def test_decisions_recovery_and_agreement_lifecycle(env):
     assert post(character_id="miku").status_code == 422
     assert post("submit", request_id="bad", base_revision="0", changes={"personality": "病娇"}).status_code == 422
     env.model.side_effect = [
-        verdict(proposal="accepted"),
+        verdict("我愿意教你音乐！", evidence="你教我音乐", proposal="accepted"),
         verdict("小林，不能做恋人哦。", address="accepted", wish="accepted", proposal="rejected"),
-        verdict("以后再说吧，我想退出原约定。", True, proposal="rejected"),
+        verdict("以后再说吧，我决定退出原约定。", True, "你教我音乐", proposal="rejected"),
     ]
     first = post("submit", request_id="a", base_revision="0", changes={"proposal": "你教我音乐"}).json()
     assert first["agreement_change"] == "created"
@@ -187,3 +187,67 @@ async def test_legacy_quarantine_retry_and_restart(env):
     assert state.ordinary() == {"nickname": "小夏", "speaking_style": "说话直接点"}
     assert state.confirmation is None and not state.pending
     assert not env.users.get_user_preferences("bob")
+
+
+@pytest.mark.asyncio
+async def test_user_can_edit_before_background_migration_reaches_account(env):
+    with env.sessions() as db:
+        db.get(User, "alice").preferences = json.dumps({"nickname": "小林", "speaking_style": "简短"})
+        db.commit()
+    env.model.side_effect = [verdict(wish="accepted"), verdict(address="accepted"), verdict(expression="accepted")]
+    result = await env.service.submit("alice", "first", "0", changes={"wish": "像朋友一样聊"})
+    assert result["effective"]["address"] is None
+    assert (await env.service.migrate())["accepted"] == 2
+    assert env.users.get_user_preferences("alice") == {"address": "小林", "expression": "简短", "wish": "像朋友一样聊"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        verdict("我不能答应做恋人呀。", evidence="做我的恋人", proposal="accepted"),
+        verdict("我想先了解你，以后再说吧。", evidence="做我的恋人", proposal="accepted"),
+        verdict("我不想解除原约定，只是不答应这个新提议。", True, "一起学音乐", proposal="rejected"),
+        verdict("我愿意", evidence="做你的老师", proposal="accepted"),
+    ],
+)
+def test_conflicting_consent_never_changes_existing_agreement(env, bad):
+    env.model.side_effect = [verdict("我愿意", evidence="一起学音乐", proposal="accepted"), bad]
+    first = env.post("submit", request_id="first", base_revision="0", changes={"proposal": "一起学音乐"}).json()
+    result = env.post(
+        "submit", request_id="next", base_revision=first["revision"], changes={"proposal": "做我的恋人"}
+    ).json()
+    assert result["source"] == "system" and result["code"] == "INVALID_RESULT"
+    assert env.post().json()["effective"]["agreement"] == "一起学音乐"
+
+
+@pytest.mark.asyncio
+async def test_committed_change_survives_failed_refresh_and_write_failure_does_not_pollute_session(env, monkeypatch):
+    from src.agent.context import UserContext, ContextIdentity, UserContextSnapshot
+    from src.infrastructure.persistence import preferences as persistence
+    from sqlalchemy.exc import OperationalError
+
+    context = UserContext(
+        snapshot=UserContextSnapshot(), identity=ContextIdentity("luotianyi", "chat", "alice"), database=env.users
+    )
+
+    async def refresh(uid, role):
+        assert uid == "alice" and role == "luotianyi"
+        await context.refresh_preferences()
+
+    env.service.refresh = refresh
+    env.model.side_effect = [verdict("我愿意", evidence="一起学音乐", proposal="accepted"), verdict(address="accepted")]
+    first = await env.service.submit("alice", "a", "0", changes={"proposal": "一起学音乐"})
+    assert context.read().preferences.agreement == "一起学音乐"
+    env.service.refresh = AsyncMock(side_effect=RuntimeError("refresh failed"))
+    cleared = await env.service.submit("alice", "b", first["revision"], target="agreement")
+    assert cleared["code"] == "CLEARED" and (await context.current()).preferences.agreement == ""
+
+    def failed(*args):
+        raise OperationalError("write", {}, Exception())
+
+    monkeypatch.setattr(persistence, "save", failed)
+    result = await env.service.submit("alice", "c", cleared["revision"], changes={"address": "小林"})
+    assert result["code"] == "STORAGE" and result["source"] == "system"
+    assert (await context.current()).preferences.address == ""
+    assert await env.service.result("alice", "c") == result
+    assert env.model.await_count == 2

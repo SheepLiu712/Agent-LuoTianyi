@@ -29,6 +29,11 @@ class UserContext:
         self._state.check()
         return self._snapshot
 
+    async def current(self) -> UserContextSnapshot:
+        """生成前确认当前约定，覆盖交互创建竞态和通知失败。"""
+        await self.refresh_preferences()
+        return self.read()
+
     async def refresh_profile(self, profile: "UserProfileSnapshot") -> None:
         """用已确认的画像刷新交互快照。"""
         if profile.user_id != self._storage.require_user():

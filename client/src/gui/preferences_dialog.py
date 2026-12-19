@@ -153,7 +153,9 @@ class PreferencesDialog(QDialog):
             value = self.effective.get(target)
             if decision == "rejected":
                 self.rejected[key] = field.text()
-            elif decision == "accepted" or (key == self.clearing and result.get("code") == "CLEARED"):
+            elif decision == "accepted" or (
+                key != "proposal" and key == self.clearing and result.get("code") == "CLEARED"
+            ):
                 self.rejected.pop(key, None)
                 field.setText("" if key == "proposal" else value or "")
             elif key != "proposal" and field.text() == (previous.get(key) or ""):

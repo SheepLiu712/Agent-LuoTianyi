@@ -5,6 +5,7 @@ import time
 from dataclasses import asdict
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.domain.preferences import CHARACTER, Preferences, candidates
 
@@ -49,6 +50,20 @@ def decode(raw):
     return None
 
 
+def isolate_legacy(db, uid):
+    """首写、档案导入和后台迁移共享一个事务内的候选隔离步骤。"""
+    user = db.get(User, uid)
+    state = load(db, uid)
+    if not user or not user.preferences or user.preferences == "{}":
+        return state, False
+    old = decode(user.preferences)
+    state.pending = candidates(old or {})
+    user.preferences = "{}"
+    save(db, uid, state)
+    db.flush()
+    return state, old is None
+
+
 class PreferenceStore:
     def __init__(self, sessions):
         self.sessions = sessions
@@ -78,7 +93,7 @@ class PreferenceStore:
             receipt = db.get(PreferenceReceipt, (uid, CHARACTER, rid))
             if receipt:
                 return None, json.loads(receipt.result_json) if receipt.fingerprint == fingerprint else None
-            state = load(db, uid)
+            state, _ = isolate_legacy(db, uid)
             db.add(
                 PreferenceReceipt(
                     user_id=uid,
@@ -93,11 +108,22 @@ class PreferenceStore:
             return state, None
 
     def finish(self, uid, rid, base, state, result, conflict):
+        try:
+            return self._finish(uid, rid, base, state, result, conflict)
+        except SQLAlchemyError:
+            from src.domain.preferences import ReviewError
+
+            raise ReviewError("STORAGE") from None
+
+    def _finish(self, uid, rid, base, state, result, conflict):
         with self.sessions() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             receipt = db.get(PreferenceReceipt, (uid, CHARACTER, rid))
             if not receipt or json.loads(receipt.result_json)["trace_id"] != result["trace_id"]:
                 return conflict
+            previous = json.loads(receipt.result_json)
+            if previous.get("code") != "PROCESSING":
+                return previous
             if load(db, uid).revision != base:
                 result = conflict
             elif state:
@@ -119,17 +145,7 @@ class PreferenceStore:
     def isolate(self, uid):
         with self.sessions() as db:
             db.execute(text("BEGIN IMMEDIATE"))
-            user = db.get(User, uid)
-            state = load(db, uid)
-            damaged = False
-            if user and user.preferences and user.preferences != "{}":
-                old = decode(user.preferences)
-                damaged = old is None
-                if state.revision == "0":
-                    state.pending = candidates(old or {})
-                    state.advance()
-                    save(db, uid, state)
-                user.preferences = "{}"
+            state, damaged = isolate_legacy(db, uid)
             db.commit()
             return state, damaged
 

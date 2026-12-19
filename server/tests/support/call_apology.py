@@ -4,6 +4,7 @@ import json
 import wave
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import src.domain.agent as d
@@ -31,7 +32,9 @@ class _Plans:
         self.drafts = []
         self.context = SimpleNamespace(
             identity=SimpleNamespace(character_id="luotianyi", user_id="user", interaction_id="call"),
-            user=SimpleNamespace(read=lambda: UserContextSnapshot()),
+            user=SimpleNamespace(
+                read=lambda: UserContextSnapshot(), current=AsyncMock(side_effect=lambda: UserContextSnapshot())
+            ),
             conversation=_Conversation(),
             call_memory=CallMemoryPool(),
         )

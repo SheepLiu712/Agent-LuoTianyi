@@ -382,7 +382,7 @@ class UserDataRepository:
 
     @staticmethod
     def _apply_preferences(db, uid, version, updates):
-        state = governed.load(db, uid)
+        state, _ = governed.isolate_legacy(db, uid)
         if state.revision != version:
             raise ValueError("PREFERENCE_CONFLICT")
         for key, value in updates.items():

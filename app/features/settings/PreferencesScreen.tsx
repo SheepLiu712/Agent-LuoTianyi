@@ -98,8 +98,7 @@ export default function PreferencesScreen({
         if (r.decisions?.[k] === "rejected") blocked[k] = draft[k];
         if (
           r.decisions?.[k] === "accepted" ||
-          edit === k ||
-          (edit === "agreement" && k === "proposal")
+          edit === k
         ) {
           delete next[k];
           delete blocked[k];

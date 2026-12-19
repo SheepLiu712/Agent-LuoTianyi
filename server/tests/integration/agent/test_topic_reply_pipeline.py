@@ -93,7 +93,7 @@ def context(entries=()):
     return SimpleNamespace(
         identity=SimpleNamespace(character_id="luotianyi", user_id="u", interaction_id="i"),
         conversation=Conversation(entries),
-        user=SimpleNamespace(read=UserContextSnapshot),
+        user=SimpleNamespace(read=UserContextSnapshot, current=AsyncMock(side_effect=UserContextSnapshot)),
     )
 
 

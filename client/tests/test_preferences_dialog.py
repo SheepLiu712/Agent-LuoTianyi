@@ -76,6 +76,7 @@ def test_lost_response_partial_acceptance_and_clear(network):
     assert d.changes() == {"wish": "像朋友一样聊"}
     d.clear_buttons["proposal"].click()
     wait(d)
+    assert d.inputs["proposal"].text() == "做我的恋人"
     assert d.avatar.isHidden() and "已解除" in d.system.text()
     assert d.changes() == {"wish": "像朋友一样聊"}
     d.close()

@@ -14,6 +14,7 @@ class Verdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decisions: dict[str, Literal["accepted", "rejected"]]
     exit_old: StrictBool
+    agreement_evidence: str | None = None
     message: str = Field(min_length=1, max_length=800)
 
 
@@ -35,6 +36,9 @@ expression 只调节篇幅、建议方式、自然语气等。wish 只表示相�
 proposal 才是用户明确提出的正式约定。看清双方角色和责任方向。可按自己意愿接受轻量约定，
 例如你教用户音乐或用户教你，不得扩大责任、承诺定时授课或控制日程。暂缓、不明、反提均拒绝。
 拒绝新约定不影响旧约定。exit_old 默认 false，仅在拒绝相关新提议且你明确说出要退出已有约定时为 true。
+接受 proposal 时另输出 agreement_evidence，逐字复制 changes.proposal，并在 message 里用“我愿意”或
+“我同意”明确表达同意。主动退出旧约定时 agreement_evidence 逐字复制 effective.agreement，
+并在 message 中明确说“我决定退出原约定”。其他情况下 agreement_evidence 必须为 null。
 """
 )
 
@@ -60,6 +64,27 @@ def unique_keys(pairs):
     return data
 
 
+def validate_consent(result, changes, current):
+    proposal = result.decisions.get("proposal")
+    text = result.message
+    evidence = result.agreement_evidence
+    withdrawal = bool(re.search(r"(?:^|[。！？！，,\s])我决定退出原约定[。！，,！\s]*$", text))
+    if result.exit_old:
+        if not current or proposal != "rejected" or evidence != current or not withdrawal:
+            raise ReviewError("INVALID_RESULT")
+    elif proposal == "accepted":
+        if (
+            withdrawal
+            or evidence != changes["proposal"]
+            or not re.search(r"(?:我|天依|小洛)(?:很|也)?(?:愿意|同意)", text)
+        ):
+            raise ReviewError("INVALID_RESULT")
+        if re.search(r"以后再说|再考虑|暂缓|不能答应|不愿意|不同意|没法答应|先了解", text):
+            raise ReviewError("INVALID_RESULT")
+    elif evidence is not None or withdrawal:
+        raise ReviewError("INVALID_RESULT")
+
+
 def validate(raw, changes, effective):
     try:
         result = Verdict.model_validate(json.loads(raw, object_pairs_hook=unique_keys))
@@ -67,12 +92,7 @@ def validate(raw, changes, effective):
         raise ReviewError("INVALID_RESULT") from None
     if changes.keys() != result.decisions.keys() or not result.message.strip():
         raise ReviewError("INVALID_RESULT")
-    if result.exit_old and (
-        not effective["agreement"]
-        or result.decisions.get("proposal") != "rejected"
-        or not re.search("解除|退出|不再|结束|取消", result.message)
-    ):
-        raise ReviewError("INVALID_RESULT")
+    validate_consent(result, changes, effective["agreement"])
     if "rejected" in result.decisions.values() and re.fullmatch(
         r"(?:好[呀的啊]?|都可以|全部同意|没问题|我答应)[！!。~～]*", result.message.strip()
     ):
