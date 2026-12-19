@@ -25,7 +25,7 @@ from src.infrastructure.persistence.database.vector_store import ChromaVectorSto
 
 class FakeLLM:
     def __init__(self, _config, client_llm_executor):
-        pass
+        self.llm_interfaces = {}
 
     def ensure_dependencies(self):
         pass
@@ -63,6 +63,8 @@ class FakeWorld:
 
 class FakeAgentRuntime:
     def __init__(self, *_args, **_kwargs):
+        profile = SimpleNamespace(persona="测试歌姬", speaking_style="简洁")
+        self.skills = SimpleNamespace(reply=SimpleNamespace(narratives=lambda: {"luotianyi": profile}))
         self.default_character_id = "luotianyi"
         self.character_ids = ("luotianyi",)
         self.context_factories = {"luotianyi": object()}

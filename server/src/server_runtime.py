@@ -311,6 +311,7 @@ class ServerRuntime:
                 publish_agreements(agreement_session, agreement_service)
             finally:
                 agreement_session.close()
+            runtime._start_preference_migration()
             return runtime
         except BaseException:
             logger.error("ServerRuntime initialization failed, starting rollback...")
@@ -355,12 +356,16 @@ class ServerRuntime:
         self.world.wire_dependencies(server_runtime=self)
         self.ensure_dependencies()
 
+    def _start_preference_migration(self):
+        """初始化全部成功后才允许迁移旧偏好。"""
+        if self.preferences:
+            self.preferences.start()
+
     def _start_background_services(self) -> None:
         """启动所有后台服务。"""
         self.ensure_dependencies()
         self.world.start_background_services()
-        if self.preferences:
-            self.preferences.start()
+
         self.population_sampler = PopulationSampler(self.stage_manager, self.observability)
         self.population_sampler.start()
 
