@@ -64,6 +64,17 @@ def unique_keys(pairs):
     return data
 
 
+def affirmative_consent(text, decisions):
+    # 其他项被拒时，只检查表达同意的分句，避免把拒绝另一项误作拒绝新约定。
+    clauses = re.split(r"[，,。！？!；;\n]", text) if "rejected" in decisions.values() else [text]
+    for clause in clauses:
+        if not re.search(r"(?:我|天依|小洛)(?:很|也)?(?:愿意|同意)", clause):
+            continue
+        if not re.search(r"以后再说|再考虑|暂缓|不能答应|不愿意|不同意|没法答应|先了解", clause):
+            return True
+    return False
+
+
 def validate_consent(result, changes, current):
     proposal = result.decisions.get("proposal")
     text = result.message
@@ -73,13 +84,7 @@ def validate_consent(result, changes, current):
         if not current or proposal != "rejected" or evidence != current or not withdrawal:
             raise ReviewError("INVALID_RESULT")
     elif proposal == "accepted":
-        if (
-            withdrawal
-            or evidence != changes["proposal"]
-            or not re.search(r"(?:我|天依|小洛)(?:很|也)?(?:愿意|同意)", text)
-        ):
-            raise ReviewError("INVALID_RESULT")
-        if re.search(r"以后再说|再考虑|暂缓|不能答应|不愿意|不同意|没法答应|先了解", text):
+        if withdrawal or evidence != changes["proposal"] or not affirmative_consent(text, result.decisions):
             raise ReviewError("INVALID_RESULT")
     elif evidence is not None or withdrawal:
         raise ReviewError("INVALID_RESULT")

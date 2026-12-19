@@ -251,3 +251,20 @@ async def test_committed_change_survives_failed_refresh_and_write_failure_does_n
     assert (await context.current()).preferences.address == ""
     assert await env.service.result("alice", "c") == result
     assert env.model.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "message", ["我不能答应不反驳你，但我愿意教你音乐。", "我愿意教你音乐，但我不能答应不反驳你。"]
+)
+def test_refusal_of_expression_does_not_cancel_separate_consent(env, message):
+    env.model.return_value = verdict(message, evidence="你教我音乐", proposal="accepted", expression="rejected")
+    reply = env.post(
+        "submit", request_id="mixed", base_revision="0", changes={"expression": "不准反驳我", "proposal": "你教我音乐"}
+    ).json()
+    assert reply["source"] == "tianyi" and reply["message"] == message
+    assert env.post().json()["effective"] == {
+        "address": None,
+        "expression": None,
+        "wish": None,
+        "agreement": "你教我音乐",
+    }
