@@ -355,11 +355,7 @@ class EventStore:
             "date_mmdd": date_mmdd or "",
             "candidates": candidates,
         }
-        call = ModelCall.task()
-        try:
-            return await self.llm_module.generate_response(call=call, **payload)
-        except TypeError:
-            return await self.llm_module.generate_response(payload, call=call)
+        return await self.llm_module.generate_response(call=ModelCall.task(), **payload)
 
     def _parse_event_match(self, raw_result):
         if isinstance(raw_result, dict):

@@ -226,18 +226,21 @@ async def test_delegate_sends_type_payload_without_provider(executor, fake_ws):
 @pytest.mark.asyncio
 async def test_delegate_includes_image_base64(executor, fake_ws):
     stream = FakeStream(fake_ws, client_mode={"types": ["图片理解模型"]})
-    executor.bind(FakeStreamManager(stream))
-    task = asyncio.create_task(
-        executor.delegate(
-            call=ModelCall.chat("r", "u1"),
-            module="image_understanding",
-            model_type="图片理解模型",
-            model_kind="vlm",
-            prompt="describe",
-            params=None,
-            image_base64="data:image/png;base64,AAA",
-        )
+    other = FakeWebSocket()
+    stranger = FakeStream(other, client_mode={"types": ["图片理解模型"]})
+    executor.bind(lambda uid: (stream if uid == "u1" else stranger).ws_connection)
+    inner = FakeVLMInner()
+    module = VLMModule(
+        "image_understanding",
+        {"vlm": {"name": "x", "client_model_type": "图片理解模型"}},
+        FakePromptTemplate(),
+        inner,
+        client_llm_executor=executor,
     )
+    with trace_context_scope(trace_id="wrong", user_id="other"):
+        task = asyncio.create_task(
+            module.generate_response(call=ModelCall.chat("r", "u1"), image_base64="data:image/png;base64,AAA")
+        )
     await asyncio.sleep(0)
     payload = fake_ws.sent_events[0]["payload"]
     assert payload["type"] == "图片理解模型"
@@ -248,7 +251,8 @@ async def test_delegate_includes_image_base64(executor, fake_ws):
         {"request_id": request_id, "content": "desc", "usage": None}, connection=stream.ws_connection
     )
     result = await task
-    assert result["content"] == "desc"
+    assert result["content"] == "desc" and result["usage"] is None
+    assert inner.calls == 0 and not other.sent_events
 
 
 @pytest.mark.asyncio

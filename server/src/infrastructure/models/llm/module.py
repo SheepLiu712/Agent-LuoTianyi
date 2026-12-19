@@ -78,8 +78,8 @@ class LLMModule:
                 metadata["input_tokens"] = token_usage.get("prompt_tokens")
                 metadata["output_tokens"] = token_usage.get("completion_tokens")
             self.logger.debug(
-                f"Token usage - Prompt: {token_usage.get('prompt_tokens', 0)}, "
-                f"Completion: {token_usage.get('completion_tokens', 0)}, Total: {token_usage.get('total_tokens', 0)}"
+                f"Token usage - Prompt: {token_usage.get('prompt_tokens')}, "
+                f"Completion: {token_usage.get('completion_tokens')}, Total: {token_usage.get('total_tokens')}"
                 f" | Response time: {response.get('response_time_s', 'N/A')}s"
             )
             if observability is not None:

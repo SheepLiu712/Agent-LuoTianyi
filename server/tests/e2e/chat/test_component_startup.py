@@ -47,6 +47,8 @@ def component_server(tmp_path, request):
     env = _child_environment(server)
     if getattr(request, "param", True) is False:
         env["OFFLINE_DISABLE_OBSERVABILITY"] = "1"
+    if getattr(request, "param", None) == "proactive":
+        env["OFFLINE_FAST_PROACTIVE"] = "1"
     http = requests.Session()
     http.trust_env = False
     started = time.monotonic()
@@ -272,10 +274,7 @@ def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
                 prompt = request["messages"][1]["content"]
             assert [u for u in users if markers[u] in prompt] == [user]
             answer = f"[中性]收到{user}"
-            final = {"done": True, "content": answer, "usage": {"total_tokens": tokens[user]}}
-            for seq, chunk in enumerate(({"delta": answer}, final)):
-                payload = {"request_id": request["request_id"], "sequence": seq, **chunk}
-                clients[user].send(json.dumps({"type": "llm_response", "payload": payload}))
+            finish_delegation(clients[user], request, answer, tokens[user])
         for user, ws in clients.items():
             assert receive_reply(ws)[0] == f"收到{user}"
 
@@ -306,6 +305,55 @@ def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
                 time.sleep(0.02)
             for phase in ("chat.v2.wait", "chat.v2.topic", "chat.v2.retrieval"):
                 assert phases.count(phase) == 1, phases
+
+        if not legacy:
+            for user, ws in clients.items():
+                payload = {"message": "第二条"}
+                if user == second:
+                    payload["llm_mode"] = {"types": []}
+                ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
+            next_request = receive_delegation(clients[first])
+            finish_delegation(clients[first], next_request, "[中性]仍由甲回答", 303)
+            assert receive_reply(clients[first])[0] == "仍由甲回答"
+            assert receive_reply(clients[second])[0] == "第二条回复"
+
+
+def finish_delegation(ws, request, answer, tokens):
+    final = {"done": True, "content": answer, "usage": {"total_tokens": tokens}}
+    for seq, chunk in enumerate(({"delta": answer}, final)):
+        payload = {"request_id": request["request_id"], "sequence": seq, **chunk}
+        ws.send(json.dumps({"type": "llm_response", "payload": payload}))
+
+
+@pytest.mark.parametrize("component_server", ["proactive"], indirect=True)
+def test_proactive_reply_keeps_owner_but_starts_a_new_request(component_server):
+    url, http, root = component_server
+    headers = admin_login(http, url, root)
+    with ExitStack() as stack:
+        clients = {}
+        for user in ("observer", "speaker"):
+            token = register_login(http, url, headers, user)
+            clients[user] = connect_chat(url, user, token)
+            stack.callback(clients[user].close)
+        ws = clients["speaker"]
+        payload = {"message": "一起听歌吧", "llm_mode": {"types": ["main_chat"], "messages": True, "stream": True}}
+        ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
+        ordinary = receive_delegation(ws)
+        finish_delegation(ws, ordinary, "[中性]好呀", 101)
+        assert receive_reply(ws)[0] == "好呀"
+        proactive = receive_delegation(ws)
+        assert proactive["request_id"] != ordinary["request_id"]
+        finish_delegation(ws, proactive, "[中性]听听这首吧", 202)
+        assert receive_reply(ws)[0] == "听听这首吧"
+        metrics = stack.enter_context(closing(sqlite3.connect(root / "runtime/observability.sqlite")))
+        rows = metrics.execute(
+            "SELECT user_id,trace_id,interface_name,total_tokens FROM llm_call_metrics WHERE module_name='skill.reply.generate.luotianyi'"
+        ).fetchall()
+        main = stack.enter_context(closing(sqlite3.connect(root / "data/database/isolated.sqlite")))
+        owner = main.execute("SELECT uuid FROM users WHERE username='speaker'").fetchone()[0]
+        assert len(rows) == 2 and rows[0][0] == rows[1][0] == owner
+        assert rows[0][1] != rows[1][1] and all(row[1].startswith("chat:") and row[2] == "client" for row in rows)
+        assert {row[3] for row in rows} == {101, 202}
 
 
 def upload_voice(ws, data):

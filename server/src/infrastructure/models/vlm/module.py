@@ -51,11 +51,11 @@ class VLMModule:
             image_base64=image_base64,
             request_kwargs=request_kwargs,
         )
-        token_usage = response.get("usage", {})
+        token_usage = response.get("usage") or {}
         self.logger.debug(
-            f"Token usage - Prompt: {token_usage.get('prompt_tokens', 0)}, "
-            f"Completion: {token_usage.get('completion_tokens', 0)}, "
-            f"Total: {token_usage.get('total_tokens', 0)}"
+            f"Token usage - Prompt: {token_usage.get('prompt_tokens')}, "
+            f"Completion: {token_usage.get('completion_tokens')}, "
+            f"Total: {token_usage.get('total_tokens')}"
             f" | Response time: {response.get('response_time_s', 'N/A')}s"
         )
         return response

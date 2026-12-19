@@ -90,6 +90,7 @@ async def test_call_summary_combines_working_prefix_and_tail_without_mutating_co
             self.inputs = []
 
         async def generate_response(self, *, call, **kwargs):
+            self.call = call
             self.inputs.append(kwargs)
             return "updated complete call summary"
 
@@ -109,6 +110,7 @@ async def test_call_summary_combines_working_prefix_and_tail_without_mutating_co
 
     assert result.status is CallSummaryStatus.GENERATED
     assert result.summary == "updated complete call summary"
+    assert model.call.user_id == "user" and not model.call.allow_client
     assert model.inputs == [
         {
             "completed_turns": (

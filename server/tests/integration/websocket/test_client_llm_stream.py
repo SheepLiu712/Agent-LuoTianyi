@@ -19,10 +19,14 @@ class Connection:
     def __init__(self):
         self.events = []
         self.requested = asyncio.Event()
+        self.hold_first_send = False
 
     async def send(self, event):
         self.events.append(json.loads(event))
         self.requested.set()
+        if self.hold_first_send and len(self.events) == 1:
+            # 已入队但尚未收到网络发送确认。
+            await asyncio.Event().wait()
 
 
 @pytest.mark.asyncio
@@ -207,3 +211,45 @@ async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint
     if hint.isdigit():
         assert detail["status"] == int(hint)
     assert "secret" not in str((notice, record, str(caught.value)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["sending", "before_first_delta", "after_first_delta"])
+async def test_cancel_then_next_round_ignores_old_stream(phase):
+    connection, executor, module = setup()
+    connection.hold_first_send = phase == "sending"
+    partial = phase == "after_first_delta"
+    received, first = [], asyncio.Event()
+
+    async def delta(text):
+        received.append(text)
+        first.set()
+
+    async def start(request):
+        connection.requested.clear()
+        task = asyncio.create_task(
+            module.generate_rendered("prompt", call=ModelCall.chat(request, "u"), on_delta=delta)
+        )
+        await asyncio.wait_for(connection.requested.wait(), 1)
+        return task, connection.events[-1]["payload"]["request_id"]
+
+    def reply(request_id, sequence, **packet):
+        executor.on_llm_response({"request_id": request_id, "sequence": sequence, **packet}, connection=connection)
+
+    old, previous = await start("old")
+    if partial:
+        reply(previous, 0, delta="前段")
+        await asyncio.wait_for(first.wait(), 1)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+    assert connection.events[-1]["type"] == "llm_cancel"
+    assert connection.events[-1]["payload"]["request_id"] == previous
+    new, current = await start("new")
+    assert current != previous
+    reply(previous, int(partial), delta="迟到")
+    reply(previous, int(partial) + 1, done=True, content="前段迟到" if partial else "迟到")
+    reply(current, 0, delta="新回答")
+    reply(current, 1, done=True, content="新回答")
+    assert await new == "新回答"
+    assert received == (["前段", "新回答"] if partial else ["新回答"])

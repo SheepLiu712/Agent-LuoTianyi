@@ -99,6 +99,8 @@ def prepare_instance(root: Path) -> None:
         os.environ.pop(name, None)
     os.environ["JWT_SECRET"] = secrets.token_urlsafe(32)
     config = json.loads((SERVER_ROOT / "config/config.json.template").read_text(encoding="utf-8"))
+    if os.getenv("OFFLINE_FAST_PROACTIVE"):
+        config["stage_manager"]["stage"].update(proactive_idle_seconds=0.15, proactive_threshold=0)
     config["call_transport"] = {"enabled": False, "realtime_speech": {"enabled": False}}
     config["database"].update(sql_db_folder=str(paths["DATA"] / "database"), sql_db_file="isolated.sqlite")
     config["infrastructure"]["media_resolution"]["root"] = str(paths["DATA"] / "media")

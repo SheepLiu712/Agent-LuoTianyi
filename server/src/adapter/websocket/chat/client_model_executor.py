@@ -165,7 +165,7 @@ class ClientLLMExecutor:
 
     async def _exchange(self, user_id, ws_connection, request_id, event, future, stream, on_delta):
         try:
-            await self._send_request(ws_connection, request_id, event, future)
+            await self._send_request(ws_connection, event, future)
             waiter = self._consume_stream(request_id, future, on_delta) if stream else future
             return await asyncio.wait_for(waiter, timeout=self.timeout_seconds)
         except asyncio.TimeoutError:
@@ -262,14 +262,12 @@ class ClientLLMExecutor:
             if on_delta is not None:
                 await on_delta(delta)
 
-    async def _send_request(self, ws_connection, request_id, event, future) -> None:
+    async def _send_request(self, ws_connection, event, future) -> None:
+        # 取消等待不会撤回已入队的请求，交给 _exchange 尝试通知原连接。
         try:
             await ws_connection.send(event)
-        except BaseException as exc:
-            self._pending.pop(request_id, None)
+        except Exception as exc:
             future.cancel()
-            if isinstance(exc, asyncio.CancelledError):
-                raise
             raise ClientLLMUnavailable(
                 "客户端连接发送失败",
                 code="SEND_FAILED",

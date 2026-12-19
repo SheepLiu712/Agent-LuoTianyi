@@ -42,9 +42,9 @@ class AudioModelModule:
         usage = response.get("usage") or {}
         self.logger.debug(
             "Audio model usage - Prompt: %s, Completion: %s, Total: %s | Response time: %ss",
-            usage.get("prompt_tokens", 0),
-            usage.get("completion_tokens", 0),
-            usage.get("total_tokens", 0),
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            usage.get("total_tokens"),
             response.get("response_time_s", "N/A"),
         )
         return response
