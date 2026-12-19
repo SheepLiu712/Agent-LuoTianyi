@@ -24,7 +24,7 @@ class PreferenceModel:
                     model=model.model,
                     messages=messages,
                     temperature=0.25,
-                    max_tokens=650,
+                    max_tokens=1800,
                     extra_body={"enable_thinking": False} if model.can_enable_thinking else {},
                     response_format={"type": "json_object"} if model.can_use_json else openai.NOT_GIVEN,
                 )

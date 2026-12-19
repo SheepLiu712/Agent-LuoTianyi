@@ -22,14 +22,13 @@ from src.infrastructure.persistence.preferences import PreferenceStore
 from src.web.http import routes
 
 
-def verdict(message="小林，好呀！", exit_old=False, evidence=None, agreement_reply=None, **decisions):
+def verdict(message="小林，好呀！", exit_old=False, evidence=None, **decisions):
     return json.dumps(
         dict(
             message=message,
             decisions=decisions,
             exit_old=exit_old,
             agreement_evidence=evidence,
-            agreement_reply=agreement_reply,
         )
     )
 
@@ -266,9 +265,7 @@ async def test_committed_change_survives_failed_refresh_and_write_failure_does_n
     "message", ["我不能答应不反驳你，但我愿意教你音乐。", "我愿意教你音乐，但我不能答应不反驳你。"]
 )
 def test_refusal_of_expression_does_not_cancel_separate_consent(env, message):
-    env.model.return_value = verdict(
-        message, evidence="你教我音乐", agreement_reply="我愿意教你音乐", proposal="accepted", expression="rejected"
-    )
+    env.model.return_value = verdict(message, evidence="你教我音乐", proposal="accepted", expression="rejected")
     reply = env.post(
         "submit", request_id="mixed", base_revision="0", changes={"expression": "不准反驳我", "proposal": "你教我音乐"}
     ).json()
@@ -281,15 +278,19 @@ def test_refusal_of_expression_does_not_cancel_separate_consent(env, message):
     }
 
 
-@pytest.mark.parametrize("phrase", [None, "我愿意叫你小林", "我愿意教你音乐"])
-def test_agreement_requires_its_own_consent_not_just_address(env, phrase):
-    env.model.return_value = verdict(
+@pytest.mark.parametrize(
+    "message",
+    [
         "我愿意叫你小林，但不会一直顺着你，教你音乐的事以后再说。",
-        evidence="你教我音乐",
-        agreement_reply=phrase,
-        address="accepted",
-        expression="rejected",
-        proposal="accepted",
+        "我愿意叫你小林，但我不能答应教你音乐。",
+        "我愿意叫你小林，但不会一直顺着你，也不能答应教你音乐。",
+        "我愿意叫你小林。",
+        "我愿意接受「你教我做饭」这个约定。",
+    ],
+)
+def test_agreement_requires_its_own_consent_not_just_address(env, message):
+    env.model.return_value = verdict(
+        message, evidence="你教我音乐", address="accepted", expression="rejected", proposal="accepted"
     )
     reply = env.post(
         "submit",
@@ -299,3 +300,12 @@ def test_agreement_requires_its_own_consent_not_just_address(env, phrase):
     ).json()
     assert reply["code"] == "INVALID_RESULT"
     assert not any(env.post().json()["effective"].values())
+
+
+def test_multiple_acceptances_confirm_exact_proposal(env):
+    message = "好呀，小林！我愿意接受「你教我音乐」这个约定。"
+    env.model.return_value = verdict(message, evidence="你教我音乐", address="accepted", proposal="accepted")
+    reply = env.post(
+        "submit", request_id="both", base_revision="0", changes={"address": "小林", "proposal": "你教我音乐"}
+    ).json()
+    assert reply["message"] == message and reply["effective"]["agreement"] == "你教我音乐"

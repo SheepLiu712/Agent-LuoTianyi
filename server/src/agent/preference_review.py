@@ -15,7 +15,6 @@ class Verdict(BaseModel):
     decisions: dict[str, Literal["accepted", "rejected"]]
     exit_old: StrictBool
     agreement_evidence: str | None = None
-    agreement_reply: str | None = None
     message: str = Field(min_length=1, max_length=800)
 
 
@@ -40,10 +39,9 @@ proposal 才是用户明确提出的正式约定。看清双方角色和责任�
 接受 proposal 时另输出 agreement_evidence，逐字复制 changes.proposal，并在 message 里用“我愿意”或
 “我同意”明确表达同意。主动退出旧约定时 agreement_evidence 逐字复制 effective.agreement，
 并在 message 中明确说“我决定退出原约定”。其他情况下 agreement_evidence 必须为 null。
-如果同时提交了多个字段且接受 proposal，另给出 agreement_reply，从 message 中逐字摘出你明确同意
-正式约定的完整分句，包含“我愿意”或“我同意”和约定内容。不得摘取对称呼或表达习惯的同意。
-例如 message 为“我愿意教你音乐，但我不能保证每句话都附和你。”，agreement_reply 为“我愿意教你音乐”。
-其他情况下 agreement_reply 留空。
+同时接受 proposal 和任何其他项时，必须在 message 中写明“我愿意接受「提议原文」这个约定”，
+把提议原文替换为 changes.proposal 的完整原文，其他部分自然表达。例：好呀，小林！我愿意接受「你教我音乐」这个约定。
+如果只同意 proposal，直接自然说出对提议的同意即可。拒绝其他字段的理由请单独成句。
 """
 )
 
@@ -70,18 +68,18 @@ def unique_keys(pairs):
 
 
 def affirmative_consent(result):
-    """混合提交时只用模型标明的正式约定回应证明同意。"""
+    """同时接受多项时，确认句直接绑定获准提议，避免借用对称呼的同意。"""
     text = result.message
     if re.search(r"以后再说|再考虑|暂缓|先了解|改天再谈", text):
         return False
-    if len(result.decisions) > 1:
-        phrase = (result.agreement_reply or "").strip()
-        if not phrase or phrase not in text:
-            return False
-        text = phrase
-    if re.search(r"不能答应|不愿意|不同意|没法答应|不能接受|不想答应", text):
-        return False
-    return bool(re.search(r"(?:我|天依|小洛)(?:很|也)?(?:愿意|同意)", text))
+    if list(result.decisions.values()).count("accepted") > 1:
+        return f"我愿意接受「{result.agreement_evidence}」这个约定" in text
+    clauses = re.split(r"[，,。！？!；;\n]", text) if "rejected" in result.decisions.values() else [text]
+    return any(
+        re.search(r"(?:我|天依|小洛)(?:很|也)?(?:愿意|同意)", clause)
+        and not re.search(r"不能答应|不愿意|不同意|没法答应|不能接受|不想答应", clause)
+        for clause in clauses
+    )
 
 
 def validate_consent(result, changes, current):
