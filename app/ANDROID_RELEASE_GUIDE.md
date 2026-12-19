@@ -23,8 +23,16 @@ npm run build:android:release
 1. 从被忽略的 `.android-signing/key.properties` 读取签名配置；
 2. 将相对 keystore 路径解析为绝对路径；
 3. 设置 Expo release 打包要求的 `NODE_ENV=production`；
-4. 执行 `:app:assembleRelease`；
-5. 在仓库根目录生成 `dist/AgentLuoChat-release-v<版本>.apk`。
+4. 固定生产服务器地址，为本次构建创建独立的 Metro（JavaScript 打包工具）缓存目录，强制重新执行 `:app:createBundleReleaseJsAndAssets`，再执行 `:app:assembleRelease`；
+5. 从生成的 APK 提取 `assets/index.android.bundle`，使用项目自带的 Hermes 字节码工具核对完整的生产地址字符串。只有通过检查才会写入仓库根目录的 `dist/AgentLuoChat-release-v<版本>.apk`。
+
+发布前请移除指向测试环境的 `EXPO_PUBLIC_SERVER_URL`，否则构建会直接报错。构建结束会清理本次临时目录，保留日常开发的缓存。地址检查失败时，`dist` 中已有的同名文件仍是上一次的产物。
+
+在 `app` 目录单独复核已有安装包时，可以执行以下命令。地址检查仅验证包内字符串，安装后还应在未保存过自定义地址的设备上打开登录页的“服务器地址”，核对默认值并点击“验证并保存”。
+
+```powershell
+./scripts/verify-android-release.ps1 -Apk ../dist/AgentLuoChat-release-v0.6.0.apk -ExpectedUrl https://www-api.u3493359.nyat.app:11664
+```
 
 ## 修改版本号和 versionCode
 
