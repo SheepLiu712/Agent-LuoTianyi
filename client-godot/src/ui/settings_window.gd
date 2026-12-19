@@ -260,6 +260,9 @@ func setup(
 	scope: String = ""
 ) -> void:
 	_preferences = preferences
+	# 偏好请求随本次设置窗口挂载和退出，预加载时 HTTP 节点必须已经入树。
+	if _preferences != null and _preferences.get_parent() == null:
+		add_child(_preferences)
 	_models = models
 	_executor = executor
 	_clear_cache = clear_cache
