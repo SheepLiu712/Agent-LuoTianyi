@@ -8,7 +8,9 @@ import pytest
 
 from src.adapter.websocket.chat._protocol_translate import update_model_types
 from src.adapter.websocket.chat.client_model_executor import ClientLLMError, ClientLLMExecutor
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.module import LLMModule
+from src.infrastructure.observability import trace_context_scope
 
 
 class Connection:
@@ -27,8 +29,9 @@ class Connection:
 @pytest.mark.parametrize("role", ["user", "assistant"])
 async def test_mixed_roles_require_messages_capability_and_preserve_order(monkeypatch, role):
     connection, executor, module = setup()
-    monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
     records = []
+    other = Connection()
+    executor.bind(lambda uid: connection if uid == "u" else other)
     module.prompt_template.version = "V4.7.1"
     monkeypatch.setattr(
         "src.infrastructure.models.llm.module.get_observability_service",
@@ -36,16 +39,17 @@ async def test_mixed_roles_require_messages_capability_and_preserve_order(monkey
     )
     messages = [{"role": "system", "content": "固定人格"}, {"role": role, "content": "动态材料"}]
     with pytest.raises(ClientLLMError, match="更新客户端"):
-        await module.generate_rendered(messages)
+        await module.generate_rendered(messages, call=ModelCall.chat("r", "u"))
     (notice,) = connection.events
     assert notice["type"] == "error" and notice["payload"]["code"] == "LLM_CLIENT_ERROR"
     assert "更新客户端" in notice["payload"]["message"] and "关闭" in notice["payload"]["message"]
+    assert not other.events and [(r["user_id"], r["trace_id"]) for r in records] == [("u", "chat:r")]
     assert len(records) == 1 and not records[0]["success"]
     assert records[0]["metadata"]["version"] == "V4.7.1"
     connection.events.clear()
     connection.requested.clear()
     update_model_types(connection, {"llm_mode": {"types": ["main_chat"], "stream": True, "messages": True}})
-    task = asyncio.create_task(module.generate_rendered(messages))
+    task = asyncio.create_task(module.generate_rendered(messages, call=ModelCall.chat("r", "u")))
     await asyncio.wait_for(connection.requested.wait(), 1)
     payload = connection.events[0]["payload"]
     assert "prompt" not in payload and payload["messages"] == messages
@@ -80,7 +84,6 @@ def setup():
 @pytest.mark.parametrize("segmented", [False, True])
 async def test_module_delivers_client_delta_before_final_and_keeps_usage(monkeypatch, segmented):
     connection, executor, module = setup()
-    monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
     delivered, first = [], asyncio.Event()
 
     async def delta(text):
@@ -89,9 +92,9 @@ async def test_module_delivers_client_delta_before_final_and_keeps_usage(monkeyp
 
     if segmented:
         messages = [{"role": "system", "content": text} for text in ("固定人格", "动态材料\n保留换行")]
-        task = asyncio.create_task(module.generate_rendered(messages, on_delta=delta))
+        task = asyncio.create_task(module.generate_rendered(messages, call=ModelCall.chat("r", "u"), on_delta=delta))
     else:
-        task = asyncio.create_task(module.generate_response(on_delta=delta))
+        task = asyncio.create_task(module.generate_response(call=ModelCall.chat("r", "u"), on_delta=delta))
     await asyncio.wait_for(connection.requested.wait(), 1)
     request = connection.events[0]["payload"]
     assert "messages" not in request
@@ -132,7 +135,13 @@ async def test_partial_client_stream_never_restarts_after_failure(failure):
 
     task = asyncio.create_task(
         executor.delegate(
-            "u", module="reply", model_type="main_chat", prompt="prompt", params={}, stream=True, on_delta=delta
+            call=ModelCall.chat("r", "u"),
+            module="reply",
+            model_type="main_chat",
+            prompt="prompt",
+            params={},
+            stream=True,
+            on_delta=delta,
         )
     )
     await connection.requested.wait()
@@ -174,13 +183,15 @@ async def test_partial_client_stream_never_restarts_after_failure(failure):
 )
 async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint):
     connection, executor, module = setup()
-    monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
     records = []
+    other = Connection()
+    executor.bind(lambda uid: connection if uid == "u" else other)
     monkeypatch.setattr(
         "src.infrastructure.models.llm.module.get_observability_service",
         lambda: SimpleNamespace(record_llm_call=lambda **row: records.append(row)),
     )
-    task = asyncio.create_task(module.generate_rendered("prompt"))
+    with trace_context_scope(trace_id="wrong", user_id="other"):
+        task = asyncio.create_task(module.generate_rendered("prompt", call=ModelCall.chat("r", "u")))
     await asyncio.wait_for(connection.requested.wait(), 1)
     request_id = connection.events[0]["payload"]["request_id"]
     packet = raw if isinstance(raw, dict) else {"error": raw}
@@ -190,6 +201,7 @@ async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint
     (notice,) = [event["payload"] for event in connection.events if event["type"] == "error"]
     assert hint in notice["message"] and "未改用" in notice["message"]
     (record,) = records
+    assert not other.events and (record["user_id"], record["trace_id"]) == ("u", "chat:r")
     detail = json.loads(record["error_message"])
     assert detail["code"] == code and record["interface_name"] == "client" and not record["success"]
     if hint.isdigit():

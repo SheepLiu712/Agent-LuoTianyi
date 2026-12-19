@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Mapping
 from datetime import timezone
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.config.public_aliases import PublicTermAlias
 from src.infrastructure.models.rerank import RerankModule
 from src.infrastructure.persistence.database.services.user_store import UserStore
@@ -100,7 +101,7 @@ class Memory:
         return UserProfileSnapshot(user_id, description)
 
     async def propose_user_profile(
-        self, access: MemoryAccess, history: ProfileHistory, current_profile: UserProfileSnapshot
+        self, access: MemoryAccess, history: ProfileHistory, current_profile: UserProfileSnapshot, *, call: ModelCall
     ) -> ProfileProposal | None:
         user_id = self._profile_user(access)
         if not isinstance(current_profile, UserProfileSnapshot):
@@ -113,7 +114,9 @@ class Memory:
         updater = self._profile_updaters.get(access.character_id)
         if updater is None:
             raise RuntimeError("当前角色未配置画像生成模型")
-        description = await updater.update_profile(history, current_profile.description)
+        if call.user_id != user_id or call.allow_client:
+            raise ValueError("画像维护需要匹配用户的服务端调用身份")
+        description = await updater.update_profile(history, current_profile.description, call=call)
         return ProfileProposal(user_id, description) if description else None
 
     async def commit_user_profile(self, access: MemoryAccess, proposal: ProfileProposal) -> ProfileCommitResult:

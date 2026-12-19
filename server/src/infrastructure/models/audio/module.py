@@ -5,10 +5,10 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.audio.interface import AudioModelAPIInterface
 from src.infrastructure.models.client_execution import ClientLLMExecutionError, ClientModelExecutor, notify_fallback
 from src.infrastructure.models.llm.prompts import PromptTemplate
-from src.infrastructure.observability import get_trace_context
 from src.utils.logger import get_logger
 
 
@@ -33,12 +33,12 @@ class AudioModelModule:
         self.client_model_type = str(audio_config.get("client_model_type") or "").strip()
         self.client_llm_executor = client_llm_executor
 
-    async def generate_response(self, audio_base64: str, **prompt_values) -> dict[str, Any]:
+    async def generate_response(self, audio_base64: str, *, call: ModelCall, **prompt_values) -> dict[str, Any]:
         prompt = self.prompt_template.render(**prompt_values)
         request_kwargs = dict(self.params or {})
         if self.use_json:
             request_kwargs["response_format"] = {"type": "json_object"}
-        response = await self._generate(prompt, audio_base64=audio_base64, request_kwargs=request_kwargs)
+        response = await self._generate(prompt, call=call, audio_base64=audio_base64, request_kwargs=request_kwargs)
         usage = response.get("usage") or {}
         self.logger.debug(
             "Audio model usage - Prompt: %s, Completion: %s, Total: %s | Response time: %ss",
@@ -53,6 +53,7 @@ class AudioModelModule:
         self,
         prompt: str,
         *,
+        call: ModelCall,
         audio_base64: str,
         request_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
@@ -64,11 +65,10 @@ class AudioModelModule:
         supports_audio = "audio_base64" in delegate_parameters or any(
             parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in delegate_parameters.values()
         )
-        if self.client_model_type and self.client_llm_executor is not None and supports_audio:
-            user_id = get_trace_context().get("user_id")
+        if call.allow_client and self.client_model_type and self.client_llm_executor is not None and supports_audio:
             try:
                 response = await self.client_llm_executor.delegate(
-                    user_id,
+                    call=call,
                     module=self.name,
                     model_type=self.client_model_type,
                     model_kind="audio",
@@ -79,7 +79,7 @@ class AudioModelModule:
                 )
             except ClientLLMExecutionError as exc:
                 self.logger.warning("Client audio delegation failed for module %s; using server interface", self.name)
-                await notify_fallback(self.client_llm_executor, user_id, self.name, exc)
+                await notify_fallback(self.client_llm_executor, call.user_id, self.name, exc)
                 response = None
             if response is not None:
                 return response

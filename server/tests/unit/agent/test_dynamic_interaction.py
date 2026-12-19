@@ -7,13 +7,14 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from support.dynamic_skill import make_dynamic
+
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic_reply import ReplyDynamicHandler
 from src.agent.handlers.stimulus.dynamic_observed import DynamicObservedHandler
 from src.agent.processing.plan_emitter import PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
 from src.agent.skills.expression.dynamic import DynamicThread
-from support.dynamic_skill import make_dynamic
 
 CHARACTER_ID = "luotianyi"
 USER_ID = "user-1"
@@ -194,6 +195,7 @@ def test_post_observation_delivers_reply_and_publishes_comment():
         ReplyDynamicHandler(CHARACTER_ID, reply).realize(
             action,
             d.ExecutionContext(
+                origin_request_id="request",
                 execution_id="e",
                 interaction_id="wi",
                 current_interaction_revision=1,
@@ -330,6 +332,7 @@ def test_reply_publish_failure_is_reported_without_effect():
         ReplyDynamicHandler(CHARACTER_ID, reply).realize(
             action,
             d.ExecutionContext(
+                origin_request_id="request",
                 execution_id="e",
                 interaction_id="wi",
                 current_interaction_revision=1,

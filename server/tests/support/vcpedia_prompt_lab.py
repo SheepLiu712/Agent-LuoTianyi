@@ -328,11 +328,12 @@ def _decode_and_record_response(response, record: dict, artifacts: Artifacts, la
 
 
 def _call_and_merge(module, prepared: dict, record: dict, artifacts: Artifacts, label: str) -> None:
+    from src.domain.model_call import ModelCall
     from src.world.get_new_songs.source_extraction import merge_missing
 
     data, needed = copy.deepcopy(prepared["data"]), copy.deepcopy(prepared["needed"])
     record.update(stage="generate_response", model_call_attempted=True)
-    response = asyncio.run(module.generate_response(**copy.deepcopy(prepared["variables"])))
+    response = asyncio.run(module.generate_response(call=ModelCall.task(), **copy.deepcopy(prepared["variables"])))
     record["response_received"] = True
     parsed = _decode_and_record_response(response, record, artifacts, label)
     record["stage"] = "merge_missing"

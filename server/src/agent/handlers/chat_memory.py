@@ -26,6 +26,7 @@ from src.agent.skills.memory_retrieval import MemoryRetrievalSkill
 from src.agent.skills.memory_write import MemoryWriteSkill
 from src.domain.agent import CancellationReason, CancellationToken, PreprocessedInput
 from src.domain.agent.interaction_snapshot import ChatInteractionSnapshot
+from src.domain.model_call import ModelCall
 from src.infrastructure.persistence.chat_rounds import (
     ChatRoundStore,
     FinalStatus,
@@ -535,5 +536,7 @@ class ChatMemoryPipeline:
     async def recover_pending_memory_writes(self, character_id: str) -> None:
         pending = await asyncio.to_thread(self.rounds.recover_pending_writes, character_id=character_id)
         for frozen in pending:
-            invocation = SkillInvocation(frozen.character_id, frozen.user_id, frozen.round_id, CancellationToken())
+            invocation = SkillInvocation(
+                frozen.character_id, ModelCall.task(frozen.user_id), frozen.round_id, CancellationToken()
+            )
             await complete_owned(self._write(invocation, frozen))

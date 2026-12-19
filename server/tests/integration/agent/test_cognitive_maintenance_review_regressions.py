@@ -62,7 +62,7 @@ class PrefixCompaction:
         snapshot = conversation.read()
         return snapshot.entries[:-30]
 
-    async def compact(self, conversation):
+    async def compact(self, conversation, *, call):
         snapshot = conversation.read()
         covered = snapshot.entries[:-30]
         return ConversationCompaction(
@@ -77,12 +77,12 @@ class AppendingPrefixCompaction(PrefixCompaction):
         self._append = append
         self.calls = []
 
-    async def compact(self, conversation):
+    async def compact(self, conversation, *, call):
         if self._append is not None:
             append = self._append
             self._append = None
             await append()
-        result = await super().compact(conversation)
+        result = await super().compact(conversation, call=call)
         self.calls.append(conversation.read())
         return result
 

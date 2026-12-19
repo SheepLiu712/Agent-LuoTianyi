@@ -12,7 +12,7 @@ class ProfileMemory:
         self.profile_inputs = []
         self.commits = []
 
-    async def propose_user_profile(self, access, history, current_profile):
+    async def propose_user_profile(self, access, history, current_profile, *, call):
         self.profile_inputs.append(history)
         return ProfileProposal(access.user_id, self.proposal) if self.proposal is not None else None
 

@@ -7,6 +7,7 @@ import pytest
 
 import src.domain.agent as d
 from src.agent.skills.cognitive import ImageUnderstandingSkill
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import ResolvedMedia
 from src.infrastructure.models.service import LLMService
 from src.utils.helpers import load_config
@@ -66,8 +67,7 @@ def test_vlm_config_is_valid(full_config):
 @pytest.mark.asyncio
 async def test_vlm_describes_image_with_non_empty_content(image_understanding):
     _media, description = await image_understanding.understand(
-        d.MediaRef(media_id="fixture-image"),
-        owner_user_id="fixture-user",
+        d.MediaRef(media_id="fixture-image"), owner_user_id="fixture-user", call=ModelCall.chat("r", "fixture-user")
     )
 
     assert isinstance(description, str)

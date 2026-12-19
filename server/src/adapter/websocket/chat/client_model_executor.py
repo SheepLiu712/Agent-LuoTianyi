@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any, Dict, Optional
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.client_execution import (
     ClientLLMError,
     ClientLLMExecutionError,
@@ -49,11 +50,9 @@ class ClientLLMExecutor:
         self.timeout_seconds = float(timeout_seconds)
         self.logger = get_logger(__name__)
         self._lookup_connection: Any = None
-        # request_id -> (user_id, asyncio.Future, 发起请求的连接)
-        self._pending: Dict[str, tuple[str, asyncio.Future, Any]] = {}
+        # request_id -> (业务归属, asyncio.Future, 发起请求的连接)
+        self._pending: Dict[str, tuple[ModelCall, asyncio.Future, Any]] = {}
         self._streams: dict[str, asyncio.Queue] = {}
-        # user_id -> 最近一次处理该用户请求的连接（用于把失败通知发回正确的客户端）
-        self._user_connections: Dict[str, Any] = {}
 
     def bind(self, lookup_connection: Any) -> None:
         """绑定在线连接查询器，用于按 user_id 找到客户端连接。"""
@@ -71,18 +70,16 @@ class ClientLLMExecutor:
             return
         for request_id in [
             rid
-            for rid, (uid, _fut, owner) in self._pending.items()
-            if uid == user_id and (ws_connection is None or owner is ws_connection)
+            for rid, (call, _fut, owner) in self._pending.items()
+            if call.user_id == user_id and (ws_connection is None or owner is ws_connection)
         ]:
-            _, fut, _owner = self._pending.pop(request_id)
+            _, fut, owner = self._pending.pop(request_id)
             if not fut.done():
-                fut.set_exception(ClientLLMUnavailable("client disconnected", code="DISCONNECTED"))
-        if ws_connection is None or self._user_connections.get(user_id) is ws_connection:
-            self._user_connections.pop(user_id, None)
+                fut.set_exception(ClientLLMUnavailable("client disconnected", code="DISCONNECTED", connection=owner))
 
     async def notify_user(self, user_id: str, message: str, connection: Any = None) -> None:
-        """向发起请求的连接发送错误通知；未指定时回退到最近请求的连接；未知则跳过。"""
-        ws_connection = connection if connection is not None else self._user_connections.get(user_id)
+        """向发起请求的连接发送错误通知；没有原连接时不向其他连接投递。"""
+        ws_connection = connection
         if ws_connection is None:
             return
         try:
@@ -92,8 +89,8 @@ class ClientLLMExecutor:
 
     async def delegate(
         self,
-        user_id: Optional[str],
         *,
+        call: ModelCall,
         module: str,
         model_type: str,
         prompt: str | list[dict[str, str]],
@@ -111,6 +108,9 @@ class ClientLLMExecutor:
         应使用服务端接口直连。返回成功时与 LLMAPIInterface.generate_response
         相同结构：{"content", "usage", "response_time_s"}。执行失败抛错，不回退。
         """
+        if not call.allow_client:
+            return None
+        user_id = call.user_id
         normalized_kind = str(model_kind or "").strip().lower()
         if normalized_kind not in {"llm", "vlm"}:
             raise ValueError(f"unsupported client model kind: {model_kind}")
@@ -119,12 +119,12 @@ class ClientLLMExecutor:
         )
         if ws_connection is None:
             return None
-        self._user_connections[user_id] = ws_connection
 
         request_id = f"llm-{uuid.uuid4().hex[:16]}"
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
-        self._pending[request_id] = (user_id, future, ws_connection)
+        self._pending[request_id] = (call, future, ws_connection)
+        self.logger.debug("发起模型委托 trace_id=%s delegation_id=%s", call.trace_id, request_id)
         if stream:
             self._streams[request_id] = asyncio.Queue(maxsize=256)
 
@@ -276,7 +276,7 @@ class ClientLLMExecutor:
                 connection=ws_connection,
             ) from exc
 
-    def on_llm_response(self, payload: Optional[Dict[str, Any]], *, connection=None) -> None:
+    def on_llm_response(self, payload: Optional[Dict[str, Any]], *, connection) -> None:
         """由 WS 收包循环调用，按 request_id 解析挂起的请求。"""
         if not isinstance(payload, dict):
             return
@@ -289,7 +289,7 @@ class ClientLLMExecutor:
             self.logger.debug(f"llm_response for unknown request_id: {request_id}")
             return
         _, future, _owner = pending
-        if connection is not None and _owner is not connection:
+        if _owner is not connection:
             return
         if future.done():
             return

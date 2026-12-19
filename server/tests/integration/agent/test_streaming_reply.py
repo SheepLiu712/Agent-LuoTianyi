@@ -24,6 +24,7 @@ from src.agent.skills.cognitive._response_parser import StructuredResponseParser
 from src.agent.skills.cognitive.singing_decision import SingingIntentDecision
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
 from src.agent.skills.expression.speaking.skill import SpeakingAudioChunk
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.module import LLMModule
 
 
@@ -77,7 +78,10 @@ async def test_sentence_threshold_tags_and_spoken_content(chunk_size):
     provider.stream_response = chunks
     skill = make_reply_skill({"luotianyi": generator(provider)})
     result = [
-        draft async for draft in skill.generate("luotianyi", reply_topic="测试回复", user_context=UserContextSnapshot())
+        draft
+        async for draft in skill.generate(
+            "luotianyi", reply_topic="测试回复", user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
+        )
     ]
     assert [draft.sound_content for draft in result] == [
         "一二三四五六七，一。",
@@ -224,7 +228,9 @@ async def test_shared_reply_routes_persona_and_isolates_concurrent_drafts(same_c
 
     async def collect(character_id, text):
         async with aclosing(
-            skill.generate(character_id, reply_topic=text, user_context=UserContextSnapshot())
+            skill.generate(
+                character_id, reply_topic=text, user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
+            )
         ) as stream:
             return [draft async for draft in stream]
 
@@ -254,7 +260,9 @@ async def test_closing_reply_stream_stops_provider_before_remaining_reply():
     provider = CharacterStream(first + "然后去听音乐。", gate_after=len(first))
     skill = make_reply_skill({"luotianyi": generator(provider)})
     async with aclosing(
-        skill.generate("luotianyi", reply_topic="今天做什么", user_context=UserContextSnapshot())
+        skill.generate(
+            "luotianyi", reply_topic="今天做什么", user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
+        )
     ) as stream:
         draft = await asyncio.wait_for(anext(stream), 2)
         assert draft.content == first.removeprefix("[开心]")
@@ -275,7 +283,9 @@ async def test_provider_cancellation_ends_reply_stream_without_hanging():
     resource.llm = CancelledModel()
     skill = make_reply_skill({"luotianyi": resource})
     async with aclosing(
-        skill.generate("luotianyi", reply_topic="测试取消", user_context=UserContextSnapshot())
+        skill.generate(
+            "luotianyi", reply_topic="测试取消", user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
+        )
     ) as stream:
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(anext(stream), 2)
@@ -300,7 +310,10 @@ async def test_complete_and_streaming_models_use_same_draft_rules():
             [
                 draft
                 async for draft in skill.generate(
-                    character_id, reply_topic="今天做什么", user_context=UserContextSnapshot()
+                    character_id,
+                    reply_topic="今天做什么",
+                    user_context=UserContextSnapshot(),
+                    call=ModelCall.chat("r", "u"),
                 )
             ]
         )
@@ -333,7 +346,11 @@ async def test_reply_scene_reaches_rendered_model_prompt(scene):
     drafts = [
         draft
         async for draft in skill.generate(
-            "luotianyi", scene=scene, reply_topic="你好", user_context=UserContextSnapshot()
+            "luotianyi",
+            scene=scene,
+            reply_topic="你好",
+            user_context=UserContextSnapshot(),
+            call=ModelCall.chat("r", "u"),
         )
     ]
     assert drafts[0].sound_content == "嗯，我在呢。"

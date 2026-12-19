@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.service import LLMService
 from src.utils.helpers import load_config
 
@@ -166,7 +167,9 @@ class TestLLMService:
             }
         )
         monkeypatch.setattr(module.llm_client, "generate_response", generate)
-        resp = await module.generate_response(character_name="洛天依", input_text="你好，你是谁？")
+        resp = await module.generate_response(
+            call=ModelCall.task(), character_name="洛天依", input_text="你好，你是谁？"
+        )
         assert resp == "我是洛天依。"
         generate.assert_awaited_once()
         prompt = generate.call_args.args[0]

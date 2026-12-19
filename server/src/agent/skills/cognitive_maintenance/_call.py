@@ -138,7 +138,7 @@ class _CallMaintenance:
         )
         if not safe_ids:
             return
-        result = await compaction.compact_prefix(bounded, safe_ids)
+        result = await compaction.compact_prefix(bounded, safe_ids, call=invocation.model_call)
         maintenance = CallMaintenanceSnapshot(
             call_id,
             tuple(turn for turn in snapshot.completed_turns if turn.turn_seq <= target),

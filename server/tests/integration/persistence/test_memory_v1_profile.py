@@ -24,6 +24,7 @@ from src.agent.memory.contracts import (
     ProfileProposal,
     UserProfileSnapshot,
 )
+from src.domain.model_call import ModelCall
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
 from src.infrastructure.persistence.database.services.conversation_service import ConversationService
 from src.infrastructure.persistence.database.services.user_store import UserStore
@@ -126,14 +127,18 @@ async def test_a24_profile_access_and_model_proposal(profiles):
     with pytest.raises(PermissionError):
         await memory.commit_user_profile(OWNER, ProfileProposal("other", "越权"))
     with pytest.raises(PermissionError):
-        await memory.propose_user_profile(OWNER, history, UserProfileSnapshot("other", "越权"))
+        await memory.propose_user_profile(
+            OWNER, history, UserProfileSnapshot("other", "越权"), call=ModelCall.server("r", "u")
+        )
     model.assert_not_awaited()
     current = await memory.get_user_profile(OWNER)
-    assert await memory.propose_user_profile(OWNER, history, current) == ProfileProposal("u", "P2")
+    assert await memory.propose_user_profile(
+        OWNER, history, current, call=ModelCall.server("r", "u")
+    ) == ProfileProposal("u", "P2")
     assert "近期的对话" in model.call_args.kwargs["history"]
     assert store.read_profile_description("u") == "P1"
     model.return_value = "无需更新"
-    assert await memory.propose_user_profile(OWNER, history, current) is None
+    assert await memory.propose_user_profile(OWNER, history, current, call=ModelCall.server("r", "u")) is None
 
 
 def test_batch_profile_script_help_runs_from_outside_server(tmp_path):
@@ -163,7 +168,10 @@ async def test_batch_profile_script_updates_only_requested_user_and_preserves_em
                 Conversation(uuid="3", user_id="other", source="user", type="text", content="另一位用户的消息"),
             )
         )
-    model.side_effect = ['{"add":[],"correct":[{"old":"P1","new":"P2","quote":"P1 已改为 P2"}]}', '{"add":[],"correct":[]}']
+    model.side_effect = [
+        '{"add":[],"correct":[{"old":"P1","new":"P2","quote":"P1 已改为 P2"}]}',
+        '{"add":[],"correct":[]}',
+    ]
     monkeypatch.setattr(script, "load_config", lambda *args, **kwargs: {})
     monkeypatch.setattr(script, "init_sql_db", lambda *args: store.sql_session_factory)
     monkeypatch.setattr(
@@ -175,6 +183,7 @@ async def test_batch_profile_script_updates_only_requested_user_and_preserves_em
     await script.main(["--username", "owner", "--batch-size", "1"])
 
     first, second = [call.kwargs for call in model.await_args_list]
+    assert first["call"] == second["call"] and first["call"].user_id == "u" and not first["call"].allow_client
     assert "先前的消息" in first["history"] and first["current_profile"] == "P1"
     assert "稍后的消息" in second["history"] and second["current_profile"] == "P2"
     assert store.read_profile_description("u") == "P2"

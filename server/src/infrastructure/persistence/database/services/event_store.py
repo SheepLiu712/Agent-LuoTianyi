@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.module import LLMModule
 from src.infrastructure.persistence.database.event_models import (
     UnifiedEventType,
@@ -354,10 +355,11 @@ class EventStore:
             "date_mmdd": date_mmdd or "",
             "candidates": candidates,
         }
+        call = ModelCall.task()
         try:
-            return await self.llm_module.generate_response(**payload)
+            return await self.llm_module.generate_response(call=call, **payload)
         except TypeError:
-            return await self.llm_module.generate_response(payload)
+            return await self.llm_module.generate_response(payload, call=call)
 
     def _parse_event_match(self, raw_result):
         if isinstance(raw_result, dict):

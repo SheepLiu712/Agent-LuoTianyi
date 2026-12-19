@@ -3,6 +3,7 @@
 import json
 import re
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.module import LLMModule
 from src.utils.logger import get_logger
 
@@ -22,6 +23,8 @@ class UserProfileUpdater:
         self,
         history: ProfileHistory,
         current_profile: str,
+        *,
+        call: ModelCall,
     ) -> str:
         """
         返回值：
@@ -31,6 +34,7 @@ class UserProfileUpdater:
         try:
             history_str = "更早对话总结" + history.summary + "\n最近对话：\n" + "\n".join(history.recent_conversation)
             response = await self.llm.generate_response(
+                call=call,
                 history=history_str or "无",
                 current_profile=current_profile or "",
             )
@@ -49,7 +53,7 @@ class UserProfileUpdater:
                     raise ValueError("新增内容过长")
                 if len(merged) <= PROFILE_LIMIT:
                     return merged
-            compressed = await self._compress(merged, required)
+            compressed = await self._compress(merged, required, call=call)
             if compressed:
                 return compressed
             if corrected != current_profile and len(corrected) <= len(current_profile):
@@ -60,7 +64,7 @@ class UserProfileUpdater:
             logger.warning("画像变更无效，本轮不写入: %s", exc)
             return ""
 
-    async def _compress(self, merged: str, required: set[int]) -> str:
+    async def _compress(self, merged: str, required: set[int], *, call: ModelCall) -> str:
         # 模型只能决定保留优先级，不能改写事实或更换主语。
         sentences = [s for s in re.split(r"(?<=[。！？；\n])", merged) if s]
         protected = set()
@@ -75,7 +79,7 @@ class UserProfileUpdater:
             '重复信息和临时事件排最后。只返回 JSON 对象，格式为 {"order":[0,1,2]}。句子如下：\n'
             + json.dumps(dict(enumerate(sentences)), ensure_ascii=False)
         )
-        answer = await self.llm.generate_rendered(prompt)
+        answer = await self.llm.generate_rendered(prompt, call=call)
         if not isinstance(answer, str):
             raise ValueError("压缩结果不是文本")
         data = json.loads(answer)

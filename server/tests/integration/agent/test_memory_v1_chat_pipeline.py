@@ -65,6 +65,7 @@ from src.domain.call import (
     CallState,
     CallTerminalFacts,
 )
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.embedding.module import EmbeddingModule
 from src.infrastructure.models.llm.prompts import PromptTemplate
 from src.infrastructure.models.rerank import RerankHit, RerankModule
@@ -1130,7 +1131,7 @@ async def test_production_reply_and_planner_capacity_use_runtime_tokenizer(
             return [
                 draft.content
                 async for draft in runtime.skills.reply.generate(
-                    CHARACTER, reply_topic=topic, user_context=UserContextSnapshot()
+                    CHARACTER, reply_topic=topic, user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
                 )
             ]
 
@@ -1345,6 +1346,7 @@ async def test_a33_omitted_association_marks_result_but_keeps_intact_item(setup)
 
 def _call_execution(context):
     return d.ExecutionContext(
+        origin_request_id="request",
         execution_id=str(uuid4()),
         interaction_id=context.identity.interaction_id,
         current_interaction_revision=0,
@@ -1793,6 +1795,7 @@ async def test_committed_dynamic_reply_survives_embedding_failure_and_recovers_o
     )
     handler = ReplyDynamicHandler(CHARACTER, skill)
     execution = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="publish",
         interaction_id="world",
         current_interaction_revision=0,

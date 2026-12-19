@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional, Protocol
 
+from src.domain.model_call import ModelCall
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -95,8 +96,8 @@ class ClientModelExecutor(Protocol):
 
     async def delegate(
         self,
-        user_id: Optional[str],
         *,
+        call: ModelCall,
         module: str,
         model_type: str,
         prompt: str | list[dict[str, str]],
@@ -142,10 +143,8 @@ def build_fallback_notice(exc: Exception) -> str:
     text = str(exc or "")
     if _looks_like_key_error(text):
         return "你的 LLM API Key 或账户存在问题（无效/未授权/欠费等），已自动改用服务端配置继续处理。"
-    reason = " ".join((text or "").split())
-    if len(reason) > 120:
-        reason = reason[:117] + "..."
-    return f"客户端模型调用失败（{reason or '未知错误'}），已自动改用服务端配置继续处理。"
+    reason = "等待客户端响应超时" if isinstance(exc, ClientLLMTimeout) else "客户端模型调用失败"
+    return f"{reason}，已自动改用服务端配置继续处理。"
 
 
 async def notify_fallback(
@@ -159,7 +158,7 @@ async def notify_fallback(
         logger.warning(
             "Client delegation failed for module %s (no user to notify): %s",
             module,
-            exc,
+            type(exc).__name__,
         )
         return
     await executor.notify_user(

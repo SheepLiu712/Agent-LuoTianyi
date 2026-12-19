@@ -7,6 +7,7 @@ import pytest
 
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.adapter.websocket.connection import AdapterConnection
+from src.domain.model_call import ModelCall
 from src.web.websocket._adapter_io import _receive_message, _send_pump
 from tests.integration.websocket.test_call_websocket_adapter import (
     BlockingSpeechFactory,
@@ -320,7 +321,9 @@ async def test_client_model_request_and_response_use_the_adapter_channel():
     ack = await adapter.next_output(connection)
     adapter.complete_output(connection, ack.delivery_id)
     request = asyncio.create_task(
-        executor.delegate("user", module="reply", model_type="external", prompt="hi", params={})
+        executor.delegate(
+            call=ModelCall.chat("r", "user"), module="reply", model_type="external", prompt="hi", params={}
+        )
     )
     try:
         delivery = await adapter.next_output(connection)

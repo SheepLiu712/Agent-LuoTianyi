@@ -14,6 +14,7 @@ from src.agent.skills.contracts import (
     SingingCue,
     SingingResolution,
 )
+from src.domain.model_call import ModelCall
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.observability.reply_metrics import mark_chat_generation
 from src.utils.logger import get_logger
@@ -132,6 +133,7 @@ class ReplySkill:
         self,
         character_id: str,
         *,
+        call: ModelCall,
         reply_topic: str,
         scene: Literal["chat", "call"] = "chat",
         proactive: bool = False,
@@ -169,7 +171,7 @@ class ReplySkill:
         async def produce():
             try:
                 segment = singing_context.segment if isinstance(singing_context, SingingResolution) else None
-                await self._generate(resource, prompt, rendered, emit, segment)
+                await self._generate(resource, prompt, rendered, emit, segment, call=call)
             except Exception as error:
                 get_logger(__name__).error(
                     "回复生成失败 character_id=%s error_type=%s", character_id, type(error).__name__
@@ -243,7 +245,7 @@ class ReplySkill:
             raise ReplyPromptCapacityError(message)
 
     @staticmethod
-    async def _generate(resource, prompt, rendered, emit, segment):
+    async def _generate(resource, prompt, rendered, emit, segment, *, call: ModelCall):
         mark_chat_generation("started")
         parser = StreamingReplyParser(resource.response_parser, segment=segment)
 
@@ -252,10 +254,10 @@ class ReplySkill:
                 await emit(draft)
 
         if isinstance(rendered, list):
-            await resource.llm.generate_rendered(rendered, on_delta=delta)
+            await resource.llm.generate_rendered(rendered, call=call, on_delta=delta)
         elif getattr(resource.llm, "stream", False):
-            await resource.llm.generate_response(on_delta=delta, **prompt)
+            await resource.llm.generate_response(call=call, on_delta=delta, **prompt)
         else:
-            await delta(await resource._call_llm(**prompt))
+            await delta(await resource._call_llm(call=call, **prompt))
         for draft in parser.finish():
             await emit(draft)

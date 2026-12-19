@@ -40,11 +40,13 @@ def _child_environment(server):
 
 
 @pytest.fixture
-def component_server(tmp_path):
+def component_server(tmp_path, request):
     server = Path(__file__).resolve().parents[3]
     root = tmp_path / "component-instance"
     root.mkdir()
     env = _child_environment(server)
+    if getattr(request, "param", True) is False:
+        env["OFFLINE_DISABLE_OBSERVABILITY"] = "1"
     http = requests.Session()
     http.trust_env = False
     started = time.monotonic()
@@ -227,7 +229,12 @@ def receive_delegation(ws):
     raise AssertionError("客户端未收到主聊天委托")
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "mixed"])
+@pytest.mark.parametrize(
+    "component_server,legacy",
+    [(True, False), (True, True), (False, False)],
+    indirect=["component_server"],
+    ids=["modern", "mixed", "metrics-off"],
+)
 def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
     """两名用户同时等待模型结果，逆序回包仍须各自收到本轮回复。"""
     url, http, root = component_server
@@ -246,6 +253,10 @@ def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
                 del payload["llm_mode"]["messages"]
             ws.send(json.dumps({"type": "user_text", "client_msg_id": str(uuid4()), "payload": payload}))
         requests_by_user = {user: receive_delegation(ws) for user, ws in clients.items()}
+        first, second = users
+        # 乙即使知道甲的委托编号，也不能向甲注入片段。
+        forged = {"request_id": requests_by_user[first]["request_id"], "sequence": 0, "delta": "越权片段"}
+        clients[second].send(json.dumps({"type": "llm_response", "payload": forged}))
         tokens = {"context_one": 101, "context_two": 202}
         for user in reversed(users):
             request = requests_by_user[user]
@@ -277,6 +288,9 @@ def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
             "SELECT user_id,trace_id,interface_name,success,total_tokens FROM llm_call_metrics "
             "WHERE module_name='skill.reply.generate.luotianyi'"
         ).fetchall()
+        if http.get(url + "/test/evidence", timeout=2).json()["metrics_disabled"]:
+            assert not rows
+            return
         assert len(rows) == 2 and {row[0]: row[4] for row in rows} == expected
         assert len({row[1] for row in rows}) == 2
         for _, trace, interface, success, _ in rows:

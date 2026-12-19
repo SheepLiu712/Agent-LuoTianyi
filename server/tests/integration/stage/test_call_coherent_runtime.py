@@ -28,6 +28,7 @@ from src.adapter.websocket.chat import WebSocketAdapter
 from src.agent.skills.contracts import SkillInvocation
 from src.agent_runtime import agent_runtime as runtime_module
 from src.domain.call import CallEndReason, CallState
+from src.domain.model_call import ModelCall
 from src.infrastructure.observability.call_metrics import CallMetrics
 from src.infrastructure.persistence.chat_rounds import FormalRoundMessage, FrozenRoundWrite
 from src.infrastructure.persistence.database import DatabaseManager
@@ -170,7 +171,7 @@ async def test_real_runtime_stage_binding_transport_sql_and_settlement_form_one_
     try:
         now = datetime.now(timezone.utc)
         written = await runtime.skills.memory_write.write_round(
-            SkillInvocation("luotianyi", "user", "seed-chat", d.CancellationToken()),
+            SkillInvocation("luotianyi", ModelCall.task("user"), "seed-chat", d.CancellationToken()),
             FrozenRoundWrite(
                 "seed-chat",
                 "luotianyi",

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.service import LLMService
 
 pytest_plugins = ("tests.integration.system.test_component_startup_admin",)
@@ -47,7 +48,9 @@ async def test_switch_routes_calls_and_controls_advertised_types(enabled, kind, 
     module = getattr(service, register)(
         "test", {kind: {"name": "test", "client_model_type": "user"}, "prompt_name": "test"}
     )
-    response = await module.generate_response(*([] if kind == "llm" else ["data:;base64,AA=="]))
+    response = await module.generate_response(
+        *([] if kind == "llm" else ["data:;base64,AA=="]), call=ModelCall.chat("r", "user")
+    )
     assert (response if kind == "llm" else response["content"]) == ("server" if enabled is False else "client")
     assert len(calls) == (0 if enabled is False else 1)
     assert supplier.generate_response.await_count == (1 if enabled is False else 0)

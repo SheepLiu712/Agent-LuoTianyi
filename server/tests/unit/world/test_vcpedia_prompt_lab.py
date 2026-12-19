@@ -74,7 +74,7 @@ class FakeModule:
         self.calls = []
         self.recent_response = {"usage": {"prompt_tokens": 3, "total_tokens": 5, "unexpected": SECRET}}
 
-    async def generate_response(self, **variables):
+    async def generate_response(self, *, call, **variables):
         self.calls.append(copy.deepcopy(variables))
         if isinstance(self.answer, Exception):
             raise self.answer

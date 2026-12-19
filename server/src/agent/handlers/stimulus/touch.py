@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import src.domain.agent as d
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
-from src.agent.skills.contracts import SkillInvocation
 from src.agent.skills.expression.touch import TouchReactionSkill
+from src.agent.skills.invocation import handling_invocation
 from src.utils.logger import get_logger
 
 
@@ -24,13 +24,7 @@ class TouchInteractionHandler:
         """成功时顺序交付两个计划，失败时记录并丢弃本次触摸。"""
         if not isinstance(request.stimulus, d.TouchInteraction):
             raise TypeError("TouchInteractionHandler 只处理 TouchInteraction")
-        identity = plans.context.identity
-        invocation = SkillInvocation(
-            character_id=identity.character_id,
-            user_id=identity.user_id,
-            interaction_id=identity.interaction_id,
-            cancellation=request.cancellation,
-        )
+        invocation = handling_invocation(request, plans.context)
         reaction = self._reactions.choose(invocation, request.stimulus)
         if reaction is None:
             get_logger(__name__).error(

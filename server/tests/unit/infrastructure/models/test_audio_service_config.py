@@ -10,6 +10,7 @@ import pytest
 from src.agent.context import AudioUnderstandingStatus
 from src.agent.skills.cognitive.audio_understanding import AudioUnderstandingSkill
 from src.domain.agent import MediaRef
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import ResolvedMedia
 from src.infrastructure.models.audio.interface import OpenAIAudioModelAPIInterface
 from src.infrastructure.models.service import LLMService
@@ -114,7 +115,9 @@ async def test_skill_registers_real_module_with_its_resource_and_parses_the_resp
     )
     resolver = SimpleNamespace(resolve=lambda *args, **kwargs: ResolvedMedia(b"audio", "audio/mp4"))
     skill = AudioUnderstandingSkill({"audio_model_module": module_config()}, resolver, service)
-    _, status, result = await skill.understand(MediaRef(media_id="audio"), owner_user_id="owner")
+    _, status, result = await skill.understand(
+        MediaRef(media_id="audio"), owner_user_id="owner", call=ModelCall.chat("r", "owner")
+    )
     assert status is AudioUnderstandingStatus.UNDERSTOOD
     assert result.transcript == "你好"
     prompt = model.generate_response.call_args.args[0]
@@ -122,7 +125,10 @@ async def test_skill_registers_real_module_with_its_resource_and_parses_the_resp
         assert field in prompt
     assert "逐字转写" in prompt
     assert model.generate_response.call_args.kwargs["response_format"] == {"type": "json_object"}
-    assert service.audio_model_modules["skill.audio_understanding.describe"].prompt_template.name == "audio_understanding_prompt"
+    assert (
+        service.audio_model_modules["skill.audio_understanding.describe"].prompt_template.name
+        == "audio_understanding_prompt"
+    )
 
 
 @pytest.mark.asyncio
@@ -133,7 +139,7 @@ async def test_other_audio_tasks_can_use_unrelated_templates():
     model.generate_response = AsyncMock(return_value={"content": "rock", "usage": {}})
     settings = module_config("music") | {"use_json": False}
     module = service.register_audio_model_module("music", settings)
-    await module.generate_response("data:audio/mp4;base64,AA==", label="example")
+    await module.generate_response("data:audio/mp4;base64,AA==", label="example", call=ModelCall.task())
     assert model.generate_response.call_args.args == ("Classify music genre: example",)
     assert "response_format" not in model.generate_response.call_args.kwargs
 

@@ -4,6 +4,7 @@ from src.utils.logger import get_logger
 from src.world.citywalk.amap_client import AMapClient
 from src.world.citywalk.config import load_citywalk_config
 from src.world.citywalk.environment_engine import CitywalkEnvironmentEngine
+from src.world.citywalk.llm_modules import CitywalkLLMModules
 from src.world.citywalk.report_generator import CitywalkReportGenerator
 from src.world.citywalk.session_runner import CitywalkSessionRunner
 
@@ -17,8 +18,9 @@ class CitywalkRuntimeService:
     def run_once(self) -> str | None:
         cfg = load_citywalk_config(self.config)
         client = AMapClient(cfg)
-        environment_engine = CitywalkEnvironmentEngine(cfg, llm_client=self.llm_client)
-        runner = CitywalkSessionRunner(cfg, client, environment_engine=environment_engine, llm_client=self.llm_client)
+        models = self.llm_client.new_session() if isinstance(self.llm_client, CitywalkLLMModules) else self.llm_client
+        environment_engine = CitywalkEnvironmentEngine(cfg, llm_client=models)
+        runner = CitywalkSessionRunner(cfg, client, environment_engine=environment_engine, llm_client=models)
 
         result = runner.run()
         if not result.events and not result.diary_text.strip():

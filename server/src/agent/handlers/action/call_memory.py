@@ -8,6 +8,7 @@ from src.agent.memory.contracts import MemoryBudget, MemoryQuery, MemorySelectio
 from src.agent.skills.contracts import SkillInvocation
 from src.agent.skills.invocation import execution_invocation
 from src.domain.call.omni import MemoryLookupHit, MemoryLookupResult
+from src.domain.model_call import ModelCall
 from src.infrastructure.observability.retrieval_timing import retrieval_call_scope
 from src.infrastructure.observability.stage_timing import stage_timing
 
@@ -33,7 +34,7 @@ class LookupCallMemoryHandler:
             return []
         identity = interaction.identity
         invocation = SkillInvocation(
-            identity.character_id, identity.user_id, identity.interaction_id, d.CancellationToken()
+            identity.character_id, ModelCall.task(identity.user_id), identity.interaction_id, d.CancellationToken()
         )
         selected = await self._select(invocation, interaction, candidates, "本次通话已召回的背景资料")
         pool.discard_unavailable(selected)

@@ -9,6 +9,7 @@ from sqlalchemy import event
 from support.users import seed_authenticated_user
 
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import create_media_resolver
 from src.infrastructure.persistence.database.database_service import DatabaseManager
 from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
@@ -584,7 +585,7 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
 
     reply = asyncio.run(
         dynamic_operations.replier.generate_reply_for_post(
-            item, character_name="洛天依", user_description="用户喜欢散步。"
+            item, call=ModelCall.task(), character_name="洛天依", user_description="用户喜欢散步。"
         )
     )
 
@@ -636,7 +637,9 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
     }
 
     decision = asyncio.run(
-        dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依", user_description="")
+        dynamic_operations.replier.generate_reply_for_comment(
+            item, call=ModelCall.task(), character_name="洛天依", user_description=""
+        )
     )
 
     assert decision == {"should_reply": True, "reply": "我看到你的补充啦。"}

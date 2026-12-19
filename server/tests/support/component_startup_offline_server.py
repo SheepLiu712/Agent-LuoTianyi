@@ -269,6 +269,10 @@ class RuntimeObserver:
             observer.next_id += 1
             observer.events.append({"event": "initialize.begin", "runtime_id": runtime_id})
             runtime = await initialize(cls, *args, **kwargs)
+            if os.getenv("OFFLINE_DISABLE_OBSERVABILITY"):
+                from src.infrastructure.observability import set_observability_service
+
+                set_observability_service(None)
             observer.handles.append((runtime_id, weakref.ref(runtime)))
             observer.events.append({"event": "initialize.complete", "runtime_id": runtime_id})
             return runtime
@@ -313,6 +317,7 @@ def main() -> None:
             )
         return {
             "running": True,
+            "metrics_disabled": bool(os.getenv("OFFLINE_DISABLE_OBSERVABILITY")),
             "runtime_type": type(runtime).__name__,
             "runtime_id": observer.runtime_id(runtime),
             "lifecycle_events": list(observer.events),

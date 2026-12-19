@@ -11,6 +11,7 @@ from pathlib import Path
 SERVER_ROOT = Path(__file__).resolve().parents[6]
 if str(SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVER_ROOT))
+from src.domain.model_call import ModelCall  # noqa: E402
 from src.utils.server_paths import resolve_server_path  # noqa: E402
 
 DEFAULT_PROMPT = resolve_server_path("res/agent/prompts/song_segmentation_prompt.json")
@@ -110,13 +111,15 @@ def generate_llm_lrc(
     if module is None:
         module = standalone_module(Path(prompt_json).expanduser().resolve())
 
+    call = ModelCall.task()
+
     async def generate() -> str:
         if deadline is None:
-            return await module.generate_response(lyrics=clear_lyrics)
+            return await module.generate_response(call=call, lyrics=clear_lyrics)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise asyncio.TimeoutError
-        return await asyncio.wait_for(module.generate_response(lyrics=clear_lyrics), timeout=remaining)
+        return await asyncio.wait_for(module.generate_response(call=call, lyrics=clear_lyrics), timeout=remaining)
 
     llm_text = asyncio.run(generate()).strip()
     # 同步供应商请求可能在取消之后才返回，不让迟到的结果进入断点。

@@ -55,7 +55,7 @@ class Conversation:
         self.progress = new_entry_id
         return True
 
-    async def compact(self, value):
+    async def compact(self, value, *, call):
         self.compactions.append(value)
 
     async def load_cognitive_maintenance_batch(self, *, previous_progress):
@@ -124,7 +124,7 @@ class Compaction:
         snapshot = conversation.read()
         return snapshot.entries[: -self.keep] if self.keep else snapshot.entries
 
-    async def compact(self, conversation):
+    async def compact(self, conversation, *, call):
         self.model_calls += 1
         if self.fail:
             raise RuntimeError("compaction failed")
@@ -307,16 +307,16 @@ async def test_summary_and_profile_start_together_before_freezing_batch():
     release = asyncio.Event()
 
     class ParallelCompaction(Compaction):
-        async def compact(self, conversation):
+        async def compact(self, conversation, *, call):
             started["summary"].set()
             await release.wait()
-            return await super().compact(conversation)
+            return await super().compact(conversation, call=call)
 
     class ParallelMemory(ProfileMemory):
-        async def propose_user_profile(self, *args):
+        async def propose_user_profile(self, *args, call):
             started["profile"].set()
             await release.wait()
-            return await super().propose_user_profile(*args)
+            return await super().propose_user_profile(*args, call=call)
 
     memory = ParallelMemory()
     ctx = context((entry(1), entry(2), entry(3)))
@@ -358,11 +358,11 @@ async def test_parallel_generation_failure_drains_siblings_without_freezing(fail
             finished.add(name)
 
     class FailingCompaction(Compaction):
-        async def compact(self, conversation):
+        async def compact(self, conversation, *, call):
             return await generate("summary")
 
     class FailingMemory(ProfileMemory):
-        async def propose_user_profile(self, *args):
+        async def propose_user_profile(self, *args, call):
             return await generate("profile")
 
     memory = FailingMemory()

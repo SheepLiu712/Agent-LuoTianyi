@@ -69,7 +69,7 @@ class OfflineModels:
 
 
 class OfflineMemory:
-    async def propose_user_profile(self, access, history, current_profile):
+    async def propose_user_profile(self, access, history, current_profile, *, call):
         return None
 
 

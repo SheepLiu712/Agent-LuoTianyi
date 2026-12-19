@@ -23,6 +23,7 @@ from src.domain.agent.maintenance import (
 )
 from src.domain.call import CallFinalSnapshot
 from src.domain.call.contracts import CallMaintenanceSnapshot
+from src.domain.model_call import ModelCall
 from src.infrastructure.observability.stage_timing import stage_timing
 from src.infrastructure.persistence.cognitive_maintenance import (
     CognitiveMaintenanceBatch,
@@ -68,7 +69,9 @@ class _Compaction(Protocol):
 
     def planned_covered_entries(self, conversation_context: _Conversation) -> tuple: ...
 
-    async def compact(self, conversation_context: _Conversation) -> ConversationCompaction | None: ...
+    async def compact(
+        self, conversation_context: _Conversation, *, call: ModelCall
+    ) -> ConversationCompaction | None: ...
 
 
 class _BoundedConversation:
@@ -206,7 +209,7 @@ class CognitiveMaintenanceSkill:
                 covered_ids = {item.entry_id for item in covered}
                 maintained = tuple(item for item in maintained if item.entry_id in covered_ids)
             if not maintained:
-                compaction = await self._prepare_compaction(bounded_conversation, reason)
+                compaction = await self._prepare_compaction(bounded_conversation, reason, call=invocation.model_call)
                 if compaction is not None:
                     committed = await context.conversation.commit_cognitive_maintenance(
                         compaction=compaction,
@@ -229,7 +232,7 @@ class CognitiveMaintenanceSkill:
                     covered_entry_ids=tuple(item.entry_id for item in covered),
                 )
             compaction, proposed = await parallel_results(
-                self._prepare_compaction(bounded_conversation, reason),
+                self._prepare_compaction(bounded_conversation, reason, call=invocation.model_call),
                 propose_profile(
                     self._memory,
                     invocation,
@@ -304,10 +307,10 @@ class CognitiveMaintenanceSkill:
         )
 
     async def _prepare_compaction(
-        self, conversation: _Conversation, reason: MaintenanceReason
+        self, conversation: _Conversation, reason: MaintenanceReason, *, call: ModelCall
     ) -> ConversationCompaction | None:
         if reason is MaintenanceReason.COMPACTION_THRESHOLD or self._compaction.requires_compaction(conversation):
-            return await self._compaction.compact(conversation)
+            return await self._compaction.compact(conversation, call=call)
         return None
 
     @staticmethod

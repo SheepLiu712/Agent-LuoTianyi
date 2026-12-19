@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Optional
 
+from src.domain.model_call import ModelCall
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -43,7 +44,9 @@ class DynamicReplier:
 
     # ── 回复生成 ───────────────────────────────────────────
 
-    async def generate_reply_for_post(self, item: dict[str, Any], *, character_name: str, user_description: str) -> str:
+    async def generate_reply_for_post(
+        self, item: dict[str, Any], *, call: ModelCall, character_name: str, user_description: str
+    ) -> str:
         """为动态帖子生成回复文本。
 
         Args:
@@ -60,6 +63,7 @@ class DynamicReplier:
             target_is_dynamic=True,
         )
         decision = await self._ask_reply_llm(
+            call=call,
             item_type="dynamic_post",
             must_reply=True,
             character_name=character_name,
@@ -75,7 +79,7 @@ class DynamicReplier:
         raise ValueError("动态原帖回复缺少正文")
 
     async def generate_reply_for_comment(
-        self, item: dict[str, Any], *, character_name: str, user_description: str
+        self, item: dict[str, Any], *, call: ModelCall, character_name: str, user_description: str
     ) -> dict[str, Any]:
         """为动态评论生成是否回复的判断及回复文本。
 
@@ -93,6 +97,7 @@ class DynamicReplier:
             character_name=character_name,
         )
         decision = await self._ask_reply_llm(
+            call=call,
             item_type="dynamic_comment",
             must_reply=False,
             character_name=character_name,
@@ -113,6 +118,7 @@ class DynamicReplier:
     async def _ask_reply_llm(
         self,
         *,
+        call: ModelCall,
         item_type: str,
         must_reply: bool,
         character_name: str,
@@ -125,6 +131,7 @@ class DynamicReplier:
         if self._reply_llm is None:
             raise RuntimeError("动态回复模型未配置")
         response = await self._reply_llm.generate_response(
+            call=call,
             character_name=character_name,
             user_name=user_name,
             user_description=user_description,

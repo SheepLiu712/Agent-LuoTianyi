@@ -5,12 +5,13 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from support.dynamic_skill import make_diary
+
 import src.domain.agent as d
 from src.agent.handlers.action.write_diary import WriteDiaryHandler
 from src.agent.handlers.stimulus.diary_due import DiaryPlanningDueHandler
 from src.agent.processing.plan_emitter import PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
-from support.dynamic_skill import make_diary
 
 
 class DiaryOperations:
@@ -154,6 +155,7 @@ def test_write_diary_publishes_private_non_commentable_dynamic_with_old_source_i
         WriteDiaryHandler("luotianyi", _skill(diary, dynamics)).realize(
             action,
             d.ExecutionContext(
+                origin_request_id="request",
                 execution_id="e",
                 interaction_id="wi",
                 current_interaction_revision=1,
@@ -181,6 +183,7 @@ def test_diary_source_isolated_by_user_and_same_source_is_idempotent():
     dynamics = Dynamics()
     handler = WriteDiaryHandler("luotianyi", _skill(diary, dynamics))
     context = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="e",
         interaction_id="wi",
         current_interaction_revision=1,
@@ -227,6 +230,7 @@ def test_publish_failure_returns_dependency_unavailable_without_effect():
         ).realize(
             d.WriteDiary(action_id="action", owner_user_id="user-1", local_date=date(2026, 9, 15), body="日记"),
             d.ExecutionContext(
+                origin_request_id="request",
                 execution_id="e",
                 interaction_id="wi",
                 current_interaction_revision=1,

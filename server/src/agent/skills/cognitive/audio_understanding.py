@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.agent.context import AudioUnderstandingStatus
 from src.domain.agent import MediaRef
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import MediaResolver, ResolvedMedia
 
 if TYPE_CHECKING:
@@ -51,8 +52,11 @@ class AudioUnderstandingSkill:
         media_ref: MediaRef,
         *,
         owner_user_id: str,
+        call: ModelCall,
     ) -> tuple[ResolvedMedia, AudioUnderstandingStatus, AudioUnderstandingResult]:
         """解析一次媒体；模型失败两次后返回成功降级结果。"""
+        if call.user_id != owner_user_id:
+            raise ValueError("媒体归属与调用身份不一致")
         media = await asyncio.to_thread(
             self._media_resolver.resolve,
             media_ref,
@@ -64,7 +68,7 @@ class AudioUnderstandingSkill:
         for attempt in range(2):
             try:
                 response = await asyncio.wait_for(
-                    self._audio_module.generate_response(audio_base64=data_uri),
+                    self._audio_module.generate_response(call=call, audio_base64=data_uri),
                     timeout=self._timeout_seconds,
                 )
                 return media, AudioUnderstandingStatus.UNDERSTOOD, self._parse(response)

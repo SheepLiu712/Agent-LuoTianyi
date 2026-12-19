@@ -7,7 +7,9 @@ from src.utils.owned_operation import complete_owned
 async def propose_profile(memory, invocation, current_description: str, history: ProfileHistory) -> str | None:
     user_id = invocation.require_user_id()
     access = MemoryAccess(invocation.character_id, user_id)
-    proposal = await memory.propose_user_profile(access, history, UserProfileSnapshot(user_id, current_description))
+    proposal = await memory.propose_user_profile(
+        access, history, UserProfileSnapshot(user_id, current_description), call=invocation.model_call
+    )
     if proposal is None:
         return None
     if proposal.user_id != user_id:

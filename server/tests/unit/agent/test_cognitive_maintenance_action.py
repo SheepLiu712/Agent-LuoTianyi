@@ -35,6 +35,7 @@ def action(reason):
 
 def execution_context(interaction_context):
     return d.ExecutionContext(
+        origin_request_id="request",
         execution_id="execution",
         interaction_id="interaction",
         current_interaction_revision=0,
@@ -94,7 +95,7 @@ async def test_conflicted_batch_is_not_reported_as_completed_action():
 
 @pytest.mark.asyncio
 async def test_background_maintenance_preserves_new_reply_recall():
-    from src.agent.context import RecallEntry, JargonExplanation
+    from src.agent.context import JargonExplanation, RecallEntry
 
     ctx = context()
     old = RecallEntry("old", "old-input", JargonExplanation("old", "old"))

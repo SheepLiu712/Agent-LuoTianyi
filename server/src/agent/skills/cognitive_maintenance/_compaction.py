@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from src.agent.context import ConversationCompaction, ConversationContext, ConversationSummary
+from src.domain.model_call import ModelCall
 
 if TYPE_CHECKING:
     from src.infrastructure.models.service import LLMService
@@ -58,7 +59,9 @@ class _ConversationCompaction:
             else None
         )
 
-    async def compact(self, conversation_context: ConversationContext) -> ConversationCompaction | None:
+    async def compact(
+        self, conversation_context: ConversationContext, *, call: ModelCall
+    ) -> ConversationCompaction | None:
         """读取 conversation_context 并生成压缩结果；未超过阈值返回 None。
 
         不修改输入上下文。模型未配置、调用失败或结果为空时抛出异常。
@@ -69,7 +72,7 @@ class _ConversationCompaction:
         if self._llm is None:
             raise RuntimeError("未配置对话总结模型")
         covered = self.planned_covered_entries(conversation_context)
-        return await self.compact_prefix(conversation_context, tuple(entry.entry_id for entry in covered))
+        return await self.compact_prefix(conversation_context, tuple(entry.entry_id for entry in covered), call=call)
 
     def planned_covered_entries(self, conversation_context: ConversationContext) -> tuple:
         """Return the configured prefix before invoking the summary model."""
@@ -81,7 +84,7 @@ class _ConversationCompaction:
         )
 
     async def compact_prefix(
-        self, conversation_context: ConversationContext, covered_entry_ids: tuple[str, ...]
+        self, conversation_context: ConversationContext, covered_entry_ids: tuple[str, ...], *, call: ModelCall
     ) -> ConversationCompaction:
         """Summarize one validated prefix without consuming any later entries."""
         snapshot = conversation_context.read()
@@ -92,6 +95,7 @@ class _ConversationCompaction:
             raise ValueError("压缩范围不能为空")
         recent = "\n".join(f"[{entry.timestamp:%Y-%m-%d}]{entry.source}: {entry.content.text}" for entry in covered)
         summary = await self._llm.generate_response(
+            call=call,
             forget_conversation_days=self._config.forget_conversation_days,
             current_date=datetime.now().strftime("%Y-%m-%d"),
             current_summary=snapshot.summary.text,

@@ -61,7 +61,7 @@ class ProactiveSpeechHandler:
             )
             topic = self._event_topic(event)
             facts = [f"{event.title}：{event.description}"]
-        invocation = handling_invocation(request, plans.context)
+        invocation = handling_invocation(request, plans.context, allow_client=True)
         memory = self._skills.memory
         scope = (
             memory.round(invocation, request.request_id, kind="proactive", occurred_at=request.interaction.now)
@@ -126,6 +126,7 @@ class ProactiveSpeechHandler:
         async with aclosing(
             self._skills.reply.generate(
                 invocation.character_id,
+                call=invocation.model_call,
                 scene="chat",
                 proactive=True,
                 user_context=user_context,

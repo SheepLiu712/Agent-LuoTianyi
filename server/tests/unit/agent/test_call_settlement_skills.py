@@ -31,6 +31,7 @@ from src.domain.call import (
     CallReplyStatus,
     CallTerminalFacts,
 )
+from src.domain.model_call import ModelCall
 
 
 def _snapshot(*, turns=(), progress=0):
@@ -43,7 +44,7 @@ def _snapshot(*, turns=(), progress=0):
 
 
 def _invocation():
-    return SkillInvocation("luotianyi", "user", "call", d.CancellationToken())
+    return SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken())
 
 
 @pytest.mark.asyncio
@@ -57,7 +58,7 @@ async def test_call_summary_empty_retry_fallback_and_length_limit():
         def __init__(self):
             self.calls = 0
 
-        async def generate_response(self, **kwargs):
+        async def generate_response(self, *, call, **kwargs):
             self.calls += 1
             return "x" * 201 if self.calls == 1 else ""
 
@@ -88,7 +89,7 @@ async def test_call_summary_combines_working_prefix_and_tail_without_mutating_co
         def __init__(self):
             self.inputs = []
 
-        async def generate_response(self, **kwargs):
+        async def generate_response(self, *, call, **kwargs):
             self.inputs.append(kwargs)
             return "updated complete call summary"
 
@@ -180,7 +181,7 @@ async def test_call_maintenance_without_repository_does_not_reuse_proposals_acro
 @pytest.mark.asyncio
 async def test_summary_deduplicates_merged_confirmed_replies_and_formal_entries():
     class Model:
-        async def generate_response(self, **kwargs):
+        async def generate_response(self, *, call, **kwargs):
             self.lines = kwargs["completed_turns"]
             return "概要"
 

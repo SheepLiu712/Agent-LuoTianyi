@@ -792,6 +792,7 @@ class ChatStage:
             if token.is_cancelled:
                 continue
             context = d.ExecutionContext(
+                chat_request=True,
                 execution_id=str(uuid4()),
                 interaction_id=self.interaction_id,
                 current_interaction_revision=self._revision,
@@ -1101,6 +1102,7 @@ class ChatStage:
         ):
             return report, "interaction ending handler failed"
         execution = d.ExecutionContext(
+            chat_request=True,
             execution_id=str(uuid4()),
             interaction_id=self.interaction_id,
             current_interaction_revision=self._revision,

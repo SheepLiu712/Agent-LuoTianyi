@@ -43,6 +43,7 @@ from src.domain.call import (
     CallTerminalFacts,
 )
 from src.domain.call.contracts import CallMaintenanceSnapshot
+from src.domain.model_call import ModelCall
 from src.infrastructure.persistence.call_maintenance import SqlCallMaintenanceBatchRepository
 from src.infrastructure.persistence.call_sessions import CallSessionRecord, SettlementStatus
 from src.infrastructure.persistence.call_sessions.sql_repository import SqlCallSessionRepository
@@ -157,6 +158,7 @@ async def context_with_turns(seed_count=0, count=32):
 
 async def threshold(setup, context, turns):
     execution = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="maintenance",
         interaction_id="call",
         current_interaction_revision=0,
@@ -187,6 +189,7 @@ async def test_final_summary_keeps_accepted_input_missing_from_context_after_end
     turns += (CallFinalTurn(2, "accepted but context append failed", CallReplyStatus.NOT_STARTED, None),)
     snapshot = final_snapshot(setup, turns)
     execution = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="ending",
         interaction_id="call",
         current_interaction_revision=0,
@@ -218,7 +221,7 @@ async def test_threshold_compacts_ephemeral_only_and_ending_maintains_tail(setup
     assert "private reply 2\n" not in setup.memory.dialogues[0]
     assert "private user 2\n" in setup.memory.dialogues[0]
     result = await setup.call_skill.maintain_ending(
-        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns, expected_progress),
     )
@@ -249,7 +252,7 @@ async def test_threshold_report_keeps_profile_update_after_batch_completion_retr
 
     monkeypatch.setattr(setup.batches, "mark_completed", fail_once)
     report = await setup.skill.maintain(
-        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
         request=MaintenanceRequest(
             reason=d.MaintenanceReason.COMPACTION_THRESHOLD,
             context=context,
@@ -280,7 +283,7 @@ async def test_failed_threshold_is_frozen_and_recovered_before_new_ending_tail(s
     setup.call_skill = _CallMaintenance(setup.memory, setup.batches)
     turns += (CallFinalTurn(33, "new user tail", CallReplyStatus.NOT_STARTED, None),)
     result = await setup.call_skill.maintain_ending(
-        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns),
     )
@@ -324,7 +327,7 @@ async def test_merged_batch_is_not_split_and_frozen_retry_keeps_one_shared_reply
     assert setup.memory.commits[0] == setup.memory.commits[2]
     assert len(setup.memory.dialogues) == 1
     result = await setup.call_skill.maintain_ending(
-        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns, 15),
     )
@@ -359,7 +362,7 @@ async def test_partial_turn_compaction_keeps_both_halves_and_finally_maintains_t
         },
         SummaryService(model),
     )
-    invocation = SkillInvocation("luotianyi", "user", "call", d.CancellationToken())
+    invocation = SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken())
     maintenance = CallMaintenanceSnapshot(setup.record.call_id, turns)
 
     await setup.call_skill.maintain_window(invocation, context, maintenance, compaction=compaction)
@@ -404,7 +407,7 @@ async def test_real_compaction_failure_keeps_progress_and_every_unmaintained_ent
         },
         SummaryService(FailingSummaryModel()),
     )
-    invocation = SkillInvocation("luotianyi", "user", "call", d.CancellationToken())
+    invocation = SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken())
     before = context.conversation.read_working()
 
     with pytest.raises(RuntimeError, match="summary unavailable"):
@@ -491,7 +494,7 @@ async def test_factory_seed_is_answer_context_only_after_compaction_and_ending(s
             CallFinalTurn(2, "new call two", CallReplyStatus.NOT_STARTED, None),
         )
         result = await setup.call_skill.maintain_ending(
-            SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+            SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
             context,
             final_snapshot(setup, turns),
         )
@@ -515,7 +518,7 @@ async def test_factory_seed_is_answer_context_only_after_compaction_and_ending(s
 @pytest.mark.asyncio
 async def test_unified_call_maintenance_reports_skipped_and_processed_scope(setup):
     context, turns = await context_with_turns(count=1)
-    invocation = SkillInvocation("luotianyi", "user", "call", d.CancellationToken())
+    invocation = SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken())
     skipped = await setup.skill.maintain(
         invocation,
         request=MaintenanceRequest(
@@ -560,7 +563,7 @@ async def test_empty_call_proposal_preserves_profile_and_advances_progress(setup
     await threshold(setup, context, turns)
     assert context.conversation.read_working().summary.text == "private working summary"
     result = await setup.call_skill.maintain_ending(
-        SkillInvocation("luotianyi", "user", "call", d.CancellationToken()),
+        SkillInvocation("luotianyi", ModelCall.task("user"), "call", d.CancellationToken()),
         context,
         final_snapshot(setup, turns, 17),
     )

@@ -20,6 +20,7 @@ from src.agent.skills.cognitive.singing_planner import SingingPlanner
 from src.agent.skills.contracts import SingingCatalogEntry, SkillInvocation, VerifiedSingingSegment
 from src.agent.skills.expression.singing import EmptySongAudioError
 from src.domain.agent import CancellationToken
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm import interface as llm_api
 from src.infrastructure.models.llm import module as llm_module
 from src.infrastructure.models.llm.module import LLMModule
@@ -144,7 +145,7 @@ async def test_flash_scores_real_planner_resolution_and_preserves_response(respo
         llm_service=SimpleNamespace(register_llm_module=lambda *args: module),
         singing=Library(),
     )
-    invocation = SkillInvocation("luotianyi", None, "probe", CancellationToken())
+    invocation = SkillInvocation("luotianyi", ModelCall.task(), "probe", CancellationToken())
     row = {
         "input": {"message": "唱一首", "history": "", "memory_hits": []},
         "expected": {"kind": "sing", "acceptable_song_ids": ["a", "b"]},
