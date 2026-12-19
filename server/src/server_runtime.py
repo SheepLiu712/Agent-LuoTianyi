@@ -8,7 +8,6 @@ from typing import Final
 from src.adapter.websocket.call_v1 import CallCapabilityStatus, CallWebSocketAdapter, parse_call_transport_enabled
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.adapter.websocket.chat.client_model_executor import ClientLLMExecutor
-from src.agent.preference_review import Reviewer
 from src.agent_runtime import AgentRuntime
 from src.agent_runtime.agent_runtime import clear_agent_runtime
 from src.application.host_context import ServerHostContext
@@ -22,7 +21,6 @@ from src.infrastructure.config.memory_cutover import require_chat_memory
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver, PermanentMediaStore, create_media_resolver
 from src.infrastructure.media.legacy_image import LegacyImageReader
-from src.infrastructure.models.preference_model import PreferenceModel
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
 from src.infrastructure.models.service import LLMService
 from src.infrastructure.observability import CallMetrics, ObservabilityService, set_observability_service
@@ -268,13 +266,11 @@ class ServerRuntime:
                 call_sessions=database_manager.call_sessions,
                 call_maintenance_batches=database_manager.call_maintenance_batches,
             )
-            narrative = agent_runtime.skills.reply.narratives().get("luotianyi")
-            if narrative:
-                persona = narrative.persona + "\n" + narrative.speaking_style
-                name = config.get("preference_model", "qwen3.8-flash")
+            reviewer = agent_runtime.build_preference_reviewer(config.get("preference_model", "qwen3.8-flash"))
+            if reviewer:
                 runtime.preferences = PreferencesService(
                     PreferenceStore(database_manager.open_sql_session),
-                    Reviewer(PreferenceModel(llm_service.llm_interfaces.get(name)), persona),
+                    reviewer,
                     runtime.stage_manager.refresh_preferences,
                 )
             transfer_repository = UserDataRepository(database_manager.open_sql_session)
