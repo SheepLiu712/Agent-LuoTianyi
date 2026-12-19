@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from src.agent.processing.reply_delivery import render_conversation_history
-from src.domain.preferences import GUIDANCE
+from src.domain.preferences import GUIDANCE, address_instruction
 from src.infrastructure.models.llm.prompts import PromptTemplate
 
 
@@ -28,6 +28,7 @@ class CallSessionPrompt:
             character_name=narrative.name,
             character_persona=narrative.persona,
             speaking_style=narrative.speaking_style,
+            address_instruction=address_instruction(user.preferences.address),
             user_profile=user.profile.description,
             user_preferences=dict(asdict(user.preferences), 说明=GUIDANCE),
             conversation_history=render_conversation_history(context.conversation.read()),
