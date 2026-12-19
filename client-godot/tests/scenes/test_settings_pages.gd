@@ -88,6 +88,7 @@ func _run_all() -> void:
 			await _check_page(filename)
 			count += 1
 	_eq(count, 12, "independent settings child scenes")
+	await _check_preference_read()
 	await _check_preferences()
 	await _check_window()
 	print("INFO settings: %d independent child scenes and settings_window entered tree" % count)
@@ -270,6 +271,44 @@ func _check_avatar_editor(window: SettingsWindow) -> void:
 	sync.stop()
 	sync.free()
 	logger.finish()
+
+
+func _check_preference_read() -> void:
+	var listener := TCPServer.new()
+	_eq(listener.listen(0, "127.0.0.1"), OK, "preferences loopback listener")
+	var request := preload("res://src/network/json_request.gd").new(3.0, 10000, null)
+	var controller := preload("res://src/session/preferences_controller.gd").new(request, null)
+	var window := WINDOW_SCENE.instantiate() as SettingsWindow
+	window.setup(controller, null, null, Callable(), null, "", "", _store)
+	window.set_personalization_context({"preferences": _preferences})
+	root.add_child(window)
+	var url := "http://127.0.0.1:%d" % listener.get_local_port()
+	controller.start_async({"server": url, "username": "test", "message_token": "fixture"})
+	var peer: StreamPeerTCP
+	var received := ""
+	var deadline := Time.get_ticks_msec() + 4000
+	while Time.get_ticks_msec() < deadline and controller.get_state().phase == controller.Phase.LOADING:
+		await process_frame
+		if peer == null and listener.is_connection_available():
+			peer = listener.take_connection()
+		if peer == null:
+			continue
+		peer.poll()
+		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED or peer.get_available_bytes() <= 0:
+			continue
+		received += peer.get_utf8_string(peer.get_available_bytes())
+		if received.ends_with("}"):
+			var body := '{"revision":"1","effective":{"address":"小林"}}'.to_utf8_buffer()
+			var header := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+			peer.put_data((header % body.size()).to_utf8_buffer() + body)
+	_check(received.begins_with("POST /preference/v2/get "), "settings sends preference request")
+	var page := window.get_node("%PreferencesPage")
+	var address: LineEdit = page.get_node("Column/address/Box/Row/Input")
+	_eq(address.text, "小林", "settings shows saved address")
+	_check(address.editable, "loaded preferences are editable")
+	listener.stop()
+	window.queue_free()
+	await _frames(2)
 
 
 func _check_preferences() -> void:
