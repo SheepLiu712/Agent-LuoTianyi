@@ -5,11 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
+from support.users import seed_authenticated_user
 
 from src.agent.skills.expression._dynamic_operations import DynamicOperations
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import create_media_resolver
 from src.infrastructure.persistence.database.database_service import DatabaseManager
-from src.infrastructure.persistence.database.sql_database import InviteCode
+from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.web.http import UserInterface
 from src.web.http.types import (
     DynamicCommentCreateRequest,
@@ -21,7 +24,7 @@ from src.web.http.types import (
 )
 
 
-def test_dynamic_operations_accept_nested_module_config_and_degrade_on_invalid_llm():
+def test_dynamic_operations_accept_nested_module_config_and_fail_on_invalid_llm():
     registered = []
 
     class FakeLLMService:
@@ -29,7 +32,7 @@ def test_dynamic_operations_accept_nested_module_config_and_degrade_on_invalid_l
 
         def register_llm_module(self, name, config):
             registered.append((name, config))
-            if name == "dynamic_composer":
+            if name == "skill.dynamic.generate":
                 return SimpleNamespace(module_name=name)
             raise ValueError("reply llm unavailable")
 
@@ -50,16 +53,17 @@ def test_dynamic_operations_accept_nested_module_config_and_degrade_on_invalid_l
         }
     )
 
-    capability.create_llm_module(FakeLLMService())
+    with pytest.raises(ValueError, match="reply llm unavailable"):
+        capability.create_llm_module(FakeLLMService())
 
     assert registered[0] == (
-        "dynamic_composer",
+        "skill.dynamic.generate",
         {
             "llm": {"name": "qwen3.5-plus"},
             "prompt_name": "dynamic_post_prompt",
         },
     )
-    assert registered[1][0] == "dynamic_reply"
+    assert registered[1][0] == "skill.dynamic.generate_reply"
 
     bad_capability = DynamicOperations(
         {
@@ -78,8 +82,8 @@ def test_dynamic_operations_accept_nested_module_config_and_degrade_on_invalid_l
         def register_llm_module(self, name, config):
             raise ValueError("LLM接口未找到")
 
-    bad_capability.create_llm_module(RejectingLLMService())
-    assert bad_capability._dynamic_composer is None
+    with pytest.raises(ValueError, match="LLM接口未找到"):
+        bad_capability.create_llm_module(RejectingLLMService())
 
 
 @pytest.fixture(scope="function")
@@ -95,26 +99,9 @@ def db_manager(tmp_path):
     del os.environ["JWT_SECRET"]
 
 
-def _add_invite_code(db_manager: DatabaseManager, code: str) -> None:
-    session = db_manager.open_sql_session()
-    session.add(InviteCode(code=code, is_used=False))
-    session.commit()
-    session.close()
-
-
-def _register_and_login(db_manager: DatabaseManager, username: str, invite_code: str) -> dict:
-    ok, message = db_manager.credential_service.register_user(username, "password123", invite_code)
-    assert ok is True, message
-    result = db_manager.credential_service.authenticate_password_login(username, "password123")
-    assert result is not None
-    return result
-
-
 def test_dynamic_visibility_and_comment_isolation(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE1")
-    _add_invite_code(db_manager, "INVITE2")
-    user1 = _register_and_login(db_manager, "user1", "INVITE1")
-    user2 = _register_and_login(db_manager, "user2", "INVITE2")
+    user1 = seed_authenticated_user(db_manager, "user1")
+    user2 = seed_authenticated_user(db_manager, "user2")
 
     ok, _, private_dynamic = db_manager.dynamic_store.create_dynamic(
         author_type="user",
@@ -175,8 +162,7 @@ def test_dynamic_visibility_and_comment_isolation(db_manager: DatabaseManager):
 
 
 def test_dynamic_unread_status_and_mark_read(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE3")
-    user = _register_and_login(db_manager, "reader", "INVITE3")
+    user = seed_authenticated_user(db_manager, "reader")
     user_id = user["user_uuid"]
 
     initial = db_manager.dynamic_store.get_dynamic_unread_status(user_id)
@@ -224,8 +210,7 @@ def test_dynamic_unread_status_and_mark_read(db_manager: DatabaseManager):
 
 
 def test_system_dynamic_skips_memory_and_reply_and_disallows_comments(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_SYSTEM")
-    auth = _register_and_login(db_manager, "systemuser", "INVITE_SYSTEM")
+    auth = seed_authenticated_user(db_manager, "systemuser")
 
     from src.application.admin.system_dynamic_publisher import publish_system_dynamic
 
@@ -291,8 +276,7 @@ def test_admin_create_system_dynamic_endpoint(db_manager: DatabaseManager, monke
 
 
 def test_admin_dynamic_time_filters(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_TIME")
-    auth = _register_and_login(db_manager, "timeuser", "INVITE_TIME")
+    auth = seed_authenticated_user(db_manager, "timeuser")
 
     ok, _, dynamic = db_manager.dynamic_store.create_dynamic(
         author_type="user",
@@ -350,8 +334,7 @@ def test_admin_dynamic_time_filters(db_manager: DatabaseManager):
 
 
 def test_admin_dynamic_list_includes_comment_count(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_COUNT")
-    auth = _register_and_login(db_manager, "countuser", "INVITE_COUNT")
+    auth = seed_authenticated_user(db_manager, "countuser")
 
     ok, _, dynamic = db_manager.dynamic_store.create_dynamic(
         author_type="user",
@@ -391,8 +374,7 @@ def test_admin_dynamic_list_includes_comment_count(db_manager: DatabaseManager):
 
 
 def test_admin_dynamic_list_filters_diary_source_type(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_DIARY_FILTER")
-    auth = _register_and_login(db_manager, "diaryfilteruser", "INVITE_DIARY_FILTER")
+    auth = seed_authenticated_user(db_manager, "diaryfilteruser")
 
     ok, _, diary = db_manager.dynamic_store.create_dynamic(
         author_type="agent",
@@ -427,8 +409,7 @@ def test_admin_dynamic_list_filters_diary_source_type(db_manager: DatabaseManage
 
 
 def test_user_interface_dynamic_flow(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE4")
-    auth = _register_and_login(db_manager, "uiuser", "INVITE4")
+    auth = seed_authenticated_user(db_manager, "uiuser")
     ui = UserInterface(db_manager, create_media_resolver())
     runtime = SimpleNamespace(database_manager=db_manager)
 
@@ -500,8 +481,7 @@ def test_user_interface_dynamic_flow(db_manager: DatabaseManager):
 
 
 def test_user_interface_dynamic_rejects_bad_token(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_BAD_TOKEN")
-    _register_and_login(db_manager, "badtokenuser", "INVITE_BAD_TOKEN")
+    seed_authenticated_user(db_manager, "badtokenuser")
     ui = UserInterface(db_manager, create_media_resolver())
     runtime = SimpleNamespace(database_manager=db_manager)
 
@@ -520,11 +500,9 @@ def test_user_interface_dynamic_rejects_bad_token(db_manager: DatabaseManager):
 
 
 def test_dynamic_pending_reply_items_include_thread_comments(db_manager: DatabaseManager):
-    _add_invite_code(db_manager, "INVITE_THREAD")
-    auth = _register_and_login(db_manager, "threaduser", "INVITE_THREAD")
+    auth = seed_authenticated_user(db_manager, "threaduser")
 
-    db_manager.conversation_service.save_user_preferences(auth["user_uuid"], {"relationship": "朋友"})
-    db_manager.conversation_service.update_user_description(auth["user_uuid"], "用户最近在记录自己的日常状态。")
+    # 公开动态不读取私人约定。
     ok, _, created = db_manager.dynamic_store.create_dynamic(
         author_type="user",
         author_id=auth["user_uuid"],
@@ -556,8 +534,8 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_posts = db_manager.dynamic_store.list_pending_dynamic_posts_for_reply()
     post_item = next(item for item in pending_posts if item["id"] == dynamic_id)
-    assert post_item["user_description"] == "用户最近在记录自己的日常状态。"
-    assert post_item["preferences"] == {"relationship": "朋友"}
+    assert "user_description" not in post_item
+    assert post_item["preferences"] == {}
     assert [item["content"] for item in post_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
         "嗯，而且我想起了以前去海边的事。",
@@ -565,6 +543,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
 
     pending_comments = db_manager.dynamic_store.list_pending_dynamic_comments_for_reply()
     comment_item = next(item for item in pending_comments if item["id"] == user_comment["id"])
+    assert "user_description" not in comment_item
     assert comment_item["dynamic"]["content"] == "今天路过海边，风很大。"
     assert [item["content"] for item in comment_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
@@ -586,8 +565,7 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         "author_type": "user",
         "author_name": "Dpon",
         "username": "Dpon",
-        "user_description": "用户喜欢散步。",
-        "preferences": {"relationship": "朋友"},
+        "preferences": {},
         "content": "今天去了海边。",
         "thread_comments": [
             {
@@ -605,7 +583,11 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         ],
     }
 
-    reply = asyncio.run(dynamic_operations.replier.generate_reply_for_post(item, character_name="洛天依"))
+    reply = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_post(
+            item, call=ModelCall.task(), character_name="洛天依", user_description="用户喜欢散步。"
+        )
+    )
 
     assert "海边的风" in reply
     assert "海边听起来很舒服" in captured["message_list"]
@@ -654,7 +636,11 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
         ],
     }
 
-    decision = asyncio.run(dynamic_operations.replier.generate_reply_for_comment(item, character_name="洛天依"))
+    decision = asyncio.run(
+        dynamic_operations.replier.generate_reply_for_comment(
+            item, call=ModelCall.task(), character_name="洛天依", user_description=""
+        )
+    )
 
     assert decision == {"should_reply": True, "reply": "我看到你的补充啦。"}
     message_list = captured["message_list"]
@@ -665,3 +651,51 @@ def test_dynamic_replier_targets_comment_in_sender_labeled_message_list():
     assert "内容：今天去海边散步啦" in message_list
     assert "内容：我也想去看看" in captured["target_message"]
     assert "消息 3" in captured["target_message"]
+
+
+def test_memory_permissions_check_only_requested_formal_nodes(db_manager):
+    dynamics = db_manager.dynamic_store
+    first = seed_authenticated_user(db_manager, "permission-first")["user_uuid"]
+    second = seed_authenticated_user(db_manager, "permission-second")["user_uuid"]
+    ok, _, post = dynamics.create_dynamic(
+        author_type="agent", author_id="luotianyi", visibility="global", content="公开正文"
+    )
+    assert ok
+    identifiers = []
+    for owner in (first, second):
+        ok, _, comment = dynamics.create_dynamic_comment(
+            dynamic_id=post["id"], owner_user_id=owner, author_type="user", author_id=owner, content="私有评论"
+        )
+        assert ok
+        identifiers.append(comment["id"])
+
+    with db_manager.open_sql_session() as db:
+        engine = db.get_bind()
+    queries = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set()) == ("global", {})
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert not any("dynamic_comments" in query for query in queries)
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "allowed", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        db.get(DynamicComment, identifiers[0]).status = "deleted"
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == (
+        "global",
+        {identifiers[0]: "unavailable", identifiers[1]: "access_revoked"},
+    )
+    with db_manager.open_sql_session() as db:
+        root = db.get(DynamicPost, post["id"])
+        root.visibility, root.owner_user_id = "private", second
+        db.commit()
+    assert dynamics.read_memory_permissions(first, "luotianyi", post["id"], set(identifiers)) == ("access_revoked", {})
+    assert dynamics.read_memory_permissions(second, "other", post["id"], set(identifiers)) == ("access_revoked", {})

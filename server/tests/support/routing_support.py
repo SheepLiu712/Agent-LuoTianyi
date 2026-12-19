@@ -1,9 +1,12 @@
 """处理器路由公开契约使用的离线装配和领域样例。"""
+
 from dataclasses import replace
 from datetime import datetime, timezone
 import importlib
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+from unittest.mock import AsyncMock
 
 import pytest_asyncio
 
@@ -96,10 +99,11 @@ async def routed_runtime(monkeypatch, runtime_dependencies):
             return Agent(character_id=character_id, **kwargs)
 
         monkeypatch.setattr(runtime_module, "Agent", assemble)
-        kwargs, store = runtime_dependencies
-        runtime = runtime_module.AgentRuntime(**kwargs)
+        runtime = runtime_module.AgentRuntime(**runtime_dependencies)
         instances.append(runtime)
-        return runtime, store
+        stop = AsyncMock(wraps=runtime.skills.stop)
+        monkeypatch.setattr(runtime.skills, "stop", stop)
+        return runtime, stop
 
     yield build
     for runtime in instances:
@@ -109,27 +113,42 @@ async def routed_runtime(monkeypatch, runtime_dependencies):
 
 def settlement(req, *, emitted=(), consumed=("m2",), **changes):
     values = dict(
-        request_id=req.request_id, trigger_stimulus_id=req.stimulus.stimulus_id,
+        request_id=req.request_id,
+        trigger_stimulus_id=req.stimulus.stimulus_id,
         basis_interaction_revision=req.interaction.interaction_revision,
         request_status=d.HandlingRequestStatus.COMPLETED,
-        considered_pending_stimulus_ids=("m2", "m1"), consumed_pending_stimulus_ids=consumed,
+        considered_pending_stimulus_ids=("m2", "m1"),
+        consumed_pending_stimulus_ids=consumed,
         retained_pending_stimulus_ids=tuple(i for i in ("m2", "m1") if i not in consumed),
-        emitted_plan_ids=emitted, error_code=None, retryable=False,
+        emitted_plan_ids=emitted,
+        error_code=None,
+        retryable=False,
     )
     values.update(changes)
     return d.HandlingReport(**values)
 
 
 def completed(action, **changes):
-    values = dict(action_id=action.action_id, status=d.ActionExecutionStatus.COMPLETED,
-                  error_code=None, irreversible_effect_committed=False, effect_ref=None)
+    values = dict(
+        action_id=action.action_id,
+        status=d.ActionExecutionStatus.COMPLETED,
+        error_code=None,
+        irreversible_effect_committed=False,
+        effect_ref=None,
+    )
     values.update(changes)
     return d.ActionResult(**values)
 
 
 def full_output(action_id="a2", **changes):
-    values = dict(interaction_id="i", execution_id="e", action_id=action_id, sequence_no=0,
-                  delivery=d.OutputDelivery.CONVERSATION, text="输出")
+    values = dict(
+        interaction_id="i",
+        execution_id="e",
+        action_id=action_id,
+        sequence_no=0,
+        delivery=d.OutputDelivery.CONVERSATION,
+        text="输出",
+    )
     values.update(changes)
     return d.TextFinalOutput(**values)
 
@@ -145,11 +164,13 @@ class Sink:
         self.values.append(value)
         if isinstance(value, d.ActionPlan):
             return d.PlanReceipt(plan_id=value.plan_id, status=d.PlanAcceptanceStatus.ACCEPTED)
-        return d.OutputReceipt(execution_id=value.execution_id, sequence_no=value.sequence_no,
-                               status=d.OutputAcceptanceStatus.ACCEPTED)
+        return d.OutputReceipt(
+            execution_id=value.execution_id, sequence_no=value.sequence_no, status=d.OutputAcceptanceStatus.ACCEPTED
+        )
 
 
 def output():
     """只提供内容，由 Agent 分配身份和序号。"""
     from src.agent.processing.output_drafts import TextFinalDraft
+
     return TextFinalDraft(delivery=d.OutputDelivery.CONVERSATION, text="输出")

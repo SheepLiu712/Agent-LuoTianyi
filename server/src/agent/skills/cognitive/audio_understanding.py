@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING, Any
 
 from src.agent.context import AudioUnderstandingStatus
 from src.domain.agent import MediaRef
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import MediaResolver, ResolvedMedia
 
 if TYPE_CHECKING:
-    from src.infrastructure.models.audio.module import AudioModelModule
     from src.infrastructure.models.service import LLMService
 
 
@@ -33,22 +33,17 @@ class AudioUnderstandingSkill:
         self,
         config: dict[str, Any],
         media_resolver: MediaResolver,
-        llm_service: LLMService | None = None,
+        llm_service: LLMService,
         *,
-        audio_module: AudioModelModule | None = None,
         timeout_seconds: float = 20.0,
         retry_delay_seconds: float = 1.0,
     ) -> None:
         if not isinstance(config, dict):
             raise TypeError("audio_understanding config must be a dictionary")
-        if audio_module is None:
-            if llm_service is None:
-                raise RuntimeError("audio understanding requires LLMService or AudioModelModule")
-            audio_module = llm_service.register_audio_model_module(
-                "audio_understanding", config.get("audio_model_module", {})
-            )
         self._media_resolver = media_resolver
-        self._audio_module = audio_module
+        self._audio_module = llm_service.register_audio_model_module(
+            "skill.audio_understanding.describe", config.get("audio_model_module", {})
+        )
         self._timeout_seconds = timeout_seconds
         self._retry_delay_seconds = retry_delay_seconds
 
@@ -57,8 +52,11 @@ class AudioUnderstandingSkill:
         media_ref: MediaRef,
         *,
         owner_user_id: str,
+        call: ModelCall,
     ) -> tuple[ResolvedMedia, AudioUnderstandingStatus, AudioUnderstandingResult]:
         """解析一次媒体；模型失败两次后返回成功降级结果。"""
+        if call.user_id != owner_user_id:
+            raise ValueError("媒体归属与调用身份不一致")
         media = await asyncio.to_thread(
             self._media_resolver.resolve,
             media_ref,
@@ -70,7 +68,7 @@ class AudioUnderstandingSkill:
         for attempt in range(2):
             try:
                 response = await asyncio.wait_for(
-                    self._audio_module.generate_response(audio_base64=data_uri),
+                    self._audio_module.generate_response(call=call, audio_base64=data_uri),
                     timeout=self._timeout_seconds,
                 )
                 return media, AudioUnderstandingStatus.UNDERSTOOD, self._parse(response)

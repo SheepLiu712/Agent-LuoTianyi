@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "named-song",
+      "legacy_name": "指定歌曲",
+      "input": {
+        "message": "请唱一首《普通DISCO》",
+        "history": ""
+      },
+      "expected": 0
+    },
+    {
+      "id": "emotion-request",
+      "legacy_name": "指定情感",
+      "input": {
+        "message": "给我唱一首开心的歌吧",
+        "history": ""
+      },
+      "expected": 0
+    },
+    {
+      "id": "random-request",
+      "legacy_name": "随机点歌",
+      "input": {
+        "message": "随便唱首歌给我听",
+        "history": ""
+      },
+      "expected": 0
+    },
+    {
+      "id": "discuss-song",
+      "legacy_name": "讨论歌曲",
+      "input": {
+        "message": "这首歌的编曲挺有意思，我们聊聊它",
+        "history": ""
+      },
+      "expected": 1
+    },
+    {
+      "id": "ability-named",
+      "legacy_name": "能力询问",
+      "input": {
+        "message": "你会唱《普通DISCO》吗？",
+        "history": ""
+      },
+      "expected": 2
+    },
+    {
+      "id": "refuse-singing",
+      "legacy_name": "明确拒绝",
+      "input": {
+        "message": "今天不要唱歌了，陪我聊会天",
+        "history": ""
+      },
+      "expected": 1
+    },
+    {
+      "id": "historical-request",
+      "legacy_name": "历史点歌",
+      "input": {
+        "message": "我们来讨论明天的答辩",
+        "history": "用户：唱首歌。天依：刚才已经唱完了。"
+      },
+      "expected": 1
+    },
+    {
+      "id": "historical-cancellation",
+      "legacy_name": "历史取消",
+      "input": {
+        "message": "不用唱了",
+        "history": "用户：唱一首开心的歌。天依：好。"
+      },
+      "expected": 1
+    },
+    {
+      "id": "anaphoric-request",
+      "legacy_name": "指代请求",
+      "input": {
+        "message": "那就唱这首吧",
+        "history": "用户：你知道普通DISCO吗？天依：知道。"
+      },
+      "expected": 0
+    },
+    {
+      "id": "quoted-request",
+      "legacy_name": "引用他人",
+      "input": {
+        "message": "朋友昨天对你说‘唱首歌’，那时你怎么回答的？",
+        "history": ""
+      },
+      "expected": 1
+    },
+    {
+      "id": "mixed-ability-and-request",
+      "input": {
+        "message": "你会唱哪些歌？挑一首唱给我听吧。",
+        "history": ""
+      },
+      "expected": 3
+    },
+    {
+      "id": "same-batch-cancel",
+      "input": {
+        "message": "请唱一首《普通DISCO》。\n等等，还是别唱了，聊聊就好。",
+        "history": ""
+      },
+      "expected": 1
+    },
+    {
+      "id": "can-you-sing-it-for-me",
+      "input": {
+        "message": "你能给我唱一下《普通DISCO》吗？",
+        "history": ""
+      },
+      "expected": 0
+    }
+  ]
+}

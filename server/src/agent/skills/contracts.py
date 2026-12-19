@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass
 
 from src.domain.agent import CancellationToken
-from src.domain.memory_context import MemoryHit
+from src.domain.model_call import ModelCall
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,9 +19,13 @@ class SkillInvocation:
     """
 
     character_id: str
-    user_id: str | None
+    model_call: ModelCall
     interaction_id: str
     cancellation: CancellationToken
+
+    @property
+    def user_id(self) -> str | None:
+        return self.model_call.user_id
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -30,8 +34,8 @@ class SkillInvocation:
         ):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} 不能为空")
-        if self.user_id is not None and (not isinstance(self.user_id, str) or not self.user_id.strip()):
-            raise ValueError("user_id 不能为空字符串")
+        if not isinstance(self.model_call, ModelCall):
+            raise TypeError("技能需要显式的模型调用归属")
         if not isinstance(self.cancellation, CancellationToken):
             raise TypeError("cancellation 必须是 CancellationToken")
 
@@ -57,53 +61,145 @@ class CharacterNarrative:
             raise TypeError("角色人设与表达风格必须是字符串")
 
 
-@dataclass(frozen=True)
-class TopicExtraction:
-    """同一次 topic_extract 决策产生的记忆检索 key 与演唱尝试。"""
+def _nonblank(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
-    memory_queries: tuple[str, ...] = ()
-    sing_attempts: tuple[str, ...] = ()
+
+@dataclass(frozen=True, slots=True)
+class SingingCatalogDisplay:
+    title: str
+    description: str
+    emotion_tags: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.title, str) or not isinstance(self.description, str):
+            raise TypeError("歌曲标题和简介必须是字符串")
+        if not isinstance(self.emotion_tags, tuple) or not all(map(_nonblank, self.emotion_tags)):
+            raise ValueError("情感标签必须是非空字符串组成的元组")
+
+
+@dataclass(frozen=True, slots=True)
+class SingingCatalogEntry:
+    song_id: str
+    title: str
+    description: str
+    emotion_tags: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not _nonblank(self.song_id):
+            raise ValueError("song_id 必须是非空字符串")
+        self.display()
+
+    def display(self) -> SingingCatalogDisplay:
+        return SingingCatalogDisplay(self.title, self.description, self.emotion_tags)
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"选歌规划 JSON 字段重复: {key}")
+        result[key] = value
+    return result
+
+
+_DECISION_FIELDS = {
+    "sing": {"song_id"},
+    "request_learning": {"song_name"},
+    "clarify": {"song_name"},
+    "no_match": set(),
+    "no_sing": set(),
+}
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class SingingPlannerDecision:
+    kind: str
+    song_id: str | None
+    song_name: str | None
+
+    def __init__(self, kind: str, **fields: str | None) -> None:
+        if not isinstance(kind, str) or kind not in _DECISION_FIELDS:
+            raise ValueError("未知的选歌规划类型")
+        if fields.keys() != _DECISION_FIELDS[kind]:
+            raise ValueError(f"选歌规划字段非法 kind={kind}")
+        if not (kind == "clarify" and fields["song_name"] is None) and not all(map(_nonblank, fields.values())):
+            raise ValueError(f"选歌规划字段必须是非空字符串 kind={kind}")
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "song_id", fields.get("song_id"))
+        object.__setattr__(self, "song_name", fields.get("song_name"))
+
+    @classmethod
+    def parse(cls, response: str) -> SingingPlannerDecision:
+        value = json.loads(response, object_pairs_hook=_unique_json_object)
+        if not isinstance(value, dict) or "kind" not in value:
+            raise ValueError("选歌规划必须是含 kind 的 JSON 对象")
+        return cls(**value)
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedSingingSegment:
+    song_id: str
+    segment_id: str
+    title: str
+    lyrics: str
+    song_lines: tuple[str, ...] = ()
+
+
+_RESOLUTION_TYPES = {
+    "sing": ("segment",),
+    "request_learning": ("song_name", "already_wished"),
+    "clarify": ("song_name", "candidates"),
+    "no_match": (),
+    "no_sing": (),
+    "singing_unavailable": (),
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SingingResolution:
+    """业务层校验后的单一结果。澄清候选为空时，引导用户补充目标或版本。"""
+
+    kind: str
+    segment: VerifiedSingingSegment | None = None
+    song_name: str | None = None
+    already_wished: bool | None = None
+    candidates: tuple[SingingCatalogEntry, ...] = ()
+
+    def __post_init__(self) -> None:
+        fields = _RESOLUTION_TYPES.get(self.kind)
+        if fields is None:
+            raise ValueError("未知的演唱结果类型")
+        values = {
+            "segment": self.segment,
+            "song_name": self.song_name,
+            "already_wished": self.already_wished,
+            "candidates": self.candidates or None,
+        }
+        if any(value is not None and name not in fields for name, value in values.items()):
+            raise ValueError(f"演唱结果字段非法 kind={self.kind}")
+        if self.kind == "sing" and not isinstance(self.segment, VerifiedSingingSegment):
+            raise ValueError("演唱结果缺少验真的唱段")
+        if self.kind == "request_learning" and (not _nonblank(self.song_name) or type(self.already_wished) is not bool):
+            raise ValueError("学歌结果缺少歌名或愿望清单状态")
+        if self.kind == "clarify" and self.song_name is not None and not _nonblank(self.song_name):
+            raise ValueError("待澄清歌名必须是非空字符串")
+        if not isinstance(self.candidates, tuple) or not all(
+            isinstance(item, SingingCatalogEntry) for item in self.candidates
+        ):
+            raise ValueError("澄清候选必须是已验证目录项的元组")
 
 
 @dataclass(frozen=True)
 class ReplyDraft:
-    """一条已生成的回复草稿；sing 非空表示演唱，否则为说话。"""
+    """一条已生成的文字回复草稿。"""
 
     content: str
     sound_content: str
     tone: str
     expression: str | None
-    sing: tuple[str, str] | None = None
-    lyrics: str = ""
 
 
-@dataclass(frozen=True)
-class ComposedReply:
-    """一次生成的完整回复草稿及其所依据的召回命中。"""
-
-    drafts: tuple[ReplyDraft, ...] = ()
-    memory_hits: tuple[MemoryHit, ...] = ()
-
-
-@dataclass
-class ComposedResponse:
-    """两阶段生成的内部结果；可选临时草稿之后取得正式回复。"""
-
-    provisional: tuple[ReplyDraft, ...] | None = None
-    pending: Callable[[], Awaitable[ComposedReply]] | None = None
-    _settled: ComposedReply | None = field(default=None, init=False, repr=False)
-
-    @property
-    def awaits_formal(self) -> bool:
-        """返回是否还有尚未取得的正式结果。"""
-        return self.pending is not None
-
-    async def formal(self) -> ComposedReply:
-        """取得正式结果；已取得时返回同一结果，不重复生成。"""
-        if self._settled is None:
-            if self.pending is None:
-                self._settled = ComposedReply()
-            else:
-                pending, self.pending = self.pending, None
-                self._settled = await pending()
-        return self._settled
+@dataclass(frozen=True, slots=True)
+class SingingCue:
+    """模型仅指定演唱位置，不能携带资源或行动参数。"""

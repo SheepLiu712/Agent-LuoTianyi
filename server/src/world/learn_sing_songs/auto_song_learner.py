@@ -10,6 +10,7 @@ Songlearner pipeline only:
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import os
@@ -25,6 +26,7 @@ from src.domain.music_type import WishEntry
 from src.infrastructure.media.song_asset_validation import playable_segments
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
+from src.utils.server_paths import resolve_server_path
 
 _SONGLEARNER_PATH_ADDED = False
 
@@ -37,6 +39,8 @@ class SongLearningQueue(Protocol):
     def get_pending(self) -> list[WishEntry]: ...
 
     def mark_learned(self, safe_name: str) -> None: ...
+
+    def mark_abandoned(self, safe_name: str, reason: str = "") -> None: ...
 
     def mark_redirected(self, requested_name: str, redirected_to: str, **kwargs) -> None: ...
 
@@ -100,18 +104,25 @@ class AutoSongLearner:
         self._ensure_directories()
 
         # Songlearner integration
-        self.songlearner_dir = cwd / Path(config.get("songlearner_dir", "src/world/learn_sing_songs/song_learner"))
-        self.songlearner_resource_dir = cwd / Path(config.get("songlearner_resource_dir", "res/song_learner"))
+        self.songlearner_dir = resolve_server_path(
+            config.get("songlearner_dir", "src/world/learn_sing_songs/song_learner")
+        )
+        self.songlearner_resource_dir = resolve_server_path(config.get("songlearner_resource_dir", "res/song_learner"))
+        self.work_dir = resolve_server_path(config.get("work_dir", ".runtime/song_learner"))
+        self.segmentation = None
+        self.prompt_file = resolve_server_path(
+            config.get("prompt_file", "res/agent/prompts/song_segmentation_prompt.json")
+        )
         self.songlearner_available = self._check_songlearner_models()
         if self.songlearner_available:
             self.logger.info("Songlearner 模型已就绪，将使用完整学歌流水线（QQ音乐下载->清洗->MSAF->LLM分段）")
         else:
-            self.logger.error("Songlearner 模型未就绪（需下载 MSST 预训练权重），" "无法执行自动学歌")
+            self.logger.error("Songlearner 模型未就绪（需下载 MSST 预训练权重），无法执行自动学歌")
             raise RuntimeError("Songlearner 模型未就绪，无法执行自动学歌")
 
         # QQ 音乐凭证检测（启动时）
         credential_path = config.get("qq_credential_file", "config/qq_music_credential.json")
-        self._credential_file = self._resolve_path(cwd, credential_path)
+        self._credential_file = resolve_server_path(credential_path)
         self.qq_credential_refresh_before_seconds = max(
             0,
             int(config.get("qq_credential_refresh_before_seconds", 86400)),
@@ -121,7 +132,7 @@ class AutoSongLearner:
         if not self.qq_credential_valid:
             self.logger.warning("QQ 音乐凭证无效或不存在，正在生成登录二维码...")
             self._generate_login_qr()
-            self.logger.warning(f"请用 QQ 扫描二维码完成登录: {self.songlearner_resource_dir / 'qq_login_qr.png'}")
+            self.logger.warning(f"请用 QQ 扫描二维码完成登录: {self._credential_file.parent / 'qq_login_qr.png'}")
 
     # -- directory setup -----------------------------------------------------
 
@@ -203,7 +214,7 @@ class AutoSongLearner:
         if not valid:
             self.logger.warning("QQ 音乐凭证仍然无效，重新生成登录二维码...")
             self._generate_login_qr()
-            self.logger.warning(f"请用 QQ 扫描二维码完成登录: {self.songlearner_resource_dir / 'qq_login_qr.png'}")
+            self.logger.warning(f"请用 QQ 扫描二维码完成登录: {self._credential_file.parent / 'qq_login_qr.png'}")
         return valid
 
     # -- main entry ----------------------------------------------------------
@@ -295,7 +306,7 @@ class AutoSongLearner:
                 audio_path = song_dir / f"{song_name}.cleaned.mp3"
                 if not audio_path.is_file():
                     audio_path = song_dir / f"{song_name}.mp3"
-                if not playable_segments(song_data.get("segments"), audio_path):
+                if not playable_segments(song_data.get("segments"), audio_path, metadata=song_data):
                     continue
                 title = str(song_data.get("title") or "")
             except Exception:
@@ -333,12 +344,13 @@ class AutoSongLearner:
         self.logger.info(f"[Songlearner] 开始学习: {safe_name}")
         env = self._build_songlearner_env()
 
-        try:
-            proc = subprocess.run(
+        def run_audio(name: str, timeout: float) -> subprocess.CompletedProcess:
+            return subprocess.run(
                 [
                     sys.executable,
                     str(runner),
-                    safe_name,
+                    name,
+                    "--defer_segmentation",
                     "--output_dir",
                     str(self.songs_dir),
                     "--resource_root",
@@ -349,14 +361,51 @@ class AutoSongLearner:
                     "--singer_name",
                     self.character_name,
                 ],
-                cwd=str(self.songlearner_dir),
+                cwd=str(self.work_dir),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.SONGELEARNER_TIMEOUT,
+                timeout=timeout,
                 env=env,
             )
+
+        try:
+            self.work_dir.mkdir(parents=True, exist_ok=True)
+            deadline = time.monotonic() + self.SONGELEARNER_TIMEOUT
+            proc = run_audio(safe_name, self.SONGELEARNER_TIMEOUT)
+            marker = proc.stdout.rstrip().rpartition("\n")[2] if not proc.returncode else ""
+            if marker.startswith("[SEGMENT] "):
+                from .song_learner.src.pipeline.make_llm_lrc import generate_llm_lrc
+                from .song_learner.src.pipeline.workflow_status import WorkflowStatus
+
+                actual = marker.removeprefix("[SEGMENT] ")
+                directory = (self.songs_dir / actual).resolve()
+                if directory.parent != self.songs_dir.resolve() or directory.name != actual:
+                    raise ValueError(f"非法学歌目录: {actual}")
+                if self.segmentation is None:
+                    raise RuntimeError("学歌分段模块未注册")
+                try:
+                    generate_llm_lrc(directory, module=self.segmentation, deadline=deadline)
+                    WorkflowStatus(directory).mark_completed("generate_llm_lrc")
+                except asyncio.TimeoutError:
+                    self._record_workflow_failure(safe_name, actual, "SL091 timeout: 学歌分段超时")
+                    return None
+                except Exception as exc:
+                    self.logger.exception("歌词分段失败: %s", actual)
+                    self._record_workflow_failure(safe_name, actual, f"SL070 generate_llm_lrc: {exc}")
+                    return None
+
+                # 以下载后的实际歌名从断点继续，不重复下载或推理。
+                first_stdout = proc.stdout
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._record_workflow_failure(safe_name, actual, "SL091 timeout: 学歌流程超时")
+                    return None
+                proc = run_audio(actual, remaining)
+                if proc.stdout.rstrip().rpartition("\n")[2].startswith("[SEGMENT] "):
+                    raise RuntimeError("学歌分段断点未生效")
+                proc.stdout = first_stdout + proc.stdout
         except subprocess.TimeoutExpired:
             self._handle_failure(safe_name, "SL091 timeout: Songlearner 流水线执行超时（>20分钟）")
             return None
@@ -368,18 +417,15 @@ class AutoSongLearner:
                 f"[Songlearner] 流水线返回非零退出码 {proc.returncode}\n"
                 f"stderr: {proc.stderr[-500:] if proc.stderr else ''}"
             )
-            if redirected_name and get_unified_song_name(redirected_name) != get_unified_song_name(safe_name):
-                self.wishlist.mark_redirected(
-                    safe_name,
-                    redirected_name,
-                    redirected_status="awaiting_audio",
-                    reason=failure_reason,
-                )
-                redirected_status = self._handle_failure(redirected_name, failure_reason, create_if_missing=True)
-                self.wishlist.update_redirect_status(safe_name, redirected_status, failure_reason)
-            else:
-                self._handle_failure(safe_name, failure_reason)
+            self._record_workflow_failure(safe_name, redirected_name, failure_reason)
             return None
+
+        for line in proc.stdout.splitlines():
+            if line.startswith("[SONGLEARNER_STOP] "):
+                reason = line.removeprefix("[SONGLEARNER_STOP] ")
+                self.wishlist.mark_abandoned(safe_name, reason)
+                self.logger.info(f"Stopped learning {safe_name}: {reason}")
+                return None
 
         # Locate the final output directory under the music library.
         learned_name = self._parse_songlearner_result(proc.stdout) or safe_name
@@ -405,11 +451,24 @@ class AutoSongLearner:
 
         return self._finalize_song(safe_name, learned_name, sl_output)
 
+    def _record_workflow_failure(self, safe_name: str, redirected_name: str, failure_reason: str) -> None:
+        if redirected_name and get_unified_song_name(redirected_name) != get_unified_song_name(safe_name):
+            self.wishlist.mark_redirected(
+                safe_name,
+                redirected_name,
+                redirected_status="awaiting_audio",
+                reason=failure_reason,
+            )
+            redirected_status = self._handle_failure(redirected_name, failure_reason, create_if_missing=True)
+            self.wishlist.update_redirect_status(safe_name, redirected_status, failure_reason)
+        else:
+            self._handle_failure(safe_name, failure_reason)
+
     def _format_songlearner_failure(self, proc: subprocess.CompletedProcess) -> str:
         stderr = proc.stderr or ""
         parsed = self._parse_songlearner_error(stderr)
         if parsed:
-            return f"{parsed['code']} {parsed['step']}: {parsed['message']} " f"(exit_code={parsed['exit_code']})"
+            return f"{parsed['code']} {parsed['step']}: {parsed['message']} (exit_code={parsed['exit_code']})"
 
         stderr_tail = self._last_nonempty_line(stderr) or "无 stderr"
         return f"SL099 unexpected: Songlearner 流水线执行失败，退出码 {proc.returncode}: {stderr_tail}"
@@ -460,9 +519,7 @@ class AutoSongLearner:
         if existing_pythonpath:
             pythonpath_parts.append(existing_pythonpath)
         return {
-            **os.environ,
-            "QWEN_API_KEY": os.environ.get("QWEN_API_KEY", ""),
-            "SILICONFLOW_API_KEY": os.environ.get("SILICONFLOW_API_KEY", ""),
+            **{key: value for key, value in os.environ.items() if key != "QWEN_API_KEY"},
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONPATH": os.pathsep.join(pythonpath_parts),
@@ -510,7 +567,7 @@ class AutoSongLearner:
                 f"SL093 finalize: 关键文件缺失: audio={has_audio}, json={has_json}, lyrics={has_lyrics}",
             )
             return None
-        if not playable_segments(data.get("segments"), cleaned_target):
+        if not playable_segments(data.get("segments"), cleaned_target, metadata=data):
             self._handle_failure(requested_name, "SL094 finalize: 没有可演唱的有效唱段")
             return None
 
@@ -564,8 +621,10 @@ class AutoSongLearner:
             "msst/pretrain/model_bs_roformer_ep_317_sdr_12.9755.ckpt",
             "msst/configs/model_mel_band_roformer_denoise.yaml",
             "msst/pretrain/dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt",
-            "re_segment_prompt.json",
         ]
+        if not self.prompt_file.is_file():
+            self.logger.warning(f"Songlearner Prompt 缺失: {self.prompt_file}")
+            return False
         for rel_path in required_models:
             if not (self.songlearner_resource_dir / rel_path).exists():
                 self.logger.warning(f"Songlearner 模型缺失: {rel_path}")

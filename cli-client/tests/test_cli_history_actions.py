@@ -13,7 +13,7 @@ class Session:
     )
 
     def get_history(self, count, end_index):
-        assert (count, end_index) == (20, -1)
+        assert (count, end_index) == (50, -1)
         return self.initial_history[:2]
 
     def read_events(self, after_seq=0, kind=None):

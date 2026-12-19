@@ -20,7 +20,21 @@ from .event_types import (
     parse_server_message,
 )
 
-WS_CLIENT_CAPABILITIES = ("negative_ack_v1",)
+_CHAT_PLAYBACK = "chat_playback_v1"
+WS_CLIENT_CAPABILITIES = ("negative_ack_v1", _CHAT_PLAYBACK)
+
+
+def _skip_playback(payload: dict, pending: set[str]) -> bool:
+    """CLI 只缓存音频。仅本连接收到音频且成功收齐时确认跳过自动播放。"""
+    message_id = payload.get("uuid")
+    if not isinstance(message_id, str) or not message_id.strip():
+        return False
+    if payload.get("audio"):
+        pending.add(message_id)
+    if payload.get("is_final_package") is not True or message_id not in pending:
+        return False
+    pending.remove(message_id)
+    return payload.get("playback_required") is True and not payload.get("audio_error")
 
 
 def normalize_server_ack(payload: dict) -> dict:
@@ -66,7 +80,8 @@ class WsTransport:
         self._agent_state_listener: Callable[[bool], None] | None = None  # agent状态变化的监听器
         self._client_mode = {"types": []}  # 服务端当前客户端委托类型列表（随连接重置）
         self._system_message_listener: Callable[[str], None] | None = None
-        self._llm_request_listener: Callable[[dict], object] | None = None
+        self._llm_request_listener: Callable[..., object] | None = None
+        self._llm_tasks: dict[str, asyncio.Task] = {}
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -75,6 +90,10 @@ class WsTransport:
         self._ws = None
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
+        self._chat_ready_event = threading.Event()
+        self.history_listener = None
+        self.prepare_message = None
+        self.confirm_message = None
         self._connected_event = threading.Event()
         self._auth_rejected_credentials: tuple[str | None, str | None] | None = None
 
@@ -90,6 +109,7 @@ class WsTransport:
             return
         self._stop_event.clear()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._thread = threading.Thread(target=self._thread_entry, daemon=True)
         self._thread.start()
@@ -98,6 +118,7 @@ class WsTransport:
     def stop(self) -> None:
         self._stop_event.set()
         self._ready_event.clear()
+        self._chat_ready_event.clear()
         self._connected_event.clear()
         self._notify_ack_failure(
             "WebSocket stopped",
@@ -113,8 +134,8 @@ class WsTransport:
                 pass
 
     def wait_until_ready(self, timeout: float) -> bool:
-        """Wait for the existing transport thread to complete WebSocket auth."""
-        return self._ready_event.wait(timeout=max(0.0, timeout))
+        """等待聊天绑定完成及首次摘要检查，鉴权成功本身还不表示可同步。"""
+        return self._chat_ready_event.wait(timeout=max(0.0, timeout))
 
     def is_ready(self) -> bool:
         return self._ready_event.is_set()
@@ -124,7 +145,7 @@ class WsTransport:
         agent_message_listener: Callable[[AgentMessage], None] | None,
         agent_state_listener: Callable[[bool], None] | None,
         system_message_listener: Callable[[str], None] | None = None,
-        llm_request_listener: Callable[[dict], object] | None = None,
+        llm_request_listener: Callable[..., object] | None = None,
     ) -> None:
         with self._lock:
             self._agent_message_listener = agent_message_listener
@@ -290,6 +311,8 @@ class WsTransport:
     ) -> dict:
         event = build_event(event_type, payload=payload, client_msg_id=client_msg_id)
         request_id = event.client_msg_id
+        if self.prepare_message is not None:
+            self.prepare_message(event)
 
         self.start()
         deadline = time.monotonic() + self.READY_TIMEOUT_SECONDS
@@ -359,6 +382,8 @@ class WsTransport:
             with self._lock:
                 if self._ack_waiter is waiter:
                     self._ack_waiter = None
+            if self.confirm_message is not None:
+                self.confirm_message(event, result)
             return result
 
     def _send_event(self, event: WSMessage) -> bool:
@@ -394,12 +419,13 @@ class WsTransport:
                     self._client_mode = {"types": []}
                     self._connected_event.set()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
 
-                    await self._authenticate(ws)
+                    playback_feedback = await self._authenticate(ws)
                     if self._is_auth_rejected():
                         await ws.close()
                         return
-                    recv_task = asyncio.create_task(self._recv_loop(ws))
+                    recv_task = asyncio.create_task(self._recv_loop(ws, playback_feedback))
                     hb_task = asyncio.create_task(self._heartbeat_loop(ws))
                     reconnect_delay = 2
                     done, pending = await asyncio.wait(
@@ -425,11 +451,18 @@ class WsTransport:
                 await asyncio.sleep(reconnect_delay)
                 reconnect_delay = min(reconnect_delay * 2, 30)  # 指数退避，最大30秒
             finally:
+                tasks = tuple(self._llm_tasks.values())
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                self._llm_tasks.clear()
                 self._ws = None
                 self._connected_event.clear()
                 self._ready_event.clear()
+                self._chat_ready_event.clear()
 
-    async def _authenticate(self, ws) -> None:
+    async def _authenticate(self, ws) -> bool:
+        """返回当前连接是否已双向协商播放回执。"""
         # 服务端首次会发 system_ready；如未发也继续鉴权流程
         self.logger.debug("Waiting for WebSocket auth response...")
         try:
@@ -438,12 +471,12 @@ class WsTransport:
             if msg and msg.event_type == WSEventType.AUTH_OK:
                 self._auth_rejected_credentials = None
                 self._ready_event.set()
-                return
+                return False
             if msg and msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
         except Exception as e:
             self.logger.error(f"Error occurred while waiting for auth response: {e}")
             pass
@@ -453,7 +486,7 @@ class WsTransport:
         if not username or not token:
             self.logger.error("WebSocket auth failed: missing username or token")
             self._mark_auth_rejected()
-            return
+            return False
 
         auth_event = build_event(
             WSEventType.USER_AUTH,
@@ -475,26 +508,40 @@ class WsTransport:
                 self.logger.debug("WebSocket auth successful")
                 self._auth_rejected_credentials = None
                 self._ready_event.set()
-                return
+                capabilities = msg.payload.get("capabilities")
+                return isinstance(capabilities, list) and _CHAT_PLAYBACK in capabilities
             if msg.event_type == WSEventType.AUTH_ERROR:
                 self._mark_auth_rejected()
                 self.logger.error(f"WebSocket auth failed: {msg.payload.get('message')}")
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
             if msg.event_type == WSEventType.SERVER_ERROR:
                 self.logger.error(f"WebSocket auth failed: {msg.payload.get('message')}")
                 error_msg = normalize_error_message(msg)
                 self._emit_system_message(f"[{error_msg.code}] {error_msg.message}")
-                return
+                return False
+        return False
 
-    async def _recv_loop(self, ws) -> None:
+    async def _recv_loop(self, ws, playback_feedback: bool) -> None:
+        pending_audio: set[str] = set()
         while not self._stop_event.is_set():
             raw = await ws.recv()
             msg = parse_server_message(raw)
             if not msg:
                 continue
             event_type = msg.event_type
+
+            if event_type in {WSEventType.CHAT_READY, WSEventType.HISTORY_CHANGED, WSEventType.MESSAGE_COMMITTED}:
+                if self.history_listener is not None:
+                    await asyncio.to_thread(self.history_listener, event_type.value, msg.payload)
+                if event_type == WSEventType.CHAT_READY:
+                    self._chat_ready_event.set()
+                continue
+
+            if event_type == WSEventType.MESSAGE_PROCESSING_FAILED:
+                self._emit_system_message(f"消息已保存，角色处理失败：{msg.payload.get('message_uuid', '')}")
+                continue
 
             if event_type == WSEventType.SERVER_ACK:
                 self.logger.debug(f"Received ack for request_id {msg.reply_to}")
@@ -513,13 +560,25 @@ class WsTransport:
             if event_type == WSEventType.AGENT_MESSAGE:
                 agent_msg = normalize_agent_message(msg)
                 self._emit_agent_message(agent_msg)
+                if playback_feedback and _skip_playback(msg.payload, pending_audio):
+                    await ws.send(json.dumps({"type": "playback.skipped", "payload": {"message_id": agent_msg.uuid}}))
                 continue
 
             if event_type == WSEventType.HB_PONG:
                 continue
 
             if event_type == WSEventType.LLM_REQUEST:
-                asyncio.create_task(self._handle_llm_request(ws, msg.payload))
+                request_id = msg.payload.get("request_id")
+                if request_id in self._llm_tasks:
+                    raise ValueError("重复的模型委托请求")
+                task = asyncio.create_task(self._handle_llm_request(ws, msg.payload))
+                self._llm_tasks[request_id] = task
+                continue
+
+            if event_type == WSEventType.LLM_CANCEL:
+                task = self._llm_tasks.get(msg.payload.get("request_id"))
+                if task is not None:
+                    task.cancel()
                 continue
 
             if event_type == WSEventType.AGENT_STATE_CHANGED:
@@ -533,6 +592,7 @@ class WsTransport:
                 if is_auth_rejection:
                     self._mark_auth_rejected()
                     self._ready_event.clear()
+                    self._chat_ready_event.clear()
                 consumed = self._complete_ack_waiter(
                     ok=False,
                     error=f"[{error_msg.code}] {error_msg.message}",
@@ -548,11 +608,32 @@ class WsTransport:
     async def _handle_llm_request(self, ws, payload: dict) -> None:
         if self._llm_request_listener is None:
             return
+        sequence = 0
+
+        async def on_delta(text):
+            nonlocal sequence
+            event = build_event(
+                WSEventType.LLM_RESPONSE,
+                payload={
+                    "request_id": payload.get("request_id"),
+                    "sequence": sequence,
+                    "delta": text,
+                },
+            )
+            await ws.send(json.dumps(event.__dict__(), ensure_ascii=False))
+            sequence += 1
+
         try:
-            result = self._llm_request_listener(payload)
+            result = (
+                self._llm_request_listener(payload, on_delta=on_delta)
+                if payload.get("stream") is True
+                else self._llm_request_listener(payload)
+            )
             if asyncio.iscoroutine(result):
                 result = await result
             if result:
+                if payload.get("stream") is True:
+                    result = {**result, "sequence": sequence, "done": True}
                 event = build_event(WSEventType.LLM_RESPONSE, payload=result)
                 await ws.send(json.dumps(event.__dict__(), ensure_ascii=False))
         except Exception as exc:
@@ -568,6 +649,9 @@ class WsTransport:
                 await ws.send(json.dumps(event.__dict__(), ensure_ascii=False))
             except Exception as response_exc:
                 self.logger.error(f"Failed to send client LLM error response: {response_exc}")
+
+        finally:
+            self._llm_tasks.pop(payload.get("request_id"), None)
 
     async def _heartbeat_loop(self, ws) -> None:
         ping_id = 0

@@ -6,10 +6,12 @@ api-key 直接调用 OpenAI 兼容的 chat/completions 接口，并把结果回�
 """
 
 import asyncio
+import json
 import time
 from typing import Any, Dict, Optional
 
 import requests
+import httpx
 
 from ..utils.logger import get_logger
 
@@ -19,7 +21,7 @@ logger = get_logger("llm_client")
 
 def build_chat_completions_payload(
     *,
-    prompt: str,
+    prompt: str | list[dict[str, str]],
     model: str,
     params: Optional[Dict[str, Any]] = None,
     enable_thinking: bool = False,
@@ -28,7 +30,17 @@ def build_chat_completions_payload(
 ) -> Dict[str, Any]:
     """根据服务端下发的请求构造 chat/completions 请求体。"""
     params = params or {}
-    if image_base64:
+    if isinstance(prompt, list):
+        if image_base64 is not None or not prompt or any(
+            not isinstance(item, dict)
+            or set(item) != {"role", "content"}
+            or item["role"] not in ("system", "user", "assistant")
+            or not isinstance(item["content"], str)
+            for item in prompt
+        ):
+            raise ValueError("无效的多消息模型请求")
+        messages = prompt
+    elif image_base64:
         messages = [
             {
                 "role": "user",
@@ -55,8 +67,8 @@ def build_chat_completions_payload(
     for key, value in params.items():
         if key not in payload:
             payload[key] = value
-    if enable_thinking:
-        payload["enable_thinking"] = True
+    if enable_thinking or isinstance(prompt, list):
+        payload["enable_thinking"] = enable_thinking
     if use_json:
         payload["response_format"] = {"type": "json_object"}
     return payload
@@ -119,8 +131,11 @@ async def call_llm_api_async(
     api_key: str,
     payload: Dict[str, Any],
     timeout: float = 120.0,
+    on_delta=None,
 ) -> Dict[str, Any]:
     """异步包装，避免阻塞 WebSocket 接收循环。"""
+    if payload.get("stream"):
+        return await _stream_llm(url, api_key, payload, timeout, on_delta)
     return await asyncio.to_thread(
         call_llm_api,
         url=url,
@@ -128,3 +143,36 @@ async def call_llm_api_async(
         payload=payload,
         timeout=timeout,
     )
+
+
+async def _stream_llm(url, api_key, payload, timeout, on_delta):
+    started = time.perf_counter()
+    parts, usage, finished = [], None, False
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream("POST", url, headers={"Authorization": f"Bearer {api_key}"}, json=payload) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                if not data:
+                    continue
+                event = json.loads(data)
+                if event.get("error"):
+                    raise RuntimeError("模型流返回错误事件")
+                for choice in event.get("choices", ()):
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        if reason != "stop":
+                            raise RuntimeError(f"模型流未正常完成：{reason}")
+                        finished = True
+                    delta = choice.get("delta", {}).get("content")
+                    if delta:
+                        parts.append(delta)
+                        await on_delta(delta)
+                usage = event.get("usage") or usage
+    if not finished:
+        raise RuntimeError("模型流意外断开")
+    return {"content": "".join(parts), "usage": usage, "response_time_s": time.perf_counter() - started}

@@ -1,0 +1,156 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/log_entry_row.gd" id="1_script"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_row_normal"]
+resource_local_to_scene = true
+bg_color = Color(1, 1, 1, 1)
+border_width_bottom = 1
+border_color = Color(0.941176, 0.956863, 0.968627, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_row_hover"]
+resource_local_to_scene = true
+bg_color = Color(0.952941, 0.976471, 0.992157, 1)
+border_width_bottom = 1
+border_color = Color(0.941176, 0.956863, 0.968627, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_row_open"]
+resource_local_to_scene = true
+bg_color = Color(0.917647, 0.964706, 1, 1)
+border_width_bottom = 1
+border_color = Color(0.941176, 0.956863, 0.968627, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_level_badge"]
+resource_local_to_scene = true
+content_margin_left = 6.0
+content_margin_top = 1.0
+content_margin_right = 6.0
+content_margin_bottom = 1.0
+bg_color = Color(0.890196, 0.952941, 0.988235, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_drawer"]
+resource_local_to_scene = true
+content_margin_left = 240.0
+content_margin_top = 10.0
+content_margin_right = 14.0
+content_margin_bottom = 10.0
+bg_color = Color(0.956863, 0.976471, 0.992157, 1)
+border_width_bottom = 1
+border_color = Color(0.882353, 0.921569, 0.94902, 1)
+
+[node name="LogEntryRow" type="VBoxContainer"]
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 0
+script = ExtResource("1_script")
+
+[node name="RowButton" type="Button" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+mouse_default_cursor_shape = 2
+theme_override_styles/normal = SubResource("StyleBoxFlat_row_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_row_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_row_open")
+
+[node name="Columns" type="HBoxContainer" parent="RowButton"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 14.0
+offset_right = -14.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="TimeLabel" type="Label" parent="RowButton/Columns"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 0)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 12
+
+[node name="LevelCell" type="HBoxContainer" parent="RowButton/Columns"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="LevelBadge" type="PanelContainer" parent="RowButton/Columns/LevelCell"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_level_badge")
+
+[node name="LevelLabel" type="Label" parent="RowButton/Columns/LevelCell/LevelBadge"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.0705882, 0.376471, 0.568627, 1)
+theme_override_font_sizes/font_size = 11
+text = "INFO"
+
+[node name="CategoryLabel" type="Label" parent="RowButton/Columns"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(72, 0)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.121569, 0.2, 0.25098, 1)
+theme_override_font_sizes/font_size = 12
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="ModuleLabel" type="Label" parent="RowButton/Columns"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.121569, 0.2, 0.25098, 1)
+theme_override_font_sizes/font_size = 12
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="EventText" type="RichTextLabel" parent="RowButton/Columns"]
+unique_name_in_owner = true
+clip_contents = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_font_sizes/normal_font_size = 12
+theme_override_font_sizes/mono_font_size = 11
+bbcode_enabled = true
+fit_content = true
+scroll_active = false
+autowrap_mode = 0
+
+[node name="Drawer" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_drawer")
+
+[node name="DetailsGrid" type="GridContainer" parent="Drawer"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 24
+theme_override_constants/v_separation = 3
+columns = 2
+
+[connection signal="pressed" from="RowButton" to="." method="_toggle_expanded"]

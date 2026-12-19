@@ -29,7 +29,7 @@ class Execution:
     ) -> None:
         """绑定门面、完整计划、执行上下文和本次输出接收器。"""
         self.agent: Agent = agent
-        self.plan, self.context, self.sink = plan, context, sink
+        self.plan, self.context, self.sink = plan, replace(context, origin_request_id=plan.origin_request_id), sink
         self.results: list[d.ActionResult] = []
         self.next_sequence = 0
         self.output_started = False
@@ -62,7 +62,13 @@ class Execution:
             if self.context.cancellation.is_cancelled:
                 return self.report(d.ExecutionErrorCode.CANCELLED)
             message_id = action.message_id if isinstance(action, (d.Say, d.Sing)) else None
-            outputs = OutputEmitter(self, action.action_id, message_id=message_id)
+            call_delivery = action.call_delivery if isinstance(action, d.Say) else None
+            outputs = OutputEmitter(
+                self,
+                action.action_id,
+                message_id=message_id,
+                call_delivery=call_delivery,
+            )
             result = None
             try:
                 result = await call_handler(

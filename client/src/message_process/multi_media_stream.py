@@ -35,40 +35,36 @@ def run_audio_player_worker(queue_in: multiprocessing.Queue, queue_out: multipro
     Worker process for audio playback to avoid GIL contention.
     """
     player = AudioPlayerStream()
-    
-    while True:
-        try:
-            task = queue_in.get()
-            if task is None:
-                break
-            
-            cmd = task.get("cmd")
-            if cmd == "append":
-                data = task.get("data")
-                if data:
-                    player.append_buffer(data)
-            
-            elif cmd == "wait_finish":
-                player.wait_until_empty()
-                player.header_parsed = False # Reset for new stream
-                if queue_out:
-                    queue_out.put("finished")
-            elif cmd == "set_volume":
-                gain = float(task.get("gain", 1.0))
-                player.set_volume_gain(gain)
-                    
-        except Exception as e:
-            # print(f"Audio worker error: {e}") 
-            pass
-    
+    logger = get_logger("AudioPlayerWorker")
+    failed = False
+    while (task := queue_in.get()) is not None:
+        cmd = task["cmd"]
+        if cmd == "append" and not failed:
+            try:
+                player.append_buffer(task["data"])
+            except Exception:
+                logger.exception("在线音频写入失败")
+                failed = True
+        elif cmd == "wait_finish":
+            try:
+                completed = player.wait_until_empty() and not failed
+            except Exception:
+                logger.exception("在线音频排空失败")
+                completed = False
+            queue_out.put((task["serial"], completed))
+            failed = False
+        elif cmd == "set_volume":
+            player.set_volume_gain(float(task["gain"]))
     player.close()
+
 
 class MultiMediaStream:
     def __init__(self):
         self.logger = get_logger(__class__.__name__)
         self.model = None
         self.audio_queue_in = multiprocessing.Queue()
-        self.audio_queue_out = multiprocessing.Queue(maxsize=1)
+        self.audio_queue_out = multiprocessing.Queue()
+        self._finish_serial = 0
         self.audio_process = multiprocessing.Process(
             target=run_audio_player_worker, 
             args=(self.audio_queue_in, self.audio_queue_out),
@@ -123,7 +119,7 @@ class MultiMediaStream:
     def feed(self, audio_data_base64: str):
         audio_data = decode_from_base64(audio_data_base64)
         if not audio_data:
-            return
+            raise ValueError("在线音频分片解码失败")
         self.reserve_server_audio()
         self._append_audio_stream(audio_data)
 
@@ -262,7 +258,7 @@ class MultiMediaStream:
 
     def finish_one_sentense(self):
         try:
-            self._close_audio_stream(wait_audio_finish=True)
+            return self._close_audio_stream(wait_audio_finish=True)
         finally:
             with self._state_lock:
                 self._server_audio_active = False
@@ -338,21 +334,22 @@ class MultiMediaStream:
 
         self.audio_queue_in.put({"cmd": "append", "data": audio_data})
 
-    def _close_audio_stream(self, wait_audio_finish: bool):
-        if wait_audio_finish:
-            # 先保证audio_queue_out为空：
-            while not self.audio_queue_out.empty():
-                try:
-                    self.audio_queue_out.get_nowait()
-                except Exception:
-                    break
-            # 再发结束指令，并等待响应，确保之前的音频数据已经播放完成
-            self.audio_queue_in.put({"cmd": "wait_finish"})
+    def _wait_for_device(self) -> bool:
+        # 超时后迟到的回执不能误认作下一句已播完。
+        self._finish_serial += 1
+        self.audio_queue_in.put({"cmd": "wait_finish", "serial": self._finish_serial})
+        deadline = time.monotonic() + 90
+        while True:
             try:
-                _ = self.audio_queue_out.get(timeout=90)  # 与 app 一致：结束回执最多等待 90 秒
-            except Exception:
-                self.logger.warning("Audio finish acknowledgement unavailable; treating playback as finished.")
+                serial, completed = self.audio_queue_out.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                self.logger.warning("等待设备播放结束超时，本句按停播处理")
+                return False
+            if serial == self._finish_serial:
+                return completed
 
+    def _close_audio_stream(self, wait_audio_finish: bool):
+        completed = wait_audio_finish and self._wait_for_device()
         if self._stop_mouth_event:
             self._stop_mouth_event.set()
         if self._mouth_thread:
@@ -363,3 +360,4 @@ class MultiMediaStream:
         self._mouth_queue = None
         if self.local_audio_properties:
             self.local_audio_properties.reset()
+        return completed

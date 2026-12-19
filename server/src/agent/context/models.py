@@ -4,7 +4,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
+from src.domain.call import CallContent
 from src.domain.memory_context import MemoryHit
+
+
+class ConversationMode(str, Enum):
+    """创建上下文时选择的窗口语义；不控制单次 append/compact。"""
+
+    CHAT = "chat"
+    CALL = "call"
 
 
 def _check_terms(values: tuple[str, ...]) -> None:
@@ -41,26 +49,16 @@ class UserProfile:
 
 @dataclass(frozen=True)
 class UserPreferences:
-    """用户期望的关系、表达风格、性格特点和补充说明。"""
+    """仅包含当前角色已核准的交流参考与正式约定。"""
 
-    relationship: str = ""
-    speaking_style: str = ""
-    personality_traits: tuple[str, ...] = ()
-    custom_context: str = ""
-    personality_text: str = ""
+    address: str = ""
+    expression: str = ""
+    wish: str = ""
+    agreement: str = ""
 
-    def __post_init__(self) -> None:
-        if any(
-            not isinstance(value, str)
-            for value in (
-                self.relationship,
-                self.speaking_style,
-                self.custom_context,
-                self.personality_text,
-            )
-        ):
+    def __post_init__(self):
+        if not all(isinstance(v, str) for v in (self.address, self.expression, self.wish, self.agreement)):
             raise TypeError("偏好的文字字段应为字符串")
-        _check_terms(self.personality_traits)
 
 
 @dataclass(frozen=True)
@@ -200,15 +198,28 @@ class ConversationEntry:
     entry_id: str
     timestamp: datetime
     source: str
-    content: TextContent | ImageContent | AudioContent | SongContent
+    content: TextContent | ImageContent | AudioContent | SongContent | CallContent
+    index: int | None = field(default=None, compare=False)
+    history_epoch: str | None = field(default=None, compare=False)
+
+    @property
+    def sort_key(self):
+        """显式序号优先；尚未落库的新条目排在其后，再按时间与身份兜底。"""
+        if self.index is not None:
+            return 0, self.index, self.timestamp, self.entry_id
+        return 1, 0, self.timestamp, self.entry_id
 
     def __post_init__(self) -> None:
         if not self.entry_id.strip() or not self.source.strip():
             raise ValueError("对话标识和来源不能为空")
         if not isinstance(self.timestamp, datetime) or self.timestamp.tzinfo is not None:
             raise ValueError("timestamp 应为不带时区的服务器本地时间")
-        if not isinstance(self.content, (TextContent, ImageContent, AudioContent, SongContent)):
+        if not isinstance(self.content, (TextContent, ImageContent, AudioContent, SongContent, CallContent)):
             raise TypeError("content 应为对话内容类型")
+        if self.index is not None and (
+            isinstance(self.index, bool) or not isinstance(self.index, int) or self.index < 1
+        ):
+            raise TypeError("index 应为正整数或 None")
 
 
 @dataclass(frozen=True)

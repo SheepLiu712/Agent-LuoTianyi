@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "aling"
+accent = Color(0.93333333, 0, 0, 1.0)
+hover = Color(0.83137255, 0, 0, 1.0)
+deep = Color(0.70196078, 0, 0, 1.0)
+soft = Color(1, 0.92156863, 0.92156863, 1.0)
+tint = Color(1, 0.83921569, 0.83921569, 1.0)

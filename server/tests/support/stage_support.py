@@ -3,13 +3,17 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import src.domain.agent as d
-from src.adapter.websocket import WebSocketAdapter
-from src.agent.context import ConversationSnapshot, RecalledMemoryContext, UserContextSnapshot
+from src.adapter.websocket.chat import WebSocketAdapter
+from src.agent.context import ConversationMode, ConversationSnapshot, RecalledMemoryContext, UserContextSnapshot
+from src.agent.facade import Agent
+from src.domain.stage.lifecycle import StageEndReason
 from src.stage import ChatStage
-from src.web.websocket.service import WebSocketConnection
+
+from support.chat_connection import StubChatConnection
 
 
 class Socket:
@@ -90,8 +94,9 @@ def plan(request, *, ordinal=0, thinking=False):
     )
 
 
-class RecordingAgent:
+class RecordingAgent(Agent):
     def __init__(self, handle=None, realize=None):
+        super().__init__(character_id="luotianyi")
         self.requests = asyncio.Queue()
         self.executions = asyncio.Queue()
         self.handle = handle
@@ -130,7 +135,8 @@ class StageContextFactory:
         self.character_id = character_id
         self.created = []
 
-    async def create(self, interaction_id, *, user_id):
+    async def create(self, interaction_id, *, mode: ConversationMode, user_id):
+        assert mode is ConversationMode.CHAT
         context = SimpleNamespace(
             identity=SimpleNamespace(
                 interaction_id=interaction_id,
@@ -149,7 +155,7 @@ class StageContextFactory:
             entries.extend(values)
 
         context.recalled_memory = RecalledMemoryContext()
-        context.user = SimpleNamespace(read=UserContextSnapshot)
+        context.user = SimpleNamespace(read=UserContextSnapshot, current=AsyncMock(side_effect=UserContextSnapshot))
         context.close = close
         context.conversation = SimpleNamespace(
             append=append,
@@ -160,23 +166,23 @@ class StageContextFactory:
         return context
 
 
-async def setup(agent=None, config=None):
+async def setup(agent=None, config=None, *, user_id="user", context_factory=None):
     socket = Socket()
-    connection = WebSocketConnection(socket, "user", "用户")
+    connection = StubChatConnection(socket, user_id, "用户")
     adapter = WebSocketAdapter()
     agent = agent or RecordingAgent()
     stage = await ChatStage.create(
-        user_id="user",
+        user_id=user_id,
         character_id="luotianyi",
         agent=agent,
-        adapter=adapter,
+        output_sink=adapter.output_sink,
         config={"response_wait": 0.02, **(config or {})},
-        context_factory=StageContextFactory(),
+        context_factory=context_factory or StageContextFactory(),
     )
-    await adapter.bind(stage, connection)
+    await adapter._bind(stage, connection)
     return stage, agent, adapter, connection, socket
 
 
 async def cleanup(stage, adapter):
-    await stage.terminate(d.InteractionEndingReason.SHUTDOWN)
-    await adapter.disconnect(stage)
+    await stage.terminate(StageEndReason.SHUTDOWN)
+    await adapter.detach_stage_binding(stage)

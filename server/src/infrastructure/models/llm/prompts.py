@@ -8,9 +8,61 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from jinja2 import Template
+from jinja2 import Environment, StrictUndefined, Template, meta
 
 from src.utils.logger import get_logger
+
+RenderedPrompt = str | list[dict[str, str]]
+
+
+class MessagePromptTemplate:
+    """按声明顺序渲染消息，静态原文不经过模板引擎。"""
+
+    def __init__(self, name: str, messages: list, version: str = ""):
+        if not isinstance(messages, list) or not messages:
+            raise ValueError(f"{name}.messages 必须为非空数组")
+        self.name = name
+        self.version = version
+        self.messages = messages
+        env = Environment(undefined=StrictUndefined)
+        variables = set()
+        self.parts = []
+        for index, item in enumerate(messages):
+            path = f"{name}.messages[{index}]"
+            if not isinstance(item, dict) or item.get("role") not in ("system", "user", "assistant"):
+                raise ValueError(f"{path} 角色无效")
+            self.parts.append((item["role"], self._compile(item, path, env, variables)))
+        self.var_list = sorted(variables)
+
+    @staticmethod
+    def _compile(item, path, env, variables):
+        if set(item) == {"role", "content"} and isinstance(item["content"], str) and item["content"]:
+            return item["content"]
+        if set(item) != {"role", "template"}:
+            raise ValueError(f"{path} 须提供唯一的 content 或 template")
+        source = item["template"]
+        if isinstance(source, list) and all(isinstance(line, str) for line in source):
+            source = "\n".join(source)
+        if not isinstance(source, str) or not source:
+            raise ValueError(f"{path} 模板无效")
+        try:
+            variables.update(meta.find_undeclared_variables(env.parse(source)))
+            return env.from_string(source)
+        except Exception as exc:
+            raise ValueError(f"{path} 编译失败: {exc}") from exc
+
+    def render(self, **kwargs) -> list[dict[str, str]]:
+        result = []
+        for index, (role, part) in enumerate(self.parts):
+            try:
+                content = part if isinstance(part, str) else part.render(**kwargs)
+            except Exception as exc:
+                raise ValueError(f"{self.name}.messages[{index}] 渲染失败: {exc}") from exc
+            result.append({"role": role, "content": content})
+        return result
+
+    def get_variables(self) -> list[str]:
+        return self.var_list.copy()
 
 
 class PromptTemplate:
@@ -55,6 +107,9 @@ class PromptTemplate:
         return self.var_list
 
 
+Prompt = PromptTemplate | MessagePromptTemplate
+
+
 class PromptManager:
     """Prompt管理器
 
@@ -69,7 +124,7 @@ class PromptManager:
         """
         self.logger = get_logger(__name__)
         self.config = config
-        self.templates: Dict[str, PromptTemplate] = {}
+        self.templates: Dict[str, Prompt] = {}
 
         # 从配置文件加载模板
         if "template_dir" in config:
@@ -96,20 +151,15 @@ class PromptManager:
                 with open(file_path, "r", encoding="utf-8") as f:
                     template_data = json.load(f)
 
-                name = template_data.get("name", file_path.stem)
-                template_str = template_data.get("template", "")
-                if isinstance(template_str, list):
-                    template_str = "\n".join(template_str)
+                # 曲库工具也在此目录存储独立的 prompt 资源。
+                if "template" not in template_data and "messages" not in template_data and "prompt" in template_data:
+                    continue
+                template_data.setdefault("name", file_path.stem)
+                self.add_template_from_json(template_data)
+            except Exception as exc:
+                raise ValueError(f"加载模板失败 {file_path}: {exc}") from exc
 
-                if template_str:
-                    var_list = self._extract_template_variables(template_str)
-                    self.templates[name] = PromptTemplate(template_str, var_list, name)
-                    self.logger.info(f"加载模板: {name}")
-
-            except Exception as e:
-                self.logger.error(f"加载模板文件失败 {file_path}: {e}")
-
-    def get_template(self, name: str) -> Optional[PromptTemplate]:
+    def get_template(self, name: str) -> Optional[Prompt]:
         """获取模板
 
         Args:
@@ -120,7 +170,7 @@ class PromptManager:
         """
         return self.templates.get(name)
 
-    def render_template(self, name: str, **kwargs) -> str:
+    def render_template(self, name: str, **kwargs) -> RenderedPrompt:
         """渲染指定模板
 
         Args:
@@ -146,6 +196,11 @@ class PromptManager:
             json_data: 包含模板信息的字典
         """
         name = json_data.get("name", "")
+        if "messages" in json_data:
+            if not name or "template" in json_data:
+                raise ValueError("消息模板缺少名称或同时配置了 template")
+            self.templates[name] = MessagePromptTemplate(name, json_data["messages"], json_data.get("version", ""))
+            return
         template_str = json_data.get("template", "")
         if isinstance(template_str, list):
             template_str = "\n".join(template_str)
@@ -217,6 +272,8 @@ class PromptManager:
         if not template:
             return None
 
+        if isinstance(template, MessagePromptTemplate):
+            return {"name": name, "messages": template.messages, "variables": template.var_list}
         return {"name": template.name, "template": template.template_str, "variables": template.var_list}
 
     def _extract_template_variables(self, template_str: str) -> List[str]:

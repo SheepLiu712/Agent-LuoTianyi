@@ -6,6 +6,7 @@ src.llm.llm_api_interface.py
 
 import asyncio
 import json
+import math
 import os
 import random
 import time
@@ -16,8 +17,12 @@ from typing import Any, Dict, List, Optional
 import requests
 from openai import OpenAI
 
+from src.infrastructure.models.llm.prompts import RenderedPrompt
 from src.infrastructure.models.response_parsing import extract_openai_response
 from src.utils.logger import get_logger
+from src.utils.owned_operation import complete_owned
+
+from .errors import provider_error_details
 
 
 class LLMContentInspectionError(Exception):
@@ -54,12 +59,24 @@ def _is_content_inspection_failure(error: Any) -> bool:
     )
 
 
+def build_messages(prompt: RenderedPrompt, default_role: str):
+    return [{"role": default_role, "content": prompt}] if isinstance(prompt, str) else prompt
+
+
 class LLMAPIInterface(ABC):
     default_parameters: Dict[str, Any] = {}
 
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], **kwargs):
+        raise NotImplementedError("该模型接口不支持流式输出")
+
     @abstractmethod
     async def generate_response(
-        self, prompt: str, params: Dict[str, Any], enable_thinking: bool = False, use_json: bool = False, **kwargs
+        self,
+        prompt: RenderedPrompt,
+        params: Dict[str, Any],
+        enable_thinking: bool = False,
+        use_json: bool = False,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         生成LLM的响应 (异步)
@@ -118,14 +135,16 @@ class OpenAIAPIInterface(LLMAPIInterface):
             return self.client
         if not self.api_key:
             raise RuntimeError(
-                "服务端未配置 LLM API Key（该接口处于客户端模式），" "且本次调用未启用客户端执行，无法完成调用"
+                "服务端未配置 LLM API Key（该接口处于客户端模式），且本次调用未启用客户端执行，无法完成调用"
             )
         if self._ssl_cert_file and not os.path.exists(self._ssl_cert_file):
             self.logger.warning(f"SSL_CERT_FILE 指向不存在的文件: {self._ssl_cert_file}，暂时移除。")
             del os.environ["SSL_CERT_FILE"]
             self._ssl_cert_file_removed = True
         try:
-            self.client = OpenAI(base_url=self.base_url, api_key=self.api_key)
+            self.client = OpenAI(
+                base_url=self.base_url, api_key=self.api_key, timeout=self.request_timeout, max_retries=0
+            )
             self.logger.info(f"OpenAI客户端初始化完成，模型: {self.model}")
         except Exception as e:
             self.logger.error(f"初始化OpenAI客户端失败: {e}")
@@ -135,8 +154,32 @@ class OpenAIAPIInterface(LLMAPIInterface):
                 os.environ["SSL_CERT_FILE"] = self._ssl_cert_file
         return self.client
 
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], enable_thinking=False, use_json=False):
+        from .streaming import stream_completion
+
+        payload = {
+            **self.default_parameters,
+            **params,
+            "model": self.model,
+            "messages": build_messages(prompt, "system"),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if self.can_enable_thinking:
+            payload["enable_thinking"] = enable_thinking
+        if use_json and self.can_use_json:
+            payload["response_format"] = {"type": "json_object"}
+        return stream_completion(
+            self.base_url.rstrip("/") + "/chat/completions", self.api_key, payload, self.request_timeout
+        )
+
     async def generate_response(
-        self, prompt: str, params: Dict[str, Any], enable_thinking: bool = False, use_json: bool = False, **kwargs
+        self,
+        prompt: RenderedPrompt,
+        params: Dict[str, Any],
+        enable_thinking: bool = False,
+        use_json: bool = False,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         使用 asyncio.to_thread 包装阻塞的同步调用
@@ -167,7 +210,7 @@ class OpenAIAPIInterface(LLMAPIInterface):
                     )
 
                 # 放入线程池执行
-                ret = await asyncio.to_thread(_do_request, [{"role": "system", "content": prompt}], use_json)
+                ret = await complete_owned(asyncio.to_thread(_do_request, build_messages(prompt, "system"), use_json))
 
                 elapsed = time.time() - st_time
                 extracted = self._extract_content(ret, elapsed=elapsed)
@@ -175,10 +218,13 @@ class OpenAIAPIInterface(LLMAPIInterface):
 
             except Exception as e:
                 last_exception = e
+                error_type, detail = type(e).__name__, provider_error_details(e)
                 if _is_content_inspection_failure(e):
-                    self.logger.warning(f"请求被内容审查拦截，不再重试: {e}")
-                    raise LLMContentInspectionError(str(e)) from e
-                self.logger.warning(f"请求失败 (尝试 {attempt + 1}/{self.max_retries}): {e}")
+                    self.logger.warning("请求被内容审查拦截，不再重试 error_type=%s detail=%s", error_type, detail)
+                    raise LLMContentInspectionError("请求被内容审查拦截") from e
+                self.logger.warning(
+                    "请求失败 (尝试 %s/%s) error_type=%s detail=%s", attempt + 1, self.max_retries, error_type, detail
+                )
 
                 if attempt < self.max_retries - 1:
                     # 异步等待
@@ -202,6 +248,13 @@ class OpenAIAPIInterface(LLMAPIInterface):
         self.model = self.config.get("model", "Pro/deepseek-ai/DeepSeek-V3")
         self.max_retries = self.config.get("max_retries", 3)
         self.retry_delay = self.config.get("retry_delay", 0.5)
+        self.request_timeout = self.config.get("request_timeout", 120.0)
+        if type(self.max_retries) is not int or self.max_retries < 1:
+            raise ValueError("max_retries is the positive total attempt count")
+        if not math.isfinite(self.retry_delay) or self.retry_delay < 0:
+            raise ValueError("retry_delay must be finite and nonnegative")
+        if not math.isfinite(self.request_timeout) or self.request_timeout <= 0:
+            raise ValueError("request_timeout must be positive and finite")
         self.can_enable_thinking = self.config.get("can_enable_thinking", False)
         self.can_use_json = self.config.get("can_use_json", False)
 
@@ -246,6 +299,7 @@ class OpenAIAPIInterface(LLMAPIInterface):
             "top_p": self.default_parameters.get("top_p"),
             "max_retries": self.max_retries,
             "retry_delay": self.retry_delay,
+            "request_timeout": self.request_timeout,
         }
 
 
@@ -255,36 +309,55 @@ class RequestsAPIInterface(LLMAPIInterface):
         self.logger = get_logger(__name__)
         self._init_parameters()
 
-    async def generate_response(self, prompt: str, use_json: bool = False, **kwargs) -> str:
+    def stream_response(self, prompt: RenderedPrompt, params: Dict[str, Any], enable_thinking=False, use_json=False):
+        from .streaming import stream_completion
+
+        payload = {
+            **self.payload,
+            **params,
+            "messages": build_messages(prompt, "user"),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if use_json:
+            payload["response_format"] = {"type": "json_object"}
+        return stream_completion(self.url, self.api_key, payload, self.request_timeout)
+
+    async def generate_response(self, prompt: RenderedPrompt, use_json: bool = False, **kwargs) -> Dict[str, Any]:
         # 实现调用SiliconFlow API生成响应的逻辑
         if not self.api_key:
             raise RuntimeError(
-                "服务端未配置 LLM API Key（该接口处于客户端模式），" "且本次调用未启用客户端执行，无法完成调用"
+                "服务端未配置 LLM API Key（该接口处于客户端模式），且本次调用未启用客户端执行，无法完成调用"
             )
         last_exception = None
-        self.payload["messages"] = [{"role": "user", "content": prompt}]
+        payload = {**self.payload, "messages": build_messages(prompt, "user")}
         if use_json:
-            self.payload["response_format"] = {"type": "json_object"}
+            payload["response_format"] = {"type": "json_object"}
         for attempt in range(self.max_retries):
             try:
                 st_time = time.time()
 
                 def _do_request():
-                    return requests.post(self.url, headers=self.headers, json=self.payload, timeout=10)
+                    return requests.post(self.url, headers=self.headers, json=payload, timeout=self.request_timeout)
 
-                ret = await asyncio.to_thread(_do_request)
-                if _is_content_inspection_failure(ret):
-                    raise LLMContentInspectionError(_stringify_error_payload(ret.json()))
+                ret = await complete_owned(asyncio.to_thread(_do_request))
+                if not 200 <= ret.status_code < 300:
+                    raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
                 elapsed = time.time() - st_time
                 extracted = self._extract_content(ret, elapsed=elapsed)
                 return extracted
 
             except Exception as e:
                 last_exception = e
+                error_type, detail = type(e).__name__, provider_error_details(e)
                 if isinstance(e, LLMContentInspectionError) or _is_content_inspection_failure(e):
-                    self.logger.warning(f"请求被内容审查拦截，不再重试: {e}")
-                    raise e if isinstance(e, LLMContentInspectionError) else LLMContentInspectionError(str(e)) from e
-                self.logger.warning(f"请求失败 (尝试 {attempt + 1}/{self.max_retries}): {e}")
+                    self.logger.warning("请求被内容审查拦截，不再重试 error_type=%s detail=%s", error_type, detail)
+                    if isinstance(e, LLMContentInspectionError):
+                        raise
+                    raise LLMContentInspectionError("请求被内容审查拦截") from e
+                self.logger.warning(
+                    "请求失败 (尝试 %s/%s) error_type=%s detail=%s", attempt + 1, self.max_retries, error_type, detail
+                )
 
                 if attempt < self.max_retries - 1:
                     delay = self.retry_delay * (2**attempt) + random.uniform(0, 1)
@@ -326,6 +399,13 @@ class RequestsAPIInterface(LLMAPIInterface):
 
         self.max_retries = self.config.get("max_retries", 3)
         self.retry_delay = self.config.get("retry_delay", 0.5)
+        self.request_timeout = self.config.get("request_timeout", 120.0)
+        if type(self.max_retries) is not int or self.max_retries < 1:
+            raise ValueError("max_retries is the positive total attempt count")
+        if not math.isfinite(self.retry_delay) or self.retry_delay < 0:
+            raise ValueError("retry_delay must be finite and nonnegative")
+        if not math.isfinite(self.request_timeout) or self.request_timeout <= 0:
+            raise ValueError("request_timeout must be positive and finite")
 
     def _extract_content(self, response: requests.Response, elapsed: float = 0.0) -> Dict[str, Any]:
         """提取响应内容、token 用量和响应用时
@@ -338,16 +418,16 @@ class RequestsAPIInterface(LLMAPIInterface):
             {"content": str, "usage": Optional[dict], "response_time_s": float}
         """
         data = response.json()
-        usage_dict: Optional[Dict[str, int]] = None
+        usage_dict: Optional[Dict[str, int | None]] = None
         response_time_s: float = elapsed
 
         # 尝试提取 token 用量
         try:
             if data.get("usage"):
                 usage = data["usage"]
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                total_tokens = usage.get("total_tokens", 0)
+                prompt_tokens = usage.get("prompt_tokens")
+                completion_tokens = usage.get("completion_tokens")
+                total_tokens = usage.get("total_tokens")
                 usage_dict = {
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
@@ -400,6 +480,7 @@ class RequestsAPIInterface(LLMAPIInterface):
             "top_p": self.top_p,
             "max_retries": self.max_retries,
             "retry_delay": self.retry_delay,
+            "request_timeout": self.request_timeout,
         }
 
 

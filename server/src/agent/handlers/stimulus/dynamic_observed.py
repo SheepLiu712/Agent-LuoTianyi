@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from uuid import uuid4
 
 import src.domain.agent as d
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
-from src.agent.skills.cognitive.dynamic_topic_memory import DynamicTopicMemorySkill
-from src.agent.skills.expression.dynamic_reply import DynamicReplySkill
+from src.agent.skills.expression.dynamic import DynamicGenerationError, DynamicSkill, DynamicTarget
 from src.agent.skills.invocation import handling_invocation
+from src.agent.skills.memory_write import MemoryWriteSkill
+from src.domain.dynamic_access import DynamicSourceUnavailable
 from src.utils.logger import get_logger
 
 
 class DynamicObservedHandler:
     """读结构化线程决定回复或明确忽略，并独立写入记忆。
 
-    记忆先于回复提交且失败隔离：回复失败不会让记忆批次失败；
+    记忆先于回复提交。生成回复失败后，已写入的记忆继续保留；
     「已存在角色回复」与「模型判断不回复」都经处理结算明确表达，不产生计划。
     """
 
     def __init__(
         self,
         character_id: str,
-        reply: DynamicReplySkill,
-        memory: DynamicTopicMemorySkill,
+        reply: DynamicSkill,
+        memory: MemoryWriteSkill,
     ) -> None:
         self._character_id = character_id
         self._reply = reply
@@ -40,42 +40,43 @@ class DynamicObservedHandler:
         stimulus = request.stimulus
         if not isinstance(stimulus, d.DynamicObserved):
             raise TypeError("DynamicObservedHandler 只处理 DynamicObserved")
-        invocation = handling_invocation(request, plans.context)
-        await self._write_memory(invocation, stimulus)
-        if self._reply.already_replied(invocation, stimulus):
-            self._logger.info(
-                "线程中已存在角色回复，不再重复发布 dynamic=%s target=%s",
-                stimulus.dynamic_id,
-                stimulus.target_message_id,
-            )
+        invocation = handling_invocation(request, plans.context, user_id=stimulus.user_id)
+        if stimulus.remember_target:
+            await self._write_memory(invocation, stimulus)
+        if not stimulus.consider_reply:
             return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
-        if not self._reply.available():
-            self._logger.warning("动态回复模型不可用 dynamic=%s", stimulus.dynamic_id)
+        return await self._decide_reply(request, plans, stimulus, invocation)
+
+    async def _write_memory(self, invocation, stimulus):
+        try:
+            await self._memory.write_dynamic(invocation, stimulus.target_kind.value, stimulus.target_message_id)
+        except DynamicSourceUnavailable as error:
+            self._logger.info("动态观察记忆暂不可读 target=%s reason=%s", stimulus.target_message_id, error)
+        except Exception:
+            if not stimulus.consider_reply:
+                raise
+            self._logger.exception("动态观察记忆待重试 target=%s", stimulus.target_message_id)
+
+    async def _decide_reply(self, request, plans, stimulus, invocation):
+        try:
+            thread = await self._reply.read_thread(invocation, target=DynamicTarget(stimulus.dynamic_id))
+        except DynamicSourceUnavailable:
+            return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
+        if not any(message.message_id == stimulus.target_message_id for message in thread.messages):
+            return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
+        try:
+            decision = await self._reply.generate_reply(invocation, thread=thread, target_id=stimulus.target_message_id)
+        except DynamicGenerationError:
             return self._report(request, d.HandlingRequestStatus.FAILED, d.HandlingErrorCode.DEPENDENCY_UNAVAILABLE, ())
-        item = self._reply.build_item(invocation, stimulus)
-        is_post = stimulus.target_kind is d.DynamicTargetKind.POST
-        body = await self._reply.compose_for_post(invocation, item) if is_post else ""
-        if not is_post:
-            should_reply, body = await self._reply.compose_for_comment(invocation, item)
-        else:
-            should_reply = bool(body.strip())
-        if not should_reply or not body.strip():
-            self._logger.info(
-                "明确忽略本次动态互动 dynamic=%s target=%s",
-                stimulus.dynamic_id,
-                stimulus.target_message_id,
-            )
+        if decision.draft is None:
+            self._logger.info("明确忽略动态互动 target=%s reason=%s", stimulus.target_message_id, decision.reason)
             return self._report(request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,))
+        draft = decision.draft
         action = d.ReplyDynamic(
             action_id=str(uuid4()),
-            body=body,
-            target=d.DynamicReplyTarget(
-                dynamic_id=stimulus.dynamic_id,
-                parent_comment_id=(
-                    stimulus.target_message_id if stimulus.target_kind is d.DynamicTargetKind.COMMENT else None
-                ),
-            ),
-            owner_user_id=self._reply.target_author_id(stimulus),
+            body=draft.body,
+            target=d.DynamicReplyTarget(dynamic_id=draft.dynamic_id, parent_comment_id=draft.parent_comment_id),
+            owner_user_id=draft.owner_user_id,
         )
         receipt = await plans.emit(
             ActionPlanDraft(
@@ -86,23 +87,6 @@ class DynamicObservedHandler:
         return self._report(
             request, d.HandlingRequestStatus.COMPLETED, None, (stimulus.stimulus_id,), plans=(receipt.plan_id,)
         )
-
-    async def _write_memory(self, invocation, stimulus: d.DynamicObserved) -> None:
-        """独立提交记忆；失败只记录，不影响回复方面。"""
-        target = next(
-            (message for message in stimulus.messages if message.message_id == stimulus.target_message_id),
-            stimulus.messages[0],
-        )
-        post = stimulus.messages[0]
-        history = "" if post.message_id == target.message_id else f"动态正文：{post.text}"
-        try:
-            await self._memory.write(
-                replace(invocation, user_id=target.author_ref.actor_id),
-                current_dialogue=f"user: {target.text}",
-                conversation_history=history,
-            )
-        except Exception:
-            self._logger.exception("动态记忆写入失败 target=%s", target.message_id)
 
     @staticmethod
     def _report(

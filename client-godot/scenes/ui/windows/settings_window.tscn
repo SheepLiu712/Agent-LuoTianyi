@@ -1,0 +1,790 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/settings_window.gd" id="script"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/toast_overlay.tscn" id="toast_overlay"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/profile_page.tscn" id="profile_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/preferences_page.tscn" id="preferences_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/model_page.tscn" id="model_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/appearance_page.tscn" id="appearance_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/chat_settings_page.tscn" id="chat_settings_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/voice_settings_page.tscn" id="voice_settings_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/avatar_settings_page.tscn" id="avatar_settings_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/window_settings_page.tscn" id="window_settings_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/storage_settings_page.tscn" id="storage_page"]
+[ext_resource type="PackedScene" path="res://scenes/ui/settings/advanced_settings_page.tscn" id="advanced_settings_page"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_sidebar_toggle.svg" id="sidebar_toggle_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_search.svg" id="search_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_user.svg" id="user_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_heart.svg" id="heart_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_cpu.svg" id="cpu_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_palette.svg" id="palette_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_chat.svg" id="chat_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_volume.svg" id="voice_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_sparkle.svg" id="avatar_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_layout.svg" id="window_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_database.svg" id="database_icon"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_sliders.svg" id="advanced_icon"]
+
+[sub_resource type="ButtonGroup" id="SettingsTabs"]
+allow_unpress = false
+
+[sub_resource type="StyleBoxFlat" id="SettingsShell"]
+resource_local_to_scene = true
+bg_color = Color(0.94902, 0.972549, 0.988235, 1)
+
+[sub_resource type="StyleBoxFlat" id="SidebarPanel"]
+resource_local_to_scene = true
+bg_color = Color(0.909804, 0.94902, 0.972549, 1)
+border_width_right = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+
+[sub_resource type="StyleBoxFlat" id="SidebarSearchPanel"]
+resource_local_to_scene = true
+content_margin_left = 10.0
+content_margin_top = 4.0
+content_margin_right = 8.0
+content_margin_bottom = 4.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="SidebarToggleNormal"]
+resource_local_to_scene = true
+bg_color = Color(1, 1, 1, 0)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="SidebarToggleHover"]
+resource_local_to_scene = true
+bg_color = Color(0.862745, 0.913725, 0.94902, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="SidebarNavNormal"]
+resource_local_to_scene = true
+bg_color = Color(1, 1, 1, 0)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="SidebarNavHover"]
+resource_local_to_scene = true
+bg_color = Color(0.87451, 0.92549, 0.960784, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="SidebarNavActive"]
+resource_local_to_scene = true
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.831373, 0.890196, 0.933333, 1)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[node name="SettingsWindow" type="Control"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("theme")
+script = ExtResource("script")
+
+[node name="Body" type="PanelContainer" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("SettingsShell")
+
+[node name="Pages" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Sidebar" type="PanelContainer" parent="Body/Pages"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_styles/panel = SubResource("SidebarPanel")
+
+[node name="SidebarMargin" type="MarginContainer" parent="Body/Pages/Sidebar"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 16
+
+[node name="NavColumn" type="VBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="SidebarHead" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="SidebarTitlePad" type="Control" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarHead"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(10, 0)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="SidebarTitle" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarHead"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 12
+text = "设置"
+
+[node name="SidebarToggle" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarHead"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 4
+tooltip_text = "收起/展开侧边栏"
+theme_override_colors/icon_normal_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_colors/icon_hover_color = Color(0.121569, 0.2, 0.25098, 1)
+theme_override_colors/icon_pressed_color = Color(0.121569, 0.2, 0.25098, 1)
+theme_override_colors/icon_focus_color = Color(0.121569, 0.2, 0.25098, 1)
+theme_override_constants/icon_max_width = 17
+theme_override_styles/normal = SubResource("SidebarToggleNormal")
+theme_override_styles/hover = SubResource("SidebarToggleHover")
+theme_override_styles/pressed = SubResource("SidebarToggleHover")
+icon = ExtResource("sidebar_toggle_icon")
+icon_alignment = 1
+
+[node name="HeadGap" type="Control" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+custom_minimum_size = Vector2(0, 4)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="SidebarSearchWrap" type="PanelContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_styles/panel = SubResource("SidebarSearchPanel")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarSearchWrap"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="SearchIcon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarSearchWrap/Row"]
+unique_name_in_owner = true
+modulate = Color(0.321569, 0.392157, 0.439216, 1)
+custom_minimum_size = Vector2(15, 15)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("search_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="SidebarSearch" type="LineEdit" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/SidebarSearchWrap/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+placeholder_text = "搜索设置"
+flat = true
+clear_button_enabled = true
+
+[node name="AccountGroupHeader" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 11
+text = "账户与陪伴"
+vertical_alignment = 2
+
+[node name="ProfileTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "个人资料"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ProfileTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ProfileTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("user_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ProfileTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "个人资料"
+
+[node name="PreferencesTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "相处模式"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/PreferencesTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/PreferencesTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("heart_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/PreferencesTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "相处模式"
+
+[node name="ModelsTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "模型配置"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ModelsTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ModelsTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("cpu_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ModelsTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "模型配置"
+
+[node name="PersonalizationGroupHeader" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 11
+text = "个性化"
+vertical_alignment = 2
+
+[node name="StyleTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "外观与主题"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StyleTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StyleTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("palette_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StyleTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "外观与主题"
+
+[node name="ChatTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "聊天与输入"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ChatTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ChatTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("chat_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/ChatTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "聊天与输入"
+
+[node name="VoiceTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "语音播放"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VoiceTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VoiceTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("voice_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VoiceTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "语音播放"
+
+[node name="AvatarTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "角色与 Live2D"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AvatarTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AvatarTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("avatar_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AvatarTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "角色与 Live2D"
+
+[node name="DesktopSystemGroupHeader" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 11
+text = "桌面与系统"
+vertical_alignment = 2
+
+[node name="WindowTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "窗口与布局"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/WindowTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/WindowTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("window_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/WindowTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "窗口与布局"
+
+[node name="StorageTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "存储与缓存"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StorageTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StorageTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("database_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/StorageTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "存储与缓存"
+
+[node name="AdvancedTab" type="Button" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+tooltip_text = "高级"
+theme_override_styles/normal = SubResource("SidebarNavNormal")
+theme_override_styles/hover = SubResource("SidebarNavHover")
+theme_override_styles/pressed = SubResource("SidebarNavActive")
+theme_override_styles/hover_pressed = SubResource("SidebarNavActive")
+theme_override_styles/focus = SubResource("SidebarNavActive")
+theme_override_styles/disabled = SubResource("SidebarNavNormal")
+toggle_mode = true
+button_group = SubResource("SettingsTabs")
+
+[node name="Row" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AdvancedTab"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_right = -10.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Icon" type="TextureRect" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AdvancedTab/Row"]
+modulate = Color(0.247059, 0.333333, 0.388235, 1)
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("advanced_icon")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/AdvancedTab/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 13
+text = "高级"
+
+[node name="NoMatchesLabel" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 12
+text = "没有匹配的设置"
+
+[node name="SidebarSpacer" type="Control" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+
+[node name="VersionMargin" type="MarginContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/margin_left = 10
+theme_override_constants/margin_right = 10
+
+[node name="FooterRow" type="HBoxContainer" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VersionMargin"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="UserAgreement" type="LinkButton" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VersionMargin/FooterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_colors/font_hover_color = Color(0.070588, 0.470588, 0.678431, 1)
+theme_override_font_sizes/font_size = 11
+text = "用户协议"
+
+[node name="FooterSeparator" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VersionMargin/FooterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 11
+text = "|"
+
+[node name="VersionLabel" type="Label" parent="Body/Pages/Sidebar/SidebarMargin/NavColumn/VersionMargin/FooterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.321569, 0.392157, 0.439216, 1)
+theme_override_font_sizes/font_size = 11
+text = "AgentLuo"
+
+[node name="PagesArea" type="Control" parent="Body/Pages"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+
+[node name="RightColumn" type="VBoxContainer" parent="Body/Pages/PagesArea"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 0
+
+[node name="Content" type="ScrollContainer" parent="Body/Pages/PagesArea/RightColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="PageMargin" type="MarginContainer" parent="Body/Pages/PagesArea/RightColumn/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/margin_left = 28
+theme_override_constants/margin_top = 24
+theme_override_constants/margin_right = 28
+theme_override_constants/margin_bottom = 24
+
+[node name="Sections" type="VBoxContainer" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 0
+
+[node name="ProfilePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("profile_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="PreferencesPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("preferences_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ModelPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("model_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AppearancePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("appearance_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ChatSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("chat_settings_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="VoiceSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("voice_settings_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AvatarSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("avatar_settings_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="WindowSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("window_settings_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="StoragePage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("storage_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AdvancedSettingsPage" parent="Body/Pages/PagesArea/RightColumn/Content/PageMargin/Sections" instance=ExtResource("advanced_settings_page")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="SaveToast" parent="." instance=ExtResource("toast_overlay")]
+unique_name_in_owner = true

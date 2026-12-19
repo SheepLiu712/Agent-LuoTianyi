@@ -1,17 +1,26 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.infrastructure.config.memory_cutover import retired_memory_options
+from src.infrastructure.config.model_editor import collect_module_bindings
+from src.infrastructure.config.public_aliases import load_public_aliases
 from src.infrastructure.config.secrets import SecretStore
+from src.infrastructure.config.server_models import SERVER_MODEL_COLLECTIONS, validate_server_model
+from src.infrastructure.config.skills import SkillsConfig
+from src.infrastructure.models.realtime_speech.config import AliyunRealtimeSpeechConfig, RealtimeSpeechConfigError
 from src.infrastructure.persistence.database.utils import (
     DEFAULT_MESSAGE_TOKEN_TTL_SECONDS,
     MAX_MESSAGE_TOKEN_TTL_SECONDS,
     MIN_MESSAGE_TOKEN_TTL_SECONDS,
 )
+from src.infrastructure.persistence.song_knowledge import song_database_path
+from src.utils.server_paths import ServerPaths
 
 
 @dataclass
@@ -35,19 +44,14 @@ class ValidationItem:
 class RuntimeConfigValidator:
     """Validate core runtime config and report optional world disablements."""
 
-    REQUIRED_SECRET_KEYS = ["JWT_SECRET", "AMAP_KEY", "QWEN_API_KEY"]
-
     CORE_LLM_MODULE_PATHS = {
         "database.event_store": "database.event_store.llm_module",
-        "database.memory_store": "database.memory_store.llm_module",
-        "conversation.summary": "chat_session_manager.conversation_service.llm_module",
-        "agent.topic_extractor": "agent_runtime.agent.topic_extractor.llm_module",
-        "agent.main_chat": "agent_runtime.agent.main_chat.llm_module",
-        "agent.memory_writer": "agent_runtime.agent.memory.memory_writer.llm_module",
-        "agent.user_profile": "agent_runtime.agent.memory.user_profile.llm_module",
-        "agent.date_detector": "agent_runtime.agent.date_detector.llm_module",
+        "conversation.summary": "agent_runtime.skills.cognitive_maintenance.conversation_compaction.llm_module",
+        "agent_runtime.skills.singing_selection": "agent_runtime.skills.singing_selection.llm_module",
+        "agent.main_chat": "agent_runtime.skills.reply.llm_module",
+        "agent.user_profile": "agent_runtime.skills.cognitive_maintenance.user_profile.llm_module",
         "skill.singing.song_emotion_tagger": "agent_runtime.skills.singing.song_emotion_tagger",
-        "skill.diary": "agent_runtime.skills.diary.diary_llm.llm_module",
+        "skill.diary": "agent_runtime.skills.dynamic.diary_composer.llm_module",
     }
 
     CORE_VLM_MODULE_PATHS = {
@@ -73,12 +77,25 @@ class RuntimeConfigValidator:
 
     def validate(self, config: dict[str, Any]) -> dict[str, Any]:
         items: list[ValidationItem] = []
-        items.extend(self._validate_secrets())
+        if "agent_runtime" in config:
+            try:
+                SkillsConfig.reject_legacy_summary(config)
+                SkillsConfig.from_runtime(config["agent_runtime"])
+            except (ValueError, TypeError) as error:
+                items.append(ValidationItem("core", "agent_runtime.skills", "error", str(error)))
+        items.extend(self._validate_secrets(config))
         items.extend(self._validate_security_config(config))
+        items.extend(self._validate_user_agreement_config(config))
         items.extend(self._validate_llm_interfaces(config))
+        items.extend(self._validate_server_models(config))
+        items.extend(self._validate_singing_decision(config))
+        items.extend(self._validate_call_setup_timeout(config))
+        items.extend(self._validate_realtime_speech(config))
         items.extend(self._validate_client_model_types(config))
         items.extend(self._validate_core_modules(config))
         items.extend(self._validate_core_resources(config))
+        items.extend(self._validate_chat_memory(config))
+        items.extend(self._validate_world_switches(config))
         items.extend(self._validate_world_optionals(config))
         has_core_error = any(item.scope != "world" and item.status == "error" for item in items)
         return {
@@ -89,6 +106,32 @@ class RuntimeConfigValidator:
                 item.to_dict() for item in items if item.scope == "world" and item.status in {"disabled", "warning"}
             ],
         }
+
+    def _validate_chat_memory(self, config):
+        retired = [
+            ValidationItem(
+                "core", path, "error", f"{path} 已停用：{advice}。请先运行 scripts/migrate_memory_v1.py preflight"
+            )
+            for path, advice in retired_memory_options(config)
+        ]
+        memory = self._get(config, "agent_runtime.chat_memory")
+        if not isinstance(memory, dict):
+            return [*retired, ValidationItem("core", "agent_runtime.chat_memory", "error", "必须配置对象")]
+        for kind in ("embedding", "rerank"):
+            path = f"agent_runtime.chat_memory.{kind}.name"
+            name = self._get(config, path)
+            if not isinstance(name, str) or not name.strip():
+                retired.append(ValidationItem("core", path, "error", "缺少有效的模型引用"))
+        return retired
+
+    def _validate_singing_decision(self, config):
+        if "agent_runtime" not in config:
+            return []
+        name = self._get(config, "agent_runtime.skills.singing_decision.decision.name")
+        models = self._get(config, "llm_service.available_decision_models")
+        if isinstance(name, str) and isinstance(models, dict) and name in models:
+            return []
+        return [ValidationItem("core", "agent.singing_decision", "error", "缺少有效的演唱请求决策模型引用")]
 
     def apply_world_disablements(self, config: dict[str, Any], validation: dict[str, Any]) -> dict[str, Any]:
         next_config = copy.deepcopy(config)
@@ -105,10 +148,15 @@ class RuntimeConfigValidator:
                 world.setdefault("auto_song_learner", {})["enabled"] = False
         return next_config
 
-    def _validate_secrets(self) -> list[ValidationItem]:
+    @staticmethod
+    def required_secret_keys(config: dict[str, Any]) -> list[str]:
+        citywalk_disabled = RuntimeConfigValidator._get(config, "world.citywalk.enabled") is False
+        return ["JWT_SECRET"] if citywalk_disabled else ["JWT_SECRET", "AMAP_KEY"]
+
+    def _validate_secrets(self, config: dict[str, Any]) -> list[ValidationItem]:
         result = []
         secrets = self.secret_store.read()
-        for key in self.REQUIRED_SECRET_KEYS:
+        for key in self.required_secret_keys(config):
             configured = bool(secrets.get(key) or os.environ.get(key))
             result.append(
                 ValidationItem(
@@ -158,6 +206,23 @@ class RuntimeConfigValidator:
             ]
         return [ValidationItem("core", name, "ok", f"消息令牌有效期为 {value} 秒")]
 
+    @staticmethod
+    def _validate_user_agreement_config(config: dict[str, Any]) -> list[ValidationItem]:
+        name = "config.user_agreements.exempt_user_uuids"
+        agreement_config = config.get("user_agreements", {})
+        if not isinstance(agreement_config, dict):
+            return [ValidationItem("core", name, "error", "user_agreements 必须是对象")]
+        if not isinstance(agreement_config.get("require_acceptance", False), bool):
+            return [
+                ValidationItem(
+                    "core", "config.user_agreements.require_acceptance", "error", "require_acceptance 必须是布尔值"
+                )
+            ]
+        user_uuids = agreement_config.get("exempt_user_uuids", [])
+        if not isinstance(user_uuids, list) or any(not isinstance(value, str) or not value for value in user_uuids):
+            return [ValidationItem("core", name, "error", "exempt_user_uuids 必须是非空账号 ID 的列表")]
+        return [ValidationItem("core", name, "ok", f"协议豁免账号数: {len(user_uuids)}")]
+
     def _validate_llm_interfaces(self, config: dict[str, Any]) -> list[ValidationItem]:
         result: list[ValidationItem] = []
         llm_service = config.get("llm_service", {})
@@ -183,6 +248,10 @@ class RuntimeConfigValidator:
                 continue
             for name, item in interfaces.items():
                 missing = [field for field in ("api_type", "model", "base_url") if not item.get(field)]
+                if llm_service.get("client_interfaces_enabled", True) is False and (
+                    not isinstance(item.get("api_key"), str) or not item["api_key"].strip()
+                ):
+                    missing.append("api_key（用户接口已关闭）")
                 unresolved = str(item.get("api_key", "")).startswith("$")
                 if missing or unresolved:
                     msg = f"{name} 配置不完整"
@@ -200,10 +269,38 @@ class RuntimeConfigValidator:
                     result.append(ValidationItem("core", f"{kind}.{name}", "ok", msg))
         return result
 
+    def _validate_server_models(self, config: dict[str, Any]) -> list[ValidationItem]:
+        """新类别未配置时不影响旧部署；接口和模块引用一旦配置就必须合法。"""
+        result = []
+        service = config.get("llm_service", {})
+        for kind, collection in SERVER_MODEL_COLLECTIONS.items():
+            interfaces = service.get(collection, {})
+            if not isinstance(interfaces, dict):
+                result.append(ValidationItem("core", collection, "error", "接口集合必须是对象"))
+                continue
+            for name, item in interfaces.items():
+                try:
+                    if not isinstance(name, str) or not name.strip() or not isinstance(item, dict):
+                        raise ValueError("接口名称和配置对象非法")
+                    validate_server_model(kind, item)
+                except ValueError as exc:
+                    result.append(ValidationItem("core", f"{kind}.{name}", "error", str(exc)))
+                else:
+                    result.append(ValidationItem("core", f"{kind}.{name}", "ok", "服务端模型配置完整"))
+            for binding in collect_module_bindings(config):
+                if binding["kind"] == kind:
+                    result.append(self._module_item(kind, binding["path"], binding["interface_name"], set(interfaces)))
+        return result
+
     def _validate_client_model_types(self, config: dict[str, Any]) -> list[ValidationItem]:
         """校验客户端委托需求及其模块绑定。"""
         result: list[ValidationItem] = []
         llm_service = config.get("llm_service", {})
+        enabled = llm_service.get("client_interfaces_enabled", True)
+        if type(enabled) is not bool:
+            return [ValidationItem("core", "client_interfaces_enabled", "error", "用户接口开关必须是布尔值")]
+        if not enabled:
+            return []
         raw = llm_service.get("client_model_types")
         if not isinstance(raw, list) or not raw:
             result.append(
@@ -350,18 +447,76 @@ class RuntimeConfigValidator:
         walk(config, "")
         return bindings
 
+    @staticmethod
+    def _validate_call_setup_timeout(config: dict[str, Any]) -> list[ValidationItem]:
+        manager = config.get("stage_manager", {})
+        if not isinstance(manager, dict):
+            return [ValidationItem("core", "stage_manager", "error", "stage_manager 必须是对象")]
+        value = manager.get("call_setup_timeout", 10.0)
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            return [
+                ValidationItem("core", "stage_manager.call_setup_timeout", "error", "通话建立总时限必须是正的有限秒数")
+            ]
+        return []
+
+    def _validate_realtime_speech(self, config: dict[str, Any]) -> list[ValidationItem]:
+        transport = config.get("call_transport", {})
+        try:
+            if not isinstance(transport, dict) or type(transport.get("enabled", False)) is not bool:
+                raise RealtimeSpeechConfigError("call_transport.enabled 必须是布尔值")
+            speech = transport.get("realtime_speech", {})
+            if not isinstance(speech, dict) or type(speech.get("enabled", False)) is not bool:
+                raise RealtimeSpeechConfigError("realtime_speech.enabled 必须是布尔值")
+            if speech.get("enabled", False):
+                provider = AliyunRealtimeSpeechConfig.from_mapping(speech, use_legacy_setup_timeouts=False)
+                _ = provider.websocket_url
+        except RealtimeSpeechConfigError as error:
+            return [ValidationItem("core", "call_transport.realtime_speech", "error", str(error))]
+        return []
+
+    def _validate_reply_profiles(self, config, llms):
+        profiles = self._get(config, "agent_runtime.skills.reply.profiles")
+        directory = self._get(config, "llm_service.prompt_manager.template_dir")
+        if not isinstance(profiles, dict) or not directory:
+            return []
+        from src.infrastructure.models.llm.prompts import PromptManager
+
+        try:
+            manager = PromptManager({"template_dir": str(self._resolve_path(directory))})
+        except ValueError as exc:
+            return [ValidationItem("core", "reply.prompts", "error", str(exc))]
+        result = []
+        for name, profile in profiles.items():
+            module = self._get(profile, "llm_module")
+            if not isinstance(module, dict):
+                continue
+            result.append(self._module_item("llm", f"reply.{name}", self._get(module, "llm.name"), llms))
+            prompt = module.get("prompt_name")
+            if isinstance(prompt, str) and not manager.get_template(prompt):
+                result.append(ValidationItem("core", f"reply.{name}", "error", f"未知提示词 {prompt}"))
+        return result
+
     def _validate_core_modules(self, config: dict[str, Any]) -> list[ValidationItem]:
         result: list[ValidationItem] = []
         llms = set((config.get("llm_service", {}).get("available_llms") or {}).keys())
         vlms = set((config.get("llm_service", {}).get("available_vlms") or {}).keys())
+        result.extend(self._validate_reply_profiles(config, llms))
         for name, path in self.CORE_LLM_MODULE_PATHS.items():
-            module = self._get(config, path) or {}
-            llm_name = ((module.get("llm") or {}).get("name") or "").strip()
+            if name == "agent.main_chat" and self._get(config, "agent_runtime.skills.reply.profiles"):
+                active = self._get(config, "agent_runtime.skills.reply.active_profile")
+                path = f"agent_runtime.skills.reply.profiles.{active}.llm_module"
+            raw_name = self._get(config, f"{path}.llm.name")
+            llm_name = raw_name.strip() if isinstance(raw_name, str) else ""
             result.append(self._module_item("llm", name, llm_name, llms))
         for name, path in self.CORE_VLM_MODULE_PATHS.items():
             module = self._get(config, path) or {}
             vlm_name = ((module.get("vlm") or {}).get("name") or "").strip()
             result.append(self._module_item("vlm", name, vlm_name, vlms))
+        audio_names = set((config.get("llm_service", {}).get("available_audio_models") or {}).keys())
+        audio_module = self._get(config, "agent_runtime.skills.audio_understanding.audio_model_module")
+        if isinstance(audio_module, dict):
+            audio_name = str((audio_module.get("audio") or {}).get("name") or "").strip()
+            result.append(self._module_item("audio", "audio_understanding", audio_name, audio_names))
         return result
 
     def _validate_core_resources(self, config: dict[str, Any]) -> list[ValidationItem]:
@@ -370,13 +525,13 @@ class RuntimeConfigValidator:
             raw = self._get(config, path)
             result.append(self._path_item("core", f"resource.{name}", raw))
         result.extend(self._validate_song_knowledge_resources(config))
+        aliases_key = "agent_runtime.chat_memory.public_aliases_file"
+        try:
+            load_public_aliases(self._get(config, aliases_key))
+        except ValueError as exc:
+            result.append(ValidationItem("core", aliases_key, "error", str(exc)))
 
-        tts_cfg = config.get("agent_runtime", {}).get("skills", {}).get("speaking", {}).get("characters", {})
-        if not tts_cfg:
-            result.append(ValidationItem("core", "resource.tts", "error", "未配置 TTS"))
-        for character, item in tts_cfg.items():
-            for key in self.TTS_RESOURCE_KEYS:
-                result.append(self._path_item("core", f"resource.tts.{character}.{key}", item.get(key)))
+        result.extend(self._validate_tts_resources(config))
 
         sing_cfg = config.get("agent_runtime", {}).get("skills", {}).get("singing", {})
         characters_cfg = sing_cfg.get("characters")
@@ -393,43 +548,112 @@ class RuntimeConfigValidator:
                 )
         return result
 
+    def _validate_tts_resources(self, config: dict[str, Any]) -> list[ValidationItem]:
+        speaking = self._get(config, "agent_runtime.skills.speaking") or {}
+        if not isinstance(speaking, dict):
+            return [ValidationItem("core", "resource.tts", "error", "speaking 必须是对象")]
+        if speaking.get("enabled", True) is False:
+            return [ValidationItem("core", "resource.tts", "disabled", "语音合成已由配置关闭，不加载 TTS 资源")]
+        tts_cfg = speaking.get("characters", {})
+        if not isinstance(tts_cfg, dict) or not tts_cfg:
+            return [ValidationItem("core", "resource.tts", "error", "未配置 TTS")]
+        result = []
+        for character, item in tts_cfg.items():
+            for key in self.TTS_RESOURCE_KEYS:
+                result.append(self._path_item("core", f"resource.tts.{character}.{key}", item.get(key)))
+        return result
+
     def _validate_song_knowledge_resources(self, config: dict[str, Any]) -> list[ValidationItem]:
-        linker_cfg = self._get(config, "agent_runtime.agent.preprocessing.song_entity_linker") or {}
-        songname_file = linker_cfg.get("songname_file") or "res/knowledge/song_name_keywords.txt"
+        linker_cfg = self._get(config, "agent_runtime.skills.jargon_recognition.song_entity_linker") or {}
+        songname_file = linker_cfg.get("songname_file") or "data/knowledge/song_name_keywords.txt"
         lyric_file = (
-            linker_cfg.get("lyric_file") or linker_cfg.get("lyrics_file") or "res/knowledge/song_lyric_keywords.txt"
+            linker_cfg.get("lyric_file") or linker_cfg.get("lyrics_file") or "data/knowledge/song_lyric_keywords.txt"
         )
 
-        song_db_cfg = self._get(config, "agent_runtime.agent.song_knowledge.song_database") or {}
-        db_folder = song_db_cfg.get("db_folder") or "res/knowledge"
-        db_file = song_db_cfg.get("db_file") or "knowledge_db.db"
-        raw_db_file = Path(str(db_file))
-        db_path = raw_db_file if raw_db_file.is_absolute() else Path(str(db_folder)) / raw_db_file
-
+        song_db_cfg = self._get(config, "agent_runtime.chat_memory.song_database")
+        try:
+            db_item = self._path_item("core", "resource.song knowledge db", song_database_path(song_db_cfg))
+        except ValueError as exc:
+            db_item = ValidationItem("core", "resource.song knowledge db", "error", str(exc))
         return [
-            self._path_item("core", "resource.song knowledge db", db_path),
+            db_item,
             self._path_item("core", "resource.song name keywords", songname_file),
             self._path_item("core", "resource.song lyric keywords", lyric_file),
         ]
 
+    def _validate_world_switches(self, config: dict[str, Any]) -> list[ValidationItem]:
+        result = []
+        world = config.get("world", {})
+        if not isinstance(world, dict):
+            return [ValidationItem("core", "world", "error", "world 必须是对象")]
+        for task in (
+            "citywalk",
+            "auto_song_learner",
+            "qq_music_credential_refresh",
+            "song_knowledge",
+            "bili_dynamic_fetcher",
+            "dynamic_interaction",
+            "diary",
+            "expired_event_cleanup",
+        ):
+            section = world.get(task, {})
+            if not isinstance(section, dict):
+                result.append(ValidationItem("core", f"world.{task}", "error", f"world.{task} 必须是对象"))
+                continue
+            if type(section.get("enabled", True)) is not bool:
+                path = f"world.{task}.enabled"
+                result.append(ValidationItem("core", path, "error", f"{path} 必须是布尔值"))
+            overrides = section.get("characters", section.get("per_character", {}))
+            if isinstance(overrides, dict):
+                for character, override in overrides.items():
+                    if isinstance(override, dict) and type(override.get("enabled", True)) is not bool:
+                        path = f"world.{task}.characters.{character}.enabled"
+                        result.append(ValidationItem("core", path, "error", f"{path} 必须是布尔值"))
+        return result
+
     def _validate_world_optionals(self, config: dict[str, Any]) -> list[ValidationItem]:
         result = []
         world = config.get("world", {})
+        if not isinstance(world, dict):
+            return result
+        citywalk_enabled = self._get(world, "citywalk.enabled") is not False
         citywalk_key = self._get(world, "citywalk.amap.api_key")
-        result.append(
-            ValidationItem(
-                "world",
-                "citywalk",
-                "ok" if citywalk_key and not str(citywalk_key).startswith("$") else "disabled",
-                (
-                    "高德地图 key 已配置"
-                    if citywalk_key and not str(citywalk_key).startswith("$")
-                    else "缺少 AMAP_KEY，将禁用 citywalk"
-                ),
-                severity="warning",
+        if not citywalk_enabled:
+            result.append(ValidationItem("world", "citywalk", "disabled", "城市漫步已由配置关闭", severity="warning"))
+        else:
+            result.append(
+                ValidationItem(
+                    "world",
+                    "citywalk",
+                    "ok" if citywalk_key and not str(citywalk_key).startswith("$") else "disabled",
+                    (
+                        "高德地图 key 已配置"
+                        if citywalk_key and not str(citywalk_key).startswith("$")
+                        else "缺少 AMAP_KEY，将禁用 citywalk"
+                    ),
+                    severity="warning",
+                )
             )
-        )
+        if self._get(world, "bili_dynamic_fetcher.enabled") is False:
+            result.append(
+                ValidationItem(
+                    "world", "bili_dynamic_fetcher", "disabled", "B站动态任务已由配置关闭", severity="warning"
+                )
+            )
+        else:
+            result.extend(self._validate_bili_credential(world))
+        if self._get(world, "auto_song_learner.enabled") is False:
+            result.append(
+                ValidationItem(
+                    "world", "auto_song_learner.qq_music", "disabled", "自动学歌已由配置关闭", severity="warning"
+                )
+            )
+        else:
+            result.extend(self._validate_qq_credential(world))
+        return result
 
+    def _validate_bili_credential(self, world: dict[str, Any]) -> list[ValidationItem]:
+        result = []
         bili_cookie = self._get(world, "bili_dynamic_fetcher.bili_cookie_file")
         bili_cookie_path = self._resolve_path(bili_cookie) if bili_cookie else None
         result.append(
@@ -454,6 +678,10 @@ class RuntimeConfigValidator:
             )
         )
 
+        return result
+
+    def _validate_qq_credential(self, world: dict[str, Any]) -> list[ValidationItem]:
+        result = []
         qq_credential = self._get(world, "auto_song_learner.qq_credential_file") or "config/qq_music_credential.json"
         qq_path = self._resolve_path(qq_credential)
         legacy_qq_path = (
@@ -479,7 +707,7 @@ class RuntimeConfigValidator:
         return result
 
     def _module_item(self, kind: str, name: str, interface_name: str, available: set[str]) -> ValidationItem:
-        if not interface_name:
+        if not isinstance(interface_name, str) or not interface_name.strip():
             return ValidationItem("core", f"{kind}_module.{name}", "error", "模块未绑定 interface")
         if interface_name not in available:
             return ValidationItem(
@@ -502,7 +730,7 @@ class RuntimeConfigValidator:
         path = Path(str(raw))
         if path.is_absolute():
             return path
-        return self.root_dir / path
+        return ServerPaths.from_environment(self.root_dir).resolve(path)
 
     @staticmethod
     def _get(data: dict[str, Any], path: str) -> Any:

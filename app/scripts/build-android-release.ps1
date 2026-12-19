@@ -80,14 +80,36 @@ if (-not [System.IO.Path]::IsPathRooted($storeFile)) {
 $env:MYAPP_UPLOAD_STORE_FILE = (Resolve-Path -LiteralPath $storeFile -ErrorAction Stop).Path
 $env:NODE_ENV = 'production'
 
+$productionUrl = 'https://www-api.u3493359.nyat.app:11664'
+if ($env:EXPO_PUBLIC_SERVER_URL -and $env:EXPO_PUBLIC_SERVER_URL -cne $productionUrl) {
+    throw 'Remove the non-production EXPO_PUBLIC_SERVER_URL before building a release.'
+}
+
+# Metro shares transformed modules across worktrees. Gradle may also skip Metro entirely.
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$cacheName = 'agentluo-release-' + [guid]::NewGuid().ToString('N')
+$cacheRoot = Join-Path $tempRoot $cacheName
+$oldTemp, $oldTmp, $oldUrl = $env:TEMP, $env:TMP, $env:EXPO_PUBLIC_SERVER_URL
+New-Item -ItemType Directory -Path $cacheRoot | Out-Null
 Push-Location $androidRoot
 try {
-    & $gradleWrapper :app:assembleRelease --console=plain
+    $env:TEMP = $cacheRoot
+    $env:TMP = $cacheRoot
+    $env:EXPO_PUBLIC_SERVER_URL = $productionUrl
+    & $gradleWrapper :app:createBundleReleaseJsAndAssets --rerun :app:assembleRelease --console=plain
     if ($LASTEXITCODE -ne 0) {
         throw "Android release build failed with exit code $LASTEXITCODE"
     }
 } finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+    $env:EXPO_PUBLIC_SERVER_URL = $oldUrl
     Pop-Location
+    $created = Get-Item -LiteralPath $cacheRoot
+    if ($created.FullName -ne [IO.Path]::GetFullPath($cacheRoot) -or $created.Name -ne $cacheName -or $created.LinkType) {
+        throw 'Unexpected release cache directory.'
+    }
+    Remove-Item -LiteralPath $created.FullName -Recurse -Force
 }
 
 $releaseDirectory = Join-Path $androidRoot 'app\build\outputs\apk\release'
@@ -102,7 +124,10 @@ if (-not (Test-Path -LiteralPath $sourceApk)) {
     throw "Release APK does not exist: $sourceApk"
 }
 
+& (Join-Path $PSScriptRoot 'verify-android-release.ps1') -Apk $sourceApk -ExpectedUrl $productionUrl
 $packageJson = Get-Content -Encoding utf8 -LiteralPath (Join-Path $projectRoot 'package.json') | ConvertFrom-Json
-$targetApk = Join-Path $releaseDirectory "AgentLuoChat-release-v$($packageJson.version).apk"
+$dist = Join-Path (Split-Path -Parent $projectRoot) 'dist'
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+$targetApk = Join-Path $dist "AgentLuoChat-release-v$($packageJson.version).apk"
 Copy-Item -LiteralPath $sourceApk -Destination $targetApk -Force
 Write-Host "Signed release APK: $targetApk"

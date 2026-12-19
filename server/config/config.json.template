@@ -1,14 +1,66 @@
 {
     "is_debug": true,
+    "server": {
+        "debug_port": 24523,
+        "production_port": 15673
+    },
+    "call_transport": {
+        "enabled": true,
+        "realtime_speech": {
+            "enabled": true,
+            "api_key": "$QWEN_API_KEY",
+            "model": "qwen3.5-omni-plus-realtime",
+            "endpoint": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+            "max_sentence_silence": 500
+        }
+    },
+    "stage_manager": {
+        "call_setup_timeout": 10.0,
+        "stage": {
+            "termination_timeout": 90,
+            "proactive_idle_seconds": 30,
+            "proactive_half_life_seconds": 60,
+            "proactive_threshold": 0.5
+        },
+        "call_stage": {
+            "proactive_idle_seconds": 5,
+            "proactive_half_life_seconds": 15,
+            "proactive_threshold": 0
+        }
+    },
     "llm_service": {
         "client_llm_timeout_seconds": 120,
         "prompt_manager": {
             "template_dir": "res/agent/prompts"
         },
+        "available_embeddings": {
+            "chat-memory-embedding": {
+                "api_type": "siliconflow",
+                "model": "text-embedding-v4",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            }
+        },
+        "available_rerankers": {
+            "chat-memory-rerank": {
+                "model": "qwen3.7-text-rerank",
+                "api_key": "$QWEN_API_KEY",
+                "endpoint": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+                "timeout_seconds": 30
+            }
+        },
         "available_llms": {
-            "qwen3.5-plus": {
+            "qwen3.8-flash": {
                 "api_type": "openai",
-                "model": "qwen3.5-plus",
+                "model": "qwen3.8-flash",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "can_enable_thinking": true,
+                "can_use_json": true
+            },
+            "dsv4-flash": {
+                "api_type": "openai",
+                "model": "deepseek-v4-flash-0731",
                 "api_key": "$QWEN_API_KEY",
                 "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
                 "can_enable_thinking": true,
@@ -18,6 +70,23 @@
                     "max_tokens": 8192,
                     "top_p": 0.9
                 }
+            },
+            "glm-5.2": {
+                "api_type": "openai",
+                "model": "glm-5.2",
+                "api_key": "$QWEN_API_KEY",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "can_enable_thinking": true,
+                "can_use_json": true
+            }
+        },
+        "available_decision_models": {
+            "singing_request": {
+                "api_type": "bailian-systemone",
+                "endpoint": "$BAILIAN_DECISION_ENDPOINT",
+                "api_key": "$QWEN_API_KEY",
+                "model": "decision-model",
+                "timeout_seconds": 30
             }
         },
         "available_audio_models": {
@@ -53,14 +122,6 @@
                 "requires_thinking": false
             },
             {
-                "id": "topic_extraction",
-                "name": "主题提取模型",
-                "description": "填写你自己的 API Key；开启后主题提取相关调用将使用该模型与服务商。",
-                "model_kind": "llm",
-                "requires_json": true,
-                "requires_thinking": false
-            },
-            {
                 "id": "image_understanding",
                 "name": "图片理解模型",
                 "description": "填写你自己的 API Key；开启后图片理解相关调用将使用该模型与服务商。",
@@ -79,24 +140,17 @@
             "llm_module": {
                 "label": "事件匹配",
                 "llm": {
-                    "name": "qwen3.5-plus",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": false,
                     "use_json": true
                 },
                 "prompt_name": "event_store_prompt"
             }
-        },
-        "memory_store": {
-            "llm_module": {
-                "label": "记忆存储",
-                "llm": {
-                    "name": "qwen3.5-plus",
-                    "enable_thinking": false,
-                    "use_json": true
-                },
-                "prompt_name": "memory_store_prompt"
-            }
         }
+    },
+    "user_agreements": {
+        "require_acceptance": false,
+        "exempt_user_uuids": []
     },
     "infrastructure": {
         "media_resolution": {
@@ -132,71 +186,55 @@
             "terminal_send_max_attempts": 3,
             "terminal_send_retry_delay_seconds": 0.05,
             "shutdown_timeout_seconds": 30
-        },
-        "conversation_service": {
-            "raw_conversation_context_limit": 60,
-            "not_zip_conversation_count": 30,
-            "forget_conversation_days": 10,
-            "context_stale_after_days": 5,
-            "llm_module": {
-                "llm": {
-                    "name": "qwen3.5-plus",
-                    "enable_thinking": false,
-                    "use_json": false
-                },
-                "prompt_name": "summary_prompt"
-            },
-            "history_dir": "data/memory/conversation_history",
-            "max_file_lines": 1000,
-            "recent_history_limit": 100,
-            "context_file": "data/memory/context/context.json"
-        },
-        "proactive_topic_maker": {
-            "return_user_threshold_seconds": 432000,
-            "silence_threshold_seconds": 180,
-            "activity_trigger_threshold": 5,
-            "inactivity_decay_interval_seconds": 180,
-            "silence_check_interval_seconds": 5,
-            "silence_trigger_cooldown_seconds": 180,
-            "activity_res": {
-                "first_login": {
-                    "manifest": "res/agent/prepared_speech/luotianyi/manifest.json",
-                    "resource_names": [
-                        "first_greet_1",
-                        "first_greet_2"
-                    ]
-                },
-                "return_login": {
-                    "prompt": "return_login_activity_prompt"
-                },
-                "user_silence": {
-                    "prompt": "user_silence_activity_prompt"
-                }
-            },
-            "reminder": {
-                "advance_days_concert": [
-                    3,
-                    1,
-                    0
-                ],
-                "advance_days_general": [
-                    0
-                ]
-            },
-            "context": {
-                "lookahead_days": 7,
-                "max_context_events": 5,
-                "mention_cooldown_hours": 6
-            },
-            "silence": {
-                "concert_pre_start_minutes": 60,
-                "concert_post_end_minutes": 30
-            }
         }
     },
     "agent_runtime": {
+        "chat_memory": {
+            "public_aliases_file": "config/public_term_aliases.json",
+            "song_database": {
+                "db_folder": "data/knowledge",
+                "db_file": "knowledge_db.db"
+            },
+            "embedding": {
+                "name": "chat-memory-embedding"
+            },
+            "rerank": {
+                "name": "chat-memory-rerank"
+            },
+            "index_directory": "data/database/chat_memory_index",
+            "index": {
+                "chunker_version": "memory-v1-song-window-v1",
+                "dimensions": 1024,
+                "vector_collection": "chat-memory-v1"
+            },
+            "max_candidates": 40,
+            "search": {
+                "max_candidates_limit": 100,
+                "max_returned_nodes": 80,
+                "max_returned_tokens": 16000,
+                "pool_size": 40,
+                "max_rerank_input_tokens": 32000
+            },
+            "budget": {
+                "max_items": 10,
+                "max_tokens": 6000
+            }
+        },
+        "omni_prompt_file": "res/agent/prompts/realtime_call_prompt.json",
         "skills": {
+            "call_summary": {
+                "llm_module": {
+                    "llm": {
+                        "name": "qwen3.8-flash",
+                        "enable_thinking": false,
+                        "use_json": false,
+                        "params": {}
+                    },
+                    "prompt_name": "call_summary_prompt"
+                }
+            },
             "speaking": {
+                "enabled": true,
                 "characters": {
                     "luotianyi": {
                         "character_name": "luotianyi",
@@ -211,10 +249,31 @@
                     }
                 }
             },
+            "singing_selection": {
+                "llm_module": {
+                    "prompt_name": "singing_selection_prompt",
+                    "llm": {
+                        "name": "qwen3.8-flash",
+                        "enable_thinking": false,
+                        "use_json": true,
+                        "stream": false,
+                        "params": {
+                            "max_tokens": 256
+                        }
+                    }
+                },
+                "model_context_window": 128000,
+                "output_reserve": 256
+            },
+            "singing_decision": {
+                "decision": {
+                    "name": "singing_request"
+                }
+            },
             "singing": {
                 "song_emotion_tagger": {
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": true,
                         "params": {}
@@ -224,7 +283,7 @@
                 "characters": {
                     "luotianyi": {
                         "character_name": "洛天依",
-                        "resource_path": "res/sing_song/luotianyi"
+                        "resource_path": "data/singing/luotianyi"
                     }
                 }
             },
@@ -250,7 +309,7 @@
                 "dynamic_composer": {
                     "llm_module": {
                         "llm": {
-                            "name": "qwen3.5-plus",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {}
@@ -262,7 +321,7 @@
                     "llm_module": {
                         "label": "动态回复",
                         "llm": {
-                            "name": "qwen3.5-plus",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": true,
                             "params": {},
@@ -270,13 +329,11 @@
                         },
                         "prompt_name": "dynamic_reply_prompt"
                     }
-                }
-            },
-            "diary": {
-                "diary_llm": {
+                },
+                "diary_composer": {
                     "llm_module": {
                         "llm": {
-                            "name": "qwen3.5-plus",
+                            "name": "qwen3.8-flash",
                             "enable_thinking": false,
                             "use_json": false,
                             "params": {},
@@ -285,12 +342,109 @@
                         "prompt_name": "diary_prompt"
                     }
                 }
-            }
-        },
-        "prepared_speech": {
-            "characters": {
-                "luotianyi": {
-                    "manifest": "res/agent/prepared_speech/luotianyi/manifest.json"
+            },
+            "diary": {},
+            "cognitive_maintenance": {
+                "user_profile": {
+                    "llm_module": {
+                        "llm": {
+                            "name": "qwen3.8-flash",
+                            "enable_thinking": false,
+                            "use_json": true
+                        },
+                        "prompt_name": "user_profile_update_prompt"
+                    }
+                },
+                "conversation_compaction": {
+                    "raw_conversation_context_limit": 60,
+                    "not_zip_conversation_count": 30,
+                    "forget_conversation_days": 10,
+                    "context_stale_after_days": 5,
+                    "llm_module": {
+                        "llm": {
+                            "name": "qwen3.8-flash",
+                            "enable_thinking": false,
+                            "use_json": false
+                        },
+                        "prompt_name": "summary_prompt"
+                    },
+                    "history_dir": "data/memory/conversation_history",
+                    "max_file_lines": 1000,
+                    "recent_history_limit": 100,
+                    "context_file": "data/memory/context/context.json"
+                }
+            },
+            "reply": {
+                "active_profile": "glm_v471",
+                "profiles": {
+                    "glm_v471": {
+                        "llm_module": {
+                            "llm": {
+                                "name": "glm-5.2",
+                                "enable_thinking": false,
+                                "use_json": false,
+                                "stream": true,
+                                "params": {
+                                    "temperature": 0.5,
+                                    "top_p": 0.9,
+                                    "max_tokens": 8192
+                                },
+                                "client_model_type": "main_chat"
+                            },
+                            "prompt_name": "reply_glm_v471"
+                        },
+                        "model_context_window": 128000,
+                        "reply_output_reserve": 8192
+                    },
+                    "qwen_v494q_r1": {
+                        "llm_module": {
+                            "llm": {
+                                "name": "qwen3.8-flash",
+                                "enable_thinking": false,
+                                "use_json": false,
+                                "stream": true,
+                                "params": {
+                                    "temperature": 0.7,
+                                    "top_p": 0.9,
+                                    "max_tokens": 8192
+                                },
+                                "client_model_type": "main_chat"
+                            },
+                            "prompt_name": "reply_qwen_v494q_r1"
+                        },
+                        "model_context_window": 128000,
+                        "reply_output_reserve": 8192
+                    }
+                }
+            },
+            "jargon_recognition": {
+                "song_entity_linker": {
+                    "songname_file": "data/knowledge/song_name_keywords.txt",
+                    "lyric_file": "data/knowledge/song_lyric_keywords.txt"
+                }
+            },
+            "prepared_speech": {
+                "characters": {
+                    "luotianyi": {
+                        "manifest": "res/agent/prepared_speech/luotianyi/manifest.json"
+                    }
+                }
+            },
+            "touch_reaction": {
+                "characters": {
+                    "luotianyi": {
+                        "resource_names": [
+                            "touch_voice1",
+                            "touch_voice2",
+                            "touch_voice3",
+                            "touch_voice4",
+                            "touch_voice5",
+                            "touch_voice6",
+                            "touch_voice7",
+                            "touch_voice8"
+                        ],
+                        "probability": 1.0
+                    }
                 }
             }
         },
@@ -305,110 +459,24 @@
                     "speaking_style_ref": "main_chat.static_variables.speaking_style",
                     "voice_profile": "luotianyi",
                     "live2d_profile": "luotianyi",
-                    "reflex": {
-                        "touch": {
-                            "fast_reply": {
-                                "resource_names": ["touch_voice1", "touch_voice2", "touch_voice3", "touch_voice4", "touch_voice5", "touch_voice6", "touch_voice7", "touch_voice8"],
-                                "probability": 1.0
-                            }
-                        }
-                    },
                     "default_target": true
-                }
-            }
-        },
-        "agent": {
-            "preprocessing": {
-                "song_entity_linker": {
-                    "songname_file": "res/knowledge/song_name_keywords.txt",
-                    "lyric_file": "res/knowledge/song_lyric_keywords.txt"
-                }
-            },
-            "memory": {
-                "vector_store": {
-                    "store_type": "chroma",
-                    "embedding_model": {
-                        "api_type": "openai",
-                        "model": "BAAI/bge-large-zh-v1.5",
-                        "api_key": "$SILICONFLOW_API_KEY",
-                        "base_url": "https://api.siliconflow.cn/v1"
-                    },
-                    "vector_store_path": "data/database/vector_store",
-                    "collection_name": "luotianyi_memory"
-                },
-                "graph_retriever": {
-                    "retriever_type": "memory"
-                },
-                "user_profile": {
-                    "llm_module": {
-                        "llm": {
-                            "name": "qwen3.5-plus",
-                            "enable_thinking": true
-                        },
-                        "prompt_name": "user_profile_update_prompt"
-                    }
-                },
-                "memory_writer": {
-                    "recent_update_path": "data/memory/context/recent_update.json",
-                    "llm_module": {
-                        "label": "记忆写入",
-                        "llm": {
-                            "name": "qwen3.5-plus",
-                            "enable_thinking": false,
-                            "use_json": true,
-                            "params": {
-                                "max_tokens": 800
-                            }
-                        },
-                        "prompt_name": "memory_write_prompt"
-                    }
-                }
-            },
-            "date_detector": {
-                "llm_module": {
-                    "label": "日期检测",
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": true
-                    },
-                    "prompt_name": "date_detection_prompt"
-                }
-            },
-            "topic_extractor": {
-                "llm_module": {
-                    "label": "话题抽取",
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": true,
-                        "client_model_type": "topic_extraction"
-                    },
-                    "prompt_name": "topic_extraction_prompt"
-                }
-            },
-            "song_knowledge": {
-                "song_database": {
-                    "db_folder": "res/knowledge",
-                    "db_file": "knowledge_db.db"
-                }
-            },
-            "main_chat": {
-                "llm_module": {
-                    "llm": {
-                        "name": "qwen3.5-plus",
-                        "enable_thinking": false,
-                        "use_json": false,
-                        "params": {},
-                        "client_model_type": "main_chat"
-                    },
-                    "prompt_name": "topic_reply_prompt"
                 }
             }
         }
     },
     "world": {
+        "dynamic_interaction": {
+            "enabled": true,
+            "clock_config": {
+                "type": "interval",
+                "params": {
+                    "interval_seconds": 240,
+                    "run_immediately": false
+                }
+            }
+        },
         "citywalk": {
+            "enabled": true,
             "clock_config": {
                 "type": "daily",
                 "params": {
@@ -416,7 +484,7 @@
                     "minute": 0
                 }
             },
-            "daily_run_probability": 0.1,
+            "daily_run_probability": 0.5,
             "amap": {
                 "api_key": "$AMAP_KEY",
                 "base_url": "https://restapi.amap.com/v3",
@@ -458,13 +526,13 @@
             },
             "decision": {
                 "enabled": true,
-                "persona_path": "res/agent/persona/luotianyi_persona.json",
+                "persona_path": "res/agent/persona/persona.json",
                 "max_poi_candidates": 5,
                 "constrained_rounds": 2,
                 "use_llm_environment_feedback": false,
                 "fail_on_error": true,
                 "llm": {
-                    "name": "qwen3.5-plus",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": true
                 }
             },
@@ -472,7 +540,7 @@
                 "json": {
                     "label": "城市漫步决策",
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": true
                     },
@@ -480,7 +548,7 @@
                 },
                 "text": {
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false,
                         "use_json": false
                     },
@@ -498,7 +566,7 @@
                 "fail_on_error": true,
                 "llm_module": {
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false
                     },
                     "prompt_name": "citywalk_llm_prompt"
@@ -512,16 +580,13 @@
             }
         },
         "song_knowledge": {
+            "enabled": true,
             "clock_config": {
                 "type": "daily",
                 "params": {
                     "hour": 4,
                     "minute": 0
                 }
-            },
-            "song_database": {
-                "db_folder": "res/knowledge",
-                "db_file": "knowledge_db.db"
             },
             "crawler": {
                 "activated": true,
@@ -535,13 +600,22 @@
                     "output_dir": "data/crawled_data",
                     "max_pages": 1000
                 },
-                "use_llm": false,
+                "merge_rendered_fragments": true,
+                "use_llm": true,
                 "llm_module": {
                     "llm": {
-                        "name": "qwen3.5-plus",
+                        "name": "qwen3.8-flash",
                         "enable_thinking": false
                     },
                     "prompt_name": "song_knowledge_crawler_prompt"
+                },
+                "extraction_llm_module": {
+                    "llm": {
+                        "name": "dsv4-flash",
+                        "enable_thinking": false,
+                        "use_json": true
+                    },
+                    "prompt_name": "song_knowledge_extraction_prompt"
                 }
             }
         },
@@ -556,8 +630,16 @@
             },
             "songlearner_dir": "src/world/learn_sing_songs/song_learner",
             "songlearner_resource_dir": "res/song_learner",
+            "prompt_file": "res/agent/prompts/song_segmentation_prompt.json",
             "qq_credential_file": "config/qq_music_credential.json",
-            "qq_credential_refresh_before_seconds": 86400
+            "qq_credential_refresh_before_seconds": 86400,
+            "llm_module": {
+                "llm": {
+                    "name": "qwen3.8-flash",
+                    "enable_thinking": true
+                },
+                "prompt_name": "song_segmentation_prompt"
+            }
         },
         "qq_music_credential_refresh": {
             "enabled": true,
@@ -570,6 +652,7 @@
             }
         },
         "bili_dynamic_fetcher": {
+            "enabled": true,
             "clock_config": {
                 "type": "interval",
                 "params": {
@@ -585,7 +668,7 @@
             "llm_module": {
                 "label": "B站动态解析",
                 "llm": {
-                    "name": "qwen3.5-plus",
+                    "name": "qwen3.8-flash",
                     "enable_thinking": false,
                     "use_json": true
                 },
@@ -600,16 +683,8 @@
                 "prompt_name": "bili_dynamic_fetcher_prompt"
             }
         },
-        "proactive_topic_check": {
-            "clock_config": {
-                "type": "interval",
-                "params": {
-                    "interval_seconds": 300,
-                    "run_immediately": false
-                }
-            }
-        },
         "diary": {
+            "enabled": true,
             "clock_config": {
                 "type": "daily",
                 "params": {
@@ -619,6 +694,7 @@
             }
         },
         "expired_event_cleanup": {
+            "enabled": true,
             "clock_config": {
                 "type": "daily",
                 "params": {

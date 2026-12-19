@@ -12,21 +12,23 @@ AgentLuo具有以下功能：
 - **知识库集成**：结合向量数据库和图数据库，实现基于知识的智能回答，使得天依能够记住用户信息和偏好，并且对中V歌曲有较好的理解。
 - **可拓展性**：模块化设计，原则上通过替换资源文件可以将该项目用于其他虚拟角色的构建，并可以拓展出更多的与用户、外界交互的能力。
 
-本项目包含四个子项目：
+本项目包含五个子项目：
 - server：服务端，负责处理用户请求，管理对话状态，调用LLM生成回复，调用TTS生成语音，以及管理知识库和记忆。
-- client：PC客户端，提供用户界面，展示Live2D模型，播放语音，并与服务端进行通信。
+- client：保留旧版 Python 桌面端，供存量版本维护和回归验证。
 - cli-client：独立的无界面客户端，通过公开接口执行端到端测试与调试。
 - app：实际上是安卓客户端，提供和PC客户端类似的功能，但界面和交互方式适配移动设备。
+- client-godot：默认的 Godot Windows 桌面客户端，提供 Live2D、聊天、语音、本地历史、动态与日志。
 
-服务端承担了绝大多数的数据处理、管理和计算任务。client和app均需要通过服务端请求服务，才能实现与洛天依的互动。
+服务端承担了绝大多数的数据处理、管理和计算任务。各客户端均通过服务端请求服务，才能实现与洛天依的互动。
 
 ## 📁 项目结构
 ```text
 Agent-LuoTianyi/
 ├─ server/       # FastAPI服务端，负责对话、记忆、TTS、world任务和管理控制台
-├─ client/       # PySide桌面客户端
+├─ client/       # 旧版 PySide 桌面客户端
 ├─ cli-client/   # 独立CLI客户端及其测试
 ├─ app/          # Expo / React Native移动端App
+├─ client-godot/ # Godot 4.7.1 Windows桌面客户端
 ├─ docs/         # 代码地图、开发守则、spec 模板和 TODO
 └─ README.md     # 项目首页说明
 ```
@@ -46,16 +48,22 @@ CLI 的独立安装、配置和运行流程见 [cli-client/README.md](cli-client
 #### 普通用户
 
 1. 从 [Releases](https://github.com/SheepLiu712/Agent-LuoTianyi/releases) 下载最新客户端
-2. 解压后运行 `Chat with Luotianyi.exe`
+2. 下载 Godot 版时，解压完整目录后运行 `agentluo.exe`，或直接运行单文件版。历史发布包沿用包内说明
 3. 向作者或管理员获取邀请码（管理员可在控制台“邀请码管理”中发放），注册后登录
 
 #### 开发者
-```bash
-git clone https://github.com/SheepLiu712/Agent-LuoTianyi
-cd Agent-LuoTianyi/client
-setup.bat          # 创建 conda 环境并安装依赖
-python main.py     # 启动客户端
-```
+
+默认桌面入口为 [desktop.ps1](desktop.ps1)。在 Windows 上按 [Godot 开发与构建说明](client-godot/README.md) 配置 Godot 4.7.1、导出模板和 Python 3.12，在仓库根目录运行以下命令。
+
+~~~powershell
+python -m pip install -r client-godot/requirements-dev.txt
+./desktop.ps1
+./desktop.ps1 check
+./desktop.ps1 build
+./desktop.ps1 build -Single
+~~~
+
+目录版和单文件版共用版本配置。旧端代码继续保留在 [client](client/)，不参与默认桌面构建。首次切换请重新登录，从服务端同步历史。旧端媒体可在设置中手动导入。
 
 ### 移动端 App
 #### 普通用户
@@ -87,18 +95,7 @@ npx expo start                 # 启动 Expo 开发服务器
    cd Agent-LuoTianyi/server
    ```
 
-2. 确保 conda 已安装，随后运行安装脚本：
-    ```bash
-    setup.bat
-    ```
-    推荐将服务端环境命名为 `lty`。脚本会询问 Conda 环境名称和 PyTorch 的 CPU/CUDA 构建；Python 运行依赖由 `server/pyproject.toml` 统一管理，脚本只补充 PyTorch wheel 源、FFmpeg 和 Playwright Chromium 等环境步骤。
-
-    如果已经准备好 Python 3.10、PyTorch 和 FFmpeg，也可以直接安装：
-    ```bash
-    python -m pip install -e ".[speech,song-learning]"
-    python -m playwright install chromium
-    ```
-    参与开发时再执行 `python -m pip install -e ".[dev]"`。当前采用仓库内 editable install，`config/`、`res/`、`data/` 不打入 wheel。
+2. 按[服务端部署指南](server/README.md)安装环境。Windows 默认使用 uv，也可以选择 Conda。
 
 3. 下载资源：
    - 联系开发者获取资源文件。至少需要TTS模型、角色资源、知识库等基础资源，缺失时对应功能无法启动或会在控制台配置检查中报错。
@@ -116,12 +113,7 @@ npx expo start                 # 启动 Expo 开发服务器
    一般情况下仓库会包含已构建的控制台静态文件；只有修改控制台前端或构建产物缺失时才需要执行这一步。
 
 ### 三、启动并配置服务
-1. 在命令行中进入服务端目录并启动 conda 环境：
-   ```bash
-   cd Agent-LuoTianyi/server
-   conda activate lty
-   python server_main.py
-   ```
+1. 在服务端目录运行 `scripts\deploy\start_server.bat`。使用 Conda 时，在 Anaconda Prompt 中运行 `scripts\deploy\start_server.bat conda`。
    启动后终端会显示控制台地址，例如：
    ```text
    AgentLuo 控制台: http://127.0.0.1:60030/admin

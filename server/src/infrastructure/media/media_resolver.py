@@ -33,6 +33,16 @@ class ResolvedMedia:
 
 
 @dataclass(frozen=True)
+class MediaFileInfo:
+    """受鉴权保护的文件信息；探测可用性不读取媒体正文。"""
+
+    path: Path
+    mime_type: str
+    byte_length: int
+    duration_ms: int | None = None
+
+
+@dataclass(frozen=True)
 class MediaResolutionError(Exception):
     """媒体引用无法安全解析时的稳定、可分类错误。"""
 
@@ -55,6 +65,8 @@ class MediaResolver(Protocol):
     ) -> ResolvedMedia: ...
 
     def ensure_dependencies(self) -> None: ...
+
+    def inspect(self, media_ref: MediaRef, *, owner_user_id: str, expected_kind=None) -> MediaFileInfo: ...
 
 
 def create_media_resolver(config: dict | None = None) -> MediaResolver:
@@ -85,6 +97,9 @@ class UnconfiguredMediaResolver:
     def ensure_dependencies(self) -> None:
         """缺省实现不拥有外部依赖。"""
 
+    def inspect(self, media_ref: MediaRef, *, owner_user_id: str, expected_kind=None) -> MediaFileInfo:
+        raise MediaResolutionError(MediaResolutionErrorCode.NOT_CONFIGURED, media_ref.media_id)
+
 
 class FilesystemMediaResolver:
     """从永久文件媒体库按 UUID media_id 读取图片或音频。"""
@@ -94,6 +109,25 @@ class FilesystemMediaResolver:
         if not isinstance(root, str) or not root.strip():
             raise ValueError("media_resolution.root must be a non-empty path")
         self._root = Path(root).resolve()
+
+    def inspect(self, media_ref: MediaRef, *, owner_user_id: str, expected_kind=None) -> MediaFileInfo:
+        directory = self._media_dir(media_ref)
+        try:
+            metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
+            path = directory / "content.bin"
+            size = path.stat().st_size
+        except FileNotFoundError:
+            self._raise(MediaResolutionErrorCode.UNKNOWN, media_ref)
+        if not isinstance(metadata, dict):
+            raise ValueError("媒体元数据必须是对象")
+        if metadata.get("owner_user_id") != owner_user_id:
+            self._raise(MediaResolutionErrorCode.UNAUTHORIZED, media_ref)
+        kind, mime = self._media_type(metadata, media_ref)
+        if expected_kind is not None and kind != expected_kind:
+            self._raise(MediaResolutionErrorCode.UNSUPPORTED_TYPE, media_ref)
+        if size <= 0 or size != metadata.get("byte_length"):
+            self._raise(MediaResolutionErrorCode.EMPTY, media_ref)
+        return MediaFileInfo(path, mime, size, metadata.get("duration_ms"))
 
     def resolve(
         self,

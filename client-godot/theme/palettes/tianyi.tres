@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "tianyi"
+accent = Color(0.4, 0.8, 1, 1.0)
+hover = Color(0.30196078, 0.76078431, 1, 1.0)
+deep = Color(0.07058824, 0.47058824, 0.67843137, 1.0)
+soft = Color(0.90196078, 0.96470588, 1, 1.0)
+tint = Color(0.82745098, 0.9254902, 0.98039216, 1.0)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -8,6 +9,7 @@ import src.domain.agent as d
 from src.infrastructure.persistence.database.event_models import UnifiedEventType
 from src.utils.helpers import get_unified_song_name
 from src.utils.logger import get_logger
+from src.utils.owned_operation import complete_owned
 from src.world.types.task_result import WorldTaskResult
 from src.world.types.world_task import WorldTask
 
@@ -45,6 +47,12 @@ class LearnSingSongsTask(WorldTask):
         database_manager = getattr(server_runtime, "database_manager", None)
         self.event_store = getattr(database_manager, "event_store", None)
         self.auto_song_learner = self._build_auto_song_learner()
+        if self.auto_song_learner is not None:
+            from .song_learner.src.pipeline.make_llm_lrc import register_segmentation
+
+            self.auto_song_learner.segmentation = register_segmentation(
+                server_runtime.llm_service, self.config, self.character_id, self.auto_song_learner.prompt_file
+            )
 
     def ensure_dependencies(self) -> None:
         """检查学歌任务的基础依赖。"""
@@ -73,7 +81,7 @@ class LearnSingSongsTask(WorldTask):
                 credential_ok=False,
             )
 
-        result = self.auto_song_learner.try_learn_pending()
+        result = await complete_owned(asyncio.to_thread(self.auto_song_learner.try_learn_pending))
         learned = self._deduplicate_song_names(list(getattr(result, "learned", []) or []))
         already_learned = self._deduplicate_song_names(list(getattr(result, "already_learned", []) or []))
         already_learned_keys = {get_unified_song_name(song_name) for song_name in already_learned}

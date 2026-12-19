@@ -27,6 +27,7 @@ from .stimulus_values import (
     ActivityFact,
     BodyRegion,
     DynamicMessage,
+    EventReminder,
     EvidenceRef,
     MediaRef,
     ProactiveReason,
@@ -56,6 +57,7 @@ class StimulusKind(str, Enum):
     DEVICE_CONNECTED = "device_connected"
     DEVICE_DISCONNECTED = "device_disconnected"
     PROACTIVE_PROMPT_DUE = "proactive_prompt_due"
+    PROACTIVE_SPEECH_DUE = "proactive_speech_due"
     INTERACTION_DEADLINE = "interaction_deadline"
     INTERACTION_ENDING = "interaction_ending"
     DYNAMIC_OBSERVED = "dynamic_observed"
@@ -69,6 +71,17 @@ class StimulusKind(str, Enum):
     SONG_KNOWLEDGE_DISCOVERED = "song_knowledge_discovered"
     SONG_LEARNED = "song_learned"
     NEW_RELATIONSHIP_PROPOSE = "new_relationship_propose"
+    CALL_ANSWER_REQUESTED = "call_answer_requested"
+    CALL_STARTED = "call_started"
+    CALL_TRANSCRIPT_UPDATED = "call_transcript_updated"
+    CALL_TURN_COMPLETED = "call_turn_completed"
+    CALL_REPLY_SEGMENT_READY = "call_reply_segment_ready"
+    CALL_MEMORY_LOOKUP_REQUESTED = "call_memory_lookup_requested"
+    CALL_REPLY_REQUESTED = "call_reply_requested"
+    CALL_REPLY_CONFIRMED = "call_reply_confirmed"
+    CALL_SILENCE_ELAPSED = "call_silence_elapsed"
+    CALL_TIME_LIMIT_WARNING = "call_time_limit_warning"
+    CALL_ENDING = "call_ending"
 
 
 class StimulusSource(str, Enum):
@@ -78,6 +91,7 @@ class StimulusSource(str, Enum):
     DEVICE = "device"
     WORLD = "world"
     STAGE = "stage"
+    AGENT = "agent"
 
 
 class DynamicTargetKind(str, Enum):
@@ -106,6 +120,7 @@ class Stimulus(ABC, metaclass=_StimulusMeta):
     target_character_ids: tuple[str, ...]
     user_id: str | None
     ephemeral: bool
+    history_epoch: str | None = None
 
     @property
     @abstractmethod
@@ -132,6 +147,7 @@ class TextMessage(Stimulus):
 
     text: str
     client_msg_id: str
+    message_uuid: str | None = None
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -147,6 +163,7 @@ class ImageMessage(Stimulus):
 
     media_ref: MediaRef
     client_msg_id: str
+    message_uuid: str | None = None
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -297,6 +314,7 @@ class ProactivePromptDue(Stimulus):
     due_at: datetime
     dedup_key: str
     fact_refs: tuple[EvidenceRef, ...]
+    events: tuple[EventReminder, ...] = ()
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -304,6 +322,19 @@ class ProactivePromptDue(Stimulus):
         _require_aware_datetime(self.due_at)
         _require_nonblank_string(self.dedup_key)
         _require_tuple_of(self.fact_refs, EvidenceRef)
+        _require_tuple_of(self.events, EventReminder)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProactiveSpeechDue(Stimulus):
+    """角色在沉默后决定主动发言；generation 用于拒绝过期的计时结果。"""
+
+    kind: ClassVar[StimulusKind] = StimulusKind.PROACTIVE_SPEECH_DUE
+    generation: int
+
+    def __post_init__(self) -> None:
+        Stimulus.__post_init__(self)
+        _require_nonnegative_int(self.generation)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -318,6 +349,7 @@ class InteractionEndingReason(str, Enum):
 
     USER_LEFT = "user_left"
     SHUTDOWN = "shutdown"
+    SWITCH_TO_CALL = "switch_to_call"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -347,6 +379,8 @@ class DynamicObserved(Stimulus):
     target_kind: DynamicTargetKind
     messages: tuple[DynamicMessage, ...]
     revision: int
+    remember_target: bool = True
+    consider_reply: bool = True
 
     def __post_init__(self) -> None:
         Stimulus.__post_init__(self)
@@ -355,6 +389,8 @@ class DynamicObserved(Stimulus):
         _require_instance(self.target_kind, DynamicTargetKind)
         _require_tuple_of(self.messages, DynamicMessage, allow_empty=False)
         _require_nonnegative_int(self.revision)
+        _require_instance(self.remember_target, bool)
+        _require_instance(self.consider_reply, bool)
 
         message_ids = tuple(message.message_id for message in self.messages)
         if len(message_ids) != len(set(message_ids)):

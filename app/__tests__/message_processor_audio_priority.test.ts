@@ -24,9 +24,9 @@ jest.mock('expo-file-system/legacy', () => ({
 }));
 
 import * as FileSystem from 'expo-file-system/legacy';
-import { AgentBinder } from '../utils/binder';
-import { MessageProcessor } from '../utils/message_processor';
-import { NetworkClient } from '../utils/network_client';
+import type { ChatFeedback } from '../features/chat/message_processor';
+import { MessageProcessor } from '../features/chat/message_processor';
+import { NetworkClient } from '../features/chat/connection/network_client';
 
 
 function fakeBinder() {
@@ -35,7 +35,7 @@ function fakeBinder() {
     emitErrorText: jest.fn(),
     emitMessageStatus: jest.fn(),
     emitLocalTtsState: jest.fn(),
-  } as unknown as jest.Mocked<AgentBinder>;
+  } as unknown as jest.Mocked<ChatFeedback>;
 }
 
 async function drainIncoming(processor: MessageProcessor) {
@@ -157,7 +157,7 @@ describe('replay permission follows local server-audio completion', () => {
       processor.setLocalAudioPath('saved', 'file://saved.wav');
       processor.onAgentMessage({ uuid: 'online', audio: 'YXVkaW8=', is_final_package: true });
       await jest.advanceTimersByTimeAsync(0);
-      expect(feed).toHaveBeenCalledWith('', true);
+      expect(feed).toHaveBeenCalledWith('', true, 'online');
       expect(processor.isServerAudioActive()).toBe(true);
       mockAppState.currentState = 'active';
       for (let click = 0; click < 3; click += 1) {

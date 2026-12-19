@@ -33,6 +33,10 @@ COMMANDS: dict[str, CommandInfo] = {
     "/audio": CommandInfo("/audio <回复 UUID>", "重放本地回复音频"),
     "/history": CommandInfo("/history [数量]", "加载聊天记录"),
     "/initial-history": CommandInfo("/initial-history", "读取登录时自动加载的历史"),
+    "/cache": CommandInfo(
+        "/cache stats | limit <MiB> | clear <older-6m|older-3m|older-1m|media|all> [--apply]",
+        "缓存统计、容量设置与清理；所有清理保留天依 TTS",
+    ),
     "/events": CommandInfo("/events [事件类型]", "读取已观察到的事件"),
     "/wait": CommandInfo("/wait <事件类型> [值]", "等待指定事件"),
     "/dynamics": CommandInfo("/dynamics [数量]", "打开最近动态"),
@@ -41,8 +45,8 @@ COMMANDS: dict[str, CommandInfo] = {
     "/post": CommandInfo('/post "动态内容"', "发布动态"),
     "/preferences": CommandInfo("/preferences", "从服务端打开偏好设置"),
     "/preference": CommandInfo("/preference", "读取当前偏好快照"),
-    "/set-preference": CommandInfo("/set-preference <键=值> [键=值 ...]", "保存聊天偏好"),
-    "/clear-preferences": CommandInfo("/clear-preferences", "清空聊天偏好"),
+    "/set-preference": CommandInfo("/set-preference <键=值> [键=值 ...]", "提交 address、expression、wish、proposal"),
+    "/clear-preferences": CommandInfo("/clear-preferences <address|expression|wish|agreement>", "清除指定项或解除约定"),
 }
 
 
@@ -88,7 +92,7 @@ def _tokens(line: str) -> list[str]:
     return parts
 
 
-_FLAGS = {"remember", "non-empty", "replace"}
+_FLAGS = {"remember", "non-empty", "replace", "apply"}
 _VALUES = {
     "url",
     "password-env",
@@ -106,6 +110,7 @@ _VALUES = {
     "client-msg-id",
 }
 _ALLOWED_OPTIONS: dict[str, set[str]] = {
+    "/cache": {"apply"},
     "/register": {"url", "password-env", "confirm-env", "invite", "timeout"},
     "/login": {"url", "password-env", "remember", "timeout"},
     "/auto-login": {"credential-file", "timeout"},
@@ -290,6 +295,14 @@ def parse_command(line: str, *, environ: Mapping[str, str] | None = None) -> Par
             if key in options:
                 params[key] = options[key]
         return _action({"/reply": "reply.wait", "/read-reply": "reply.read", "/audio": "audio.replay"}[name], **params)
+    if name == "/cache":
+        if words == ["stats"]:
+            return _action("cache.stats")
+        if len(words) == 2 and words[0] == "limit":
+            return _action("cache.limit", mib=_number(words[1], "容量", integer=True))
+        if len(words) == 2 and words[0] == "clear":
+            return _action("cache.clear", mode=words[1], apply=bool(options.get("apply")))
+        raise CommandError(f"用法：{usage}")
     if name in ("/history", "/dynamics", "/more"):
         if len(words) > 1:
             raise CommandError(f"用法：{usage}")
@@ -326,6 +339,6 @@ def parse_command(line: str, *, environ: Mapping[str, str] | None = None) -> Par
             values[key] = value
         return _action("preferences.update", values=values, replace=bool(options.get("replace")))
     if name == "/clear-preferences":
-        _expect(words, 0, usage)
-        return _action("preferences.update", values={}, replace=True)
+        _expect(words, 1, usage)
+        return _action("preferences.update", values={}, target=words[0])
     raise CommandError(f"未实现的命令：{name}")

@@ -13,6 +13,8 @@ from PySide6.QtWidgets import ( QWidget, QHBoxLayout,
                                QTextEdit, QLabel, 
                                QSizePolicy, QFrame, QMenu)
 
+from .styles import MENU_STYLE
+
 
 agent_play_icon_path = "res/gui/play_agent_msg.png"
 agent_stop_icon_path = "res/gui/stop_agent_msg.png"
@@ -194,37 +196,27 @@ class ChatBubble(QWidget):
             layout.addWidget(self._label)
             layout.addSpacing(0)
             layout.addWidget(self.content_widget)
-        else: # agent
-            # 如果有本地音频：
-            if has_wav_file(self.conv_uuid):
-                self._label = ClickableLabel()
-                self._label.setFixedSize(24, 24)
-                self._label.setStyleSheet("background-color: transparent;")
-                self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                self._label.setPixmap(agent_play_icon)
-                self._label.setCursor(Qt.CursorShape.PointingHandCursor)
-                self._label.clicked.connect(self._on_agent_label_clicked)
-            
-                layout.addWidget(self.content_widget)
-                layout.addSpacing(0)
-                layout.addWidget(self._label)
-                layout.addStretch()
-            else:
-                layout.addWidget(self.content_widget)
-                layout.addStretch()
+        else:
+            layout.addWidget(self.content_widget)
+            layout.addStretch()
 
         self.setLayout(layout)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
 
     def _on_agent_label_clicked(self):
-        if self.is_user:
-            return
         if not self.conv_uuid:
             return
         if not self.playback_manager:
             return
 
         self.playback_manager.on_bubble_clicked(self)
+
+    def enable_audio(self):
+        if self._label:
+            self._label.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._label.clicked.connect(self._on_agent_label_clicked)
+            self.set_play_icon()
+        else:self.add_audio_label()
 
     def set_play_icon(self):
         # 设置Agent消息的播放图标，表示当前可以点击播放文本转语音
@@ -305,7 +297,10 @@ class ChatImageBubble(ChatBubble):
     '''
     图片类型的消息气泡，content_widget是一个QLabel用于显示图片，目前限制最大宽高为250px以适应聊天界面。
     '''
-    def __init__(self, image_path, conv_uuid="", is_user=False, parent=None, playback_manager: BubblePlaybackManager | None = None):
+    def __init__(
+        self, image_path, conv_uuid="", is_user=False, parent=None,
+        playback_manager: BubblePlaybackManager | None = None,
+    ):
         self.image_label: QLabel | None = None
         self.image_path = image_path
         self.conv_uuid = conv_uuid
@@ -354,11 +349,7 @@ class CustomTextEdit(QTextEdit):
         menu = QMenu(self)
         
         # 设置菜单样式（也可以在全局设置）
-        menu.setStyleSheet("""
-            QMenu { background-color: white; border: 1px solid #66CCFF; }
-            QMenu::item { color: black; padding: 5px 20px; }
-            QMenu::item:selected { background-color: #66CCFF; }
-        """)
+        menu.setStyleSheet(MENU_STYLE)
 
         # 添加自定义行为
         copy_action = menu.addAction("复制 (Copy)")
@@ -376,7 +367,10 @@ class ChatTextBubble(ChatBubble):
     '''
     文本类型的消息气泡，text_edit用于显示文本内容，容器为自定义类型，方便控制行为。
     '''
-    def __init__(self, text, conv_uuid="", is_user=False, parent=None, playback_manager: BubblePlaybackManager | None = None):
+    def __init__(
+        self, text, conv_uuid="", is_user=False, parent=None,
+        playback_manager: BubblePlaybackManager | None = None,
+    ):
         self.text = text
         self.conv_uuid = conv_uuid
         self.text_edit: CustomTextEdit | None = None
@@ -394,14 +388,15 @@ class ChatTextBubble(ChatBubble):
         
         # Style
         bg_color = "#FFFFFF" if self.is_user else "#66CCFF"
-        text_color = "#000000"
+        text_color = "#1F3340" if self.is_user else "#FFFFFF"
         
         style = f"""
             QTextEdit {{
                 background-color: {bg_color};
                 color: {text_color};
-                border-radius: 10px;
-                padding: 10px;
+                border: 1px solid #DBE7F0;
+                border-radius: 8px;
+                padding: 9px;
                 font-size: 16px;
             }}
         """
@@ -441,7 +436,7 @@ class ChatTextBubble(ChatBubble):
         doc.setTextWidth(final_width - 20) # Subtract padding
         
         doc_h = doc.size().height()
-        final_height = int(doc_h + 20) 
+        final_height = max(34, int(doc_h + 20))
         
         self.text_edit.setFixedHeight(final_height)
         self.setFixedHeight(final_height + 10)

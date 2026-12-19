@@ -161,6 +161,9 @@ class ActionExecutor:
             "session.close": self._close,
             "history.initial": self._initial_history,
             "history.load": self._load_history,
+            "cache.stats": lambda params: (self._require_session().cache_action("stats"), None),
+            "cache.limit": self._cache_limit,
+            "cache.clear": self._cache_clear,
             "events.read": self._read_events,
             "events.wait": self._wait_event,
             "chat.send_text": self._send_text,
@@ -242,6 +245,7 @@ class ActionExecutor:
         if not isinstance(verify_ssl, bool):
             raise ValueError("verify_ssl must be a boolean")
         timeout = _number(params, "timeout", 10.0)
+        self._preferences_snapshot = None
         self._session = self._session_factory(
             base_url=base_url,
             verify_ssl=verify_ssl,
@@ -284,6 +288,7 @@ class ActionExecutor:
                 "input",
             ) from exc
         self.redactor.add_secret(token)
+        self._preferences_snapshot = None
         self._session = self._session_factory(base_url=base_url, verify_ssl=True)
         self._session.connect_with_token(username, token, timeout=_number(params, "timeout", 10.0))
         replacement = self._session.login_token or token
@@ -315,7 +320,7 @@ class ActionExecutor:
         return self._history_data(items, start_index, attempts), None
 
     def _load_history(self, params: dict) -> tuple[dict, None]:
-        count = params.get("count", 20)
+        count = params.get("count", 50)
         end_index = params.get("end_index", -1)
         if type(count) is not int or not 1 <= count <= 200:
             raise ValueError("count must be an integer between 1 and 200")
@@ -330,6 +335,15 @@ class ActionExecutor:
                 "auth_transport",
             )
         return self._history_data(items, start_index, 1), None
+
+    def _cache_limit(self, params):
+        return self._require_session().cache_action("limit", mib=params.get("mib")), None
+
+    def _cache_clear(self, params):
+        apply = params.get("apply", False)
+        if type(apply) is not bool:
+            raise ValueError("apply 必须为布尔值")
+        return self._require_session().cache_action("clear", mode=params.get("mode"), apply=apply), None
 
     @staticmethod
     def _history_data(items: list, start_index: int, attempts: int) -> dict:
@@ -505,10 +519,13 @@ class ActionExecutor:
                 ack_timeout=_number(params, "ack_timeout", 10.0),
             )
         except SessionImageError as exc:
+            # 图片过大消息来自与桌面端镜像的编码管道；压缩后仍超限时保留稳定错误码。
+            message = str(exc)
+            code = "IMAGE_TOO_LARGE" if "图片过大" in message else "IMAGE_FILE_UNREADABLE"
             raise _ActionFailure(
                 ExitCode.INPUT_ERROR,
-                "IMAGE_FILE_UNREADABLE",
-                str(exc),
+                code,
+                message,
                 "input",
             ) from exc
         self._ensure_positive_ack(ack, correlation_id=request_id)
@@ -547,13 +564,6 @@ class ActionExecutor:
                 ExitCode.INPUT_ERROR,
                 "IMAGE_TYPE_UNSUPPORTED",
                 f"unsupported image type: {path.name}",
-                "input",
-            )
-        if path.stat().st_size > image_rules.MAX_IMAGE_BYTES:
-            raise _ActionFailure(
-                ExitCode.INPUT_ERROR,
-                "IMAGE_TOO_LARGE",
-                f"image file too large: {path.name}",
                 "input",
             )
         return path
@@ -758,52 +768,52 @@ class ActionExecutor:
 
     def _open_preferences(self, _params: dict) -> tuple[dict, None]:
         session = self._require_session()
-        snapshot = dict(session.get_preferences())
-        self._preferences_snapshot = snapshot
-        return {"preferences": snapshot}, None
+        self._preferences_snapshot = dict(session.get_preferences())
+        return {"preferences": self._preferences_snapshot["effective"]}, None
 
-    def _read_preferences(self, params: dict) -> tuple[dict, None]:
+    def _read_preferences(self, params):
+        self._require_session()
         if self._preferences_snapshot is None:
             return self._open_preferences(params)
-        return {"preferences": dict(self._preferences_snapshot)}, None
+        return {"preferences": self._preferences_snapshot["effective"]}, None
 
-    def _update_preferences(self, params: dict) -> tuple[dict, None]:
+    def _update_preferences(self, params):
         session = self._require_session()
         values = params.get("values")
-        if not isinstance(values, dict):
-            raise ValueError("values must be an object")
-        replace = params.get("replace", False)
-        if not isinstance(replace, bool):
-            raise ValueError("replace must be a boolean")
-        if replace:
-            payload = dict(values)
+        target = params.get("target")
+        if params.get("replace", False) is not False or not isinstance(values, dict):
+            raise ValueError("请逐项设置或清除偏好")
+        if target is not None:
+            if values or target not in ("address", "expression", "wish", "agreement"):
+                raise ValueError("请指定一项清除目标")
+            payload = {"target": target}
         else:
-            latest = dict(session.get_preferences())
-            payload = {**latest, **values}
+            if not values or any(
+                k not in ("address", "expression", "wish", "proposal") or not isinstance(v, str) or not v.strip()
+                for k, v in values.items()
+            ):
+                raise ValueError("请填写称呼、表达习惯、相处愿望或新约定")
+            payload = {"changes": values}
+        if self._preferences_snapshot is None:
+            self._open_preferences({})
+        payload["base_revision"] = self._preferences_snapshot["revision"]
         response = session.overwrite_preferences(payload)
-        self._ensure_positive_ack(response, correlation_id=None)
-        reread = dict(session.get_preferences())
-        target_keys = list(values.keys())
-        mismatched = [key for key in target_keys if reread.get(key) != values.get(key)]
-        if mismatched:
-            diff = {key: {"expected": values.get(key), "actual": reread.get(key)} for key in mismatched}
+        if "effective" not in response:
+            self._preferences_snapshot = None
             raise _ActionFailure(
                 ExitCode.ASSERTION_FAILED,
-                "PREFERENCES_NOT_CONFIRMED",
-                "preference update was not confirmed by re-read",
+                response.get("code", "PREFERENCE_FAILED"),
+                "系统 · " + response.get("message", "请重新读取") + " " + response.get("trace_id", ""),
                 "assertion",
-                data={
-                    "updated_keys": target_keys,
-                    "mismatched_keys": mismatched,
-                    "diff": diff,
-                },
+                data=response,
             )
+        reread = dict(session.get_preferences())
         self._preferences_snapshot = reread
-        return {
-            "updated_keys": target_keys,
-            "confirmed": True,
-            "preferences": reread,
-        }, None
+        if reread["effective"] != response["effective"] or reread["revision"] != response["revision"]:
+            raise _ActionFailure(
+                ExitCode.ASSERTION_FAILED, "PREFERENCES_NOT_CONFIRMED", "偏好已变化，请核对当前值", "assertion"
+            )
+        return {**response, "preferences": reread["effective"], "confirmed": True}, None
 
     def _replay_audio(self, params: dict) -> tuple[dict, str]:
         reply_uuid = _required_string(params, "reply_uuid")

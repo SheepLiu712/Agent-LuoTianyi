@@ -1,0 +1,453 @@
+{
+  "write": {
+    "phase": "write",
+    "model": "text-embedding-v4",
+    "pid": 40720,
+    "token_counter": "本探针使用字符计数和宽容量；模型分词预算由调用方配置",
+    "results": [
+      {
+        "source": "allergy",
+        "object_ref": {
+          "node_type": "object",
+          "node_id": "66a9183b-20f9-566e-b325-f0eca6ad76ef"
+        },
+        "memory_ids": [
+          "33ffa913-5509-5a53-b251-fb4f9da5f973"
+        ],
+        "status": "created"
+      },
+      {
+        "source": "code",
+        "object_ref": {
+          "node_type": "object",
+          "node_id": "0e036418-c95d-53b3-847e-c3e47602883f"
+        },
+        "memory_ids": [
+          "1a7ada35-26ba-5fea-b028-141806770e44"
+        ],
+        "status": "created"
+      },
+      {
+        "source": "travel",
+        "object_ref": {
+          "node_type": "object",
+          "node_id": "5e4340b9-3067-514c-a750-a9d366b47377"
+        },
+        "memory_ids": [
+          "df919e1e-bdd5-566c-ad9a-5944082d7f9d"
+        ],
+        "status": "created"
+      },
+      {
+        "source": "food",
+        "object_ref": {
+          "node_type": "object",
+          "node_id": "343154c2-668c-50be-a231-b0779e09a3f1"
+        },
+        "memory_ids": [
+          "82d8498e-02cb-5822-8520-68d6b8154253"
+        ],
+        "status": "created"
+      }
+    ]
+  },
+  "fresh_process_search": {
+    "phase": "search",
+    "model": "text-embedding-v4",
+    "pid": 34192,
+    "token_counter": "本探针使用字符计数和宽容量；模型分词预算由调用方配置",
+    "results": [
+      {
+        "query": "我需要避开什么坚果以免身体不适？",
+        "expected": "allergy",
+        "actual": [
+          "food",
+          "allergy"
+        ],
+        "passed": true,
+        "elapsed_ms": 508.38,
+        "candidates": {
+          "items": [
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "343154c2-668c-50be-a231-b0779e09a3f1"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "82d8498e-02cb-5822-8520-68d6b8154253"
+                  },
+                  "text": "我喜欢吃番茄炒鸡蛋，喜欢甜味。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            },
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "66a9183b-20f9-566e-b325-f0eca6ad76ef"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "33ffa913-5509-5a53-b251-fb4f9da5f973"
+                  },
+                  "text": "我一吃花生就会出现严重的过敏反应。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            }
+          ],
+          "truncated": false,
+          "truncation_reasons": []
+        },
+        "vector_hits": [
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "distance": 0.37815237045288086
+          },
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "distance": 0.5969454646110535
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "distance": 0.6846239566802979
+          },
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "distance": 0.7362531423568726
+          }
+        ],
+        "keyword_hits": [
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "score": 0.3866756401578781
+          },
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "score": 0.34593890883689765
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "score": 0.33099434797514365
+          }
+        ]
+      },
+      {
+        "query": "ZXQ904",
+        "expected": "code",
+        "actual": [
+          "code",
+          "allergy"
+        ],
+        "passed": true,
+        "elapsed_ms": 352.42,
+        "candidates": {
+          "items": [
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "0e036418-c95d-53b3-847e-c3e47602883f"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "1a7ada35-26ba-5fea-b028-141806770e44"
+                  },
+                  "text": "项目代号 ZXQ904，周五下午三点进行答辩。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            },
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "66a9183b-20f9-566e-b325-f0eca6ad76ef"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "33ffa913-5509-5a53-b251-fb4f9da5f973"
+                  },
+                  "text": "我一吃花生就会出现严重的过敏反应。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            }
+          ],
+          "truncated": false,
+          "truncation_reasons": []
+        },
+        "vector_hits": [
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "distance": 0.34152352809906006
+          },
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "distance": 0.7755311131477356
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "distance": 0.7875040769577026
+          },
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "distance": 0.8575807213783264
+          }
+        ],
+        "keyword_hits": [
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "score": 1.2425342108701831
+          }
+        ]
+      }
+    ]
+  },
+  "after_rebuild": {
+    "phase": "search",
+    "model": "text-embedding-v4",
+    "pid": 44952,
+    "token_counter": "本探针使用字符计数和宽容量；模型分词预算由调用方配置",
+    "results": [
+      {
+        "query": "我需要避开什么坚果以免身体不适？",
+        "expected": "allergy",
+        "actual": [
+          "food",
+          "allergy"
+        ],
+        "passed": true,
+        "elapsed_ms": 714.45,
+        "candidates": {
+          "items": [
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "343154c2-668c-50be-a231-b0779e09a3f1"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "82d8498e-02cb-5822-8520-68d6b8154253"
+                  },
+                  "text": "我喜欢吃番茄炒鸡蛋，喜欢甜味。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            },
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "66a9183b-20f9-566e-b325-f0eca6ad76ef"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "33ffa913-5509-5a53-b251-fb4f9da5f973"
+                  },
+                  "text": "我一吃花生就会出现严重的过敏反应。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            }
+          ],
+          "truncated": false,
+          "truncation_reasons": []
+        },
+        "vector_hits": [
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "distance": 0.37815237045288086
+          },
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "distance": 0.5969454646110535
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "distance": 0.6846239566802979
+          },
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "distance": 0.7361726760864258
+          }
+        ],
+        "keyword_hits": [
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "score": 0.3866756401578781
+          },
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "score": 0.34593890883689765
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "score": 0.33099434797514365
+          }
+        ]
+      },
+      {
+        "query": "ZXQ904",
+        "expected": "code",
+        "actual": [
+          "code",
+          "allergy"
+        ],
+        "passed": true,
+        "elapsed_ms": 327.1,
+        "candidates": {
+          "items": [
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "0e036418-c95d-53b3-847e-c3e47602883f"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "1a7ada35-26ba-5fea-b028-141806770e44"
+                  },
+                  "text": "项目代号 ZXQ904，周五下午三点进行答辩。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            },
+            {
+              "object": {
+                "ref": {
+                  "node_type": "object",
+                  "node_id": "66a9183b-20f9-566e-b325-f0eca6ad76ef"
+                },
+                "kind": "fact",
+                "title": null,
+                "occurred_at": "2026-12-05T00:00:00+00:00"
+              },
+              "content_kind": "statement",
+              "materials": [
+                {
+                  "content_ref": {
+                    "node_type": "content",
+                    "node_id": "33ffa913-5509-5a53-b251-fb4f9da5f973"
+                  },
+                  "text": "我一吃花生就会出现严重的过敏反应。",
+                  "speaker": null,
+                  "speaker_id": null,
+                  "occurred_at": "2026-12-05T00:00:00+00:00"
+                }
+              ],
+              "truncated": false
+            }
+          ],
+          "truncated": false,
+          "truncation_reasons": []
+        },
+        "vector_hits": [
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "distance": 0.34162384271621704
+          },
+          {
+            "chunk_id": "f98417aa-b4ff-5a6d-9bc4-dcfd69a07247",
+            "distance": 0.7755311131477356
+          },
+          {
+            "chunk_id": "f7ce90f4-283e-51a9-9323-8be6d7516d41",
+            "distance": 0.7875040769577026
+          },
+          {
+            "chunk_id": "39a2747b-ce7c-5237-a59d-1c1cc27a7f86",
+            "distance": 0.8575807213783264
+          }
+        ],
+        "keyword_hits": [
+          {
+            "chunk_id": "79dada6a-a929-57e4-9ebc-b3866783a78f",
+            "score": 1.2425342108701831
+          }
+        ]
+      }
+    ]
+  },
+  "scope": "#483 固定隔离语料的真实嵌入与双路索引证据；不是 #492 质量验收。",
+  "observations": [
+    "初次按 Top-1 检查时，语义题的融合结果第一位是甜味偏好、目标过敏事实第二位；记录此局限，不改语料或算法。",
+    "最终以 max_candidates=2 验证候选召回，后续 select 重排属于 #484。",
+    "write、fresh_process_search、after_rebuild 分别在不同进程运行；重建前后对象及内容身份保持。",
+    "token_counter=len 仅用于本探针宽容量，不代表生产模型分词器。"
+  ]
+}

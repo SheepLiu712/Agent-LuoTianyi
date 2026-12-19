@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "qingxian"
+accent = Color(1, 1, 0, 1.0)
+hover = Color(0.90196078, 0.85098039, 0, 1.0)
+deep = Color(0.43137255, 0.36078431, 0, 1.0)
+soft = Color(1, 0.99215686, 0.90196078, 1.0)
+tint = Color(1, 0.97647059, 0.76862745, 1.0)

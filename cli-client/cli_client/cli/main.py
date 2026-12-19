@@ -61,7 +61,21 @@ def _human_record(record: dict, redactor) -> str:
         return "\n".join(lines)
     if action in ("preferences.open", "preferences.read", "preferences.update"):
         preferences = data.get("preferences") or {}
-        return "\n".join(["✓ 聊天偏好", *(f"  {key}: {value}" for key, value in preferences.items())])
+        labels = {
+            "address": "称呼",
+            "expression": "表达习惯",
+            "wish": "相处愿望",
+            "agreement": "当前约定",
+            "proposal": "新提议",
+        }
+        lines = ["与天依相处", *(f"  {labels.get(k,k)}　{v or '未设置'}" for k, v in preferences.items())]
+        for k, v in data.get("decisions", {}).items():
+            lines.append(labels[k] + ("已接受" if v == "accepted" else "未接受"))
+        if data.get("agreement_change") == "exited":
+            lines.append("天依已退出原约定")
+        if data.get("message"):
+            lines.append(("天依" if data.get("source") == "tianyi" else "系统") + " · " + data["message"])
+        return "\n".join(lines)
     if action in ("events.wait", "events.read"):
         events = data.get("events", [data.get("event")])
         return "\n".join([f"✓ 事件：{len(events)} 条", *(f"  {item}" for item in events if item)])
@@ -211,6 +225,21 @@ def main(argv=None, *, stdin=None, stdout=None, stderr=None) -> int:  # noqa: C9
                 record, exit_code = executor.execute(action)
                 emit(record)
                 final_exit = max(final_exit, exit_code)
+                if (
+                    action.get("action") == "cache.clear"
+                    and not action.get("params", {}).get("apply", False)
+                    and record.get("status") == "passed"
+                    and args.command is None
+                    and not args.jsonl
+                    and stdin is sys.stdin
+                    and stdin.isatty()
+                ):
+                    answer = input("确认清理以上缓存？天依 TTS 将保留。[y/N] ").strip().lower()
+                    if answer in {"y", "yes"}:
+                        confirmed = {**action, "params": {**action["params"], "apply": True}}
+                        result, result_code = executor.execute(confirmed)
+                        emit(result)
+                        final_exit = max(final_exit, result_code)
         return int(final_exit)
     finally:
         executor.close()

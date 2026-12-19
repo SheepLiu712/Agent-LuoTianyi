@@ -32,8 +32,7 @@ class ConversationItem:
         Returns:
             时间差字符串
         """
-        time_format = "%Y-%m-%d %H:%M:%S"
-        past_time = datetime.strptime(self.timestamp, time_format)
+        past_time = datetime.fromisoformat(self.timestamp)
         now = datetime.now()
         delta = now - past_time
 

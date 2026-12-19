@@ -1,11 +1,15 @@
 import json
 import time
 import uuid
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 from enum import Enum
 from dataclasses import dataclass
 
 class WSEventType(str, Enum):
+    CHAT_READY = "chat.ready"
+    HISTORY_CHANGED = "history.changed"
+    MESSAGE_COMMITTED = "message.committed"
+    MESSAGE_PROCESSING_FAILED = "message.processing_failed"
     SYSTEM_READY = "system_ready"
     AUTH_SUCCESS = "auth_success"
     AUTH_FAILURE = "auth_failure"
@@ -19,6 +23,7 @@ class WSEventType(str, Enum):
 
     LLM_REQUEST = "llm_request"
     LLM_RESPONSE = "llm_response"
+    LLM_CANCEL = "llm_cancel"
 
     USER_MESSAGE = "user_message"
     USER_IMAGE = "user_image"
@@ -62,6 +67,7 @@ class AgentMessage:
     error_code: str | None = None
     display_in_chat: bool = True
     is_ephemeral: bool = False
+    report_playback: Callable[[bool], None] | None = None
 
 @dataclass
 class AgentStateMessage:

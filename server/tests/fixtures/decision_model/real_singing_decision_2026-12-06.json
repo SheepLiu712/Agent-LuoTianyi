@@ -1,0 +1,230 @@
+{
+  "time_utc": "2026-12-05T16:01:11.713134+00:00",
+  "model": "decision-model",
+  "endpoint": "https://ws-lbtuwahfzgpelt4a.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone",
+  "input_price_cny_per_million": 0.3,
+  "price_source": "https://help.aliyun.com/zh/model-studio/decision-model-stable",
+  "cost_note": "按输入量与指定单价估算，不是账单结算；失败请求费用未知。",
+  "cases": [
+    {
+      "name": "指定歌曲",
+      "message": "请唱一首《普通DISCO》",
+      "history": "",
+      "expected": true,
+      "result": {
+        "wants_singing": true
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 0,
+        "model": "decision-model",
+        "request_id": "4d2a37b9-dde2-939f-8a32-0f974dbd6c6c",
+        "input_tokens": 230,
+        "provider_latency_ms": 87.2,
+        "elapsed_ms": 240.48350006341934
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.9e-05,
+      "elapsed_ms": 242.383
+    },
+    {
+      "name": "指定情感",
+      "message": "给我唱一首开心的歌吧",
+      "history": "",
+      "expected": true,
+      "result": {
+        "wants_singing": true
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 0,
+        "model": "decision-model",
+        "request_id": "c886de76-b6c9-9348-85fe-1856c656ca5c",
+        "input_tokens": 228,
+        "provider_latency_ms": 85.6,
+        "elapsed_ms": 182.42060020565987
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.84e-05,
+      "elapsed_ms": 184.061
+    },
+    {
+      "name": "随机点歌",
+      "message": "随便唱首歌给我听",
+      "history": "",
+      "expected": true,
+      "result": {
+        "wants_singing": true
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 0,
+        "model": "decision-model",
+        "request_id": "244c7345-a978-9e57-8692-3ad34d0c27b0",
+        "input_tokens": 227,
+        "provider_latency_ms": 91.8,
+        "elapsed_ms": 175.21200003102422
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.809999999999999e-05,
+      "elapsed_ms": 176.998
+    },
+    {
+      "name": "讨论歌曲",
+      "message": "这首歌的编曲挺有意思，我们聊聊它",
+      "history": "",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "f476dfea-e97f-9082-a86d-aa39656df8b0",
+        "input_tokens": 232,
+        "provider_latency_ms": 88.9,
+        "elapsed_ms": 189.73880005069077
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.96e-05,
+      "elapsed_ms": 191.428
+    },
+    {
+      "name": "能力询问",
+      "message": "你会唱《普通DISCO》吗？",
+      "history": "",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "8c054fe1-d84e-9055-809b-c11f0ca27519",
+        "input_tokens": 231,
+        "provider_latency_ms": 83.6,
+        "elapsed_ms": 161.91560006700456
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.929999999999999e-05,
+      "elapsed_ms": 163.705
+    },
+    {
+      "name": "明确拒绝",
+      "message": "今天不要唱歌了，陪我聊会天",
+      "history": "",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "f7aed896-875b-9c8a-b09d-98d4d5dd8e6a",
+        "input_tokens": 231,
+        "provider_latency_ms": 87.7,
+        "elapsed_ms": 183.60790004953742
+      },
+      "passed": true,
+      "estimated_cost_cny": 6.929999999999999e-05,
+      "elapsed_ms": 185.481
+    },
+    {
+      "name": "历史点歌",
+      "message": "我们来讨论明天的答辩",
+      "history": "用户：唱首歌。天依：刚才已经唱完了。",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "6158600b-f048-9b5f-9851-ed3506c15774",
+        "input_tokens": 239,
+        "provider_latency_ms": 88.8,
+        "elapsed_ms": 178.64740011282265
+      },
+      "passed": true,
+      "estimated_cost_cny": 7.170000000000001e-05,
+      "elapsed_ms": 180.804
+    },
+    {
+      "name": "历史取消",
+      "message": "不用唱了",
+      "history": "用户：唱一首开心的歌。天依：好。",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "03584fbc-51ce-9747-a338-701b3cca3bd4",
+        "input_tokens": 237,
+        "provider_latency_ms": 81.0,
+        "elapsed_ms": 172.78530006296933
+      },
+      "passed": true,
+      "estimated_cost_cny": 7.11e-05,
+      "elapsed_ms": 174.524
+    },
+    {
+      "name": "指代请求",
+      "message": "那就唱这首吧",
+      "history": "用户：你知道普通DISCO吗？天依：知道。",
+      "expected": true,
+      "result": {
+        "wants_singing": true
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 0,
+        "model": "decision-model",
+        "request_id": "563c3ba9-3354-919d-88ce-d9d84afb0f3e",
+        "input_tokens": 239,
+        "provider_latency_ms": 85.7,
+        "elapsed_ms": 173.92780003137887
+      },
+      "passed": true,
+      "estimated_cost_cny": 7.170000000000001e-05,
+      "elapsed_ms": 176.053
+    },
+    {
+      "name": "引用他人",
+      "message": "朋友昨天对你说‘唱首歌’，那时你怎么回答的？",
+      "history": "",
+      "expected": false,
+      "result": {
+        "wants_singing": false
+      },
+      "metrics": {
+        "module": "SingingDecisionProbe",
+        "choice": 1,
+        "model": "decision-model",
+        "request_id": "ea4f80a9-783c-97be-b682-45165581e5af",
+        "input_tokens": 235,
+        "provider_latency_ms": 92.8,
+        "elapsed_ms": 189.32869983837008
+      },
+      "passed": true,
+      "estimated_cost_cny": 7.05e-05,
+      "elapsed_ms": 191.006
+    }
+  ],
+  "passed": true,
+  "estimated_success_cost_cny": 0.0006987,
+  "summary": {
+    "passed_cases": 10,
+    "total_cases": 10,
+    "input_tokens": 2329,
+    "median_elapsed_ms": 182.4325,
+    "p95_nearest_rank_elapsed_ms": 242.383
+  },
+  "scope": "#489 固定10例真实调用验收；单次小样本，不代表独立泛化准确率或生产延迟分布。"
+}

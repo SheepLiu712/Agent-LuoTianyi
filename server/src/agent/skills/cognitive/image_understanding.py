@@ -7,6 +7,7 @@ import base64
 from typing import TYPE_CHECKING, Any
 
 from src.domain.agent import MediaRef
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import (
     MediaResolutionError,
     MediaResolutionErrorCode,
@@ -16,7 +17,6 @@ from src.infrastructure.media import (
 
 if TYPE_CHECKING:
     from src.infrastructure.models.service import LLMService
-    from src.infrastructure.models.vlm.module import VLMModule
 
 
 class ImageUnderstandingSkill:
@@ -26,29 +26,25 @@ class ImageUnderstandingSkill:
         self,
         config: dict[str, Any],
         media_resolver: MediaResolver,
-        llm_service: LLMService | None = None,
-        *,
-        vlm_module: VLMModule | None = None,
+        llm_service: LLMService,
     ) -> None:
         if not isinstance(config, dict):
             raise TypeError("image_understanding config must be a dictionary")
         self._media_resolver = media_resolver
-        if vlm_module is None:
-            if llm_service is None:
-                raise RuntimeError("image understanding requires LLMService or VLMModule")
-            vlm_module = llm_service.register_vlm_module(
-                "image_understanding",
-                config.get("vlm_module", {}),
-            )
-        self._vlm_module = vlm_module
+        self._vlm_module = llm_service.register_vlm_module(
+            "skill.image_understanding.describe", config.get("vlm_module", {})
+        )
 
     async def understand(
         self,
         media_ref: MediaRef,
         *,
         owner_user_id: str,
+        call: ModelCall,
     ) -> tuple[ResolvedMedia, str]:
         """返回已解析媒体和非空机器描述；非法媒体不会进入视觉能力。"""
+        if call.user_id != owner_user_id:
+            raise ValueError("媒体归属与调用身份不一致")
         media = await asyncio.to_thread(
             self._media_resolver.resolve,
             media_ref,
@@ -56,7 +52,9 @@ class ImageUnderstandingSkill:
         )
         self._validate(media_ref, media)
         encoded = base64.b64encode(media.data).decode("ascii")
-        response = await self._vlm_module.generate_response(image_base64=f"data:{media.mime_type};base64,{encoded}")
+        response = await self._vlm_module.generate_response(
+            call=call, image_base64=f"data:{media.mime_type};base64,{encoded}"
+        )
         description = response.get("content") if isinstance(response, dict) else None
         if not isinstance(description, str) or not description.strip():
             raise MediaResolutionError(

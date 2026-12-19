@@ -1,4 +1,4 @@
-export type MessageType = 'text' | 'image' | 'audio' | 'sing' | 'system';
+export type MessageType = 'text' | 'image' | 'audio' | 'sing' | 'system' | 'call';
 export type SendStatus = 'waiting' | 'submitted' | 'failed';
 export type AudioPlayState = 'idle' | 'playing';
 export type AudioDownloadState = 'idle' | 'loading' | 'ready' | 'failed';
@@ -16,6 +16,9 @@ export interface ChatMessage {
   audioPlayState?: AudioPlayState;
   durationMs?: number;
   audioDownloadState?: AudioDownloadState;
+  callOutcome?: 'connected' | 'cancelled' | 'declined' | 'failed' | 'remote_ended';
+  /** Stable identity shared by live call events and persisted history. */
+  callId?: string;
 }
 
 export interface AgentMessagePayload {
@@ -25,6 +28,7 @@ export interface AgentMessagePayload {
   audio?: string | null;
   expression?: string | null;
   is_final_package?: boolean;
+  playback_required?: boolean;
   audio_error?: boolean;
   error_code?: string | null;
   display_in_chat?: boolean;

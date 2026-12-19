@@ -1,0 +1,26 @@
+{
+  "time_utc": "2026-12-05T15:06:42.497653+00:00",
+  "model": "decision-model",
+  "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/systemone",
+  "input_price_cny_per_million": 0.3,
+  "price_source": "https://help.aliyun.com/zh/model-studio/decision-model-stable",
+  "cost_note": "按输入量与指定单价估算，不是账单结算；失败请求费用未知。",
+  "cases": [
+    {
+      "name": "指定歌曲",
+      "message": "请唱一首《普通DISCO》",
+      "history": "",
+      "expected": true,
+      "error_type": "HTTPStatusError",
+      "passed": false,
+      "estimated_cost_cny": null,
+      "http_status": 404,
+      "elapsed_ms": 120.639
+    }
+  ],
+  "remaining_cases": 9,
+  "passed": false,
+  "estimated_success_cost_cny": 0,
+  "scope": "真实 HTTP 调用失败证据，不是模型识别质量验收。",
+  "blocker": "现有通用端点返回 404；需提供业务空间专用 Endpoint 或 WorkspaceId 与地域后重跑。"
+}

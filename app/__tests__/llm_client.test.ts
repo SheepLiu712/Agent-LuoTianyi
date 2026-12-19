@@ -5,8 +5,17 @@ import {
   buildChatCompletionsPayload,
   callLlmProvider,
   fetchClientModelTypes,
-} from '../utils/llm_client';
-import type { ClientModelType } from '../utils/llm_client';
+} from '../shared/client-model/llm_client';
+import type { ClientModelType } from '../shared/client-model/llm_client';
+
+test('代执行保留两条系统消息并拒绝混用输入格式', () => {
+  const messages = [{ role: 'system', content: '固定人格' }, { role: 'system', content: '动态材料' }];
+  const input = { model: 'fixture', messages, enableThinking: false };
+  expect(buildChatCompletionsPayload(input)).toMatchObject({ messages, enable_thinking: false });
+  expect(() => buildChatCompletionsPayload({ ...input, prompt: '重复' })).toThrow();
+  expect(() => buildChatCompletionsPayload({ ...input, messages: [] })).toThrow();
+  expect(() => buildChatCompletionsPayload({ ...input, messages: [{ role: 'tool' }] })).toThrow();
+});
 
 const TYPES: ClientModelType[] = [
   {

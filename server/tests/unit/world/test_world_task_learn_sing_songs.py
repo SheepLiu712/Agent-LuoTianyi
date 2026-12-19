@@ -72,6 +72,7 @@ def test_auto_song_learner_does_not_mark_invalid_segments_as_learned(monkeypatch
     _write_playable_song_output(song_dir, "坏歌")
     config_path = song_dir / "坏歌.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["segments"][0]["start_time"] = 2.1
     config["segments"][0]["end_time"] = 3
     config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
@@ -356,7 +357,21 @@ def test_qq_download_refreshes_and_retries_after_sdk_rejects_credential(monkeypa
 
 def test_learn_sing_songs_initialize_sets_event_store_and_learner(monkeypatch):
     task = LearnSingSongsTask({})
-    learner = object()
+    from src.infrastructure.models.service import LLMService
+
+    learner = SimpleNamespace(prompt_file=Path(__file__).parents[3] / "res/agent/prompts/song_segmentation_prompt.json")
+    service = LLMService(
+        {
+            "available_llms": {
+                "qwen3.8-flash": {
+                    "model": "qwen3.8-flash",
+                    "api_type": "openai",
+                    "api_key": "test",
+                    "base_url": "https://example.invalid",
+                }
+            }
+        }
+    )
     monkeypatch.setattr(task, "_build_auto_song_learner", lambda: learner)
     event_store = object()
     runtime = SimpleNamespace(
@@ -364,7 +379,9 @@ def test_learn_sing_songs_initialize_sets_event_store_and_learner(monkeypatch):
         agent_runtime=SimpleNamespace(default_character_id="luotianyi"),
     )
 
+    runtime.llm_service = service
     task.initialize(runtime)
+    assert learner.segmentation is service.llm_modules["luotianyi_song_segmentation"]
 
     assert task.server_runtime is runtime
     assert task.event_store is event_store
@@ -1215,3 +1232,143 @@ def test_auto_song_learner_does_not_report_redirect_to_existing_song_as_new(
 
     assert result.learned == []
     assert result.already_learned == [existing_name]
+
+
+@pytest.mark.parametrize("outcome", ["empty", "title_mismatch"])
+def test_unmatched_song_stops_normally_and_does_not_retry(monkeypatch, tmp_path, capsys, outcome):
+    from src.world.learn_sing_songs.song_learner import run_song_workflow
+
+    module = run_song_workflow.download_qq_song
+    songs = [] if outcome == "empty" else [{"title": "完全不同", "singer": [{"name": "洛天依"}]}]
+    payload = {"code": 0, "request": {"code": 0, "data": {"body": {"song": {"list": songs}}}}}
+    monkeypatch.setattr(
+        module.requests, "post", lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+    )
+    output = tmp_path / "outputs"
+    monkeypatch.setattr(sys, "argv", ["run_song_workflow.py", "测试歌曲", "--output_dir", str(output)])
+    run_song_workflow.main()
+    captured = capsys.readouterr()
+    assert "[SONGLEARNER_STOP]" in captured.out
+    assert not captured.err
+    assert list(output.iterdir()) == []
+
+    monkeypatch.setattr(AutoSongLearner, "_check_songlearner_models", lambda self: True)
+    monkeypatch.setattr(AutoSongLearner, "_validate_qq_credential", lambda self: True)
+    wishlist = WishlistManager(str(tmp_path / "metadata.json"), SimpleNamespace(info=lambda *_: None))
+    wishlist.add("测试歌曲")
+    learner = AutoSongLearner({}, "洛天依", wishlist, resource_path=tmp_path / "music")
+    errors = []
+    learner.logger = SimpleNamespace(info=lambda *_: None, warning=errors.append, error=errors.append)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, captured.out, ""))
+    result = learner.try_learn_pending()
+    assert result.abandoned == ["测试歌曲"]
+    assert not result.learned and not result.awaiting and not errors
+    restored = WishlistManager(str(tmp_path / "metadata.json"), learner.logger)
+    assert restored.get_pending() == []
+    assert restored.wished_songs["测试歌曲"].failure_reason
+    assert learner.try_learn_pending().abandoned == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"code": 1},
+        {"code": 0, "request": {"code": 2001}},
+        {"code": 0, "request": {"code": 0, "data": {}}},
+    ],
+)
+def test_search_failure_is_not_reported_as_song_absent(monkeypatch, payload):
+    monkeypatch.setattr(
+        download_qq_song.requests,
+        "post",
+        lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload),
+    )
+    with pytest.raises(RuntimeError):
+        download_qq_song.qq_search_songs("测试歌曲")
+
+
+def test_wishlist_removes_slashes_before_persisting(tmp_path):
+    logger = SimpleNamespace(info=lambda *_: None)
+    path = str(tmp_path / "metadata.json")
+    wishlist = WishlistManager(path, logger)
+    assert wishlist.add("1/10000的光芒")
+    assert not wishlist.add("110000的光芒")
+    assert not wishlist.add("/\\")
+    restored = WishlistManager(path, logger)
+    assert [entry.safe_name for entry in restored.get_pending()] == ["110000的光芒"]
+
+
+@pytest.mark.parametrize("failure", [None, "SL070", "SL091"])
+def test_song_workflow_resumes_with_managed_segmentation(monkeypatch, tmp_path, failure):
+    from src.world.learn_sing_songs.song_learner.src.pipeline import make_llm_lrc
+    from src.world.learn_sing_songs.song_learner.src.pipeline.workflow_status import WorkflowStatus
+
+    monkeypatch.setattr(AutoSongLearner, "_check_songlearner_models", lambda self: True)
+    monkeypatch.setattr(AutoSongLearner, "_validate_qq_credential", lambda self: True)
+    wishlist = WishlistManager(
+        str(tmp_path / "metadata.json"), SimpleNamespace(info=lambda *_: None, warning=lambda *_: None)
+    )
+    wishlist.add("星光")
+    learner = AutoSongLearner(
+        {"work_dir": str(tmp_path / "work"), "qq_credential_file": str(tmp_path / "credential.json")},
+        "洛天依",
+        wishlist,
+        resource_path=tmp_path,
+    )
+    directory = learner.songs_dir / "星光"
+    _write_playable_song_output(directory, "星光")
+    (directory / "星光.json").unlink()
+    (directory / "星光.cleaned.mp3").write_bytes((directory / "星光.mp3").read_bytes())
+    (directory / "星光.inst.mp3").touch()
+    (directory / "boundary_inst.txt").touch()
+    (directory / "星光.clear.lrc").write_text("歌词", encoding="utf8")
+    status = WorkflowStatus(directory)
+    for step in ("download_song", "clean_audio", "generate_boundary", "generate_clear_lrc"):
+        status.mark_completed(step)
+    calls = []
+
+    async def segment(*, lyrics, call):
+        calls.append(lyrics)
+        if failure == "SL091":
+            monkeypatch.setattr(make_llm_lrc, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+        return "" if failure == "SL070" else lyrics
+
+    learner.segmentation = SimpleNamespace(generate_response=segment)
+    result = learner._learn_via_songlearner("星光")
+    assert calls == ["歌词"]
+    assert WorkflowStatus(directory).is_completed("generate_llm_lrc") is (not failure)
+    if failure:
+        assert result is None
+        assert not (directory / "星光.llm.lrc").exists()
+        assert failure in (tmp_path / "metadata.json").read_text("utf8")
+    else:
+        assert result == "星光"
+        assert json.loads((directory / "星光.json").read_text("utf8"))["segments"]
+        assert learner._learn_via_songlearner("星光") == "星光"
+        assert calls == ["歌词"]
+
+
+def test_standalone_song_segmentation_uses_instance_interface_without_decision_service(tmp_path, monkeypatch):
+    from src.world.learn_sing_songs.song_learner.src.pipeline.make_llm_lrc import standalone_module
+
+    config = {
+        "world": {"auto_song_learner": {"llm_module": {"llm": {"name": "local-test"}, "prompt_name": "custom"}}},
+        "llm_service": {
+            "available_llms": {
+                "local-test": {
+                    "model": "local-test",
+                    "api_type": "openai",
+                    "api_key": "test",
+                    "base_url": "https://example.invalid",
+                }
+            },
+            "available_decision_models": {"offline": {"endpoint": ""}},
+        },
+    }
+    monkeypatch.setenv("AGENTLUO_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf8")
+    prompt = tmp_path / "custom.json"
+    prompt.write_text(json.dumps({"prompt": "分段 {{ lyrics }}"}), encoding="utf8")
+    module = standalone_module(prompt)
+    assert module.llm_client.model == "local-test"
+    assert module.prompt_template.render(lyrics="晚风") == [{"role": "user", "content": "分段 晚风"}]

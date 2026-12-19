@@ -1,0 +1,586 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/storage_settings_page.gd" id="1_storage"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="3_dropdown"]
+[ext_resource type="PackedScene" path="res://scenes/ui/components/decision_dialog.tscn" id="4_decision"]
+[ext_resource type="Script" path="res://src/ui/cache_usage_bar.gd" id="5_usage_bar"]
+[ext_resource type="Texture2D" path="res://assets/ui/icons/ui_lock.svg" id="6_lock_icon"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_capacity_card"]
+resource_local_to_scene = true
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(1, 1, 1, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.858824, 0.905882, 0.941176, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_capacity_security_note"]
+resource_local_to_scene = true
+content_margin_left = 18.0
+content_margin_top = 10.0
+content_margin_right = 18.0
+content_margin_bottom = 12.0
+bg_color = Color(0.964706, 0.984314, 0.972549, 1)
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[node name="StoragePage" type="MarginContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+theme_override_constants/margin_left = 0
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+script = ExtResource("1_storage")
+
+[node name="Column" type="VBoxContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+text = "存储与缓存"
+
+[node name="StorageCard" type="PanelContainer" parent="Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/StorageCard"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Header" type="HBoxContainer" parent="Column/StorageCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/StorageCard/Content/Header"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "存储占用"
+
+[node name="UsageSummary" type="VBoxContainer" parent="Column/StorageCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="UsageTopRow" type="HBoxContainer" parent="Column/StorageCard/Content/UsageSummary"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="StorageSummary" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageTopRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "--"
+
+[node name="StorageLimit" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageTopRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "/ 上限 512 MiB"
+
+[node name="UsageBar" type="Control" parent="Column/StorageCard/Content/UsageSummary"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 10)
+layout_mode = 2
+size_flags_horizontal = 3
+script = ExtResource("5_usage_bar")
+
+[node name="UsageLegend" type="HBoxContainer" parent="Column/StorageCard/Content/UsageSummary"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="AudioUsage" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageLegend"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "用户语音 --"
+
+[node name="ImageUsage" type="Label" parent="Column/StorageCard/Content/UsageSummary/UsageLegend"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "聊天图片 --"
+
+[node name="CapacityLocationCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_capacity_card")
+metadata/ps_card = true
+metadata/ps_danger = false
+
+[node name="Content" type="VBoxContainer" parent="Column/CapacityLocationCard"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Heading" type="MarginContainer" parent="Column/CapacityLocationCard/Content"]
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 4
+
+[node name="HeadingRow" type="HBoxContainer" parent="Column/CapacityLocationCard/Content/Heading"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="Column/CapacityLocationCard/Content/Heading/HeadingRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.247059, 0.333333, 0.388235, 1)
+theme_override_font_sizes/font_size = 12
+text = "容量与位置"
+metadata/ps_muted_label = true
+
+[node name="CapacityRow" type="MarginContainer" parent="Column/CapacityLocationCard/Content"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="Column/CapacityLocationCard/Content/CapacityRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="Column/CapacityLocationCard/Content/CapacityRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Column/CapacityLocationCard/Content/CapacityRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "媒体缓存上限"
+metadata/ps_title_label = true
+
+[node name="CapacityDropdown" parent="Column/CapacityLocationCard/Content/CapacityRow/Row" instance=ExtResource("3_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 40)
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="CapacityDivider" type="ColorRect" parent="Column/CapacityLocationCard/Content"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="MediaDirectoryRow" type="MarginContainer" parent="Column/CapacityLocationCard/Content"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 11
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 11
+metadata/ps_row = true
+
+[node name="Row" type="HBoxContainer" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TextColumn" type="VBoxContainer" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row/TextColumn"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+theme_override_font_sizes/font_size = 14
+text = "媒体存储目录"
+metadata/ps_title_label = true
+
+[node name="MediaDirectoryInput" type="LineEdit" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(210, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "默认数据目录"
+editable = false
+
+[node name="ChooseMediaDirectoryButton" type="Button" parent="Column/CapacityLocationCard/Content/MediaDirectoryRow/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(72, 32)
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SettingsButton"
+text = "更改…"
+
+[node name="SecurityNoteDivider" type="ColorRect" parent="Column/CapacityLocationCard/Content"]
+custom_minimum_size = Vector2(0, 1)
+layout_mode = 2
+mouse_filter = 2
+color = Color(0.933333, 0.952941, 0.968627, 1)
+metadata/ps_divider = true
+
+[node name="CapacitySecurityNote" type="PanelContainer" parent="Column/CapacityLocationCard/Content"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_capacity_security_note")
+metadata/ps_note = true
+
+[node name="Row" type="HBoxContainer" parent="Column/CapacityLocationCard/Content/CapacitySecurityNote"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Icon" type="TextureRect" parent="Column/CapacityLocationCard/Content/CapacitySecurityNote/Row"]
+modulate = Color(0.133333, 0.545098, 0.329412, 1)
+custom_minimum_size = Vector2(14, 14)
+layout_mode = 2
+size_flags_vertical = 4
+texture = ExtResource("6_lock_icon")
+expand_mode = 1
+stretch_mode = 5
+metadata/ps_theme_icon = "ui_lock"
+
+[node name="NoteLabel" type="Label" parent="Column/CapacityLocationCard/Content/CapacitySecurityNote/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.176471, 0.321569, 0.25098, 1)
+theme_override_font_sizes/font_size = 12
+text = "账号记录和受保护的凭据始终保存在 %APPDATA%\\AgentLuo-Desktop，不会随媒体目录一起迁移。"
+autowrap_mode = 3
+
+[node name="ImportCard" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/ImportCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="MigrationTitle" type="Label" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "从 Python 客户端导入"
+
+[node name="PythonPathRow" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="PythonPathLabel" type="Label" parent="Column/ImportCard/Content/PythonPathRow"]
+layout_mode = 2
+theme_type_variation = &"SettingsFieldLabel"
+text = "客户端程序"
+
+[node name="PythonPath" type="LineEdit" parent="Column/ImportCard/Content/PythonPathRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsLineEdit"
+placeholder_text = "尚未选择"
+editable = false
+
+[node name="BrowsePython" type="Button" parent="Column/ImportCard/Content/PythonPathRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(88, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "选择…"
+
+[node name="MigrationStatusPanel" type="PanelContainer" parent="Column/ImportCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="MigrationStatus" type="Label" parent="Column/ImportCard/Content/MigrationStatusPanel"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 20)
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="MigrationActions" type="HBoxContainer" parent="Column/ImportCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Spacer" type="Control" parent="Column/ImportCard/Content/MigrationActions"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="MigrateMedia" type="Button" parent="Column/ImportCard/Content/MigrationActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+size_flags_horizontal = 0
+tooltip_text = "只新增不覆盖；Python 客户端源文件保持不变。"
+theme_type_variation = &"SettingsPrimaryButton"
+text = "开始检测"
+
+[node name="CleanupCard" type="PanelContainer" parent="Column"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/CleanupCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "缓存容量与清理"
+
+[node name="CacheStats" type="VBoxContainer" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="CacheStatsTotal" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "缓存总量：尚未统计"
+autowrap_mode = 3
+metadata/caption = "缓存总量"
+
+[node name="CacheStatsMessages" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "消息：尚未统计"
+autowrap_mode = 3
+metadata/caption = "消息"
+
+[node name="CacheStatsDatabase" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "数据库：尚未统计"
+autowrap_mode = 3
+metadata/caption = "数据库"
+
+[node name="CacheStatsImages" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "图片：尚未统计"
+autowrap_mode = 3
+metadata/caption = "图片"
+
+[node name="CacheStatsUserAudio" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "用户语音：尚未统计"
+autowrap_mode = 3
+metadata/caption = "用户语音"
+
+[node name="CacheStatsAssistantTts" type="Label" parent="Column/CleanupCard/Content/CacheStats"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "角色语音缓存：尚未统计"
+autowrap_mode = 3
+metadata/caption = "角色语音缓存"
+
+[node name="CleanupModeRow" type="HBoxContainer" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="CleanupModeLabel" type="Label" parent="Column/CleanupCard/Content/CleanupModeRow"]
+layout_mode = 2
+text = "清理范围"
+
+[node name="CleanupMode" parent="Column/CleanupCard/Content/CleanupModeRow" instance=ExtResource("3_dropdown")]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 40)
+layout_mode = 2
+tooltip_text = "自然月按日历月计算；全部缓存不会删除角色语音缓存。"
+
+[node name="PreviewRow" type="HBoxContainer" parent="Column/CleanupCard/Content"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ReleasePreview" type="Label" parent="Column/CleanupCard/Content/PreviewRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SettingsHelpText"
+text = "预计释放：--（先预览再确认）"
+autowrap_mode = 3
+
+[node name="PreviewClear" type="Button" parent="Column/CleanupCard/Content/PreviewRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 40)
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "预览释放量"
+
+[node name="ClearCache" type="Button" parent="Column/CleanupCard/Content/PreviewRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(104, 40)
+layout_mode = 2
+size_flags_horizontal = 0
+tooltip_text = "按所选范围清理当前账号缓存；角色语音及保留或正在使用的文件会保留。"
+theme_type_variation = &"SettingsButton"
+text = "清理媒体…"
+
+[node name="ClearAllCache" type="Button" parent="Column/CleanupCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 8
+theme_type_variation = &"SettingsButton"
+text = "清理全部本地缓存…"
+
+[node name="CacheStatusPanel" type="PanelContainer" parent="Column/CleanupCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="CacheStatus" type="Label" parent="Column/CleanupCard/Content/CacheStatusPanel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+autowrap_mode = 3
+
+; 暂时不启用：恢复备份卡片隐藏。恢复功能时删除本注释与下方 visible = false。
+[node name="RecoveryCard" type="PanelContainer" parent="Column"]
+visible = false
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Content" type="VBoxContainer" parent="Column/RecoveryCard"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Column/RecoveryCard/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsCardTitle"
+text = "恢复备份"
+
+[node name="RecoverySummary" type="Label" parent="Column/RecoveryCard/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "恢复备份：尚未统计"
+autowrap_mode = 3
+
+[node name="Actions" type="HFlowContainer" parent="Column/RecoveryCard/Content"]
+layout_mode = 2
+
+[node name="OpenRecoveryLocation" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "打开备份位置"
+
+[node name="ExtractRecovery" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "提取未发送内容…"
+
+[node name="ClearRecovery" type="Button" parent="Column/RecoveryCard/Content/Actions"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsButton"
+text = "清理旧备份…"
+
+[node name="RecoveryStatusPanel" type="PanelContainer" parent="Column/RecoveryCard/Content"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"StatusBannerSurface"
+
+[node name="RecoveryStatus" type="Label" parent="Column/RecoveryCard/Content/RecoveryStatusPanel"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="RecoveryCleanupDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "清理旧备份"
+ok_button_text = "移至回收站"
+cancel_button_text = "取消"
+is_destructive = true
+
+[node name="RecoveryPreviewDialog" type="AcceptDialog" parent="."]
+unique_name_in_owner = true
+title = "提取未发送内容"
+size = Vector2i(640, 470)
+visible = false
+exclusive = true
+ok_button_text = "关闭"
+
+[node name="Content" type="VBoxContainer" parent="RecoveryPreviewDialog"]
+offset_right = 600.0
+offset_bottom = 400.0
+theme = ExtResource("2_theme")
+theme_override_constants/separation = 8
+
+[node name="Notice" type="Label" parent="RecoveryPreviewDialog/Content"]
+layout_mode = 2
+theme_type_variation = &"SettingsHelpText"
+text = "只读预览，不会覆盖草稿或自动重发。请选择一份备份。"
+autowrap_mode = 3
+
+[node name="RecoveryGroupList" type="ItemList" parent="RecoveryPreviewDialog/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+
+[node name="RecoveryText" type="TextEdit" parent="RecoveryPreviewDialog/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 160)
+layout_mode = 2
+size_flags_vertical = 3
+editable = false
+wrap_mode = 1
+
+[node name="ClearDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "清理缓存"
+ok_button_text = "清理"
+cancel_button_text = "取消"
+is_destructive = true
+
+[node name="MigrationDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "导入媒体"
+ok_button_text = "开始导入"
+cancel_button_text = "取消"
+
+[node name="PythonPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择 Python 客户端程序"
+size = Vector2i(720, 480)
+ok_button_text = "使用这个程序"
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.exe ; Windows 可执行文件")
+use_native_dialog = true
+
+[node name="MediaDirectoryDialog" parent="." instance=ExtResource("4_decision")]
+unique_name_in_owner = true
+title = "迁移媒体存储目录"
+ok_button_text = "开始迁移"
+cancel_button_text = "取消"
+
+[node name="MediaDirectoryPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选择媒体存储目录"
+file_mode = 2
+access = 2
+use_native_dialog = true

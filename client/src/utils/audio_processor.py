@@ -193,6 +193,7 @@ class AudioPlayerStream:
             
         self.stream = None
         self.header_parsed = False
+        self._wrote_audio = False
         self.samplerate = 0
         self.channels = 0
         self.subtype = None # e.g. 'PCM_16'
@@ -204,57 +205,35 @@ class AudioPlayerStream:
 
     def append_buffer(self, data: bytes):
         if not self.has_pyaudio:
-            return
-
+            raise RuntimeError("PyAudio 不可用，无法播放在线音频")
         if not self.header_parsed:
-            # Attempt to parse header from this chunk (assuming it's the first or start of stream)
-            # We use soundfile to detect format
-            try:
-                with sf.SoundFile(io.BytesIO(data)) as f:
-                    self.samplerate = f.samplerate
-                    self.channels = f.channels
-                    self.subtype = f.subtype
-                    initial_audio = f.read(dtype='int16') # Read as int16 for direct output if possible?
-
-                    format_pyaudio = self._get_pyaudio_format(self.subtype)
-                    
-                    self.stream = self.p.open(format=format_pyaudio,
-                                              channels=self.channels,
-                                              rate=self.samplerate,
-                                              output=True)
-                
-                    
-                    raw_bytes = apply_volume_to_pcm_bytes(
-                        initial_audio.tobytes(),
-                        gain=self.volume_gain,
-                        subtype=self.subtype,
-                    )
-                    self.stream.write(raw_bytes)
-                    self.header_parsed = True
-            except Exception as e:
-                logger.error(f"Failed to parse header from first chunk: {e}")
-                pass
-        else:
-            self.stream.write(
-                apply_volume_to_pcm_bytes(
-                    data,
-                    gain=self.volume_gain,
-                    subtype=self.subtype,
-                )
+            with sf.SoundFile(io.BytesIO(data)) as f:
+                self.samplerate, self.channels, self.subtype = f.samplerate, f.channels, f.subtype
+                data = f.read(dtype="int16").tobytes()
+            self.stream = self.p.open(
+                format=self._get_pyaudio_format(self.subtype),
+                channels=self.channels,
+                rate=self.samplerate,
+                output=True,
             )
+            self.header_parsed = True
+        if data:
+            self.stream.write(apply_volume_to_pcm_bytes(data, gain=self.volume_gain, subtype=self.subtype))
+            self._wrote_audio = True
 
-    def wait_until_empty(self):
-        # PyAudio 的 write 是阻塞的，但数据写入后到声音从扬声器出来有延迟 (Latency)。
-        # stop_stream() 会导致缓冲区数据被丢弃（截断尾音），所以不能用。
-        # 这里我们简单地 sleep 掉输出延迟的时间，确保让用户听到最后的声音。
-        if self.stream:
-            try:
-                # 获取输出延迟
-                latency = self.stream.get_output_latency()
-                # 稍微多等一点点缓冲，避免紧凑
-                time.sleep(max(latency, 0.05)) 
-            except Exception:
-                time.sleep(0.05)
+    def wait_until_empty(self) -> bool:
+        """阻塞写入后等待输出延迟，再同步停止并关闭本句设备流，异常交由播放进程报告。"""
+        stream, self.stream = self.stream, None
+        played, self._wrote_audio = self._wrote_audio, False
+        self.header_parsed = False
+        if stream is None:
+            return False
+        try:
+            time.sleep(max(stream.get_output_latency(), 0.05))
+            stream.stop_stream()
+            return played
+        finally:
+            stream.close()
 
     def _get_pyaudio_format(self, subtype):
         import pyaudio

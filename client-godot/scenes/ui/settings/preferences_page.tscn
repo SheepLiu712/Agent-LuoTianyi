@@ -1,0 +1,181 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/ui/preferences_page.gd" id="1_preferences"]
+[ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
+[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="3_icon"]
+
+[node name="PreferencesPage" type="MarginContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme = ExtResource("2_theme")
+script = ExtResource("1_preferences")
+
+[node name="Column" type="VBoxContainer" parent="."]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsPageTitle"
+text = "和天依相处的方式"
+
+[node name="Hint" type="Label" parent="Column"]
+layout_mode = 2
+text = "留空不清除设置。通话中的修改从下次通话生效。"
+autowrap_mode = 2
+
+[node name="address" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/address"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/address/Box"]
+layout_mode = 2
+text = "称呼 · 天依怎么叫你"
+
+[node name="Row" type="HBoxContainer" parent="Column/address/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/address/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/address/Box/Row"]
+layout_mode = 2
+text = "清除"
+
+[node name="Again" type="Button" parent="Column/address/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/address/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="expression" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/expression"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/expression/Box"]
+layout_mode = 2
+text = "表达习惯"
+
+[node name="Row" type="HBoxContainer" parent="Column/expression/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/expression/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/expression/Box/Row"]
+layout_mode = 2
+text = "清除"
+
+[node name="Again" type="Button" parent="Column/expression/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/expression/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="wish" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/wish"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/wish/Box"]
+layout_mode = 2
+text = "与天依的关系 · 相处愿望"
+
+[node name="Row" type="HBoxContainer" parent="Column/wish/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/wish/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/wish/Box/Row"]
+layout_mode = 2
+text = "清除"
+
+[node name="Again" type="Button" parent="Column/wish/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/wish/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="proposal" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/proposal"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/proposal/Box"]
+layout_mode = 2
+text = "提出新的正式约定"
+
+[node name="Row" type="HBoxContainer" parent="Column/proposal/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+text = "解除约定"
+
+[node name="Again" type="Button" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/proposal/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Bubble" type="HBoxContainer" parent="Column"]
+layout_mode = 2
+
+[node name="Avatar" type="TextureRect" parent="Column/Bubble"]
+layout_mode = 2
+texture = ExtResource("3_icon")
+custom_minimum_size = Vector2(44,44)
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Card" type="PanelContainer" parent="Column/Bubble"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+size_flags_horizontal = 3
+
+[node name="Reply" type="Label" parent="Column/Bubble/Card"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Notice" type="Label" parent="Column"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Retry" type="Button" parent="Column"]
+layout_mode = 2
+text = "重新读取并保留草稿"
+
+[node name="Submit" type="Button" parent="Column"]
+layout_mode = 2
+text = "提交本次修改"

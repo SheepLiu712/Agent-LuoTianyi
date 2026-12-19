@@ -1,5 +1,7 @@
+import asyncio
 import os
 import sys
+import traceback
 from getpass import getpass
 
 # Ensure project root is importable
@@ -7,8 +9,10 @@ cwd = os.getcwd()
 if cwd not in sys.path:
     sys.path.append(cwd)
 
+from src.agent_runtime.chat_memory import open_chat_memory_store  # noqa: E402
 from src.application.user.user_reset import UserResetService  # noqa: E402
 from src.infrastructure.media import PermanentMediaStore  # noqa: E402
+from src.infrastructure.models.service import LLMService  # noqa: E402
 from src.infrastructure.persistence.database import database_service  # noqa: E402
 from src.infrastructure.persistence.database.database_service import DatabaseManager  # noqa: E402
 from src.infrastructure.persistence.database.redis_buffer import get_redis_buffer  # noqa: E402
@@ -16,10 +20,6 @@ from src.infrastructure.persistence.database.sql_database import (  # noqa: E402
     Conversation,
     User,
     get_sql_session,
-)
-from src.infrastructure.persistence.database.vector_store import (  # noqa: E402
-    VectorStore,
-    get_vector_store,
 )
 from src.utils.helpers import load_config  # noqa: E402
 
@@ -54,7 +54,7 @@ def _update_nickname(session, redis_client, user: User) -> None:
     print("昵称更新成功。")
 
 
-def _update_description(session, redis_client, user: User) -> None:
+def _update_description(session, user: User) -> None:
     print("请输入新的用户画像（直接回车结束输入）：")
     lines = []
     while True:
@@ -72,7 +72,6 @@ def _update_description(session, redis_client, user: User) -> None:
     session.commit()
 
     # 同步更新内存缓存
-    redis_client.setex(f"user_description:{user.uuid}", 3600, new_description)
     print("用户画像更新成功。")
 
 
@@ -96,14 +95,22 @@ def _delete_all_conversations(session, redis_client, user: User) -> None:
     print(f"已删除 {deleted} 条历史对话，并重置上下文计数与总结。")
 
 
-def _delete_all_vector_records(vector_store: VectorStore, user: User) -> None:
-    confirm = input("确认删除该用户的所有向量数据库记录？输入 YES 确认：").strip()
+def _delete_personal_memory(memory_store, user: User) -> bool:
+    """删除该用户的个人记忆及其索引；返回是否成功（取消视为未失败）。"""
+    confirm = input("确认删除该用户的个人记忆及其索引？输入 YES 确认：").strip()
     if confirm != "YES":
         print("已取消删除。")
-        return
+        return True
 
-    deleted_count = vector_store.delete_user_records(user.uuid)
-    print(f"已删除 {deleted_count} 条向量数据库记录。")
+    try:
+        deleted_count = asyncio.run(memory_store.delete_personal_memory(user.uuid))
+    except Exception as error:
+        print(f"删除个人记忆失败：{type(error).__name__}: {error}")
+        print("可安全重试；若持续失败请检查新版记忆正本和索引是否可访问。")
+        traceback.print_exc()
+        return False
+    print(f"已删除 {deleted_count} 条个人记忆。")
+    return True
 
 
 def _reset_user_profile(session, redis_client, user: User) -> None:
@@ -116,27 +123,45 @@ def _reset_user_profile(session, redis_client, user: User) -> None:
     session.commit()
 
 
-def _reset_user(session, redis_client, vector_store, media_store, user: User) -> None:
-    confirm = input("确认完全重置用户（删除所有对话、向量记录，并重置画像）？输入 YES 确认：").strip()
+class _OfflineResetFence:
+    """仅供已停止服务端的离线维护使用；本进程没有需要结束的交互。"""
+
+    async def begin_user_data_reset(self, user_id: str) -> object:
+        return object()
+
+    async def end_user_data_reset(self, user_id: str, token: object) -> None:
+        pass
+
+
+def _reset_user(session, redis_client, memory_store, media_store, user: User) -> bool:
+    """完全重置用户；返回是否成功（取消视为未失败）。"""
+    confirm = input("请先停止服务端。确认已停止并完全重置用户（删除所有对话、记忆和通话记录）？输入 YES 确认：").strip()
     if confirm != "YES":
         print("已取消重置。")
-        return
+        return True
 
-    report = UserResetService(
-        conversation_service=database_service.get_database_manager().conversation_service,
-        vector_store=vector_store,
+    database = database_service.get_database_manager()
+    service = UserResetService(
+        interactions=_OfflineResetFence(),
+        conversation_service=database.conversation_service,
+        memory_store=memory_store,
+        user_store=database.user_store,
         redis_buffer=redis_client,
         media_store=media_store,
-    ).reset(user.uuid)
+        call_sessions=database.call_sessions,
+        call_maintenance_batches=database.call_maintenance_batches,
+    )
+    report = asyncio.run(service.reset(user.uuid))
     if not report.success:
         print(f"完全重置失败，可安全重试；失败步骤：{', '.join(report.failed_steps)}")
-        return
+        return False
     user = session.query(User).filter(User.uuid == user.uuid).first()
     user.description = "新认识的朋友，还需要了解。"
     user.last_login = None
     session.commit()
     summary = ", ".join(f"{step.name}={step.deleted_count}" for step in report.steps)
     print(f"已完全重置用户：{summary}，并重置用户画像。")
+    return True
 
 
 def _print_menu() -> None:
@@ -144,10 +169,34 @@ def _print_menu() -> None:
     print("1. 修改用户昵称")
     print("2. 修改用户画像")
     print("3. 删除所有历史对话")
-    print("4. 删除所有向量数据库记录")
+    print("4. 删除个人记忆及其索引")
     print("5. 重置用户画像为默认值")
-    print("6. 完全重置用户（删除所有对话、向量记录，并重置画像）")
+    print("6. 完全重置用户（删除所有对话、记忆和通话记录，并重置画像）")
     print("0. 退出")
+
+
+def _run_menu(session, redis_client, memory_store, media_store, user: User) -> bool:
+    """执行菜单循环；返回本次会话是否出现过失败操作。"""
+    actions = {
+        "1": lambda: _update_nickname(session, redis_client, user),
+        "2": lambda: _update_description(session, user),
+        "3": lambda: _delete_all_conversations(session, redis_client, user),
+        "4": lambda: _delete_personal_memory(memory_store, user),
+        "5": lambda: _reset_user_profile(session, redis_client, user),
+        "6": lambda: _reset_user(session, redis_client, memory_store, media_store, user),
+    }
+    failed = False
+    while True:
+        _print_menu()
+        choice = input("输入选项编号：").strip()
+        if choice == "0":
+            return failed
+        action = actions.get(choice)
+        if action is None:
+            print("无效选项，请重新输入。")
+            continue
+        if action() is False:
+            failed = True
 
 
 def main() -> None:
@@ -155,8 +204,10 @@ def main() -> None:
 
     session = get_sql_session()
     redis_client = get_redis_buffer()
-    vector_store = get_vector_store()
     config = load_config("config/config.json", default_config={})
+    memory_config = config["agent_runtime"]["chat_memory"]
+    embeddings = LLMService(config["llm_service"]).register_embedding_module("chat_memory", memory_config)
+    memory_store = open_chat_memory_store(memory_config, embeddings)
     media_store = PermanentMediaStore(config.get("infrastructure", {}).get("media_resolution", {}))
     try:
         username = input("请输入用户名：").strip()
@@ -169,27 +220,11 @@ def main() -> None:
 
         print(f"登录成功，当前用户：{user.username} (uuid={user.uuid})")
 
-        while True:
-            _print_menu()
-            choice = input("输入选项编号：").strip()
-
-            if choice == "1":
-                _update_nickname(session, redis_client, user)
-            elif choice == "2":
-                _update_description(session, redis_client, user)
-            elif choice == "3":
-                _delete_all_conversations(session, redis_client, user)
-            elif choice == "4":
-                _delete_all_vector_records(vector_store, user)
-            elif choice == "5":
-                _reset_user_profile(session, redis_client, user)
-            elif choice == "6":
-                _reset_user(session, redis_client, vector_store, media_store, user)
-            elif choice == "0":
-                print("已退出。")
-                return
-            else:
-                print("无效选项，请重新输入。")
+        if _run_menu(session, redis_client, memory_store, media_store, user):
+            # 删除类操作失败过就必须让退出码非 0，避免批处理/运维把失败当成功。
+            print("本次会话存在失败操作，退出码 1。")
+            raise SystemExit(1)
+        print("已退出。")
     finally:
         session.close()
 

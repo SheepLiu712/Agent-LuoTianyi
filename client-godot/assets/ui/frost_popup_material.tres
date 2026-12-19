@@ -1,0 +1,10 @@
+[gd_resource type="ShaderMaterial" load_steps=2 format=3]
+
+[ext_resource type="Shader" path="res://assets/ui/frost_popup_glass.gdshader" id="shader"]
+
+; 发布浮层最终采用深色半透明磨砂染色；blur_mip 的单位是 mip 级别。
+[resource]
+resource_local_to_scene = true
+shader = ExtResource("shader")
+shader_parameter/tint = Color(0.12, 0.2, 0.28, 0.24)
+shader_parameter/blur_mip = 5.0

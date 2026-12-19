@@ -51,9 +51,14 @@ class PreparedAgentMessage:
 
 
 class MessageProcessor:
+    _playing_uuid: str | None = None
+    _playback_failed = False
+    server_audio_started: Callable[[], None] | None = None
     def __init__(self,
                 network_client: "NetworkClient",
                 ):
+        self.server_audio_started = None
+        self.network_client = network_client
         self._event_queue: queue.Queue = queue.Queue() # 收到的WS消息会被放入这个队列，等待处理线程处理
         self._playback_queue: queue.Queue = queue.Queue() # 已完成音频聚合/落盘、等待展示和播放的消息
         self._send_queue: deque[OutgoingMessage] = deque() # 需要发送的消息会被放入这个队列
@@ -218,7 +223,14 @@ class MessageProcessor:
             self.logger.error(f"Unsafe uuid for local tts: {conv_uuid}")
             return False
 
-        wav_path = os.path.join(os.getcwd(), "temp", "tts_output", f"{conv_uuid}.wav")
+        lookup = getattr(self.network_client, "cached_reply", None)
+        if lookup is not None:
+            reply = lookup(conv_uuid)
+            if reply is None or reply[1] is None:
+                return False
+            wav_path = str(reply[1])
+        else:
+            wav_path = os.path.join(os.getcwd(), "temp", "tts_output", f"{conv_uuid}.wav")
         if not os.path.exists(wav_path):
             return False
         # WAV header is typically 44 bytes; smaller/equal indicates no usable audio payload.
@@ -238,24 +250,41 @@ class MessageProcessor:
 
     def process_transport_message(self, response: AgentMessage, audio_saved: bool = False): # 展示和播放消息
         display_in_chat = getattr(response, "display_in_chat", True)
-
-        if display_in_chat and response.text:
-            self.response_signal(response.uuid, response.text)
-
-        if response.expression and self.expression_signal:
-            self.expression_signal(response.expression)
-
-        if response.audio:
-            self.multimedia_stream.feed(response.audio)
-
-        if is_audio_terminal(response):
-            if display_in_chat and audio_saved and self.update_bubble_signal:
-                # 通知UI对应的气泡有本地音频可播放
-                try:
-                    self.update_bubble_signal(response.uuid, "has_audio")
-                except Exception as exc:
-                    self.logger.error(f"Failed to emit update_bubble_signal for audio (uuid={response.uuid}): {exc}")
+        # 旧连接可能在尾包前断开。换句时不能把新音频当作旧流的 PCM 续片。
+        if self._playing_uuid is not None and self._playing_uuid != response.uuid:
             self.multimedia_stream.finish_one_sentense()
+            self._playback_failed = False
+        self._playing_uuid = response.uuid
+        try:
+            if display_in_chat and response.text:
+                self.response_signal(response.uuid, response.text)
+
+            if response.expression and self.expression_signal:
+                self.expression_signal(response.expression)
+
+            if response.audio:
+                self.multimedia_stream.feed(response.audio)
+
+            if is_audio_terminal(response):
+                if display_in_chat and audio_saved and self.update_bubble_signal:
+                    # 通知UI对应的气泡有本地音频可播放
+                    try:
+                        self.update_bubble_signal(response.uuid, "has_audio")
+                    except Exception as exc:
+                        self.logger.error(f"Failed to emit update_bubble_signal for audio (uuid={response.uuid}): {exc}")
+        except Exception:
+            self._playback_failed = True
+            raise
+        finally:
+            if is_audio_terminal(response):
+                completed = False
+                try:
+                    completed = self.multimedia_stream.finish_one_sentense() and not self._playback_failed
+                finally:
+                    self._playing_uuid = None
+                    self._playback_failed = False
+                    if response.report_playback:
+                        response.report_playback(bool(completed))
 
     def _prepare_agent_message(self, response: AgentMessage) -> PreparedAgentMessage:
         """在收包线程中聚合并落盘，不等待该句话展示或播放。"""
@@ -279,7 +308,11 @@ class MessageProcessor:
                     f"Audio stream ended with error (uuid={response.uuid}, code={response.error_code or 'UNKNOWN'})"
                 )
             elif completed_audio:
-                audio_saved = bool(self._save_audio_to_temp(completed_audio, response.uuid, ".wav"))
+                try:
+                    audio_saved = bool(self._save_audio_to_temp(completed_audio, response.uuid, ".wav"))
+                except Exception:
+                    # 缓存写入失败不能丢弃播放尾包。
+                    self.logger.exception(f"缓存音频失败 (uuid={response.uuid})")
 
         return PreparedAgentMessage(response=response, audio_saved=audio_saved)
 
@@ -307,6 +340,8 @@ class MessageProcessor:
                 item.result = ack
                 item.done_event.set()
                 if durable:
+                    if ack.get("message_uuid"):
+                        self.update_bubble_signal(item.local_id, "identity:" + ack["message_uuid"])
                     self.update_bubble_signal(item.local_id, "submitted")
                 continue
 
@@ -361,6 +396,7 @@ class MessageProcessor:
         if getattr(payload, "audio", "") and self.multimedia_stream:
             # 在监听线程排队之前就停止消息回放，服务端在线音频始终拥有优先权。
             self.multimedia_stream.reserve_server_audio()
+            if self.server_audio_started:self.server_audio_started()
         self._event_queue.put(payload)
     
     def change_agent_state(self, state: str):
@@ -371,7 +407,7 @@ class MessageProcessor:
         if text and self.system_message_signal:
             self.system_message_signal(text)
 
-    async def process_llm_request(self, payload: dict) -> dict | None:
+    async def process_llm_request(self, payload: dict, on_delta=None) -> dict | None:
         request_id = payload.get("request_id")
         if not request_id:
             return None
@@ -407,19 +443,36 @@ class MessageProcessor:
             return {"request_id": request_id, "error": "当前客户端模型未声明 JSON 输出能力"}
         if enable_thinking and not bool(capabilities.get("can_enable_thinking")):
             return {"request_id": request_id, "error": "当前客户端模型未声明 thinking 能力"}
-        body = build_chat_completions_payload(
-            prompt=payload.get("prompt", ""),
-            model=model,
-            params={**(payload.get("params") or {}), **(config.get("params") or {})},
-            enable_thinking=enable_thinking,
-            use_json=use_json,
-            image_base64=payload.get("image_base64"),
-        )
+        if ("prompt" in payload) == ("messages" in payload):
+            return {"request_id": request_id, "error": "请提供唯一的 prompt 或 messages"}
+        prompt = payload.get("prompt") if "prompt" in payload else payload["messages"]
+        if "messages" in payload and (required_kind != "llm" or not isinstance(prompt, list)):
+            return {"request_id": request_id, "error": "多消息请求仅支持文本消息列表"}
+        if "prompt" in payload and not isinstance(prompt, str):
+            return {"request_id": request_id, "error": "prompt 必须为字符串"}
+        try:
+            body = build_chat_completions_payload(
+                prompt=prompt,
+                model=model,
+                params={**(payload.get("params") or {}), **(config.get("params") or {})},
+                enable_thinking=enable_thinking,
+                use_json=use_json,
+                image_base64=payload.get("image_base64"),
+            )
+        except ValueError as exc:
+            return {"request_id": request_id, "error": str(exc)}
+        streaming = {}
+        if payload.get("stream") is True:
+            if on_delta is None:
+                raise ValueError("流式委托缺少增量接收器")
+            body.update(stream=True, stream_options={"include_usage": True})
+            streaming["on_delta"] = on_delta
         try:
             result = await call_llm_api_async(
                 url=f"{base_url.rstrip('/')}/chat/completions",
                 api_key=api_key,
                 payload=body,
+                **streaming,
             )
             if use_json:
                 try:
@@ -430,9 +483,11 @@ class MessageProcessor:
         except Exception as exc:
             return {"request_id": request_id, "error": str(exc)}
 
-    def get_llm_mode(self) -> dict[str, list[str]]:
+    def get_llm_mode(self) -> dict[str, object]:
         modules = llm_key_storage.get_llm_modules_config()
         return {
+            "stream": True,
+            "messages": True,
             "types": [
                 str(type_id)
                 for type_id, entry in modules.items()
@@ -466,18 +521,32 @@ class MessageProcessor:
 
     def _listen_ws_events(self): # 处理线程
         while self._running:
-            payload = self._event_queue.get()
-            if payload is None:
-                self._playback_queue.put(None)
-                break
-            self._playback_queue.put(self._prepare_agent_message(payload))
+            try:
+                payload = self._event_queue.get()
+                if payload is None:
+                    self._playback_queue.put(None)
+                    break
+                self._playback_queue.put(self._prepare_agent_message(payload))
+            except Exception as exc:
+                # 单条消息处理失败不能杀死常驻线程，否则之后所有消息都会静默丢失
+                self.logger.error(
+                    f"消息预处理线程异常，已跳过该条消息: {type(exc).__name__}: {exc}"
+                )
+                continue
 
     def _process_playback_events(self):
         while self._running:
-            prepared = self._playback_queue.get()
-            if prepared is None:
-                break
-            self.process_transport_message(prepared.response, audio_saved=prepared.audio_saved)
+            try:
+                prepared = self._playback_queue.get()
+                if prepared is None:
+                    break
+                self.process_transport_message(prepared.response, audio_saved=prepared.audio_saved)
+            except Exception as exc:
+                # 展示/播放失败同样只跳过当前消息，保持线程存活以便后续消息继续处理
+                self.logger.error(
+                    f"消息展示/播放线程异常，已跳过该条消息: {type(exc).__name__}: {exc}"
+                )
+                continue
 
     def _next_local_id(self, prefix: str) -> str:
         self._reply_counter += 1
@@ -529,6 +598,8 @@ class MessageProcessor:
         return prepare_image_payload(image_path)
     
     def _save_audio_to_temp(self, audio_data: bytes, uuid: str | None, postfix: str) -> str:
+        if uuid and hasattr(self.network_client, "save_cached_tts"):
+            return self.network_client.save_cached_tts(uuid, audio_data)
         try:
             cwd = os.getcwd()
             if uuid and not self._is_safe_uuid(uuid):

@@ -2,7 +2,6 @@ from src.infrastructure.persistence.database.services.conversation_service impor
 from src.infrastructure.persistence.database.services.credential_service import CredentialService
 from src.infrastructure.persistence.database.services.dynamic_store import DynamicStore
 from src.infrastructure.persistence.database.services.event_store import EventStore
-from src.infrastructure.persistence.database.services.memory_store import MemoryStore
 from src.infrastructure.persistence.database.services.user_store import UserStore
 
 __all__ = [
@@ -10,6 +9,5 @@ __all__ = [
     "CredentialService",
     "DynamicStore",
     "EventStore",
-    "MemoryStore",
     "UserStore",
 ]

@@ -1,0 +1,12 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/appearance_palette.gd" id="1_palette"]
+
+[resource]
+script = ExtResource("1_palette")
+preset_id = "longya"
+accent = Color(0, 0.4, 0.4, 1.0)
+hover = Color(0, 0.32156863, 0.32156863, 1.0)
+deep = Color(0, 0.30196078, 0.30196078, 1.0)
+soft = Color(0.90196078, 0.95686275, 0.95686275, 1.0)
+tint = Color(0.8, 0.90196078, 0.90196078, 1.0)

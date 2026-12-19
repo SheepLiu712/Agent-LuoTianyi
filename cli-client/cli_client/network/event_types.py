@@ -14,12 +14,17 @@ class WSEventType(str, Enum):
     SERVER_ACK = "server_ack"
     AUTH_ERROR = "auth_error"
     AUTH_OK = "auth_ok"
+    CHAT_READY = "chat.ready"
+    HISTORY_CHANGED = "history.changed"
+    MESSAGE_COMMITTED = "message.committed"
+    MESSAGE_PROCESSING_FAILED = "message.processing_failed"
 
     AGENT_STATE_CHANGED = "agent_state_changed"
     AGENT_MESSAGE = "agent_message"
 
     LLM_REQUEST = "llm_request"
     LLM_RESPONSE = "llm_response"
+    LLM_CANCEL = "llm_cancel"
 
     USER_MESSAGE = "user_message"
     USER_IMAGE = "user_image"

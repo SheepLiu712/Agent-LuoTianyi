@@ -9,18 +9,19 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from support.chat_connection import StubChatConnection
+from support.stage_manager import make_stage_manager
 
 import src.domain.agent as d
-from src.adapter.websocket import WebSocketAdapter
+from src.adapter.websocket.chat import WebSocketAdapter
 from src.agent import Agent
+from src.agent.context import ConversationMode
 from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.action.say import SayHandler
 from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
 from src.agent.handlers.stimulus.proactive import FirstLoginHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
-from src.stage import StageManager
-from src.web.websocket.service import WebSocketConnection
 
 
 class Socket:
@@ -43,7 +44,8 @@ class ContextFactory:
     def __init__(self) -> None:
         self.context = None
 
-    async def create(self, interaction_id: str, *, user_id: str):
+    async def create(self, interaction_id: str, *, mode: ConversationMode, user_id: str):
+        assert mode is ConversationMode.CHAT
         conversation = Conversation()
         self.context = SimpleNamespace(
             identity=SimpleNamespace(
@@ -90,7 +92,6 @@ async def test_first_login_waits_for_ready_then_emits_two_persistent_final_packa
     handler = FirstLoginHandler(
         prepared_names=("welcome_1", "welcome_2"),
         prepared_speech=resources,
-        composition=SimpleNamespace(),
     )
     agent = Agent(
         character_id="luotianyi",
@@ -104,14 +105,14 @@ async def test_first_login_waits_for_ready_then_emits_two_persistent_final_packa
             (
                 (
                     d.ActionKind.SAY,
-                    SayHandler("luotianyi", SimpleNamespace(), resources),
+                    SayHandler("luotianyi", SimpleNamespace(enabled=True), resources),
                 ),
             )
         ),
     )
     adapter = WebSocketAdapter()
     factory = ContextFactory()
-    manager = StageManager(
+    manager = make_stage_manager(
         get_agent=lambda _: agent,
         adapter=adapter,
         get_context_factory=lambda _: factory,
@@ -123,11 +124,11 @@ async def test_first_login_waits_for_ready_then_emits_two_persistent_final_packa
     assert factory.context is None
 
     socket = Socket()
-    connection = WebSocketConnection(socket, "user", "用户")
+    connection = StubChatConnection(socket, "user", "用户")
     started_at = asyncio.get_running_loop().time()
 
     # When: the real manager establishes and binds the ChatStage.
-    await manager.connect(connection, "luotianyi")
+    await manager._test_chat_adapter._open(connection, "luotianyi")
     await asyncio.sleep(0.015)
     assert socket.events == []
 
@@ -154,6 +155,7 @@ async def test_first_login_waits_for_ready_then_emits_two_persistent_final_packa
     assert b"".join(base64.b64decode(packet["audio"]) for packet in second) == second_audio
     assert factory.context is not None
     entries = factory.context.conversation.entries
+    assert [first[0]["uuid"], second[0]["uuid"]] == [entry.entry_id for entry in entries]
     assert [entry.source for entry in entries] == ["agent", "agent"]
     assert [entry.content.text for entry in entries] == ["欢迎一", "欢迎二"]
     assert all(isinstance(entry.timestamp, datetime) and entry.timestamp.tzinfo is None for entry in entries)
@@ -166,7 +168,10 @@ async def test_return_login_remains_disabled_after_stage_connection():
     # Given: a long-absence login is recorded and a real Stage is connected.
     requests = []
 
-    class RecordingAgent:
+    class RecordingAgent(Agent):
+        def __init__(self):
+            super().__init__(character_id="luotianyi")
+
         def is_handle_interruptible(self, interaction_id, request_id=None):
             return True
 
@@ -193,7 +198,7 @@ async def test_return_login_remains_disabled_after_stage_connection():
 
     adapter = WebSocketAdapter()
     factory = ContextFactory()
-    manager = StageManager(
+    manager = make_stage_manager(
         get_agent=lambda _: RecordingAgent(),
         adapter=adapter,
         get_context_factory=lambda _: factory,
@@ -202,7 +207,7 @@ async def test_return_login_remains_disabled_after_stage_connection():
     manager.record_login("user", "luotianyi", elapsed_from_last_login=5 * 24 * 60 * 60)
 
     # When: the Stage becomes ready and more than the welcome delay elapses.
-    await manager.connect(WebSocketConnection(Socket(), "user", "用户"), "luotianyi")
+    await manager._test_chat_adapter._open(StubChatConnection(Socket(), "user", "用户"), "luotianyi")
     await asyncio.sleep(0.04)
 
     # Then: no proactive stimulus is dispatched; RETURN_LOGIN stays disabled.

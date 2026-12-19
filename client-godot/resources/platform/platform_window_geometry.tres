@@ -1,0 +1,5 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+[ext_resource type="Script" path="res://src/storage/window_geometry_store.gd" id="1"]
+[resource]
+script = ExtResource("1")
+file_path = "user://window-geometry.cfg"

@@ -1,17 +1,25 @@
 import os
 import re
+import threading
+from dataclasses import fields
 from typing import Callable, List, Tuple
 
 from ..types import ConversationItem
+from ..cached_history import CachedHistory
 from ..utils.http_client import HttpClientFactory
 from ..utils.logger import get_logger
 from . import AuthApi, WsTransport
 
 _SAFE_UUID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CONVERSATION_ITEM_FIELDS = {field.name for field in fields(ConversationItem)}
 
 
 def _is_safe_uuid(value: str | None) -> bool:
     return bool(value and _SAFE_UUID_RE.fullmatch(value))
+
+
+def _conversation_item_from_dict(item: dict) -> ConversationItem:
+    return ConversationItem(**{key: value for key, value in item.items() if key in _CONVERSATION_ITEM_FIELDS})
 
 
 class NetworkClient:
@@ -26,6 +34,8 @@ class NetworkClient:
         self.user_id: str | None = None
         self.message_token: str | None = None
         self.login_token: str | None = None
+        self._cache = None
+        self._cache_lock = threading.RLock()
 
         self.auth_api = AuthApi(self.base_url, verify_ssl=self.verify_ssl)
         self.session = HttpClientFactory.get_session(verify_ssl=self.verify_ssl)
@@ -35,9 +45,108 @@ class NetworkClient:
             token_getter=lambda: self.message_token,
             verify_ssl=self.verify_ssl,
         )
+        self.ws_transport.history_listener = self._on_history_event
+        self.ws_transport.prepare_message = self._prepare_message
+        self.ws_transport.confirm_message = self._confirm_message
+
+    def _prepare_message(self, event):
+        if event.event_type.value not in {"user_text", "user_image", "user_voice"}:
+            return
+        cache = self._ensure_cache().local
+        event.payload["history_epoch"] = cache.epoch
+        cache.save_pending(event.client_msg_id, {"type": event.event_type.value, "payload": event.payload})
+
+    def _confirm_message(self, event, result):
+        if result.get("ok") and result.get("message_uuid") and self._cache is not None:
+            self._cache.local.acknowledge(event.client_msg_id, result)
+
+    def _ensure_cache(self):
+        if not self.user_id or not self.message_token:
+            raise PermissionError("必须在线登录后才能读取缓存")
+        with self._cache_lock:
+            if self._cache is None:
+                self._cache = CachedHistory(self)
+            return self._cache
+
+    def close_cache(self):
+        with self._cache_lock:
+            self.user_id = None
+            self.message_token = None
+            if self._cache is not None:
+                self._cache.local.close()
+                self._cache = None
+
+    def _on_history_event(self, event_type, payload):
+        if not self.user_id or not self.message_token:
+            return
+        cache = self._ensure_cache()
+        if event_type == "message.committed" and cache.local.apply_message(payload):
+            return
+        cache.synchronize()
+
+    def cache_action(self, action, **params):
+        cache = self._ensure_cache().local
+        if action == "stats":
+            return cache.stats()
+        if action == "limit":
+            return cache.set_limit(params["mib"])
+        if action == "clear":
+            return self._ensure_cache().clear(params["mode"], apply=params.get("apply", False))
+        raise ValueError("未知缓存操作")
+
+    def get_cached_history(self, count=50, end_index=-1):
+        if self._cache is None and not self.ws_transport.wait_until_ready(20):
+            raise TimeoutError("会话尚未就绪，请重试")
+        cache = self._ensure_cache()
+        rows, boundary, generation = cache.page(count, None if end_index == -1 else end_index)
+        if cache.sync_error:
+            self.ws_transport._emit_system_message("历史同步失败，正在显示已有缓存；请手动重试：" + cache.sync_error)
+            statuses = {}
+        else:
+            statuses = cache.status(rows)
+        items = []
+        for row in rows:
+            item = _conversation_item_from_dict(row)
+            for medium in row.get("media", []):
+                purpose = medium["purpose"]
+                local = cache.local.media_path(row["uuid"], purpose, touch=False)
+                state = statuses.get((row["uuid"], purpose), medium)
+                if purpose == "image" and (local is not None or (not cache.sync_error and state.get("available"))):
+                    path = cache.media(row["uuid"], purpose)
+                    item.content = str(path)
+                    cache.local.unpin(path)
+                elif purpose == "user_audio":
+                    item.duration_ms = state.get("duration_ms", medium.get("duration_ms", 0))
+                    item.audio_available = local is not None or (
+                        not cache.sync_error and state.get("available") is True
+                    )
+            items.append(item)
+        cache.local.check_generation(generation)
+        return items, boundary
+
+    def cached_user_audio(self, message_uuid):
+        return self._ensure_cache().media(message_uuid, "user_audio")
+
+    def save_cached_tts(self, message_uuid, audio):
+        cache = self._ensure_cache().local
+        return str(cache.store_media(message_uuid, "assistant_tts", audio, cache.generation, ".wav"))
+
+    def cached_reply(self, message_uuid):
+        cache = self._ensure_cache().local
+        item = cache.message(message_uuid)
+        if item is None or item["source"] == "user":
+            return None
+        path = cache.media_path(message_uuid, "assistant_tts")
+        if path is None and _is_safe_uuid(message_uuid):
+            from pathlib import Path
+
+            directory = getattr(self, "legacy_tts_directory", Path.cwd() / "temp" / "tts_output")
+            path = cache.import_legacy_tts(message_uuid, directory)
+        return item, path
 
     def set_base_url(self, base_url: str, verify_ssl: bool) -> None:
         """更新服务器地址，同步更新 AuthApi、WsTransport 和 HTTP 会话。"""
+        self.close_cache()
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = True
         self.auth_api.set_base_url(self.base_url, verify_ssl=self.verify_ssl)
@@ -46,6 +155,7 @@ class NetworkClient:
         self.logger.info(f"Base URL updated to: {self.base_url}")
 
     def login(self, username: str, password: str, request_token: bool = False) -> Tuple[bool, str]:
+        self.close_cache()
         try:
             success, msg, data = self.auth_api.login(username, password, request_token=request_token)
             if not success:
@@ -61,6 +171,7 @@ class NetworkClient:
             return False, str(exc)
 
     def auto_login(self, username: str, token: str) -> bool:
+        self.close_cache()
         try:
             success, data = self.auth_api.auto_login(username, token)
             if not success:
@@ -130,6 +241,12 @@ class NetworkClient:
             raise RuntimeError("Not logged in")
         if not _is_safe_uuid(message_uuid):
             raise ValueError("unsafe audio message uuid")
+        if self._cache is not None:
+            path = self.cached_user_audio(message_uuid)
+            try:
+                return path.read_bytes()
+            finally:
+                self._cache.local.unpin(path)
         resp = self.session.get(
             f"{self.base_url}/media/audio/{message_uuid}",
             headers={"Authorization": f"Bearer {self.message_token}"},
@@ -196,54 +313,43 @@ class NetworkClient:
             self.logger.error(f"Connection Error: {exc}")
             return {"ok": False, "request_id": None, "error": f"Connection Error: {exc}"}
 
-    def get_preferences(self) -> dict:
-        """从服务器获取偏好设置。"""
+    def _preference_request(self, operation, payload):
         if not self.user_id:
-            return {}
-        try:
-            resp = self.session.post(
-                f"{self.base_url}/preference/get",
-                json={"username": self.user_id, "token": self.message_token},
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                return data.get("preferences", data)
-            elif resp.status_code == 401:
-                self.logger.warning("获取偏好设置失败: 未授权")
-                return {}
-            else:
-                self.logger.warning(f"获取偏好设置失败: HTTP {resp.status_code}")
-                return {}
-        except Exception as exc:
-            self.logger.error(f"获取偏好设置失败: {exc}")
-            return {}
+            raise RuntimeError("请先登录")
+        response = self.session.post(
+            f"{self.base_url}/preference/v2/{operation}",
+            json={**payload, "username": self.user_id, "token": self.message_token, "character_id": "luotianyi"},
+            verify=self.verify_ssl,
+            timeout=35,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"偏好请求失败 HTTP {response.status_code}")
+        data = response.json()
+        if not isinstance(data, dict) or not ("code" in data or isinstance(data.get("effective"), dict)):
+            raise ValueError("偏好结果不完整")
+        return data
 
-    def overwrite_preferences(self, preferences: dict) -> dict:
-        """覆盖保存偏好设置到服务器。"""
-        if not self.user_id:
-            return {"status": "error", "message": "Not logged in"}
+    def get_preferences(self):
+        return self._preference_request("get", {})
+
+    def overwrite_preferences(self, preferences):
+        from uuid import uuid4
+        import time
+        from requests import RequestException
+
+        rid = uuid4().hex
+        operation = "clear" if "target" in preferences else "submit"
         try:
-            resp = self.session.post(
-                f"{self.base_url}/preference/overwrite",
-                json={
-                    "username": self.user_id,
-                    "token": self.message_token,
-                    "preferences": preferences,
-                },
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                return resp.json()
-            elif resp.status_code == 401:
-                return {"status": "error", "message": "Unauthorized"}
-            else:
-                return {"status": "error", "message": f"HTTP {resp.status_code}"}
-        except Exception as exc:
-            self.logger.error(f"保存偏好设置失败: {exc}")
-            return {"status": "error", "message": str(exc)}
+            result = self._preference_request(operation, {**preferences, "request_id": rid})
+        except (RequestException, RuntimeError, ValueError):
+            result = {"code": "PROCESSING"}
+        for _ in range(32):
+            if result.get("code") != "PROCESSING":
+                return result
+            result = self._preference_request("result", {"request_id": rid})
+            if result.get("code") == "PROCESSING":
+                time.sleep(1)
+        return result
 
     def get_history(self, count: int, end_index: int) -> Tuple[List[ConversationItem], int]:
         if not self.user_id:
@@ -272,7 +378,7 @@ class NetworkClient:
             if "history" not in data:
                 return [], -1
 
-            history_items = [ConversationItem(**item) for item in data.get("history", [])]
+            history_items = [_conversation_item_from_dict(item) for item in data.get("history", [])]
             history_items = self._clean_history(history_items)
             return history_items, data.get("start_index", 0)
         except Exception as exc:
@@ -493,7 +599,7 @@ class NetworkClient:
         listener: Callable[[dict], None] | None,
         agent_state_listener: Callable[[bool], None] | None,
         system_message_listener: Callable[[str], None] | None = None,
-        llm_request_listener: Callable[[dict], object] | None = None,
+        llm_request_listener: Callable[..., object] | None = None,
         llm_mode_getter: Callable[[], dict[str, bool]] | None = None,
     ) -> None:
         self.ws_transport.set_agent_message_listener(

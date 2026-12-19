@@ -1,3 +1,6 @@
+from .cache_dialog import CacheDialog
+from .cached_voice_player import CachedVoicePlayer
+from ..cache.cache import CacheInvalidated
 '''
 Author: Dpon
 Data: 2026-04-07
@@ -6,6 +9,7 @@ Description: 主界面UI实现，包含Live2D显示和聊天窗口两部分，�
 import os
 import time
 from collections import deque
+from queue import Empty
 from PySide6.QtCore import Qt, QTimerEvent, QRect, QEvent, QTimer, QPoint, QPointF, Signal
 from PySide6.QtGui import QMouseEvent, QPainter, QPen, QColor, QImage, QResizeEvent, QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QHBoxLayout, QVBoxLayout,
@@ -17,6 +21,7 @@ from OpenGL.GL import *
 from typing import Dict, Any, List
 
 from ..live2d import Live2dModel
+from .avatar_settings_dialog import AvatarSettingsDialog
 from .binder import AgentBinder
 from ..types import ConversationItem
 from ..utils.image_encoding import prepare_image_payload
@@ -24,6 +29,10 @@ from .chat_bubble import ChatBubble, ChatTextBubble, ChatImageBubble, SystemMess
 from .preferences_dialog import PreferencesDialog
 from .dynamics_dialog import DynamicsDialog
 from .llm_settings_dialog import LLMSettingsDialog
+from .data_transfer_dialog import DataTransferDialog
+from .agreement_dialog import AgreementDialog
+from .async_request import start_dynamic_unread_request
+from .styles import MENU_STYLE, PRIMARY_BUTTON_STYLE, SCROLLBAR_STYLE, TOOL_BUTTON_STYLE
 
 DYNAMIC_ICON_PATH = "res/gui/dynamic.png"
 DYNAMIC_HAS_NEW_ICON_PATH = "res/gui/dynamic_has_new.png"
@@ -404,11 +413,11 @@ class CustomToolTip(QLabel):
         self.setWindowOpacity(0.8)
         self.setStyleSheet("""
             QLabel {
-                background-color: #BBBBBB;
-                color: #222222;
-                border: 1px solid #76797C;
+                background-color: #FFFFFF;
+                color: #1F3340;
+                border: 1px solid #DBE7F0;
                 border-radius: 4px;
-                padding: 4px;
+                padding: 6px 8px;
                 font-size: 14px;
             }
         """)
@@ -453,31 +462,42 @@ class HoverButton(QPushButton):
             self.tooltip_widget = None
 
 class ChatWidget(QWidget):
+    cache_reset_signal=Signal()
     '''
     位于界面右侧的聊天窗口组件，包含消息显示区、输入区和工具栏。负责处理用户输入、显示聊天消息，并通过Binder与Agent进行交互。
     我不太会写UI，这部分主要是AI写的。关键的回调逻辑是我看过的，也比较trivial，不详细解释了。
     '''
 
-    def __init__(self, config: Dict, agent_binder: AgentBinder, network_client=None, parent=None):
+    def __init__(self, config: Dict, agent_binder: AgentBinder, network_client=None, parent=None, avatars=None):
         super().__init__(parent)
         self.config = config if config is not None else {}
         self.agent = agent_binder
         self.network_client = network_client
+        self.avatars = avatars
+        if network_client:
+            network_client.cache_reset_listener=self.cache_reset_signal.emit
+            self.cache_reset_signal.connect(self.reset_server_history)
         self.preferences_manager = None  # Will be set from main.py
         self.dynamic_dialog = None
         self.dynamic_unread_count = 0
         self.agent.response_signal.connect(self.on_agent_response)
         self.agent.system_message_signal.connect(self.on_system_message)
         self.agent.delete_signal.connect(self.on_agent_delete)
+        self.voice_player = CachedVoicePlayer(network_client,self) if network_client else None
+        self.audio_messages = set()
         self.playback_manager = BubblePlaybackManager(
-            play_audio_callback=self.agent.on_play_local_tts,
-            stop_audio_callback=self.agent.on_stop_local_tts,
+            play_audio_callback=self.play_cached_audio,
+            stop_audio_callback=self.stop_cached_audio,
         )
         self.agent.local_tts_state_signal.connect(self.playback_manager.on_local_tts_state_changed)
+        if self.voice_player:
+            self.voice_player.stopped.connect(self.playback_manager.on_local_tts_state_changed)
+            self.voice_player.failed.connect(self.on_system_message)
+            self.agent.server_audio_signal.connect(self.voice_player.stop)
         
         # History loading
         self.agent.history_signal.connect(self.on_history_loaded)
-        self.load_history_num = self.config.get("load_history_num", 20)
+        self.load_history_num = self.config.get("load_history_num", 50)
         self.current_history_index = -1
         self.is_loading_history = False
         self.first_load = True
@@ -487,6 +507,14 @@ class ChatWidget(QWidget):
         self.dynamic_badge_timer = QTimer(self)
         self.dynamic_badge_timer.timeout.connect(self.refresh_dynamic_badge)
         self.dynamic_badge_timer.start(30000)
+        self._badge_closed = False
+        self._badge_generation = 0
+        self._badge_request = None
+        self._badge_identity = None
+        self._badge_dirty = False
+        self._badge_result_timer = QTimer(self)
+        self._badge_result_timer.setInterval(20)
+        self._badge_result_timer.timeout.connect(self._collect_dynamic_badge)
         QTimer.singleShot(400, self.refresh_dynamic_badge)
         
         # Initial load
@@ -497,13 +525,13 @@ class ChatWidget(QWidget):
         self.setObjectName("ChatWidget")
         self.setStyleSheet("""
             QWidget#ChatWidget {
-                background-color: #DDDDDD;
+                background-color: #F2F8FC;
             }
             QToolTip {
-                background-color: #66CCFF;
-                color: #000000;
-                border: 1px solid #76797C;
-                padding: 1px;
+                background-color: #FFFFFF;
+                color: #1F3340;
+                border: 1px solid #DBE7F0;
+                padding: 6px 8px;
             }
         """)
         self.setMinimumWidth(500)
@@ -516,38 +544,12 @@ class ChatWidget(QWidget):
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setStyleSheet("""
-            QScrollArea {
-                background-color: transparent;
-                border: none;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: transparent;
-                width: 10px;
-                margin: 0px 0px 0px 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #A8A8A8;
-                min-height: 20px;
-                border-radius: 5px;
-            }
-            QScrollBar::add-line:vertical {
-                height: 0px;
-                subcontrol-position: bottom;
-                subcontrol-origin: margin;
-            }
-            QScrollBar::sub-line:vertical {
-                height: 0px;
-                subcontrol-position: top;
-                subcontrol-origin: margin;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: none;
-            }
-        """)
+            QScrollArea { background-color: #F2F8FC; border: none; }
+        """ + SCROLLBAR_STYLE)
         
         self.history_container = QWidget()
-        self.history_container.setStyleSheet("background-color: transparent;")
+        self.history_container.setObjectName("chatHistoryContent")
+        self.history_container.setStyleSheet("QWidget#chatHistoryContent { background-color: #F2F8FC; }")
         self.history_layout = QVBoxLayout(self.history_container)
         self.history_layout.addStretch() # Push messages to bottom
         
@@ -558,29 +560,30 @@ class ChatWidget(QWidget):
         self.h_line = QFrame()
         self.h_line.setFrameShape(QFrame.Shape.HLine)
         self.h_line.setFrameShadow(QFrame.Shadow.Sunken)
-        self.h_line.setStyleSheet("background-color: #B9B9B9; border: none;") # DarkGray
-        self.h_line.setFixedHeight(2)
+        self.h_line.setStyleSheet("background-color: #DBE7F0; border: none;") # DarkGray
+        self.h_line.setFixedHeight(1)
 
         # Toolbar
         self.toolbar = QWidget()
-        self.toolbar.setStyleSheet("background-color: transparent; padding: 5px; border-radius: 0px; border: none;")
-        self.toolbar.setFixedHeight(30)
+        self.toolbar.setObjectName("chatToolbar")
+        self.toolbar.setStyleSheet("QWidget#chatToolbar { background: #FFFFFF; border: none; }")
+        self.toolbar.setFixedHeight(38)
         self.toolbar_layout = QHBoxLayout(self.toolbar)
         self.toolbar_layout.setContentsMargins(10, 0, 10, 0)
         
         # Picture Button
         self.picture_btn = HoverButton(tooltip_text="发送图片")
         self.picture_btn.setIcon(QIcon("res/gui/picture_icon.png"))
-        self.picture_btn.setFixedSize(24, 24)
-        self.picture_btn.setStyleSheet("QPushButton { border: none; background-color: transparent; } QPushButton:hover { background-color: #E0E0E0; border-radius: 4px; } QPushButton:focus { outline: none; }")
+        self.picture_btn.setFixedSize(28, 28)
+        self.picture_btn.setStyleSheet(TOOL_BUTTON_STYLE)
 
         self.picture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.picture_btn.clicked.connect(self.on_picture_clicked)
 
         self.volume_btn = HoverButton(tooltip_text="音量")
         self.volume_btn.setIcon(QIcon("res/gui/volume.png"))
-        self.volume_btn.setFixedSize(24, 24)
-        self.volume_btn.setStyleSheet("QPushButton { border: none; background-color: transparent; } QPushButton:hover { background-color: #E0E0E0; border-radius: 4px; } QPushButton:focus { outline: none; }")
+        self.volume_btn.setFixedSize(28, 28)
+        self.volume_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.volume_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.volume_btn.pressed.connect(self.on_volume_button_clicked)
 
@@ -590,7 +593,10 @@ class ChatWidget(QWidget):
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.NoDropShadowWindowHint,
         )
-        self.volume_popup.setStyleSheet("background-color: #F6F6F6; border: 1px solid #B8B8B8; border-radius: 6px;")
+        self.volume_popup.setStyleSheet("""
+            QFrame { background: #FFFFFF; border: 1px solid #DBE7F0; border-radius: 6px; }
+            QSlider { border: none; }
+        """)
         self.volume_popup.setFixedSize(32, 150)
         volume_layout = QVBoxLayout(self.volume_popup)
         volume_layout.setContentsMargins(4, 10, 4, 6)
@@ -600,12 +606,12 @@ class ChatWidget(QWidget):
         self.volume_slider.setTickPosition(QSlider.TickPosition.NoTicks)
         self.volume_slider.setStyleSheet("""
             QSlider::groove:vertical {
-                background: #D8D8D8;
+                background: #DBE7F0;
                 width: 8px;
                 border-radius: 4px;
             }
             QSlider::sub-page:vertical {
-                background: #D8D8D8;
+                background: #DBE7F0;
                 border-radius: 4px;
             }
             QSlider::add-page:vertical {
@@ -614,7 +620,7 @@ class ChatWidget(QWidget):
             }
             QSlider::handle:vertical {
                 background: #FFFFFF;
-                border: 1px solid #9A9A9A;
+                border: 1px solid #B3D6E9;
                 height: 14px;
                 margin: -2px -4px;
                 border-radius: 7px;
@@ -630,41 +636,17 @@ class ChatWidget(QWidget):
         self.settings_btn = HoverButton(tooltip_text="设置")
         icon_path = os.path.join("res", "gui", "setting.png")
         self.settings_btn.setIcon(QIcon(icon_path))
-        self.settings_btn.setFixedSize(24, 24)
-        self.settings_btn.setStyleSheet("""
-            QPushButton { 
-                border: none; 
-                background-color: transparent; 
-
-            } 
-            QPushButton:hover { 
-                background-color: #E0E0E0; 
-                border-radius: 4px; 
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-        """)
+        self.settings_btn.setFixedSize(28, 28)
+        self.settings_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_btn.clicked.connect(self.open_settings)
         self.toolbar_layout.addWidget(self.settings_btn)
 
         self.dynamic_btn = HoverButton(tooltip_text="动态")
         self.dynamic_btn.setIcon(QIcon(DYNAMIC_ICON_PATH))
-        self.dynamic_btn.setFixedSize(24, 24)
-        self.dynamic_btn.setStyleSheet("""
-            QPushButton { 
-                border: none; 
-                background-color: transparent; 
-            } 
-            QPushButton:hover { 
-                background-color: #E0E0E0; 
-                border-radius: 4px; 
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-        """)
+        self.dynamic_btn.setFixedHeight(28)
+        self.dynamic_btn.setMinimumWidth(28)
+        self.dynamic_btn.setStyleSheet(TOOL_BUTTON_STYLE)
         self.dynamic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dynamic_btn.clicked.connect(self.open_dynamics)
         self.toolbar_layout.addWidget(self.dynamic_btn)
@@ -675,18 +657,33 @@ class ChatWidget(QWidget):
         self.h_line_2 = QFrame()
         self.h_line_2.setFrameShape(QFrame.Shape.HLine)
         self.h_line_2.setFrameShadow(QFrame.Shadow.Sunken)
-        self.h_line_2.setStyleSheet("background-color: #CCCCCC; border: none;") 
-        self.h_line_2.setFixedHeight(2)
+        self.h_line_2.setStyleSheet("background-color: #DBE7F0; border: none;")
+        self.h_line_2.setFixedHeight(1)
 
         # Input Area
         self.input_box = QTextEdit()
-        self.input_box.setStyleSheet("background-color: transparent; padding: 5px; border-radius: 0px; border: none; font-size: 16px;")
+        self.input_box.setStyleSheet("""
+            QTextEdit {
+                background: #FFFFFF;
+                color: #1F3340;
+                margin: 6px;
+                padding: 8px;
+                padding-bottom: 42px;
+                border: 1px solid #DBE7F0;
+                border-radius: 8px;
+                font-size: 16px;
+                selection-background-color: #CCEFFF;
+                selection-color: #1F3340;
+            }
+            QTextEdit:focus { border: 2px solid #66CCFF; padding: 7px; padding-bottom: 41px; }
+        """ + SCROLLBAR_STYLE)
         self.input_box.setFixedHeight(120) # Fixed height
         self.input_box.installEventFilter(self)
         self.input_box.textChanged.connect(self.on_text_changed)
 
         # Send Button
         self.send_button = QPushButton("发送", self.input_box)
+        self.send_button.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 0; }")
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_button.resize(80, 30)
         self.send_button.clicked.connect(self.on_send_clicked)
@@ -710,20 +707,88 @@ class ChatWidget(QWidget):
             QMessageBox.warning(self, "提示", "网络客户端未就绪，无法打开设置")
             return
         menu = QMenu(self)
+        menu.setStyleSheet(MENU_STYLE)
+        avatar_action = menu.addAction("个人头像")
+        avatar_action.setEnabled(self.avatars is not None)
         prefs_action = menu.addAction("相处模式设置")
         llm_action = menu.addAction("LLM 模型设置")
+        transfer_action = menu.addAction("聊天与记忆迁移")
+        cache_action = menu.addAction("缓存管理")
+        refresh_action = menu.addAction("刷新历史")
+        menu.addSeparator()
+        agreement_action = menu.addAction("用户协议")
         chosen = menu.exec(
             self.settings_btn.mapToGlobal(self.settings_btn.rect().bottomLeft())
         )
-        if chosen == prefs_action:
+        if chosen == avatar_action and self.avatars is not None:
+            AvatarSettingsDialog(self.avatars, side="user", parent=self).exec()
+        elif chosen == prefs_action:
             PreferencesDialog(self.network_client, self).exec()
         elif chosen == llm_action:
             LLMSettingsDialog(self.network_client, self).exec()
+        elif chosen == cache_action:
+            dialog=CacheDialog(self.network_client,self)
+            dialog.cleared.connect(self.cache_cleared)
+            dialog.exec()
+        elif chosen == refresh_action:
+            self.agent.on_load_history(self.load_history_num,-1)
+        elif chosen == transfer_action:
+            dialog = DataTransferDialog(self.network_client, self)
+            dialog.refresh_requested.connect(self.refresh_transferred_history)
+            dialog.exec()
+            dialog.deleteLater()
+
+        elif chosen == agreement_action:
+            auth_api = self.network_client.auth_api
+            AgreementDialog(self, load_document=auth_api.fetch_current_agreement).exec()
+
+    def play_cached_audio(self,uuid):
+        self.stop_cached_audio()
+        if uuid in self.audio_messages and self.voice_player:
+            return self.voice_player.play(uuid)
+        return self.agent.on_play_local_tts(uuid)
+
+    def stop_cached_audio(self):
+        if self.voice_player:self.voice_player.stop()
+        return self.agent.on_stop_local_tts()
+
+    def reset_server_history(self):
+        self.stop_cached_audio()
+        self.cache_cleared(True)
+        self.agent.on_load_history(self.load_history_num,-1)
+
+    def cache_cleared(self,all_cache):
+        if not all_cache:return
+        pending=set(self.agent.msg_to_bubble.values())
+        for index in range(self.history_layout.count()-1,-1,-1):
+            widget=self.history_layout.itemAt(index).widget()
+            if widget and widget not in pending:self.history_layout.takeAt(index).widget().deleteLater()
+        self.agent_bubbles.clear();self.current_history_index=-1;self.first_load=True
+        self.on_system_message("本地消息缓存已清理，可从设置中刷新历史；天依 TTS 已保留。")
+
+    def refresh_transferred_history(self):
+        """迁移后显式重新取最新历史；沿用现有异步历史和 WS 自动重连入口。"""
+        self.network_client.ws_transport.request_reconnect()
+        if self.is_loading_history:
+            self.on_system_message("历史正在加载，请稍后再点击刷新历史。")
+            return
+        self.agent.on_stop_local_tts()
+        for index in range(self.history_layout.count() - 1, -1, -1):
+            item = self.history_layout.itemAt(index)
+            if item.widget() is not None:
+                self.history_layout.takeAt(index).widget().deleteLater()
+        self.agent_bubbles.clear()
+        self.current_history_index = -1
+        self.first_load = True
+        self.is_loading_history = True
+        self.agent.on_load_history(self.load_history_num, -1)
 
     def open_dynamics(self):
         if self.network_client:
             if self.dynamic_dialog is None:
-                self.dynamic_dialog = DynamicsDialog(self.network_client, on_read_callback=self.refresh_dynamic_badge, parent=self)
+                self.dynamic_dialog = DynamicsDialog(
+                    self.network_client, on_read_callback=self.invalidate_dynamic_badge, parent=self, avatars=self.avatars
+                )
             self.dynamic_dialog.show()
             self.dynamic_dialog.raise_()
             self.dynamic_dialog.activateWindow()
@@ -731,27 +796,78 @@ class ChatWidget(QWidget):
         else:
             QMessageBox.warning(self, "提示", "网络客户端未就绪，无法打开动态窗口")
 
+    def _current_badge_identity(self):
+        return self.network_client.dynamic_unread_request() if self.network_client else None
+
     def refresh_dynamic_badge(self):
-        if not self.network_client:
+        if self._badge_closed:
+            return
+        identity = self._current_badge_identity()
+        if identity != self._badge_identity:
+            self._badge_identity = identity
+            self._badge_generation += 1
+            self.dynamic_unread_count = 0
+            self.dynamic_btn.setIcon(QIcon(DYNAMIC_ICON_PATH))
+            self.dynamic_btn.setText("动态")
+        if self._badge_request is not None:
+            self._badge_dirty = True
+            return
+        if identity is None or not identity.username:
             self.dynamic_unread_count = 0
             self.dynamic_btn.setIcon(QIcon(DYNAMIC_ICON_PATH))
             self.dynamic_btn.setText("动态")
             return
+        thread, results = start_dynamic_unread_request(identity)
+        self._badge_request = (thread, results, identity, self._badge_generation)
+        self._badge_result_timer.start()
 
-        status = self.network_client.get_dynamic_unread_status()
-        if not status.get("ok", False):
+    def invalidate_dynamic_badge(self):
+        self._badge_generation += 1
+        self.refresh_dynamic_badge()
+
+    def _collect_dynamic_badge(self):
+        if self._badge_closed or self._badge_request is None:
             return
-        count = int(status.get("unread_count") or 0)
-        self.dynamic_unread_count = count
-        icon_path = DYNAMIC_HAS_NEW_ICON_PATH if count > 0 else DYNAMIC_ICON_PATH
-        self.dynamic_btn.setIcon(QIcon(icon_path))
-        if count > 0:
-            text = str(min(count, 99))
-            if count > 99:
-                text = "99+"
-        else:
-            text = ""
-        self.dynamic_btn.setText(text)
+        thread, results, identity, generation = self._badge_request
+        if thread.is_alive():
+            return
+        try:
+            status = results.get_nowait()
+        except Empty:
+            return
+        # 所有终态先回收实际在途，再决定是否消费一个合并刷新。
+        self._badge_request = None
+        self._badge_result_timer.stop()
+        dirty, self._badge_dirty = self._badge_dirty, False
+        current = self._current_badge_identity()
+        if current != identity:
+            dirty = True
+        elif generation == self._badge_generation and status.get("ok", False):
+            try:
+                count = int(status.get("unread_count") or 0)
+                if count < 0:
+                    raise ValueError("negative unread count")
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                self.dynamic_unread_count = count
+                self.dynamic_btn.setIcon(QIcon(DYNAMIC_HAS_NEW_ICON_PATH if count > 0 else DYNAMIC_ICON_PATH))
+                self.dynamic_btn.setText("99+" if count > 99 else str(count) if count > 0 else "")
+        if dirty:
+            self.refresh_dynamic_badge()
+
+    def stop_dynamic_badge(self):
+        self._badge_closed = True
+        self._badge_generation += 1
+        self._badge_dirty = False
+        self.dynamic_badge_timer.stop()
+        self._badge_result_timer.stop()
+
+    def closeEvent(self, event):
+        self.stop_dynamic_badge()
+        if self.avatars:
+            self.avatars.close()
+        super().closeEvent(event)
     
     def on_scroll_value_changed(self, value):
         if value == 0 and not self.is_loading_history and self.current_history_index > 0:
@@ -760,6 +876,11 @@ class ChatWidget(QWidget):
 
     def on_history_loaded(self, history_list: List[ConversationItem], start_index):
         self.is_loading_history = False
+        try:
+            if hasattr(history_list,"validate"):history_list.validate()
+        except CacheInvalidated:
+            if hasattr(history_list,"release"):history_list.release()
+            return
         if not history_list:
             return
         
@@ -772,7 +893,10 @@ class ChatWidget(QWidget):
         old_value = scrollbar.value()
         
         # Prepend messages
+        visible={self.history_layout.itemAt(i).widget().conv_uuid for i in range(self.history_layout.count())
+                 if hasattr(self.history_layout.itemAt(i).widget(),"conv_uuid")}
         for item in reversed(history_list):
+            if item.uuid in visible:continue
             item_type = item.type
             is_user = (item.source == "user")
             if item_type == "image":
@@ -790,8 +914,14 @@ class ChatWidget(QWidget):
                     is_user=is_user,
                     playback_manager=self.playback_manager,
                 )
+            if item.type=="audio" and item.audio_available:
+                self.audio_messages.add(item.uuid);bubble.enable_audio()
+            elif not is_user and self.network_client:
+                reply=self.network_client.cached_reply(item.uuid)
+                if reply and reply[1]:bubble.add_audio_label()
             self.history_layout.insertWidget(0, bubble)
             
+        if hasattr(history_list,"release"):history_list.release()
         # Restore scroll position
         QApplication.processEvents()
         new_max = scrollbar.maximum()
@@ -814,35 +944,6 @@ class ChatWidget(QWidget):
 
     def update_send_button_state(self):
         self.send_button.setEnabled(self.can_send)
-        if self.can_send:
-            self.send_button.setStyleSheet("""
-                QPushButton {
-                    background-color: #66CCFF;
-                    color: white;
-                border: none;
-                border-radius: 5px;
-                font-size: 14px;
-            }
-            QPushButton:hover {
-                background-color: #55BBEE;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
-        else:
-            self.send_button.setStyleSheet("""
-                QPushButton {
-                    background-color: #D8D8D8;
-                    color: #B8B8B8;
-                border: none;
-                border-radius: 5px;
-                font-size: 14px;
-            }
-            QPushButton:focus {
-                outline: none;
-            }
-            """)
     
     def update_send_pic_button_state(self):
         if self.can_send_pic:
@@ -977,7 +1078,7 @@ class ChatWidget(QWidget):
 
 
 class MainWindow(QWidget):
-    def __init__(self, gui_config, live2d_config, ui_binder: AgentBinder, network_client=None):
+    def __init__(self, gui_config, live2d_config, ui_binder: AgentBinder, network_client=None, avatars=None):
         super().__init__()
         self.setWindowTitle("Chat with Luo Tianyi")
         self.resize(1100, 800)
@@ -994,16 +1095,24 @@ class MainWindow(QWidget):
         self.v_line = QFrame()
         self.v_line.setFrameShape(QFrame.Shape.VLine)
         self.v_line.setFrameShadow(QFrame.Shadow.Sunken)
-        self.v_line.setStyleSheet("background-color: #B9B9B9; border: none;") # DarkGray
+        self.v_line.setStyleSheet("background-color: #DBE7F0; border: none;") # DarkGray
         self.v_line.setFixedWidth(2)
 
         # Right Side (Chat)
-        self.chat_widget = ChatWidget(config=gui_config["chat_window"], agent_binder=ui_binder, network_client=network_client)
+        self.chat_widget = ChatWidget(
+            config=gui_config["chat_window"], agent_binder=ui_binder, network_client=network_client, avatars=avatars
+        )
         self.layout.addWidget(self.live2d_container)
         self.layout.addWidget(self.v_line)
         self.layout.addWidget(self.chat_widget)
         
         self.setLayout(self.layout)
+
+    def closeEvent(self, event):
+        self.chat_widget.stop_dynamic_badge()
+        if self.chat_widget.avatars:
+            self.chat_widget.avatars.close()
+        super().closeEvent(event)
 
     def resizeEvent(self, event: QResizeEvent):
         # 我们保证左侧界面的宽高比为4:3，右侧聊天界面占满剩余空间

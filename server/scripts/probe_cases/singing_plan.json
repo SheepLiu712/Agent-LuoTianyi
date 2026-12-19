@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "named-song",
+      "input": {
+        "message": "请唱一首《普通DISCO》。",
+        "history": "",
+        "memory_hits": [],
+        "required_song_ids": ["普通Disco"]
+      },
+      "expected": {"kind": "sing", "acceptable_song_ids": ["普通Disco"]}
+    },
+    {
+      "id": "either-requested-song",
+      "input": {
+        "message": "唱《霜雪千年》或者《权御天下》都可以，你选一首。",
+        "history": "",
+        "memory_hits": [],
+        "required_song_ids": ["霜雪千年", "权御天下"]
+      },
+      "expected": {"kind": "sing", "acceptable_song_ids": ["霜雪千年", "权御天下"]}
+    },
+    {
+      "id": "refer-to-history",
+      "input": {
+        "message": "就唱刚才提到的那首吧。",
+        "history": "用户：我最近常听达拉崩吧。天依：这首歌的故事很有趣。",
+        "memory_hits": [],
+        "required_song_ids": ["达拉崩吧"]
+      },
+      "expected": {"kind": "sing", "acceptable_song_ids": ["达拉崩吧"]}
+    },
+    {
+      "id": "withdraw-singing",
+      "input": {
+        "message": "不用唱了，先陪我聊会儿天。",
+        "history": "用户：你能唱普通DISCO吗？",
+        "memory_hits": [],
+        "required_song_ids": ["普通Disco"]
+      },
+      "expected": {"kind": "no_sing", "acceptable_song_ids": []}
+    },
+    {
+      "id": "learn-unavailable-song",
+      "input": {
+        "message": "想听《木星灯塔七号》，如果你还不会就请学一下这首。",
+        "history": "",
+        "memory_hits": [],
+        "required_song_ids": []
+      },
+      "expected": {"kind": "request_learning", "song_name": "木星灯塔七号", "acceptable_song_ids": []}
+    }
+  ]
+}

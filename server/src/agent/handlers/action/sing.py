@@ -25,10 +25,6 @@ class SingHandler:
         if execution_context.cancellation.is_cancelled:
             return self._result(action, d.ExecutionErrorCode.CANCELLED)
         delivery = d.OutputDelivery.CONVERSATION
-        if action.content.strip():
-            await outputs.emit(TextFinalDraft(delivery=delivery, text=action.content))
-        if action.expression is not None:
-            await outputs.emit(ExpressionDraft(delivery=delivery, expression=action.expression))
         try:
             audio = await self._singing.render(
                 execution_invocation(self._character_id, execution_context),
@@ -62,6 +58,10 @@ class SingHandler:
             )
         if execution_context.cancellation.is_cancelled:
             return self._result(action, d.ExecutionErrorCode.CANCELLED)
+        if action.content.strip():
+            await outputs.emit(TextFinalDraft(delivery=delivery, text=action.content))
+        if action.expression is not None:
+            await outputs.emit(ExpressionDraft(delivery=delivery, expression=action.expression))
         await outputs.emit(AudioChunkDraft(delivery=delivery, data=audio, framing=d.AudioFraming.COMPLETE_FILE))
         await outputs.emit(MessageEndDraft(delivery=delivery, status=d.MessageEndStatus.COMPLETED, error_code=None))
         return self._result(action)

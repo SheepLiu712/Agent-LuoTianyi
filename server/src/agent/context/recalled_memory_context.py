@@ -1,6 +1,8 @@
-"""按触发刺激管理交互内的召回结果。"""
+"""管理本次交互的刺激召回结果和上一轮普通聊天的入选引用。"""
 
 from copy import deepcopy
+
+from src.agent.memory.contracts import MemoryNodeRef
 
 from ._lifecycle import _Lifecycle
 from .models import RecallEntry
@@ -13,6 +15,17 @@ class RecalledMemoryContext:
         """创建空的召回缓存。"""
         self._state = _Lifecycle()
         self._entries: dict[str, RecallEntry] = {}
+        self._previous: tuple[MemoryNodeRef, ...] = ()
+
+    @property
+    def previous(self) -> tuple[MemoryNodeRef, ...]:
+        """只保留最近一次成功结算的普通回复所用引用，正文由记忆模块复核。"""
+        self._state.check()
+        return self._previous
+
+    def replace_previous(self, refs: tuple[MemoryNodeRef, ...]) -> None:
+        self._state.check()
+        self._previous = refs
 
     def read(self) -> tuple[RecallEntry, ...]:
         """返回按添加顺序排列的记录副本，修改副本不会改变缓存。"""
@@ -44,3 +57,4 @@ class RecalledMemoryContext:
         """移除当前交互中的全部召回记录。"""
         self._state.check()
         self._entries.clear()
+        self._previous = ()

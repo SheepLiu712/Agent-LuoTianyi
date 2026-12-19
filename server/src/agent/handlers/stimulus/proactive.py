@@ -6,10 +6,7 @@ from uuid import uuid4
 import src.domain.agent as d
 from src.agent.context import ConversationEntry, TextContent
 from src.agent.processing.plan_emitter import ActionPlanDraft, PlanEmitter
-from src.agent.processing.reply_delivery import build_reply_delivery, render_conversation_history
-from src.agent.skills.cognitive import ResponseCompositionSkill
 from src.agent.skills.expression.prepared_speech import PreparedSpeechCatalog
-from src.agent.skills.invocation import handling_invocation
 from src.utils.logger import get_logger
 
 
@@ -21,11 +18,9 @@ class FirstLoginHandler:
         *,
         prepared_names: tuple[str, ...],
         prepared_speech: PreparedSpeechCatalog,
-        composition: ResponseCompositionSkill,
     ) -> None:
         self._prepared_names = prepared_names
         self._prepared_speech = prepared_speech
-        self._composition = composition
         self._logger = get_logger(__name__)
 
     async def handle(
@@ -33,34 +28,12 @@ class FirstLoginHandler:
         request: d.HandleStimulusRequest,
         plans: PlanEmitter,
     ) -> d.HandlingReport:
-        """处理首次欢迎或到期提醒，并把内容交付为正常 Say 计划。"""
+        """处理首次欢迎，并把预制内容交付为正常 Say 计划。"""
         stimulus = request.stimulus
         if not isinstance(stimulus, d.ProactivePromptDue):
             raise TypeError("FirstLoginHandler requires ProactivePromptDue")
         if stimulus.reason.value != "first_login":
-            context = plans.context
-            plans.set_interruptible(True)
-            drafts = await self._composition.compose(
-                handling_invocation(request, context),
-                user_context=context.user.read(),
-                reply_topic=self._reminder_topic(stimulus),
-                conversation_history=render_conversation_history(context.conversation.read()),
-                excluded_segments=set(),
-            )
-            if request.cancellation.is_cancelled:
-                return self._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
-            entries, actions = build_reply_delivery(request, tuple(drafts), prefix="reminder")
-            if not actions:
-                return self._report(request, plans)
-            plans.set_interruptible(False)
-            await context.conversation.append(entries)
-            await plans.emit(
-                ActionPlanDraft(
-                    source_stimulus_ids=(stimulus.stimulus_id,),
-                    actions=actions,
-                )
-            )
-            return self._report(request, plans)
+            raise ValueError("旧到期提醒刺激已移除，仅接受首次欢迎")
 
         for name in self._prepared_names:
             try:
@@ -78,10 +51,11 @@ class FirstLoginHandler:
                     error_code=d.HandlingErrorCode.DEPENDENCY_UNAVAILABLE,
                 )
 
+            message_id = str(uuid4())
             await plans.context.conversation.append(
                 (
                     ConversationEntry(
-                        entry_id=str(uuid4()),
+                        entry_id=message_id,
                         timestamp=datetime.now(),  # noqa: DTZ005 - conversation storage uses local naive timestamps
                         source="agent",
                         content=TextContent(prepared.text),
@@ -94,6 +68,7 @@ class FirstLoginHandler:
                     actions=(
                         d.Say(
                             action_id=str(uuid4()),
+                            message_id=message_id,
                             content=prepared.text,
                             sound_content=None,
                             prepared_audio_ref=d.MediaRef(media_id=name),
@@ -106,20 +81,6 @@ class FirstLoginHandler:
             )
 
         return self._report(request, plans)
-
-    @staticmethod
-    def _reminder_topic(stimulus: d.ProactivePromptDue) -> str:
-        """从 Stage 提供的提醒事实生成只供角色回复生成器使用的内部话题。"""
-        reasons = stimulus.reason.value.split("+")
-        labels = {
-            "holiday": "节日",
-            "travel": "旅行见闻",
-            "new_song": "新歌",
-            "birthday": "生日",
-            "anniversary": "纪念日",
-        }
-        subjects = "、".join(labels.get(reason, reason) for reason in reasons)
-        return f"有一项到期提醒（{subjects}），请自然地告诉用户并关心用户的安排。"
 
     @staticmethod
     def _report(

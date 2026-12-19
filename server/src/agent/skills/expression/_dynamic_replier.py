@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Optional
 
+from src.domain.model_call import ModelCall
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -34,24 +35,8 @@ class DynamicReplier:
     def create_llm_module(self, llm_service: "LLMService") -> None:
         """从 config 注册 dynamic reply LLM 模块。"""
         llm_cfg = self.config.get("llm_module")
-        if not llm_cfg:
-            # 如果没有配置，尝试使用第一个可用的 LLM 接口
-            llm_interfaces = getattr(llm_service, "llm_interfaces", None) or {}
-            interface_names = list(llm_interfaces.keys())
-            if not interface_names:
-                return
-            llm_cfg = {
-                "llm": {
-                    "name": interface_names[0],
-                    "enable_thinking": False,
-                    "use_json": True,
-                },
-                "prompt_name": "dynamic_reply_prompt",
-            }
-        try:
-            self._reply_llm = llm_service.register_llm_module("dynamic_reply", llm_cfg)
-        except Exception as exc:
-            self.logger.warning(f"Dynamic reply module unavailable: {exc}")
+        if llm_cfg is not None:
+            self._reply_llm = llm_service.register_llm_module("skill.dynamic.generate_reply", llm_cfg)
 
     def ensure_llm(self) -> bool:
         """检查 LLM 模块是否可用。"""
@@ -59,14 +44,16 @@ class DynamicReplier:
 
     # ── 回复生成 ───────────────────────────────────────────
 
-    async def generate_reply_for_post(self, item: dict[str, Any], *, character_name: str) -> str:
+    async def generate_reply_for_post(
+        self, item: dict[str, Any], *, call: ModelCall, character_name: str, user_description: str
+    ) -> str:
         """为动态帖子生成回复文本。
 
         Args:
-            item: 动态条目字典，包含 username, user_description, preferences, content 等字段
+            item: 动态条目字典，包含 username, preferences, content 等字段
 
         Returns:
-            回复文本；LLM 不可用时返回兜底文案
+            回复文本；模型不可用或返回无效正文时抛出错误
         """
         message_list, target_message = self._build_message_context(
             dynamic=item,
@@ -76,25 +63,28 @@ class DynamicReplier:
             target_is_dynamic=True,
         )
         decision = await self._ask_reply_llm(
+            call=call,
             item_type="dynamic_post",
             must_reply=True,
             character_name=character_name,
             user_name=item.get("username") or "用户",
-            user_description=item.get("user_description") or "",
-            preference_context=self._build_preference_context(item.get("preferences") or {}),
+            user_description=user_description,
+            preference_context="画像只是历史背景，不能据此确认或公开私人关系与约定。",
             message_list=message_list,
             target_message=target_message,
         )
         reply = str(decision.get("reply") or "").strip()
         if reply:
             return reply
-        return "我认真看完啦。谢谢你愿意和我分享这些，之后如果你还想继续说，我会认真听着。"
+        raise ValueError("动态原帖回复缺少正文")
 
-    async def generate_reply_for_comment(self, item: dict[str, Any], *, character_name: str) -> dict[str, Any]:
+    async def generate_reply_for_comment(
+        self, item: dict[str, Any], *, call: ModelCall, character_name: str, user_description: str
+    ) -> dict[str, Any]:
         """为动态评论生成是否回复的判断及回复文本。
 
         Args:
-            item: 动态评论条目字典，包含 username, user_description, preferences, content, dynamic 等字段
+            item: 动态评论条目字典，包含 username, preferences, content, dynamic 等字段
 
         Returns:
             {"should_reply": bool, "reply": str}
@@ -107,19 +97,20 @@ class DynamicReplier:
             character_name=character_name,
         )
         decision = await self._ask_reply_llm(
+            call=call,
             item_type="dynamic_comment",
             must_reply=False,
             character_name=character_name,
             user_name=item.get("username") or "用户",
-            user_description=item.get("user_description") or "",
-            preference_context=self._build_preference_context(item.get("preferences") or {}),
+            user_description=user_description,
+            preference_context="画像只是历史背景，不能据此确认或公开私人关系与约定。",
             message_list=message_list,
             target_message=target_message,
         )
         reply = str(decision.get("reply") or "").strip()
         should_reply = bool(decision.get("should_reply"))
         if should_reply and not reply:
-            reply = "我看到你的补充啦，这件事我会记在心里。"
+            raise ValueError("动态评论回复缺少正文")
         return {"should_reply": should_reply and bool(reply), "reply": reply}
 
     # ── 内部方法 ───────────────────────────────────────────
@@ -127,6 +118,7 @@ class DynamicReplier:
     async def _ask_reply_llm(
         self,
         *,
+        call: ModelCall,
         item_type: str,
         must_reply: bool,
         character_name: str,
@@ -137,8 +129,9 @@ class DynamicReplier:
         target_message: str,
     ) -> dict[str, Any]:
         if self._reply_llm is None:
-            return {"should_reply": must_reply, "reply": "" if not must_reply else "谢谢你的分享~"}
+            raise RuntimeError("动态回复模型未配置")
         response = await self._reply_llm.generate_response(
+            call=call,
             character_name=character_name,
             user_name=user_name,
             user_description=user_description,
@@ -172,36 +165,13 @@ class DynamicReplier:
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("dynamic reply payload must be a JSON object")
+        if type(data.get("should_reply")) is not bool or not isinstance(data.get("reply"), str):
+            raise ValueError("dynamic reply requires boolean should_reply and text reply")
         should_reply = bool(data.get("should_reply"))
         reply = str(data.get("reply") or "").strip()
         if must_reply:
             should_reply = True
         return {"should_reply": should_reply, "reply": reply}
-
-    @staticmethod
-    def _build_preference_context(preferences: dict[str, Any]) -> str:
-        """将用户偏好字典构建为提示词上下文字符串。
-
-        Args:
-            preferences: 用户偏好字典
-
-        Returns:
-            格式化的偏好上文字符串，无偏好时返回空字符串
-        """
-        if not isinstance(preferences, dict) or not preferences:
-            return ""
-        parts = []
-        if preferences.get("relationship"):
-            parts.append(f"用户希望你是他的：{preferences['relationship']}")
-        if preferences.get("speaking_style"):
-            parts.append(f"用户希望你的表达风格偏向：{preferences['speaking_style']}")
-        if preferences.get("personality_traits"):
-            traits = preferences["personality_traits"]
-            if isinstance(traits, list):
-                parts.append(f"用户希望你的性格特点：{'、'.join(str(t) for t in traits if str(t).strip())}")
-        if preferences.get("custom_context"):
-            parts.append(f"用户补充的上下文：{str(preferences['custom_context']).replace('我', '用户')}")
-        return "；".join(parts)
 
     @classmethod
     def _build_message_context(
@@ -252,4 +222,4 @@ class DynamicReplier:
         if not author_name:
             author_name = character_name if author_type == "agent" else author_role
         content = str(message.get("content") or "").strip()
-        return f"消息 {index}：\n" f"发布者类型：{author_role}\n" f"发布者：{author_name}\n" f"内容：{content}"
+        return f"消息 {index}：\n发布者类型：{author_role}\n发布者：{author_name}\n内容：{content}"

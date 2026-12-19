@@ -25,13 +25,11 @@ class FakeLLMModule:
         return json.dumps(self.payload, ensure_ascii=False)
 
 
-def test_event_store_prompt_files_exist():
+def test_event_store_prompt_file_exists():
     prompt_dir = Path(server_root) / "res" / "agent" / "prompts"
     event_prompt = json.loads((prompt_dir / "event_store_prompt.json").read_text(encoding="utf-8"))
-    memory_prompt = json.loads((prompt_dir / "memory_store_prompt.json").read_text(encoding="utf-8"))
 
     assert event_prompt["name"] == "event_store_prompt"
-    assert memory_prompt["name"] == "memory_store_prompt"
 
 
 def test_find_matching_event_with_llm_uses_prompt_module(tmp_path):

@@ -12,7 +12,6 @@ from src.world.event_cleanup_task import ExpiredEventCleanupTask
 from src.world.get_new_songs.task import VCPediaNewSongTask
 from src.world.learn_sing_songs.qq_music_credential_refresh_task import QQMusicCredentialRefreshTask
 from src.world.learn_sing_songs.task import LearnSingSongsTask
-from src.world.proactive_topic_task import ProactiveTopicCheckTask
 from src.world.world_clock import WorldClock
 from src.world.world_settlements import WorldSettlementRouter
 
@@ -30,9 +29,11 @@ class WorldRuntime:
         config: Dict[str, Any],
         *,
         singing_backend: SingingBackendPort | None = None,
+        song_database: dict | None = None,
     ) -> None:
         self.config = config or {}
         self.singing_backend = singing_backend
+        self._song_database = song_database
         self.server_runtime: "ServerRuntime | None" = None
         self.logger = get_logger(__name__)
 
@@ -48,7 +49,6 @@ class WorldRuntime:
         self.bili_event_update_tasks: List[BiliEventUpdateTask] = []
         self.dynamic_interaction_task: DynamicInteractionTask | None = None
         self.diary_tasks: List[DiaryTask] = []
-        self.proactive_topic_check_task: ProactiveTopicCheckTask | None = None
         self.expired_event_cleanup_task: ExpiredEventCleanupTask | None = None
         self.tasks: List["WorldTask"] = []
         self._startup_event_task: asyncio.Task | None = None
@@ -81,7 +81,11 @@ class WorldRuntime:
             if self.learn_sing_songs_tasks and self._task_enabled("qq_music_credential_refresh")
             else None
         )
-        self.vcpedia_new_song_task = VCPediaNewSongTask(self.config.get("song_knowledge", {}))
+        self.vcpedia_new_song_task = (
+            VCPediaNewSongTask({**self.config.get("song_knowledge", {}), "song_database": self._song_database})
+            if self._task_enabled("song_knowledge")
+            else None
+        )
         self.bili_event_update_tasks = self._build_bili_event_update_tasks()
         self.bili_event_update_task = self.bili_event_update_tasks[0] if self.bili_event_update_tasks else None
         self.dynamic_interaction_task = (
@@ -94,8 +98,11 @@ class WorldRuntime:
             else None
         )
         self.diary_tasks = self._build_diary_tasks()
-        self.proactive_topic_check_task = ProactiveTopicCheckTask(self.config.get("proactive_topic_check", {}))
-        self.expired_event_cleanup_task = ExpiredEventCleanupTask(self.config.get("expired_event_cleanup", {}))
+        self.expired_event_cleanup_task = (
+            ExpiredEventCleanupTask(self.config.get("expired_event_cleanup", {}))
+            if self._task_enabled("expired_event_cleanup")
+            else None
+        )
 
         self.tasks: List["WorldTask"] = [
             *self.citywalk_tasks,
@@ -105,7 +112,6 @@ class WorldRuntime:
             *self.bili_event_update_tasks,
             self.dynamic_interaction_task,
             *self.diary_tasks,
-            self.proactive_topic_check_task,
             self.expired_event_cleanup_task,
         ]
         self.tasks = [task for task in self.tasks if task is not None]
@@ -147,8 +153,6 @@ class WorldRuntime:
             raise RuntimeError(f"WorldRuntime dependencies are missing: {', '.join(missing)}")
         if not self._modules_initialized:
             raise RuntimeError("WorldRuntime dependencies are missing: initialized modules")
-        if not self.tasks:
-            raise RuntimeError("WorldRuntime dependency is missing: tasks")
         for task in self.tasks:
             if task is None:
                 raise RuntimeError("WorldRuntime dependency is missing: task")
@@ -285,4 +289,7 @@ class WorldRuntime:
 
     def _task_enabled(self, config_key: str) -> bool:
         cfg = self.config.get(config_key, {})
-        return bool(cfg.get("enabled", True))
+        enabled = cfg.get("enabled", True)
+        if type(enabled) is not bool:
+            raise TypeError(f"world.{config_key}.enabled 必须是布尔值")
+        return enabled

@@ -1,3 +1,7 @@
+from types import SimpleNamespace
+
+from src.domain.model_call import ModelCall
+
 """音频理解结构校验、重试、降级及上下文不变量。"""
 
 import asyncio
@@ -26,7 +30,7 @@ class _Module:
         self.responses = list(responses)
         self.calls = []
 
-    async def generate_response(self, *, audio_base64):
+    async def generate_response(self, *, audio_base64, call):
         self.calls.append(audio_base64)
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
@@ -39,7 +43,17 @@ class _Module:
 def _skill(responses, **kwargs):
     resolver = _Resolver()
     module = _Module(responses)
-    return AudioUnderstandingSkill({}, resolver, audio_module=module, retry_delay_seconds=0, **kwargs), resolver, module
+    return (
+        AudioUnderstandingSkill(
+            {},
+            resolver,
+            llm_service=SimpleNamespace(register_audio_model_module=lambda *args: module),
+            retry_delay_seconds=0,
+            **kwargs,
+        ),
+        resolver,
+        module,
+    )
 
 
 @pytest.mark.asyncio
@@ -61,7 +75,7 @@ def _skill(responses, **kwargs):
 async def test_understands_supported_audio_shapes(payload, expected):
     skill, resolver, module = _skill([payload])
     media_ref = d.MediaRef(media_id="audio-id")
-    media, status, result = await skill.understand(media_ref, owner_user_id="owner")
+    media, status, result = await skill.understand(media_ref, owner_user_id="owner", call=ModelCall.chat("r", "owner"))
     assert media.mime_type == "audio/mp4"
     assert status is AudioUnderstandingStatus.UNDERSTOOD
     assert render_audio_context(status=status, **result.__dict__) == expected
@@ -81,7 +95,9 @@ async def test_understands_supported_audio_shapes(payload, expected):
 )
 async def test_invalid_structure_retries_then_degrades(bad):
     skill, _, module = _skill([bad, bad])
-    _, status, result = await skill.understand(d.MediaRef(media_id="audio-id"), owner_user_id="owner")
+    _, status, result = await skill.understand(
+        d.MediaRef(media_id="audio-id"), owner_user_id="owner", call=ModelCall.chat("r", "owner")
+    )
     assert status is AudioUnderstandingStatus.NOT_UNDERSTOOD
     assert result.transcript is result.emotion is result.sound_description is None
     assert len(module.calls) == 2
@@ -93,7 +109,9 @@ async def test_timeout_retries_once_then_degrades():
         await asyncio.sleep(0.05)
 
     skill, _, module = _skill([slow, slow], timeout_seconds=0.001)
-    _, status, _ = await skill.understand(d.MediaRef(media_id="audio-id"), owner_user_id="owner")
+    _, status, _ = await skill.understand(
+        d.MediaRef(media_id="audio-id"), owner_user_id="owner", call=ModelCall.chat("r", "owner")
+    )
     assert status is AudioUnderstandingStatus.NOT_UNDERSTOOD
     assert len(module.calls) == 2
 
@@ -102,7 +120,9 @@ async def test_timeout_retries_once_then_degrades():
 async def test_first_failure_then_success():
     valid = {"transcript": "重试成功", "emotion": None, "sound_description": None}
     skill, _, module = _skill([RuntimeError("provider unavailable"), valid])
-    _, status, result = await skill.understand(d.MediaRef(media_id="audio-id"), owner_user_id="owner")
+    _, status, result = await skill.understand(
+        d.MediaRef(media_id="audio-id"), owner_user_id="owner", call=ModelCall.chat("r", "owner")
+    )
     assert status is AudioUnderstandingStatus.UNDERSTOOD
     assert result.transcript == "重试成功"
     assert len(module.calls) == 2
@@ -195,5 +215,7 @@ def test_audio_storage_round_trip_and_rejects_mismatched_rendered_text():
 async def test_audio_understanding_cancellation_propagates_without_retry():
     skill, _, module = _skill([asyncio.CancelledError()])
     with pytest.raises(asyncio.CancelledError):
-        await skill.understand(d.MediaRef(media_id="audio-id"), owner_user_id="owner")
+        await skill.understand(
+            d.MediaRef(media_id="audio-id"), owner_user_id="owner", call=ModelCall.chat("r", "owner")
+        )
     assert len(module.calls) == 1

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from src.utils.logger import get_logger
 
@@ -19,6 +19,30 @@ _FORMAT_MIME = {
     "PNG": "image/png",
     "WEBP": "image/webp",
 }
+
+
+def prepare_image_content(data: bytes, mime_type: str | None, media_id: str) -> tuple[bytes, str]:
+    """入库前提取多图主图；照片转 JPEG，动图取第一帧并保留透明度。"""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.format in {"MPO", "TIFF"} or (
+                image.format in {"GIF", "PNG", "WEBP"} and getattr(image, "n_frames", 1) > 1
+            ):
+                image.seek(0)
+                transparent = image.mode in {"RGBA", "LA"} or "transparency" in image.info
+                primary = ImageOps.exif_transpose(image).convert("RGBA" if transparent else "RGB")
+                output = BytesIO()
+                if transparent:
+                    primary.save(output, format="PNG")
+                else:
+                    primary.save(output, format="JPEG", quality=95)
+                data = output.getvalue()
+    except (OSError, ValueError, SyntaxError):
+        raise MediaResolutionError(
+            code=MediaResolutionErrorCode.UNKNOWN,
+            media_id=media_id,
+        ) from None
+    return data, validate_image_content(data, mime_type, media_id)
 
 
 def validate_image_content(data: bytes, mime_type: str | None, media_id: str) -> str:

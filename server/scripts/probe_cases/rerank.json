@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "defense-date",
+      "input": {
+        "query": "我的答辩安排在哪一天？",
+        "candidates": [
+          {"id": "slides", "text": "周三晚上整理答辩幻灯片。"},
+          {"id": "defense", "text": "学院通知，毕业论文答辩定在本周五。"},
+          {"id": "appointment", "text": "周六上午去医院复查。"}
+        ]
+      },
+      "expected": ["defense"]
+    },
+    {
+      "id": "latest-cat-name",
+      "input": {
+        "query": "我领养的小猫现在叫什么？",
+        "candidates": [
+          {"id": "formerly", "text": "救助站原先给那只小猫取名咪咪。"},
+          {"id": "new-name", "text": "领养之后，我给那只小猫取了新名字，叫麦芽。"},
+          {"id": "name-idea", "text": "同事说她想给以后养的猫起名团子。"}
+        ]
+      },
+      "expected": ["new-name"]
+    }
+  ]
+}

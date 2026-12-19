@@ -4,6 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Engine,
@@ -20,12 +21,46 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
+from src.utils.database_schema import guard_version, stamp
+
 Base = declarative_base()
+
+
+class MemoryEventBatch(Base):
+    __tablename__ = "memory_event_batches"
+
+    identity = Column(String, primary_key=True)
+    subject_user_id = Column(String, nullable=True, index=True)
+    envelope = Column(Text, nullable=False)
+    candidates = Column(Text, nullable=False)
 
 
 # ————————————
 # 基本表：用户、注册码和对话记录
 # ————————————
+class InteractionPreference(Base):
+    """每对用户和角色的当前版本。旧用户表只作为一次性迁移来源。"""
+
+    __tablename__ = "interaction_preferences"
+    user_id = Column(String, primary_key=True)
+    character_id = Column(String, primary_key=True)
+    revision = Column(String, nullable=False)
+    state_json = Column(Text, nullable=False)
+    has_pending = Column(Integer, nullable=False, index=True)
+
+
+class PreferenceReceipt(Base):
+    """短时恢复提交结果，不保存原始表单。"""
+
+    __tablename__ = "preference_receipts"
+    user_id = Column(String, primary_key=True)
+    character_id = Column(String, primary_key=True)
+    request_id = Column(String, primary_key=True)
+    fingerprint = Column(String, nullable=False)
+    expires = Column(Integer, nullable=False, index=True)
+    result_json = Column(Text, nullable=False)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -59,6 +94,14 @@ class User(Base):
     )
 
 
+class ChatAvatar(Base):
+    __tablename__ = "chat_avatars"
+
+    user_id = Column(String, ForeignKey("users.uuid", ondelete="CASCADE"), primary_key=True)
+    side = Column(String, primary_key=True)
+    image = Column(Text, nullable=True)
+
+
 class InviteCode(Base):
     __tablename__ = "invite_codes"
 
@@ -79,12 +122,81 @@ class Conversation(Base):
     user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
     character_id = Column(String, nullable=False, default="luotianyi", server_default="luotianyi", index=True)
     timestamp = Column(DateTime, default=datetime.now)
+    # 每个 (user_id, character_id) 内单调递增的消息顺序；允许缺口，不要求连续。
+    index = Column("index", Integer, nullable=True)
     source = Column(String, nullable=False)  # 'user' or 'agent'
     type = Column(String, nullable=False)  # 'text' or 'audio' or 'image'
     content = Column(Text, nullable=False)
     meta_data = Column(Text, nullable=True)
 
     user = relationship("User", back_populates="conversations")
+
+    __table_args__ = (
+        Index(
+            "uq_conversations_user_character_index",
+            "user_id",
+            "character_id",
+            "index",
+            unique=True,
+            sqlite_where=text('"index" IS NOT NULL'),
+        ),
+    )
+
+
+class ChatHistoryState(Base):
+    """用户可见历史的版本与提交序号，不依赖认知处理进度。"""
+
+    __tablename__ = "chat_history_states"
+    user_id = Column(String, ForeignKey("users.uuid"), primary_key=True)
+    character_id = Column(String, primary_key=True)
+    epoch = Column(String, nullable=False)
+    latest_index = Column(Integer, nullable=False, default=0)
+
+
+class ChatHistoryMessage(Base):
+    """接纳后立即可查询的原始消息；理解结果仍存入 Conversation。"""
+
+    __tablename__ = "chat_history_messages"
+    uuid = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
+    character_id = Column(String, nullable=False)
+    epoch = Column(String, nullable=False)
+    index = Column(Integer, nullable=False)
+    timestamp = Column(DateTime, nullable=False)
+    source = Column(String, nullable=False)
+    type = Column(String, nullable=False)
+    content = Column(Text, nullable=False)
+    meta_data = Column(Text, nullable=False, default="{}")
+    client_request_id = Column(String, nullable=True)
+    __table_args__ = (UniqueConstraint("user_id", "character_id", "index", name="uq_chat_history_index"),)
+
+
+class ChatSubmission(Base):
+    """跨连接与重启保留的接纳回执；旧版本回执防止迟到输入复活。"""
+
+    __tablename__ = "chat_submissions"
+    user_id = Column(String, ForeignKey("users.uuid"), primary_key=True)
+    character_id = Column(String, primary_key=True)
+    epoch = Column(String, primary_key=True)
+    request_id = Column(String, primary_key=True)
+    message_uuid = Column(String, nullable=False, unique=True)
+    index = Column(Integer, nullable=False)
+    fingerprint = Column(String, nullable=False)
+
+
+class ChatRound(Base):
+    """聊天轮次及其正式材料，结束后即为记忆写入的冻结输入。"""
+
+    __tablename__ = "chat_rounds"
+    round_id = Column(String, primary_key=True)
+    character_id = Column(String, nullable=False)
+    user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
+    kind = Column(String, nullable=False)
+    status = Column(String, nullable=False)
+    memory_write_state = Column(String, nullable=False)
+    occurred_at = Column(String, nullable=False)
+    materials_json = Column(Text, nullable=False)
+    __table_args__ = (Index("ix_chat_rounds_recovery", "character_id", "memory_write_state", "user_id"),)
 
 
 class ConversationContext(Base):
@@ -95,11 +207,131 @@ class ConversationContext(Base):
     character_id = Column(String, nullable=False, default="luotianyi", server_default="luotianyi")
     context_summary = Column(Text, default="")
     context_memory_count = Column(Integer, default=0)
+    maintenance_entry_id = Column(String, nullable=True)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     user = relationship("User", back_populates="conversation_contexts")
 
     __table_args__ = (UniqueConstraint("user_id", "character_id", name="uq_conversation_context_user_character"),)
+
+
+class CognitiveMaintenanceBatch(Base):
+    __tablename__ = "cognitive_maintenance_batches"
+
+    maintenance_id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.uuid"), nullable=False)
+    character_id = Column(String, nullable=False)
+    previous_progress_key = Column(String, nullable=False)
+    previous_entry_id = Column(String, nullable=True)
+    target_entry_id = Column(String, nullable=False)
+    covered_entry_ids = Column(Text, nullable=False)
+    maintained_entry_ids = Column(Text, nullable=False)
+    candidates = Column(Text, nullable=False)
+    proposed_profile = Column(Text, nullable=True)
+    input_digest = Column(String, nullable=False)
+    compaction_previous_summary = Column(Text, nullable=True)
+    compaction_covered_entry_ids = Column(Text, nullable=False, default="[]")
+    compaction_summary = Column(Text, nullable=True)
+    compaction_expected_count = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "character_id",
+            "previous_progress_key",
+            name="uq_cognitive_maintenance_batch_predecessor",
+        ),
+    )
+
+
+class CallSession(Base):
+    """Durable privacy-allowlisted lifecycle facts for one realtime call."""
+
+    __tablename__ = "call_sessions"
+
+    call_id = Column(String, primary_key=True)
+    client_request_id = Column(String, nullable=False, unique=True)
+    user_id = Column(String, nullable=False, index=True)
+    character_id = Column(String, nullable=False)
+    state = Column(String, nullable=False)
+    outcome = Column(String, nullable=True)
+    end_reason = Column(String, nullable=True)
+    requested_at = Column(DateTime, nullable=False)
+    connected_at = Column(DateTime, nullable=True)
+    disconnected_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    active_duration_ms = Column(Integer, nullable=False, default=0, server_default="0")
+    summary_status = Column(String, nullable=False, default="pending", server_default="pending")
+    maintenance_status = Column(String, nullable=False, default="pending", server_default="pending")
+    conversation_id = Column(String, nullable=True)
+    maintenance_turn_seq = Column(Integer, nullable=False, default=0, server_default="0")
+    settlement_input_digest = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("active_duration_ms >= 0", name="ck_call_sessions_active_duration_nonnegative"),
+        CheckConstraint("maintenance_turn_seq >= 0", name="ck_call_sessions_maintenance_turn_seq_nonnegative"),
+        CheckConstraint(
+            "state IN ('preparing', 'ringing', 'active', 'reconnecting', 'ending', 'declined', 'ended', 'failed')",
+            name="ck_call_sessions_state",
+        ),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('connected', 'cancelled_before_answer', 'declined')",
+            name="ck_call_sessions_outcome",
+        ),
+        CheckConstraint(
+            "end_reason IS NULL OR end_reason IN "
+            "('user_hangup', 'agent_hangup', 'declined', 'setup_timeout', 'time_limit', "
+            "'provider_failed', 'recovery_timeout', 'system_failure')",
+            name="ck_call_sessions_end_reason",
+        ),
+        CheckConstraint(
+            "summary_status IN ('pending', 'succeeded', 'failed')",
+            name="ck_call_sessions_summary_status",
+        ),
+        CheckConstraint(
+            "maintenance_status IN ('pending', 'succeeded', 'failed')",
+            name="ck_call_sessions_maintenance_status",
+        ),
+        Index("ix_call_sessions_stale", "state", "updated_at"),
+    )
+
+
+class CallMaintenanceBatch(Base):
+    """Privacy-allowlisted frozen call maintenance results, never raw dialogue input."""
+
+    __tablename__ = "call_maintenance_batches"
+
+    maintenance_id = Column(String, primary_key=True)
+    call_id = Column(String, nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    character_id = Column(String, nullable=False)
+    previous_turn_seq = Column(Integer, nullable=False)
+    target_turn_seq = Column(Integer, nullable=False)
+    # Nullable only for pre-migration legacy rows whose original snapshot is unavailable.
+    # New repository writes require a real SHA-256 digest.
+    settlement_input_digest = Column(String, nullable=True)
+    candidates = Column(Text, nullable=False)
+    proposed_profile = Column(Text, nullable=True)
+    status = Column(String, nullable=False, default="frozen", server_default="frozen")
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "call_id",
+            "user_id",
+            "character_id",
+            "previous_turn_seq",
+            "target_turn_seq",
+            name="uq_call_maintenance_batch_range",
+        ),
+        CheckConstraint("previous_turn_seq >= 0", name="ck_call_maintenance_previous_nonnegative"),
+        CheckConstraint("target_turn_seq > previous_turn_seq", name="ck_call_maintenance_target_after_previous"),
+        CheckConstraint("status IN ('frozen', 'completed')", name="ck_call_maintenance_status"),
+    )
 
 
 # ————————————
@@ -193,6 +425,8 @@ class MemoryChunkRecord(Base):
     meta_data = Column(Text, nullable=True)
 
     memory = relationship("AgentMemoryRecord", back_populates="chunks")
+
+    __table_args__ = (UniqueConstraint("embedding_id", name="uq_memory_chunk_embedding_id"),)
 
 
 class MemoryEdgeRecord(Base):
@@ -380,15 +614,60 @@ class DynamicReadState(Base):
     user = relationship("User", back_populates="dynamic_read_state")
 
 
+# ————————————
+# 协议表
+# ————————————
+
+
+class AgreementVersion(Base):
+    __tablename__ = "agreement_versions"
+
+    version = Column(String, primary_key=True)
+    title = Column(String, nullable=False)
+    format = Column(String, nullable=False)
+    content_json = Column(Text, nullable=False)
+    content_sha256 = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)
+
+
+class AgreementSignature(Base):
+    """账号对某个协议版本的首次成功签署；重复同意不新增记录，也不覆盖首次时间。"""
+
+    __tablename__ = "agreement_signatures"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_uuid = Column(String, ForeignKey("users.uuid"), nullable=False)
+    agreement_version = Column(String, ForeignKey("agreement_versions.version"), nullable=False)
+    accepted_at = Column(String, nullable=False)
+
+    __table_args__ = (UniqueConstraint("user_uuid", "agreement_version", name="uq_agreement_signature_user_version"),)
+
+
+class RegistrationRequest(Base):
+    """已成功注册请求的结果，用于响应丢失后按同一请求 ID 恢复原结果。"""
+
+    __tablename__ = "registration_requests"
+
+    registration_request_id = Column(String, primary_key=True)
+    user_uuid = Column(String, ForeignKey("users.uuid"), nullable=False)
+    # 原注册密码的指纹（HMAC，非明文）：账号重置改密后仍能核验"原操作"。
+    password_fingerprint = Column(String, nullable=True)
+    agreement_version = Column(String, ForeignKey("agreement_versions.version"), nullable=False)
+    response_json = Column(Text, nullable=False)
+    created_at = Column(String, nullable=False)
+
+
 # Database URL
 SessionLocal = None
 engine = None
 
 
-def init_sql_db(db_folder: str = None, db_file: str = None):
+def init_sql_db(db_folder: str = None, db_file: str = None) -> sessionmaker:
     """Initialize database tables"""
     global engine, SessionLocal
     DATABASE_URL = f"sqlite:///{os.path.join(db_folder, db_file)}"
+
+    schema_version = guard_version(os.path.join(db_folder, db_file), "main")
 
     # Create engine and session factory globally
     if not os.path.exists(db_folder):
@@ -396,6 +675,7 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
 
     engine = create_engine(
         DATABASE_URL,
+        hide_parameters=True,
         connect_args={"check_same_thread": False, "timeout": 30},
     )
 
@@ -412,9 +692,36 @@ def init_sql_db(db_folder: str = None, db_file: str = None):
         cursor.close()
 
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    Base.metadata.create_all(bind=engine)
-    _migrate_sqlite_schema(engine)
-    # 迁移：为已存在的数据库添加新列
+    if schema_version == 0:
+        Base.metadata.create_all(bind=engine)
+        _migrate_sqlite_schema(engine)
+        with engine.begin() as connection:
+            stamp(connection.connection.driver_connection, "main")
+    # Additive tables must also be created for existing schema-1 installations.
+    # 契约版本未变时仍要为既有库补加列；只跑本项加列迁移，避免重放其它一次性升级。
+    _migrate_conversation_index_schema(engine)
+    # 既有 schema 1 数据库也需要补建新增表。
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            InteractionPreference.__table__,
+            PreferenceReceipt.__table__,
+            AgreementVersion.__table__,
+            AgreementSignature.__table__,
+            RegistrationRequest.__table__,
+            ChatAvatar.__table__,
+            ChatHistoryState.__table__,
+            ChatHistoryMessage.__table__,
+            ChatSubmission.__table__,
+            ChatRound.__table__,
+        ],
+    )
+    with engine.begin() as connection:
+        _migrate_registration_schema(connection)
+    from src.infrastructure.persistence.chat_history import migrate_chat_history
+
+    migrate_chat_history(SessionLocal)
+    return SessionLocal
 
 
 def _migrate_sqlite_schema(db_engine: Engine) -> None:
@@ -425,10 +732,63 @@ def _migrate_sqlite_schema(db_engine: Engine) -> None:
         _migrate_notification_schema(connection)
         _migrate_dynamic_schema(connection)
         _migrate_invite_schema(connection)
+        _migrate_memory_chunk_schema(connection)
+        _migrate_call_session_schema(connection)
+        _migrate_call_maintenance_schema(connection)
+        _migrate_registration_schema(connection)
 
 
 def _table_columns(connection, table_name: str) -> set[str]:
     return {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _migrate_registration_schema(connection) -> None:
+    columns = _table_columns(connection, "registration_requests")
+    if columns and "password_fingerprint" not in columns:
+        connection.exec_driver_sql("ALTER TABLE registration_requests ADD COLUMN password_fingerprint VARCHAR")
+
+
+def _migrate_call_session_schema(connection) -> None:
+    columns = _table_columns(connection, "call_sessions")
+    if "status" in columns and "state" not in columns:
+        if connection.exec_driver_sql("SELECT 1 FROM call_sessions LIMIT 1").first() is not None:
+            raise RuntimeError("Legacy call_sessions contains records; explicit data migration is required")
+        # 旧版通话表没有可可靠换算的生命周期语义；仅自动升级空表。
+        connection.exec_driver_sql("DROP TABLE call_sessions")
+        CallSession.__table__.create(connection)
+        return
+    if columns and "settlement_input_digest" not in columns:
+        connection.exec_driver_sql("ALTER TABLE call_sessions ADD COLUMN settlement_input_digest VARCHAR")
+
+
+def _migrate_call_maintenance_schema(connection) -> None:
+    """Add the digest fence without inventing input identity for historical rows."""
+    columns = _table_columns(connection, "call_maintenance_batches")
+    if columns and "settlement_input_digest" not in columns:
+        connection.exec_driver_sql("ALTER TABLE call_maintenance_batches ADD COLUMN settlement_input_digest VARCHAR")
+
+
+def _migrate_memory_chunk_schema(connection) -> None:
+    """Add the partial unique embedding index without rewriting historic chunks."""
+    columns = _table_columns(connection, "memory_chunks")
+    if not columns or "embedding_id" not in columns:
+        return
+    duplicates = connection.exec_driver_sql("""
+        SELECT embedding_id, COUNT(*) AS occurrences
+        FROM memory_chunks
+        WHERE embedding_id IS NOT NULL
+        GROUP BY embedding_id
+        HAVING COUNT(*) > 1
+        LIMIT 10
+        """).fetchall()
+    if duplicates:
+        identities = ", ".join(f"{row[0]!r} ({row[1]})" for row in duplicates)
+        raise RuntimeError(f"memory_chunks contains duplicate non-null embedding_id values: {identities}")
+    connection.exec_driver_sql("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_chunk_embedding_id
+        ON memory_chunks(embedding_id)
+        WHERE embedding_id IS NOT NULL
+        """)
 
 
 def _migrate_conversation_schema(connection) -> None:
@@ -439,6 +799,56 @@ def _migrate_conversation_schema(connection) -> None:
     connection.exec_driver_sql(
         "CREATE INDEX IF NOT EXISTS ix_conversations_character_id ON conversations (character_id)"
     )
+    context_columns = _table_columns(connection, "conversation_contexts")
+    if context_columns and "maintenance_entry_id" not in context_columns:
+        connection.exec_driver_sql("ALTER TABLE conversation_contexts ADD COLUMN maintenance_entry_id VARCHAR")
+
+
+def _migrate_conversation_index_schema(db_engine: Engine) -> None:
+    """Add the per-(user, character) message sequence to existing databases.
+
+    The schema contract version intentionally stays unchanged: bumping it would
+    make ``guard_version`` reject every existing version-1 database before this
+    additive migration can run.  Legacy rows keep their old observable order by
+    being numbered ``timestamp, uuid``; gaps are allowed and never repaired.
+    """
+    with db_engine.begin() as connection:
+        columns = _table_columns(connection, "conversations")
+        if not columns:
+            return
+        if "index" not in columns:
+            connection.exec_driver_sql('ALTER TABLE conversations ADD COLUMN "index" INTEGER')
+        connection.exec_driver_sql("""
+            WITH missing AS (
+                SELECT uuid, user_id, character_id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY user_id, character_id
+                           ORDER BY timestamp, uuid
+                       ) AS offset
+                FROM conversations
+                WHERE "index" IS NULL
+            ),
+            base AS (
+                SELECT user_id, character_id, MAX("index") AS current
+                FROM conversations
+                WHERE "index" IS NOT NULL
+                GROUP BY user_id, character_id
+            )
+            UPDATE conversations
+            SET "index" = (
+                SELECT COALESCE(base.current, 0) + missing.offset
+                FROM missing
+                LEFT JOIN base
+                  ON base.user_id = missing.user_id
+                 AND base.character_id = missing.character_id
+                WHERE missing.uuid = conversations.uuid
+            )
+            WHERE "index" IS NULL
+            """)
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_conversations_user_character_index "
+            'ON conversations (user_id, character_id, "index") WHERE "index" IS NOT NULL'
+        )
 
 
 def _migrate_event_schema(connection) -> None:
