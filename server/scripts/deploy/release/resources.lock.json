@@ -258,8 +258,8 @@
     },
     {
       "path": "res/agent/prompts/user_profile_update_prompt.json",
-      "size": 2181,
-      "sha256": "c07f081e7f9eeb31547776a7e88b38d1809242743726d290c401dd7fdaa628c2"
+      "size": 2250,
+      "sha256": "4b19de20c833c33797bdc634cf6f78c72f0db9b99edd2e421ee71ea199324cb1"
     },
     {
       "path": "res/agent/prompts/vision_interaction_prompt.json",
