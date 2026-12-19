@@ -17,7 +17,7 @@ if ($Action -eq 'build') {
         $Version = (Get-Content -LiteralPath (Join-Path $project 'release.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
     }
     if ($Single) {
-        & (Join-Path $scripts 'build_single.ps1') -Build -Version $Version -Godot $Godot -OutputDirectory (Join-Path $project 'artifacts')
+        & (Join-Path $scripts 'build_single.ps1') -Build -Version $Version -Godot $Godot
     } else {
         & (Join-Path $scripts 'build.ps1') -Version $Version -Godot $Godot
     }

@@ -2,6 +2,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
+$ReleaseDirectory = Join-Path (Split-Path -Parent $ProjectRoot) 'dist'
+
+function Get-ReleaseName([string]$Version) {
+    return "AgentLuoChat-release-v$Version"
+}
+
 function Resolve-Godot([string]$Path) {
     if (-not $Path) { $Path = $env:GODOT_BIN }
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {

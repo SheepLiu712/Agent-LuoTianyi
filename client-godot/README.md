@@ -41,12 +41,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 | --- | --- |
 | `-Version <版本>` | 指定版本号；不传时交互输入，直接回车沿用 `release.json` |
 | `-Godot <exe>` | 指定 Godot 可执行文件；不传时读取 `GODOT_BIN`，仍为空则交互输入 |
-| `-OutputDirectory <目录>` | 发布目录的父目录，默认 `dist` |
+| `-OutputDirectory <目录>` | 发布目录和 ZIP 的父目录，默认仓库根目录下的 `dist` |
 | `-Package:$false` | 仅导出目录，不生成 ZIP |
 
 版本号必须为三段或四段数字（每段 `0..65535`，无前导零）。脚本会同步更新 `release.json` 与 `export_presets.cfg`（`application/file_version` 与 `application/product_version`，三段版本自动补 `.0`）；若 `project.godot` 含 `config/version` 也会同步更新。
 
-默认产物输出到 `dist/agentluo-<版本>/` 与 `artifacts/agentluo-<版本>.zip`。目标版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出先写入临时目录，检查通过后再原子移动。
+默认发布到仓库根目录下的 `dist/`，与 Android 安装包使用相同的文件名主干。以 0.6.0 为例，在仓库根目录执行 `./desktop.ps1 -Action build -Single -Version 0.6.0`，会生成发布目录 `AgentLuoChat-release-v0.6.0/`、压缩包 `AgentLuoChat-release-v0.6.0.zip` 和单文件版 `AgentLuoChat-release-v0.6.0.exe`。目标版本已存在时会自动追加时间戳与随机后缀保留旧产物；导出先写入临时目录，检查通过后再原子移动。
 
 完整发布目录必须包含：`agentluo.exe`、`agentluo.pck`、`release.json`、`PREVIEW.md`、`licenses/`、`windows_security.dll`、`libgd_cubism.windows.release.x86_64.dll` 与 `libgdsqlite.windows.template_release.x86_64.dll`。构建脚本会核对启动程序、资源包、三个动态链接库、许可证和发布说明。
 
@@ -58,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_single.ps1 -Version <版本>
 ```
 
-脚本基于 `scripts/single-launcher/Launcher.cs` 将已有的 `dist/agentluo-<版本>` 打包为自解压单文件 EXE（默认输出到桌面）：
+脚本基于 `scripts/single-launcher/Launcher.cs` 将仓库根目录下已有的 `dist/AgentLuoChat-release-v<版本>/` 打包为同名自解压单文件 EXE，默认写入同一层的 `dist/`。指定 `-Build` 时先重新导出，再打包本次导出的目录。`-OutputDirectory` 可指定本次产物的输出位置，复用其他位置的已有目录时用 `-BuildDirectory` 指定输入。
 - 首次启动解压至 `%LOCALAPPDATA%\AgentLuo-Single\<版本号-构建时间>` 后拉起 `agentluo.exe`。
 - 启动后自动清理未运行的其他版本目录（含未完成解压的残留）；正在运行或被占用的旧目录留待后续启动清理。
 - 用户数据始终保存在 `%APPDATA%\AgentLuo-Desktop`，不参与清理。
