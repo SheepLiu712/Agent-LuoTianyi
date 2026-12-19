@@ -103,6 +103,8 @@ if (-not (Test-Path -LiteralPath $sourceApk)) {
 }
 
 $packageJson = Get-Content -Encoding utf8 -LiteralPath (Join-Path $projectRoot 'package.json') | ConvertFrom-Json
-$targetApk = Join-Path $releaseDirectory "AgentLuoChat-release-v$($packageJson.version).apk"
+$dist = Join-Path (Split-Path -Parent $projectRoot) 'dist'
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+$targetApk = Join-Path $dist "AgentLuoChat-release-v$($packageJson.version).apk"
 Copy-Item -LiteralPath $sourceApk -Destination $targetApk -Force
 Write-Host "Signed release APK: $targetApk"

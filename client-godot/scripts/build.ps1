@@ -1,4 +1,4 @@
-﻿param([string]$Godot, [string]$OutputDirectory, [switch]$Package = $true, [string]$Version, [switch]$ImportOnly)
+﻿param([string]$Godot, [string]$OutputDirectory, [switch]$Package = $true, [string]$Version, [switch]$ImportOnly, [switch]$PassThru)
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 function Read-BuildEngine($Godot) {
@@ -8,13 +8,13 @@ function Read-BuildEngine($Godot) {
     return $engine
 }
 
-function Resolve-BuildDestinations($ProjectRoot, $outputRoot, $name, $Package) {
-    $packagePath = Join-Path $ProjectRoot "artifacts/$name.zip"
+function Resolve-BuildDestinations($outputRoot, $name, $Package) {
+    $packagePath = Join-Path $outputRoot "$name.zip"
     $destination = Join-Path $outputRoot $name
     if ((Test-Path -LiteralPath $destination) -or ($Package -and (Test-Path -LiteralPath $packagePath))) {
         $buildId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
         $destination = Join-Path $outputRoot "$name-$buildId"
-        $packagePath = Join-Path $ProjectRoot "artifacts/$name-$buildId.zip"
+        $packagePath = Join-Path $outputRoot "$name-$buildId.zip"
         Write-Host '同版本产物已存在，保留旧包，新产物名称自动添加时间戳。'
     }
 
@@ -148,11 +148,11 @@ if (-not [string]::Equals([string]$release.product, 'agentluo', [StringCompariso
 $Version = Read-BuildVersion $Version $release (-not $PSBoundParameters.ContainsKey('Version'))
 
 $engine = Read-BuildEngine $Godot
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $ProjectRoot 'dist' }
+if (-not $OutputDirectory) { $OutputDirectory = $ReleaseDirectory }
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
-$name = "agentluo-$Version"
-$paths = Resolve-BuildDestinations $ProjectRoot $outputRoot $name $Package
+$name = Get-ReleaseName $Version
+$paths = Resolve-BuildDestinations $outputRoot $name $Package
 $packagePath = $paths.packagePath
 $destination = $paths.destination
 
@@ -170,8 +170,7 @@ try {
     if ($Package) {
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $temporaryZip = Join-Path $ProjectRoot ("artifacts/" + $name + "." + [Guid]::NewGuid().ToString('N') + ".building.zip")
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $temporaryZip) | Out-Null
+        $temporaryZip = Join-Path $outputRoot ("." + $name + "." + [Guid]::NewGuid().ToString('N') + ".building.zip")
         Write-VerifiedArchive $temporaryDirectory $temporaryZip $name
 
     }
@@ -189,3 +188,4 @@ try {
     throw "Build failed.`n$paths`n$($_.Exception.Message)"
 }
 Write-Host "Build: $(Join-Path $destination 'agentluo.exe')"
+if ($PassThru) { return $destination }

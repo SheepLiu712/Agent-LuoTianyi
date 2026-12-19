@@ -1,7 +1,7 @@
 {
   "name": "agent-luotianyi-app",
   "main": "expo-router/entry",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "packageManager": "npm@10.9.9",
   "scripts": {
     "start": "expo start",

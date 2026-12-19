@@ -19,11 +19,12 @@ function Assert-Version([string]$value) {
 }
 
 function Find-BuildDirectory([string]$version) {
-    $candidates = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'dist') -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -eq "agentluo-$version" -or $_.Name -like "agentluo-$version-*" } |
+    $name = Get-ReleaseName $version
+    $candidates = @(Get-ChildItem -LiteralPath $ReleaseDirectory -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "$name" -or $_.Name -like "$name-*" } |
         Sort-Object LastWriteTime -Descending)
     if ($candidates.Count -eq 0) {
-        throw "找不到 dist/agentluo-$version，请先运行 build.ps1 或传入 -BuildDirectory。"
+        throw "找不到 dist/$name，请先运行 build.ps1 或传入 -BuildDirectory。"
     }
     return $candidates[0].FullName
 }
@@ -47,13 +48,13 @@ function Write-LauncherSource([string]$target, [string]$version, [string]$launch
     [IO.File]::WriteAllText($target, $text, (New-Object Text.UTF8Encoding($false)))
 }
 
-function Get-BuildRoot([bool]$Build, [string]$Godot, [string]$Version, [string]$BuildDirectory) {
+function Get-BuildRoot([bool]$Build, [string]$Godot, [string]$Version, [string]$BuildDirectory, [string]$OutputDirectory) {
     if ($Build) {
-        $buildArgs = @{ Version = $Version }
+        $buildArgs = @{ Version = $Version; OutputDirectory = $OutputDirectory; PassThru = $true }
         if ($Godot) { $buildArgs.Godot = $Godot }
-        & (Join-Path $PSScriptRoot 'build.ps1') @buildArgs
+        $builtDirectory = & (Join-Path $PSScriptRoot 'build.ps1') @buildArgs
         if (-not $?) { throw 'build.ps1 failed.' }
-        return Find-BuildDirectory $Version
+        return $builtDirectory
     }
     if ($BuildDirectory) { return [IO.Path]::GetFullPath($BuildDirectory) }
     return Find-BuildDirectory $Version
@@ -84,7 +85,7 @@ function New-SingleExecutable([string]$buildRoot, [string]$Version, [string]$ico
     $work = Join-Path (Join-Path $ProjectRoot 'tmp') "single-launcher-build-$stamp"
     $payload = Join-Path $work 'payload.zip'
     $source = Join-Path $work 'Launcher.cs'
-    $single = Join-Path $work "agentluo-$Version-single.exe"
+    $single = Join-Path $work "$(Get-ReleaseName $Version).exe"
     try {
         New-Item -ItemType Directory -Force -Path $work | Out-Null
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -102,12 +103,12 @@ function New-SingleExecutable([string]$buildRoot, [string]$Version, [string]$ico
 }
 
 function Copy-SingleExecutable([string]$single, [string]$Version, [string]$OutputDirectory) {
-    if (-not $OutputDirectory) { $OutputDirectory = [Environment]::GetFolderPath('Desktop') }
+    if (-not $OutputDirectory) { $OutputDirectory = $ReleaseDirectory }
     $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
     New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
-    $destination = Join-Path $outputRoot "agentluo-$Version-single.exe"
+    $destination = Join-Path $outputRoot "$(Get-ReleaseName $Version).exe"
     if (Test-Path -LiteralPath $destination) {
-        $destination = Join-Path $outputRoot ("agentluo-$Version-single-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + ".exe")
+        $destination = Join-Path $outputRoot ("$(Get-ReleaseName $Version)-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + ".exe")
     }
     [IO.File]::Copy($single, $destination, $false)
     return $destination
@@ -142,7 +143,7 @@ if ($ImportOnly) {
 }
 if (-not $Version) { throw '-Version is required unless -ImportOnly is set.' }
 Assert-Version $Version
-$buildRoot = Get-BuildRoot ([bool]$Build) $Godot $Version $BuildDirectory
+$buildRoot = Get-BuildRoot ([bool]$Build) $Godot $Version $BuildDirectory $OutputDirectory
 Test-BuildFiles $buildRoot $Version
 $tools = Resolve-Tools
 $work = $null

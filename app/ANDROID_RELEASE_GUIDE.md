@@ -24,7 +24,7 @@ npm run build:android:release
 2. 将相对 keystore 路径解析为绝对路径；
 3. 设置 Expo release 打包要求的 `NODE_ENV=production`；
 4. 执行 `:app:assembleRelease`；
-5. 生成 `android/app/build/outputs/apk/release/AgentLuoChat-release-v<版本>.apk`。
+5. 在仓库根目录生成 `dist/AgentLuoChat-release-v<版本>.apk`。
 
 ## 修改版本号和 versionCode
 
@@ -78,10 +78,10 @@ Android 发布版本由以下配置共同决定：
    npm run prebuild:android:clean -- --no-install
    ```
 
-构建脚本会根据 `package.json` 中的版本生成 APK 文件名。以上示例最终生成：
+构建脚本会根据 `package.json` 中的版本生成 APK 文件名。发布包与 Godot 桌面端产物放在同一目录。以下路径相对于仓库根目录，重复构建同一版本会覆盖对应的 APK。
 
 ```text
-android/app/build/outputs/apk/release/AgentLuoChat-release-v0.3.3.apk
+dist/AgentLuoChat-release-v0.3.3.apk
 ```
 
 本地签名文件结构：
