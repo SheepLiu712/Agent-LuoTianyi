@@ -15,6 +15,33 @@ const LOCAL_EDITS: Dictionary[String, Dictionary] = {
 	"advanced_settings_page": {"key": "debug_log_enabled", "value": true},
 }
 
+class PreferenceServer:
+	extends "res://src/network/json_request.gd"
+	var submitted: Array[Dictionary] = []
+
+	func _init() -> void:
+		super(35, 10000, null)
+
+	func send_async(
+		url: String, _method: int, data: Dictionary = {},
+		_headers: PackedStringArray = PackedStringArray(), _expect_json: bool = true
+	) -> Dictionary:
+		var result := {"revision": "0", "effective": {"agreement": "音乐伙伴"}}
+		if url.ends_with("/submit"):
+			submitted.append(data.changes)
+			result = {
+				"revision": "1", "effective": {"agreement": "音乐伙伴", "address": "小林"},
+				"decisions": {"address": "accepted", "proposal": "rejected"},
+				"source": "tianyi", "message": "小林，恋人不行哦。"
+			}
+		elif url.ends_with("/clear"):
+			result = {
+				"revision": "2", "effective": {"address": "小林"},
+				"source": "system", "code": "CLEARED", "message": "已解除"
+			}
+		return {"ok": true, "data": result}
+
+
 class AvatarServer:
 	extends "res://src/network/avatar_api.gd"
 	var sides := {"user": null, "agent": null}
@@ -61,6 +88,7 @@ func _run_all() -> void:
 			await _check_page(filename)
 			count += 1
 	_eq(count, 12, "independent settings child scenes")
+	await _check_preferences()
 	await _check_window()
 	print("INFO settings: %d independent child scenes and settings_window entered tree" % count)
 
@@ -242,3 +270,32 @@ func _check_avatar_editor(window: SettingsWindow) -> void:
 	sync.stop()
 	sync.free()
 	logger.finish()
+
+
+func _check_preferences() -> void:
+	var server := PreferenceServer.new()
+	var controller := preload("res://src/session/preferences_controller.gd").new(server, null)
+	var page := preload("res://scenes/ui/settings/preferences_page.tscn").instantiate()
+	root.add_child(controller)
+	root.add_child(page)
+	page.setup(controller)
+	await controller.start_async({"server": "https://example.test", "username": "test", "message_token": "test"})
+	var proposal: LineEdit = page.get_node("Column/proposal/Box/Row/Input")
+	page.get_node("Column/address/Box/Row/Input").text_changed.emit("小林")
+	proposal.text_changed.emit("做我的恋人")
+	_eq(server.submitted.size(), 0, "draft waits for explicit submission")
+	page.get_node("Column/Submit").pressed.emit()
+	await _frames(1)
+	_check(page.get_node("Column/Bubble").visible, "accepted and refused items have one reply")
+	_eq(proposal.text, "做我的恋人", "rejected proposal remains editable")
+	page.get_node("Column/proposal/Box/Row/Clear").pressed.emit()
+	await _frames(1)
+	_check(not page.get_node("Column/Bubble").visible, "release is a software notice")
+	_eq(proposal.text, "做我的恋人", "release preserves independent draft")
+	page.get_node("Column/wish/Box/Row/Input").text_changed.emit("像朋友一样聊")
+	page.get_node("Column/Submit").pressed.emit()
+	await _frames(1)
+	_eq(server.submitted.back(), {"wish": "像朋友一样聊"}, "unrelated save excludes rejected proposal")
+	page.queue_free()
+	controller.queue_free()
+	await _frames(2)

@@ -97,27 +97,6 @@ class ConversationService:
         return value
 
     @staticmethod
-    def _normalize_preferences(value: Any) -> Dict[str, Any]:
-        """把数据库或缓存中的用户偏好统一规范化为字典。"""
-        if value is None or value == "":
-            return {}
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        while isinstance(value, str):
-            try:
-                parsed = json.loads(value)
-            except json.JSONDecodeError:
-                logger.warning(f"Invalid user preferences payload, fallback to empty dict: {value[:80]}")
-                return {}
-            if parsed == value:
-                return {}
-            value = parsed
-        if isinstance(value, dict):
-            return value
-        logger.warning(f"Unsupported user preferences payload type: {type(value).__name__}")
-        return {}
-
-    @staticmethod
     def _context_redis_key(user_id: str, character_id: str = "luotianyi") -> str:
         return f"user_context:{user_id}:{character_id or 'luotianyi'}"
 
@@ -195,14 +174,6 @@ class ConversationService:
             return None
         return self.user_store.get_user_preferences(user_id)
 
-    def save_user_preferences(self, user_id: str, preferences: Dict[str, Any]) -> bool:
-        """
-        更新数据库中的用户聊天偏好设置，并同步更新 Redis 缓存。成功返回 True，失败返回 False。
-        """
-        if self.user_store is None:
-            return False
-        return self.user_store.save_user_preferences(user_id, preferences)
-
     def update_user_description(self, user_id: str, new_description: str, commit: bool = True) -> bool:
         """更新 user_id 的画像；commit 控制提交，返回是否写入成功。"""
         if self.user_store is None:
@@ -248,7 +219,7 @@ class ConversationService:
             return {
                 "nickname": user.nickname or "你",
                 "description": user.description or "",
-                "preferences": user.preferences,
+                "preferences": self.get_user_preferences(user_id),
             }
         finally:
             db.close()
@@ -348,11 +319,7 @@ class ConversationService:
             #     knowledge_contents = [kb.content for kb in knowledge_buffers]
             #     redis.setex(f"user_knowledge:{user_id}", 3600, knowledge_contents)
 
-            # 3. 加载用户偏好
-            if "all" in types or "preferences" in types:
-                preferences = self._normalize_preferences(user.preferences)
-                redis.setex(f"user_preferences:{user_id}", 3600, preferences)
-
+            redis.delete(f"user_preferences:{user_id}")
             logger.info(f"Prefilled buffer for user {user_id} in Redis.")
             return True
 

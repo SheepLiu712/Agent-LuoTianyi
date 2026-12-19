@@ -23,7 +23,7 @@ class BackgroundDatabase:
         return f"{user_id}的画像"
 
     def get_user_preferences(self, user_id):
-        return {"relationship": f"{user_id}的朋友", "speaking_style": f"{user_id}偏爱简短回答"}
+        return {"wish": f"{user_id}的朋友", "expression": f"{user_id}偏爱简短回答"}
 
     def get_call_conversation_seed_state(self, user_id, *, character_id, requested_at):
         return {
@@ -130,7 +130,10 @@ async def test_configured_prompt_is_loaded_when_agent_is_created_and_uses_each_s
         assert "初音未来" in second and "初音的独立人设" in second and "初音的表达风格" in second
         assert "初音的独立人设" not in first and "测试人格" not in second
         for instructions, own, other in ((first, "甲", "乙"), (second, "乙", "甲")):
-            for field in ("画像", "朋友", "偏爱简短回答", "更早概括", "近期原文", "已召回记忆"):
+            for private in ("的朋友", "偏爱简短回答"):
+                assert (own + private in instructions) == (own == "甲")
+                assert other + private not in instructions
+            for field in ("画像", "更早概括", "近期原文", "已召回记忆"):
                 assert f"{own}的{field}" in instructions or f"{own}{field}" in instructions
             assert f"{other}的画像" not in instructions
             assert "禁止输出[sing]" in instructions and "[语气]" in instructions

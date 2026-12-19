@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 from uuid import UUID
 
-from src.agent.context import AudioContent, AudioUnderstandingStatus, ImageContent, TextContent, UserPreferences
+from src.agent.context import AudioContent, AudioUnderstandingStatus, ImageContent, TextContent
 from src.domain.call import CallContent, CallEndReason, CallOutcome
 from src.domain.conversation_order import TRANSFER_ORDER_KEY, conversation_order
 from src.infrastructure.persistence.user_data_transfer import as_json, parse_time, stable_id
@@ -118,14 +118,6 @@ def _validate_content(row):
 def bind_import(payload, files, user_id, characters, *, scope="all"):
     """返回独立副本；所有归属及媒体引用绑定到已认证用户。"""
     payload = copy.deepcopy(payload)
-    preferences = payload.get("profile", {}).get("preferences", {})
-    UserPreferences(
-        relationship=preferences.get("relationship", ""),
-        speaking_style=preferences.get("speaking_style", ""),
-        personality_traits=tuple(preferences.get("personality_traits") or ()),
-        custom_context=preferences.get("custom_context", ""),
-        personality_text=preferences.get("#sym:personality_text", ""),
-    )
     source_user = payload["source_user_id"]
     maps = {"user": user_id, "conversation": {}, "memory": {}, "media": {}, "call": {}}
     for row in payload["conversations"]:

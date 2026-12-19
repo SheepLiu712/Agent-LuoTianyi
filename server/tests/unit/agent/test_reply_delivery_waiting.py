@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from support.reply_capabilities import scripted_reply_skills
@@ -34,7 +35,7 @@ def context(user_id="u", character_id="luotianyi"):
     value = SimpleNamespace(identity=SimpleNamespace(interaction_id="i", user_id=user_id, character_id=character_id))
     value.conversation = _Conversation()
     value.recalled_memory = RecalledMemoryContext()
-    value.user = SimpleNamespace(read=UserContextSnapshot)
+    value.user = SimpleNamespace(read=UserContextSnapshot, current=AsyncMock(side_effect=UserContextSnapshot))
     return value
 
 

@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import src.domain.agent as d
@@ -154,7 +155,7 @@ class StageContextFactory:
             entries.extend(values)
 
         context.recalled_memory = RecalledMemoryContext()
-        context.user = SimpleNamespace(read=UserContextSnapshot)
+        context.user = SimpleNamespace(read=UserContextSnapshot, current=AsyncMock(side_effect=UserContextSnapshot))
         context.close = close
         context.conversation = SimpleNamespace(
             append=append,

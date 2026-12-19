@@ -6,19 +6,14 @@ from src.agent.skills.cognitive._reply_resources import ReplyResources
 
 def test_reply_generator_renders_typed_preferences():
     context = UserContextSnapshot(
-        preferences=UserPreferences(
-            relationship="伙伴",
-            speaking_style="简洁",
-            personality_traits=("温柔", "坦率"),
-            custom_context="我喜欢音乐",
-            personality_text="不要使用敬语",
-        )
+        preferences=UserPreferences(address="林老师", expression="简洁", wish="像朋友一样聊", agreement="一起学音乐")
     )
-
     rendered = ReplyResources._build_preference_context(context)
-
-    assert "用户希望你是他的：伙伴" in rendered
-    assert "用户希望你的表达风格偏向：简洁" in rendered
-    assert "用户希望你的性格特点：温柔、坦率" in rendered
-    assert "用户喜欢音乐" in rendered
-    assert "不要使用敬语" in rendered
+    for expected in (
+        "称呼：林老师",
+        "表达习惯：简洁",
+        "相处愿望：像朋友一样聊",
+        "当前正式约定：一起学音乐",
+        "历史材料",
+    ):
+        assert expected in rendered

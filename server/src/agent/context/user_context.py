@@ -29,6 +29,11 @@ class UserContext:
         self._state.check()
         return self._snapshot
 
+    async def current(self) -> UserContextSnapshot:
+        """生成前确认当前约定，覆盖交互创建竞态和通知失败。"""
+        await self.refresh_preferences()
+        return self.read()
+
     async def refresh_profile(self, profile: "UserProfileSnapshot") -> None:
         """用已确认的画像刷新交互快照。"""
         if profile.user_id != self._storage.require_user():
@@ -45,14 +50,6 @@ class UserContext:
             self._state.check()
             await _complete(self._update(profile))
 
-    async def update_preferences(self, preferences: UserPreferences) -> None:
-        """保存 preferences 后更新内存；保存失败抛异常并保留原偏好。"""
-        if not isinstance(preferences, UserPreferences):
-            raise TypeError("preferences 应为 UserPreferences")
-        async with self._state.lock:
-            self._state.check()
-            await _complete(self._update(preferences))
-
     async def refresh_preferences(self) -> UserPreferences:
         """从已保存的偏好刷新当前交互快照，保留其他字段与较新的关系变更。"""
         async with self._state.lock:
@@ -61,10 +58,6 @@ class UserContext:
             self._snapshot = replace(self._snapshot, preferences=preferences)
             return preferences
 
-    async def _update(self, value: UserProfile | UserPreferences) -> None:
-        if isinstance(value, UserProfile):
-            await asyncio.to_thread(self._storage.save_profile, value)
-            self._snapshot = replace(self._snapshot, profile=value)
-        else:
-            await asyncio.to_thread(self._storage.save_preferences, value)
-            self._snapshot = replace(self._snapshot, preferences=value)
+    async def _update(self, value: UserProfile) -> None:
+        await asyncio.to_thread(self._storage.save_profile, value)
+        self._snapshot = replace(self._snapshot, profile=value)

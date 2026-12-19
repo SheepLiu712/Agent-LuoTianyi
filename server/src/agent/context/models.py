@@ -49,26 +49,16 @@ class UserProfile:
 
 @dataclass(frozen=True)
 class UserPreferences:
-    """用户期望的关系、表达风格、性格特点和补充说明。"""
+    """仅包含当前角色已核准的交流参考与正式约定。"""
 
-    relationship: str = ""
-    speaking_style: str = ""
-    personality_traits: tuple[str, ...] = ()
-    custom_context: str = ""
-    personality_text: str = ""
+    address: str = ""
+    expression: str = ""
+    wish: str = ""
+    agreement: str = ""
 
-    def __post_init__(self) -> None:
-        if any(
-            not isinstance(value, str)
-            for value in (
-                self.relationship,
-                self.speaking_style,
-                self.custom_context,
-                self.personality_text,
-            )
-        ):
+    def __post_init__(self):
+        if not all(isinstance(v, str) for v in (self.address, self.expression, self.wish, self.agreement)):
             raise TypeError("偏好的文字字段应为字符串")
-        _check_terms(self.personality_traits)
 
 
 @dataclass(frozen=True)

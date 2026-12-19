@@ -38,6 +38,29 @@ class MemoryEventBatch(Base):
 # ————————————
 # 基本表：用户、注册码和对话记录
 # ————————————
+class InteractionPreference(Base):
+    """每对用户和角色的当前版本。旧用户表只作为一次性迁移来源。"""
+
+    __tablename__ = "interaction_preferences"
+    user_id = Column(String, primary_key=True)
+    character_id = Column(String, primary_key=True)
+    revision = Column(String, nullable=False)
+    state_json = Column(Text, nullable=False)
+    has_pending = Column(Integer, nullable=False, index=True)
+
+
+class PreferenceReceipt(Base):
+    """短时恢复提交结果，不保存原始表单。"""
+
+    __tablename__ = "preference_receipts"
+    user_id = Column(String, primary_key=True)
+    character_id = Column(String, primary_key=True)
+    request_id = Column(String, primary_key=True)
+    fingerprint = Column(String, nullable=False)
+    expires = Column(Integer, nullable=False, index=True)
+    result_json = Column(Text, nullable=False)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -681,6 +704,8 @@ def init_sql_db(db_folder: str = None, db_file: str = None) -> sessionmaker:
     Base.metadata.create_all(
         bind=engine,
         tables=[
+            InteractionPreference.__table__,
+            PreferenceReceipt.__table__,
             AgreementVersion.__table__,
             AgreementSignature.__table__,
             RegistrationRequest.__table__,

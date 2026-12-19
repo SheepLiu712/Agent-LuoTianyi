@@ -75,7 +75,7 @@ class ProactiveSpeechHandler:
         if request.cancellation.is_cancelled:
             return FirstLoginHandler._report(request, plans, status=d.HandlingRequestStatus.CANCELLED)
         snapshot = plans.context.conversation.read()
-        user = plans.context.user.read()
+        user = await plans.context.user.current()
         memory_hits = []
         if self._skills.memory is not None:
             candidates = await self._skills.memory.search(invocation, facts[0] if facts else topic, request.interaction)

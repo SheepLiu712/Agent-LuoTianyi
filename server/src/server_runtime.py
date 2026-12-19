@@ -14,6 +14,7 @@ from src.application.host_context import ServerHostContext
 from src.application.user import UserResetFence, UserResetService
 from src.application.user.agreement_service import AgreementService, prepare_agreements, publish_agreements
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
+from src.application.user.preferences import PreferencesService
 from src.application.user.registration_service import RegistrationService
 from src.domain.stage import StageState
 from src.infrastructure.config.memory_cutover import require_chat_memory
@@ -26,6 +27,7 @@ from src.infrastructure.observability import CallMetrics, ObservabilityService, 
 from src.infrastructure.observability.population import PopulationSampler
 from src.infrastructure.persistence.database import DatabaseManager, set_default_database_manager
 from src.infrastructure.persistence.database.sql_database import User
+from src.infrastructure.persistence.preferences import PreferenceStore
 from src.infrastructure.persistence.transfer_projections import TransferProjections
 from src.infrastructure.persistence.user_data_transfer import UserDataRepository
 from src.stage import StageManager, WorldStage
@@ -69,6 +71,7 @@ class ServerRuntime:
     user_reset_fence: UserResetFence | None = None
     realtime_speech_factory: QwenOmniSessionFactory | None = None
     user_reset_service: UserResetService | None = None
+    preferences: PreferencesService | None = None
     user_data_transfer_service: UserDataTransferService | None = None
     _call_transport_requested: bool = field(default=False, repr=False)
     _host_context: ServerHostContext = field(default_factory=ServerHostContext, repr=False)
@@ -263,9 +266,17 @@ class ServerRuntime:
                 call_sessions=database_manager.call_sessions,
                 call_maintenance_batches=database_manager.call_maintenance_batches,
             )
+            reviewer = agent_runtime.build_preference_reviewer(config.get("preference_model", "qwen3.8-flash"))
+            if reviewer:
+                runtime.preferences = PreferencesService(
+                    PreferenceStore(database_manager.open_sql_session),
+                    reviewer,
+                    runtime.stage_manager.refresh_preferences,
+                )
             transfer_repository = UserDataRepository(database_manager.open_sql_session)
             runtime.user_data_transfer_service = UserDataTransferService(
                 repository=transfer_repository,
+                preferences=runtime.preferences,
                 projections=TransferProjections(
                     media_store,
                     runtime.media_resolver,
@@ -288,6 +299,7 @@ class ServerRuntime:
             await runtime.stage_manager.initialize()
             await runtime.user_data_transfer_service.start()
             runtime._start_background_services()
+
             runtime.user_interface.generate_rsa_keys()
 
             agreement_session = database_manager.open_sql_session()
@@ -295,6 +307,7 @@ class ServerRuntime:
                 publish_agreements(agreement_session, agreement_service)
             finally:
                 agreement_session.close()
+            runtime._start_preference_migration()
             return runtime
         except BaseException:
             logger.error("ServerRuntime initialization failed, starting rollback...")
@@ -339,10 +352,16 @@ class ServerRuntime:
         self.world.wire_dependencies(server_runtime=self)
         self.ensure_dependencies()
 
+    def _start_preference_migration(self):
+        """初始化全部成功后才允许迁移旧偏好。"""
+        if self.preferences:
+            self.preferences.start()
+
     def _start_background_services(self) -> None:
         """启动所有后台服务。"""
         self.ensure_dependencies()
         self.world.start_background_services()
+
         self.population_sampler = PopulationSampler(self.stage_manager, self.observability)
         self.population_sampler.start()
 
@@ -477,6 +496,7 @@ class ServerRuntime:
                 return
             errors: list[str] = []
             shutdown_steps = (
+                ("preference migration", self.preferences.close if self.preferences else None),
                 (
                     "transfer cleanup",
                     self.user_data_transfer_service.close if self.user_data_transfer_service else None,

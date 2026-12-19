@@ -53,6 +53,7 @@ from src.agent.handlers.stimulus.world_activity import (
     WorldActivityHandler,
 )
 from src.agent.memory.contracts import MemoryBudget
+from src.agent.preference_review import Reviewer
 from src.agent.processing.omni_background import CallSessionPrompt
 from src.agent.processing.reply_dispatch import ReplyDelivery
 from src.agent.skills import SharedSkills
@@ -62,8 +63,10 @@ from src.agent.skills.resources import SkillResources
 from src.agent_runtime.character_registry import CharacterRegistry
 from src.agent_runtime.chat_memory import _reply_counter, build_chat_memory
 from src.domain.agent import ActionKind, StimulusKind
+from src.domain.preferences import CHARACTER
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver
+from src.infrastructure.models.preference_model import PreferenceModel
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
 from src.infrastructure.persistence.due_events import EventStoreDueEventProvider
 from src.utils.asyncio_helpers import (
@@ -92,6 +95,14 @@ class AgentRuntime:
             for character_id in self.character_ids:
                 await self._chat_memory.recover_pending_memory_writes(character_id)
                 await self.skills.memory_write.recover_dynamic_writes(character_id)
+
+    def build_preference_reviewer(self, model_name: str) -> Reviewer | None:
+        """用角色已校验的人格和服务端模型构造独立于聊天的偏好审核能力。"""
+        narrative = self.skills.reply.narratives().get(CHARACTER)
+        if narrative is None:
+            return None
+        model = PreferenceModel(self.llm_service.llm_interfaces.get(model_name))
+        return Reviewer(model, narrative.persona + "\n" + narrative.speaking_style)
 
     @property
     def call_tts_character_ids(self) -> tuple[str, ...]:

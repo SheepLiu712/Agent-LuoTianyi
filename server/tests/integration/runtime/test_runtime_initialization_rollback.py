@@ -71,6 +71,9 @@ class FakeAgentRuntime:
         self.call_tts_character_ids = ()
         self.call_summary_character_ids = ()
 
+    def build_preference_reviewer(self, model_name):
+        return object()
+
     async def recover_pending_memory_writes(self):
         pass
 

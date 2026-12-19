@@ -8,6 +8,7 @@ from datetime import date
 from typing import TYPE_CHECKING, List, Optional
 
 from src.agent.memory.contracts import MemoryAccess
+from src.domain.preferences import GUIDANCE
 from src.utils.asyncio_helpers import run_sync_owned
 from src.utils.logger import get_logger
 
@@ -191,7 +192,7 @@ class DiaryMaterials:
             return "你"
         prefs = self.database_manager.conversation_service.get_user_preferences(user_id)
         if prefs and isinstance(prefs, dict):
-            return prefs.get("nickname", prefs.get("name", "你"))
+            return prefs.get("address", "你")
         return "你"
 
     async def _get_user_description(self, character_id: str, user_id: str) -> str:
@@ -212,5 +213,7 @@ class DiaryMaterials:
             return ""
         prefs = self.database_manager.conversation_service.get_user_preferences(user_id)
         if prefs and isinstance(prefs, dict):
-            return json.dumps(prefs, ensure_ascii=False)
-        return ""
+            return GUIDANCE + json.dumps(
+                {k: prefs[k] for k in ("address", "expression", "wish", "agreement") if k in prefs}, ensure_ascii=False
+            )
+        return GUIDANCE

@@ -1,219 +1,170 @@
-"""
-用户偏好设置对话框 - 让用户可以自定义重要日期和相处模式
-"""
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
-                               QWidget, QLabel, QLineEdit, QPushButton, QComboBox,
-                               QCheckBox, QListWidget, QListWidgetItem, QTextEdit,
-                               QTimeEdit, QSpinBox, QMessageBox, QDateEdit, QFrame)
-from PySide6.QtCore import Qt, QTime, QDate
-from PySide6.QtGui import QFont
-from typing import TYPE_CHECKING
-from ..utils.logger import get_logger
-from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE
+"""只在偏好页展示本次天依回应。后台请求不阻塞窗口。"""
 
-if TYPE_CHECKING:
-    from ..network.network_client import NetworkClient
+from concurrent.futures import ThreadPoolExecutor
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+
+from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE
+
+LABELS = {
+    "address": "称呼 · 天依怎么叫你",
+    "expression": "表达习惯",
+    "wish": "与天依的关系 · 相处愿望",
+    "proposal": "提出新的正式约定",
+}
+
 
 class PreferencesDialog(QDialog):
-    """偏好设置对话框 - 从工具栏打开，从服务器加载/保存。"""
-
-    def __init__(self, network_client: "NetworkClient", parent=None):
+    def __init__(self, network_client, parent=None):
         super().__init__(parent)
-        self.logger = get_logger(self.__class__.__name__)
-        self.network_client = network_client
-        self.setWindowTitle("设置与天依的相处模式")
-        self.setMinimumSize(500, 480)
-        self.setModal(True)
+        self.network = network_client
+        self.setWindowTitle("与天依相处")
+        self.setMinimumWidth(520)
         self.setStyleSheet(DIALOG_STYLE)
-
-        self._preferences = {}
-        self._preferences_loaded = False
-        self.init_ui()
-        self.load_preferences()
-
-    def init_ui(self):
-        """初始化UI"""
-        layout = QVBoxLayout()
-        layout.setSpacing(8)
-        layout.setContentsMargins(24, 20, 24, 20)
-
-        title = QLabel("和天依的相处模式")
-        title.setStyleSheet(TITLE_STYLE)
-        title.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(title)
-
-        desc = QLabel("你可以在这里告诉天依你们之间的关系和相处方式，"
-                       "这样天依会更好地了解你！")
-        desc.setWordWrap(True)
-        desc.setStyleSheet("font-size: 13px; color: #526470;")
-        layout.addWidget(desc)
-
-        # 关系类型
-        rel_label = QLabel("你希望天依是你的：")
-        rel_label.setStyleSheet("font-size: 14px; font-weight: 500;")
-        layout.addWidget(rel_label)
-
-        self.relationship_combo = QComboBox()
-        self.relationship_combo.addItems(["朋友", "知己", "偶像", "搭档", "家人"])
-        self.relationship_combo.setEditable(True)
-        self.relationship_combo.setStyleSheet("font-size: 14px;")
-        layout.addWidget(self.relationship_combo)
-
-        # 表达风格
-        style_label = QLabel("你希望天依的表达风格偏向：")
-        style_label.setStyleSheet("font-size: 14px; font-weight: 500; margin-top: 8px;")
-        layout.addWidget(style_label)
-
-        self.style_combo = QComboBox()
-        self.style_combo.addItems(["活泼可爱", "温柔可人", "文静恬淡", ])
-        self.style_combo.setEditable(True)
-        self.style_combo.setStyleSheet("font-size: 14px;")
-        layout.addWidget(self.style_combo)
-
-        # 性格特点
-        trait_label = QLabel("你希望天依的性格特点（用逗号分隔，可选）：")
-        trait_label.setStyleSheet("font-size: 14px; font-weight: 500; margin-top: 8px;")
-        layout.addWidget(trait_label)
-
-        self.personality_input = QLineEdit()
-        self.personality_input.setPlaceholderText("例如：温柔、耐心、善解人意")
-        self.personality_input.setStyleSheet("font-size: 14px;")
-        layout.addWidget(self.personality_input)
-
-        # 自定义上下文
-        ctx_label = QLabel("其他你想让天依知道的（可选）：")
-        ctx_label.setStyleSheet("font-size: 14px; font-weight: 500; margin-top: 8px;")
-        layout.addWidget(ctx_label)
-
-        self.custom_context_input = QTextEdit()
-        self.custom_context_input.setMinimumHeight(64)
-        self.custom_context_input.setMaximumHeight(80)
-        self.custom_context_input.setPlaceholderText("在这里添加任何你想让天依知道的关于你们关系的信息...")
-        self.custom_context_input.setStyleSheet("font-size: 14px;")
-        layout.addWidget(self.custom_context_input)
-
-        layout.addStretch()
-
-        # 加载状态提示：加载失败时禁用保存，避免用默认表单覆盖服务端已有偏好
-        self.load_status_label = QLabel("")
-        self.load_status_label.setWordWrap(True)
-        self.load_status_label.setStyleSheet("font-size: 13px; color: #C0392B;")
-        self.load_status_label.setVisible(False)
-        layout.addWidget(self.load_status_label)
-
-        # 按钮区域
-        btn_layout = QHBoxLayout()
-        btn_layout.setSpacing(12)
-
-        btn_layout.addStretch()
-
-        self.retry_btn = QPushButton("重新加载")
-        self.retry_btn.setVisible(False)
-        self.retry_btn.clicked.connect(self.load_preferences)
-        btn_layout.addWidget(self.retry_btn)
-
-        self.save_btn = QPushButton("保存设置")
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.finished.connect(lambda _: self.pool.shutdown(wait=False))
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._poll)
+        self.revision = None
+        self.effective = {}
+        self.rejected = {}
+        self.inputs = {}
+        self.status = {}
+        self.clear_buttons = {}
+        self.retry_fields = {}
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("留空不会清除设置。通话中的修改从下次通话生效。"))
+        for key, label in LABELS.items():
+            layout.addWidget(QLabel(label))
+            row = QHBoxLayout()
+            field = QLineEdit()
+            field.setMaxLength(500)
+            field.textChanged.connect(self._can_save)
+            self.inputs[key] = field
+            row.addWidget(field)
+            clear = QPushButton("解除约定" if key == "proposal" else "清除")
+            clear.clicked.connect(lambda _, k=key: self._start(target=k))
+            self.clear_buttons[key] = clear
+            row.addWidget(clear)
+            retry = QPushButton("重新提出")
+            retry.clicked.connect(lambda _, k=key: self._start(changes={k: self.inputs[k].text()}))
+            self.retry_fields[key] = retry
+            row.addWidget(retry)
+            layout.addLayout(row)
+            self.status[key] = self._label()
+            layout.addWidget(self.status[key])
+        row = QHBoxLayout()
+        self.avatar = QLabel()
+        self.avatar.setPixmap(QPixmap("res/gui/tianyi_icon.png").scaledToWidth(42, Qt.SmoothTransformation))
+        row.addWidget(self.avatar)
+        self.bubble = self._label()
+        self.bubble.setStyleSheet("background:#e6f5ff;color:#173856;padding:12px;border-radius:12px")
+        row.addWidget(self.bubble, 1)
+        layout.addLayout(row)
+        self.system = self._label()
+        layout.addWidget(self.system)
+        self.retry_btn = QPushButton("重新读取并保留草稿")
+        self.retry_btn.clicked.connect(lambda: self._start())
+        layout.addWidget(self.retry_btn)
+        self.save_btn = QPushButton("提交本次修改")
         self.save_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        self.save_btn.clicked.connect(self.on_save)
-        self.save_btn.setEnabled(False)  # 加载成功前禁止保存，防止默认值覆盖服务端偏好
-        btn_layout.addWidget(self.save_btn)
+        self.save_btn.clicked.connect(lambda: self._start(changes=self.changes()))
+        layout.addWidget(self.save_btn)
+        self._start()
 
-        layout.addLayout(btn_layout)
-        self.setLayout(layout)
+    @staticmethod
+    def _label():
+        label = QLabel()
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(True)
+        return label
 
-    def _mark_load_failed(self, reason: str):
-        """加载失败：显式提示并提供重试，同时禁用保存以免覆盖服务端已有偏好。"""
-        self._preferences_loaded = False
-        self.save_btn.setEnabled(False)
-        self.retry_btn.setVisible(True)
-        self.load_status_label.setText(
-            f"无法从服务器加载偏好设置（{reason}）。为避免覆盖服务器上已保存的设置，保存已暂时禁用。"
-        )
-        self.load_status_label.setVisible(True)
+    @staticmethod
+    def _target(key):
+        return "agreement" if key == "proposal" else key
 
-    def _mark_load_succeeded(self):
-        self._preferences_loaded = True
-        self.save_btn.setEnabled(True)
-        self.retry_btn.setVisible(False)
-        self.load_status_label.setVisible(False)
-
-    def load_preferences(self):
-        """从服务器加载偏好设置并填充 UI；失败时禁用保存并提示重试。"""
-        try:
-            data = self.network_client.get_preferences()
-        except Exception as e:
-            self.logger.warning(f"从服务器加载偏好设置失败: {e}")
-            self._mark_load_failed(str(e) or type(e).__name__)
-            return
-
-        if not isinstance(data, dict):
-            self.logger.warning("从服务器加载偏好设置失败: 未返回数据")
-            self._mark_load_failed("服务器未返回数据")
-            return
-
-        prefs = data
-        try:
-            rel = prefs.get("relationship", "")
-            if rel:
-                idx = self.relationship_combo.findText(rel, Qt.MatchFlag.MatchFixedString)
-                if idx >= 0:
-                    self.relationship_combo.setCurrentIndex(idx)
-                else:
-                    self.relationship_combo.setEditText(rel)
-
-            style = prefs.get("speaking_style", "")
-            if style:
-                idx = self.style_combo.findText(style, Qt.MatchFlag.MatchFixedString)
-                if idx >= 0:
-                    self.style_combo.setCurrentIndex(idx)
-                else:
-                    self.style_combo.setEditText(style)
-
-            personality_text = prefs.get("#sym:personality_text", "")
-            if personality_text:
-                self.personality_input.setText(personality_text)
-
-            ctx = prefs.get("custom_context", "")
-            if ctx:
-                self.custom_context_input.setPlainText(ctx)
-
-            self.logger.info("偏好设置已从服务器加载")
-            self._mark_load_succeeded()
-        except Exception as e:
-            self.logger.warning(f"填充偏好设置表单失败: {e}")
-            self._mark_load_failed(f"解析失败: {type(e).__name__}")
-
-    def get_preferences(self) -> dict:
-        return self._preferences
-
-    def on_save(self):
-        if not self._preferences_loaded:
-            QMessageBox.critical(
-                self,
-                "无法保存",
-                "偏好设置尚未成功加载，已阻止保存以避免覆盖服务器上的现有设置。请先点击“重新加载”。",
-            )
-            return
-
-        relationship = self.relationship_combo.currentText().strip()
-        speaking_style = self.style_combo.currentText().strip()
-        personality_text = self.personality_input.text().strip()
-        custom_context = self.custom_context_input.toPlainText().strip()
-
-        self._preferences = {
-            "relationship": relationship if relationship and relationship != "朋友" else "",
-            "speaking_style": speaking_style if speaking_style and speaking_style != "活泼可爱" else "",
-            "#sym:personality_text": personality_text,
-            "custom_context": custom_context,
+    def changes(self):
+        return {
+            k: v.text()
+            for k, v in self.inputs.items()
+            if v.text().strip() and v.text() not in (self.effective.get(self._target(k)), self.rejected.get(k))
         }
 
+    def _can_save(self):
+        if not hasattr(self, "save_btn"):
+            return
+        enabled = bool(self.revision) and not self.timer.isActive()
+        self.save_btn.setEnabled(enabled and bool(self.changes()))
+        for key, field in self.inputs.items():
+            field.setEnabled(enabled)
+            self.retry_fields[key].setVisible(enabled and self.rejected.get(key) == field.text())
+            self.clear_buttons[key].setEnabled(enabled and bool(self.effective.get(self._target(key))))
+
+    def _start(self, *, target=None, changes=None):
+        if self.timer.isActive():
+            return
+        self.system.setText("请稍候…")
+        self.retry_btn.hide()
+        self.avatar.hide()
+        self.bubble.hide()
+        self.clearing = target
+        self.timer.start(35)
+        self._can_save()
+        if target or changes:
+            data = {"target": self._target(target)} if target else {"changes": changes}
+            self.future = self.pool.submit(self.network.overwrite_preferences, dict(data, base_revision=self.revision))
+        else:
+            self.future = self.pool.submit(self.network.get_preferences)
+
+    def _poll(self):
+        if not self.future.done():
+            return
+        self.timer.stop()
         try:
-            resp = self.network_client.overwrite_preferences(self._preferences)
-            if resp.get("status") == "success":
-                QMessageBox.information(self, "成功", "偏好设置已保存")
-                self.accept()
-            else:
-                QMessageBox.critical(self, "保存失败", resp.get("message", "未知错误"))
-        except Exception as e:
-            self.logger.error(f"保存偏好设置失败: {e}")
-            QMessageBox.critical(self, "保存失败", f"无法保存偏好设置: {e}")
+            result = self.future.result()
+            if not result or result.get("code") in ("CONFLICT", "UNAVAILABLE", "PROCESSING"):
+                self.revision = None
+                self.retry_btn.show()
+            self._render(result or {"message": "读取失败"})
+        except Exception:
+            self.revision = None
+            self.retry_btn.show()
+            self.system.setText("系统 · 无法确认结果，请重新读取并核对草稿。")
+        self._can_save()
+
+    def _render(self, result):
+        if result.get("source") == "tianyi":
+            self.avatar.show()
+            self.bubble.setText(result["message"])
+            self.bubble.show()
+            self.system.setText("天依已退出原约定" if result["agreement_change"] == "exited" else "")
+        else:
+            self.system.setText(
+                ("系统 · " + result["message"] + " " + result.get("trace_id", "")) if result.get("message") else ""
+            )
+        previous = self.effective
+        if "effective" in result:
+            self.effective = result["effective"]
+            self.revision = result["revision"]
+        for key, field in self.inputs.items():
+            decision = result.get("decisions", {}).get(key)
+            target = self._target(key)
+            value = self.effective.get(target)
+            if decision == "rejected":
+                self.rejected[key] = field.text()
+            elif decision == "accepted" or (
+                key != "proposal" and key == self.clearing and result.get("code") == "CLEARED"
+            ):
+                self.rejected.pop(key, None)
+                field.setText("" if key == "proposal" else value or "")
+            elif key != "proposal" and field.text() == (previous.get(key) or ""):
+                field.setText(value or "")
+            prefix = "未通过审核 · " if key in result.get("fields", []) else ""
+            if decision == "accepted":
+                prefix = "已接受 · "
+            if self.rejected.get(key) == field.text():
+                prefix = "未接受 · "
+            label = "当前正式约定" if key == "proposal" else "生效值"
+            default = {"address": "你", "proposal": "未约定"}.get(key, "默认")
+            self.status[key].setText(f"{prefix}{label}　{value or default}")

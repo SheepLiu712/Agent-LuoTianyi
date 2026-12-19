@@ -203,8 +203,8 @@
     },
     {
       "path": "res/agent/prompts/realtime_call_prompt.json",
-      "size": 2726,
-      "sha256": "5080ce2a12a7991bb710a7ae7e223cbc7505d55eac45c05a4e180ce27c95fdc5"
+      "size": 2509,
+      "sha256": "b8995d736f7a764d77937504b880d8b4cd77c039ab4c7137962063c57774e555"
     },
     {
       "path": "res/agent/prompts/reply_glm_v471.json",

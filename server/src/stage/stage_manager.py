@@ -552,18 +552,12 @@ class StageManager:
             return True
         return False
 
-    async def propose_relationship(self, user_id: str, relationship: str) -> int:
-        """将已保存的关系提议投递给用户当前及离线保留中的全部 Stage。"""
+    async def refresh_preferences(self, user_id: str, character_id: str) -> None:
+        """只刷新目标交互，在管理锁外读取已提交版本。"""
         async with self._lock:
-            stages = tuple(
-                stage
-                for (owner_id, _), stage in self._stages.items()
-                if owner_id == user_id
-                and stage.lifecycle_state not in (StageLifecycleState.TERMINATING, StageLifecycleState.TERMINATED)
-            )
-            for stage in stages:
-                await stage.propose_relationship(relationship)
-            return len(stages)
+            stage = self._stages.get((user_id, character_id))
+        if stage and stage.lifecycle_state not in (StageLifecycleState.TERMINATING, StageLifecycleState.TERMINATED):
+            await stage.context.user.refresh_preferences()
 
     async def try_to_get_stage(
         self,

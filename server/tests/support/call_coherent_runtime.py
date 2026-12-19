@@ -41,6 +41,7 @@ class DeterministicLLMModule:
 class DeterministicLLMService:
     def __init__(self, config=None, **_kwargs) -> None:
         self.config = {} if config is None else config
+        self.llm_interfaces = {}  # 通话回环不提供外部偏好审核模型。
         self.modules: dict[str, DeterministicLLMModule] = {}
         self.rerank_interfaces = {name: OfflineMemoryReranker() for name in self.config.get("available_rerankers", {})}
 

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -216,7 +217,7 @@ async def test_due_reminder_generates_then_persists_and_emits_formal_reply():
             user_id="user",
         ),
         conversation=conversation,
-        user=SimpleNamespace(read=lambda: SimpleNamespace()),
+        user=SimpleNamespace(read=lambda: SimpleNamespace(), current=AsyncMock(side_effect=lambda: SimpleNamespace())),
     )
 
     # When: Agent handles the reminder through its public handle entrypoint.
@@ -273,7 +274,7 @@ async def test_due_reminder_with_no_deliverable_generation_does_not_persist_prom
     context = SimpleNamespace(
         identity=SimpleNamespace(interaction_id="interaction", character_id="luotianyi", user_id="user"),
         conversation=conversation,
-        user=SimpleNamespace(read=lambda: SimpleNamespace()),
+        user=SimpleNamespace(read=lambda: SimpleNamespace(), current=AsyncMock(side_effect=lambda: SimpleNamespace())),
     )
 
     report = await agent.handle_stimulus(proactive_request(), sink, context=context)
@@ -317,7 +318,7 @@ async def test_cancelled_due_reminder_does_not_persist_or_emit_late_generation()
     context = SimpleNamespace(
         identity=SimpleNamespace(interaction_id="interaction", character_id="luotianyi", user_id="user"),
         conversation=conversation,
-        user=SimpleNamespace(read=lambda: SimpleNamespace()),
+        user=SimpleNamespace(read=lambda: SimpleNamespace(), current=AsyncMock(side_effect=lambda: SimpleNamespace())),
     )
 
     report = await agent.handle_stimulus(request, sink, context=context)

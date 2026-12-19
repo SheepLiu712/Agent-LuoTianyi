@@ -1,9 +1,7 @@
-import { actionButtonStyles, actionButtonDisabled } from '../../shared/ui/actionButtonStyles';
-import { SettingsHeader } from '../../shared/ui/SettingsHeader';
-import React, { useEffect, useState } from 'react';
+import { SettingsHeader } from "../../shared/ui/SettingsHeader";
+import React, { useEffect, useState } from "react";
 import {
-  ActivityIndicator,
-  Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -12,12 +10,18 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { AccountSession } from '../account/credentials';
-import { addDebugTrace } from '../../utils/debug_trace';
-import { getPreferences, overwritePreferences, UserPreferences } from './getPreferences';
-import { AppTheme, THEMES } from '../../shared/ui/theme';
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { AccountSession } from "../account/credentials";
+
+import {
+  preferenceRequest,
+  Key,
+  Draft,
+  Target,
+  Result,
+} from "./getPreferences";
+import { AppTheme, THEMES } from "../../shared/ui/theme";
 
 interface PreferencesScreenProps {
   session: AccountSession;
@@ -25,312 +29,226 @@ interface PreferencesScreenProps {
   theme?: AppTheme;
 }
 
-const RELATIONSHIP_OPTIONS = ['朋友', '知己', '偶像', '搭档', '家人'];
-const STYLE_OPTIONS = ['活泼可爱', '温柔可人', '文静恬淡'];
+const labels = {
+  address: "称呼 · 天依怎么叫你",
+  expression: "表达习惯",
+  wish: "相处愿望",
+  proposal: "提出新的正式约定",
+};
+const examples = {
+  address: "小林",
+  expression: "难过时先听我说",
+  wish: "像朋友一样聊",
+  proposal: "你愿意教我学音乐吗？",
+};
+const keys = Object.keys(labels) as Key[];
 
-function pickPersonalityText(prefs: UserPreferences) {
-  if (typeof prefs['#sym:personality_text'] === 'string') {
-    return prefs['#sym:personality_text'];
-  }
-  if (Array.isArray(prefs.personality_traits)) {
-    return prefs.personality_traits.join('、');
-  }
-  return '';
-}
-
-export default function PreferencesScreen({ session, onClose, theme = THEMES.light }: PreferencesScreenProps) {
+export default function PreferencesScreen({
+  session,
+  onClose,
+  theme = THEMES.light,
+}: PreferencesScreenProps) {
   const insets = useSafeAreaInsets();
-  const primary = actionButtonStyles(theme);
-  const secondary = actionButtonStyles(theme, 'secondary');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  const [relationship, setRelationship] = useState('');
-  const [speakingStyle, setSpeakingStyle] = useState('');
-  const [personalityText, setPersonalityText] = useState('');
-  const [customContext, setCustomContext] = useState('');
-
+  const [saved, setSaved] = useState<Result>({});
+  const [draft, setDraft] = useState<Draft>({});
+  const [rejected, setRejected] = useState<Draft>({});
+  const [feedback, setFeedback] = useState<Result>({});
+  const [busy, setBusy] = useState(true);
+  const [stale, setStale] = useState(false);
   useEffect(() => {
-    const fetchPrefs = async () => {
-      if (!session.username || !session.token) {
-        setLoading(false);
-        return;
-      }
-
-      setLoading(true);
-      try {
-        const prefs = await getPreferences(session.username, session.token);
-        if (!prefs) {
-          return;
-        }
-
-        setRelationship(prefs.relationship || '');
-        setSpeakingStyle(prefs.speaking_style || '');
-        setPersonalityText(pickPersonalityText(prefs));
-        setCustomContext(prefs.custom_context || '');
-      } catch (e) {
-        addDebugTrace('preferences', 'fetch error on screen', { error: String(e) });
-      } finally {
-        setLoading(false);
-      }
+    let active = true;
+    preferenceRequest(session)
+      .then((r) => {
+        if (active) setSaved(r);
+      })
+      .catch(() => {
+        if (active) setFeedback({ message: "读取失败，请重新读取" });
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => {
+      active = false;
     };
-
-    fetchPrefs();
   }, [session]);
-
-  const handleSave = async () => {
-    if (!session.username || !session.token) {
-      Alert.alert('错误', '用户未登录，无法保存偏好设置');
-      return;
-    }
-
-    const finalRelationship = relationship.trim();
-    const finalSpeakingStyle = speakingStyle.trim();
-
-    const preferences: UserPreferences = {
-      relationship: finalRelationship,
-      speaking_style: finalSpeakingStyle,
-      '#sym:personality_text': personalityText.trim(),
-      custom_context: customContext.trim(),
-    };
-
-    setSaving(true);
+  const effective = saved.effective;
+  const changes: Draft = {};
+  for (const k of keys) {
+    const value = draft[k];
+    if (
+      value?.trim() &&
+      value !== rejected[k] &&
+      value !== effective?.[k === "proposal" ? "agreement" : k]
+    )
+      changes[k] = value;
+  }
+  async function send(edit?: Draft | Target) {
+    if (busy) return;
+    setBusy(true);
+    setFeedback({});
     try {
-      addDebugTrace('preferences', 'saving preferences', preferences);
-      const ok = await overwritePreferences(session.username, session.token, preferences);
-      if (ok) {
-        Alert.alert('成功', '偏好设置已保存');
-        onClose();
-      } else {
-        Alert.alert('保存失败', '请检查网络连接后重试');
+      const r = await preferenceRequest(session, saved.revision, edit);
+      setFeedback(r);
+      setStale(["CONFLICT", "UNAVAILABLE"].includes(r.code ?? ""));
+      if (!r.effective) return;
+      setSaved(r);
+      const next = { ...draft },
+        blocked = { ...rejected };
+      for (const k of keys) {
+        if (r.decisions?.[k] === "rejected") blocked[k] = draft[k];
+        if (
+          r.decisions?.[k] === "accepted" ||
+          edit === k
+        ) {
+          delete next[k];
+          delete blocked[k];
+        }
       }
-    } catch (e: any) {
-      Alert.alert('保存失败', e?.message || '网络错误');
+      setDraft(next);
+      setRejected(blocked);
+    } catch {
+      setFeedback({ message: "暂时无法确认结果，请重新读取并核对草稿。" });
+      setStale(true);
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
-  };
-
-  if (loading) {
+  }
+  const disabled = busy || !effective || stale;
+  function button(title: string, onPress: () => void, off = disabled) {
     return (
-      <View style={[styles.overlayRoot, styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
-        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.accent} />
-          <Text style={[styles.loadingText, { color: theme.textMuted }]}>正在加载偏好设置...</Text>
-        </View>
-      </View>
+      <TouchableOpacity
+        disabled={off}
+        onPress={onPress}
+        style={{ paddingVertical: 10, opacity: off ? 0.45 : 1 }}
+      >
+        <Text style={{ color: theme.accent, fontWeight: "600" }}>{title}</Text>
+      </TouchableOpacity>
     );
   }
-
   return (
-    <KeyboardAvoidingView style={[styles.overlayRoot, { backgroundColor: theme.root }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: theme.root }]}>
-        <SettingsHeader title="偏好设置" theme={theme} onBack={onClose} />
-
-        <ScrollView style={styles.scrollArea} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.description, { color: theme.textMuted }]}>告诉天依你们之间的关系和相处方式，她会更好地理解你。</Text>
-
-          <Text style={[styles.label, { color: theme.text }]}>你希望天依是你的：</Text>
-          <TextInput
-            style={[styles.input, { backgroundColor: theme.inputBackground, borderColor: theme.border, color: theme.inputText }]}
-            placeholder="例如：朋友"
-            placeholderTextColor={theme.placeholder}
-            value={relationship}
-            onChangeText={setRelationship}
-          />
-          <View style={styles.optionRow}>
-            {RELATIONSHIP_OPTIONS.map((opt) => (
-              <TouchableOpacity
-                key={opt}
-                style={[
-                  styles.chip,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                  relationship === opt && { backgroundColor: theme.accent, borderColor: theme.accent },
-                ]}
-                onPress={() => setRelationship(opt)}
-                activeOpacity={0.75}
-              >
-                <Text style={[styles.chipText, { color: theme.textSoft }, relationship === opt && { color: theme.name === 'dark' ? '#0F1419' : '#ffffff', fontWeight: '700' }]}>{opt}</Text>
-              </TouchableOpacity>
-            ))}
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          zIndex: 120,
+          backgroundColor: theme.root,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <SettingsHeader title="与天依相处" theme={theme} onBack={onClose} />
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 20, gap: 14 }}
+      >
+        <Text style={{ color: theme.textMuted }}>
+          通话中的修改从下次通话生效。留空不会清除设置。
+        </Text>
+        {keys.map((k) => {
+          const target = k === "proposal" ? "agreement" : k;
+          const value = effective?.[target];
+          const refused = rejected[k] !== undefined && draft[k] === rejected[k];
+          return (
+            <View key={k} style={{ gap: 6 }}>
+              {k === "wish" && (
+                <Text style={{ fontSize: 18, color: theme.text }}>
+                  与天依的关系
+                </Text>
+              )}
+              <Text style={{ color: theme.text, fontWeight: "600" }}>
+                {labels[k]}
+              </Text>
+              <TextInput
+                maxLength={500}
+                editable={!disabled}
+                placeholder={"例如 " + examples[k]}
+                placeholderTextColor={theme.textMuted}
+                value={draft[k] ?? (k === "proposal" ? "" : (value ?? ""))}
+                onChangeText={(v) => setDraft((prev) => ({ ...prev, [k]: v }))}
+                style={{
+                  borderWidth: 1,
+                  borderRadius: 12,
+                  borderColor: theme.border,
+                  padding: 12,
+                  color: theme.text,
+                  backgroundColor: theme.inputBackground,
+                }}
+              />
+              <Text style={{ color: theme.textMuted }}>
+                {feedback.fields?.includes(k)
+                  ? "未通过审核 · "
+                  : refused
+                    ? "未接受 · "
+                    : feedback.decisions?.[k] === "accepted"
+                      ? "已接受 · "
+                      : ""}
+                {k === "proposal" ? "当前正式约定" : "生效值"}　
+                {value ||
+                  (k === "address"
+                    ? "你"
+                    : k === "proposal"
+                      ? "未约定"
+                      : "默认")}
+              </Text>
+              {value &&
+                button(k === "proposal" ? "解除约定" : "清除", () =>
+                  send(target),
+                )}
+              {refused &&
+                button("重新提出这一项", () => send({ [k]: draft[k] }))}
+            </View>
+          );
+        })}
+        {feedback.source === "tianyi" ? (
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <Image
+              source={require("../../assets/images/tianyi_icon.png")}
+              style={{ width: 40, height: 40, borderRadius: 20 }}
+            />
+            <Text
+              style={{
+                flex: 1,
+                color: theme.text,
+                backgroundColor: theme.inputBackground,
+                borderRadius: 14,
+                padding: 12,
+              }}
+            >
+              {feedback.message}
+            </Text>
           </View>
-
-          <Text style={[styles.label, { color: theme.text }]}>你希望天依的表达风格偏向：</Text>
-          <TextInput
-            style={[styles.input, { backgroundColor: theme.inputBackground, borderColor: theme.border, color: theme.inputText }]}
-            placeholder="例如：活泼可爱"
-            placeholderTextColor={theme.placeholder}
-            value={speakingStyle}
-            onChangeText={setSpeakingStyle}
-          />
-          <View style={styles.optionRow}>
-            {STYLE_OPTIONS.map((opt) => (
-              <TouchableOpacity
-                key={opt}
-                style={[
-                  styles.chip,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                  speakingStyle === opt && { backgroundColor: theme.accent, borderColor: theme.accent },
-                ]}
-                onPress={() => setSpeakingStyle(opt)}
-                activeOpacity={0.75}
-              >
-                <Text style={[styles.chipText, { color: theme.textSoft }, speakingStyle === opt && { color: theme.name === 'dark' ? '#0F1419' : '#ffffff', fontWeight: '700' }]}>{opt}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <Text style={[styles.label, { color: theme.text }]}>你希望天依的性格特点（可选）：</Text>
-          <TextInput
-            style={[styles.input, { backgroundColor: theme.inputBackground, borderColor: theme.border, color: theme.inputText }]}
-            placeholder="例如：温柔、耐心、善解人意"
-            placeholderTextColor={theme.placeholder}
-            value={personalityText}
-            onChangeText={setPersonalityText}
-          />
-
-          <Text style={[styles.label, { color: theme.text }]}>其他你想让天依知道的（可选）：</Text>
-          <TextInput
-            style={[styles.input, styles.textArea, { backgroundColor: theme.inputBackground, borderColor: theme.border, color: theme.inputText }]}
-            placeholder="在这里添加任何你想让天依知道的关于你们关系的信息..."
-            placeholderTextColor={theme.placeholder}
-            value={customContext}
-            onChangeText={setCustomContext}
-            multiline
-            numberOfLines={4}
-          />
-
-          <View style={styles.buttonRow}>
-            <TouchableOpacity style={[secondary.container, styles.action]} onPress={onClose} activeOpacity={0.8}>
-              <Text style={secondary.text}>取消</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[primary.container, styles.action, saving && actionButtonDisabled]} onPress={handleSave} disabled={saving} activeOpacity={0.8}>
-              <Text style={primary.text}>{saving ? '保存中...' : '保存设置'}</Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </View>
+        ) : (
+          <Text style={{ color: theme.text }}>
+            {busy
+              ? "请稍候…"
+              : feedback.message &&
+                "系统 · " + feedback.message + " " + (feedback.trace_id ?? "")}
+          </Text>
+        )}
+        {feedback.agreement_change === "exited" && (
+          <Text style={{ color: theme.text }}>天依已退出原约定</Text>
+        )}
+        {(stale || !effective) &&
+          button("重新读取，保留草稿", () => send(), busy)}
+        <TouchableOpacity
+          disabled={disabled || !Object.keys(changes).length}
+          onPress={() => send(changes)}
+          style={{
+            backgroundColor: theme.accent,
+            borderRadius: 14,
+            padding: 14,
+            opacity: disabled || !Object.keys(changes).length ? 0.5 : 1,
+          }}
+        >
+          <Text
+            style={{ color: "#fff", fontWeight: "600", textAlign: "center" }}
+          >
+            提交本次修改
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
-
-const styles = StyleSheet.create({
-  overlayRoot: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 120,
-    backgroundColor: '#f5f7fa',
-  },
-  container: {
-    flex: 1,
-    backgroundColor: '#f5f7fa',
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 12,
-    color: '#65717f',
-    fontSize: 14,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: '#ffffff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#e3e8ee',
-  },
-  backButton: {
-    minWidth: 56,
-    paddingVertical: 6,
-    paddingRight: 8,
-  },
-  backButtonText: {
-    fontSize: 16,
-    color: '#1686b9',
-    fontWeight: '600',
-  },
-  headerTitle: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 17,
-    fontWeight: '700',
-    color: '#243447',
-  },
-  headerPlaceholder: {
-    width: 56,
-  },
-  scrollArea: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 40,
-  },
-  description: {
-    color: '#65717f',
-    fontSize: 13,
-    lineHeight: 20,
-    marginBottom: 16,
-  },
-  label: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#344252',
-    marginBottom: 10,
-    marginTop: 8,
-  },
-  optionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: -4,
-    marginBottom: 12,
-  },
-  chip: {
-    backgroundColor: '#ffffff',
-    borderRadius: 15,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: '#dfe6ee',
-  },
-  chipSelected: {
-    backgroundColor: '#66CCFF',
-    borderColor: '#66CCFF',
-  },
-  chipText: {
-    fontSize: 13,
-    color: '#4b5967',
-  },
-  chipTextSelected: {
-    color: '#ffffff',
-    fontWeight: '700',
-  },
-  input: {
-    backgroundColor: '#ffffff',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    fontSize: 15,
-    color: '#243447',
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: '#dfe6ee',
-  },
-  textArea: {
-    minHeight: 96,
-    textAlignVertical: 'top',
-  },
-  buttonRow: {
-    flexDirection: 'row',
-    marginTop: 14,
-    gap: 12,
-  },
-  action: { flex: 1 },
-});

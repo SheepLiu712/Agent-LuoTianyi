@@ -499,6 +499,8 @@ class HeadlessSession:
         response = self._network_client.overwrite_preferences(preferences)
         if not isinstance(response, dict):
             return {"ok": False, "error": "invalid preference response"}
+        if response.get("source") in ("system", "tianyi"):
+            return response
         if response.get("ok") is True or response.get("status") == "success":
             return {"ok": True}
         return {

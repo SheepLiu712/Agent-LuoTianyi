@@ -2,10 +2,7 @@
 
 [ext_resource type="Script" path="res://src/ui/preferences_page.gd" id="1_preferences"]
 [ext_resource type="Theme" path="res://theme/app_theme.tres" id="2_theme"]
-[ext_resource type="PackedScene" path="res://scenes/ui/components/unified_dropdown.tscn" id="3_dropdown"]
-[ext_resource type="PackedScene" path="res://scenes/ui/components/toast_overlay.tscn" id="4_toast"]
-[ext_resource type="PackedScene" path="res://scenes/ui/components/status_banner.tscn" id="5_banner"]
-[ext_resource type="Script" path="res://src/ui/toggle_switch.gd" id="6_toggle"]
+[ext_resource type="Texture2D" path="res://assets/ui/tianyi_icon.png" id="3_icon"]
 
 [node name="PreferencesPage" type="MarginContainer"]
 layout_mode = 2
@@ -23,141 +20,162 @@ layout_mode = 2
 theme_type_variation = &"SettingsPageTitle"
 text = "和天依相处的方式"
 
-[node name="LoadErrorBanner" parent="Column" instance=ExtResource("5_banner")]
-unique_name_in_owner = true
-visible = false
+[node name="Hint" type="Label" parent="Column"]
 layout_mode = 2
+text = "留空不清除设置。通话中的修改从下次通话生效。"
+autowrap_mode = 2
 
-[node name="RelationshipCard" type="PanelContainer" parent="Column"]
+[node name="address" type="PanelContainer" parent="Column"]
 layout_mode = 2
 theme_type_variation = &"SettingsCard"
 
-[node name="Content" type="VBoxContainer" parent="Column/RelationshipCard"]
+[node name="Box" type="VBoxContainer" parent="Column/address"]
 layout_mode = 2
-theme_override_constants/separation = 12
 
-[node name="Title" type="Label" parent="Column/RelationshipCard/Content"]
+[node name="Title" type="Label" parent="Column/address/Box"]
 layout_mode = 2
-theme_type_variation = &"SettingsCardTitle"
-text = "关系与表达"
+text = "称呼 · 天依怎么叫你"
 
-[node name="RelationshipHeader" type="HBoxContainer" parent="Column/RelationshipCard/Content"]
+[node name="Row" type="HBoxContainer" parent="Column/address/Box"]
 layout_mode = 2
-theme_override_constants/separation = 8
 
-[node name="RelationshipLabel" type="Label" parent="Column/RelationshipCard/Content/RelationshipHeader"]
+[node name="Input" type="LineEdit" parent="Column/address/Box/Row"]
 layout_mode = 2
 size_flags_horizontal = 3
-theme_type_variation = &"SettingsFieldLabel"
-text = "关系"
+max_length = 500
 
-[node name="RelationshipCustomLabel" type="Label" parent="Column/RelationshipCard/Content/RelationshipHeader"]
+[node name="Clear" type="Button" parent="Column/address/Box/Row"]
 layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "自定义"
+text = "清除"
 
-[node name="RelationshipCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/RelationshipHeader"]
-unique_name_in_owner = true
+[node name="Again" type="Button" parent="Column/address/Box/Row"]
 layout_mode = 2
-size_flags_vertical = 4
-tooltip_text = "开启后可自由输入自定义关系"
-toggle_mode = true
-script = ExtResource("6_toggle")
+text = "重新提出"
 
-[node name="RelationshipPresets" parent="Column/RelationshipCard/Content" instance=ExtResource("3_dropdown")]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 40)
+[node name="Status" type="Label" parent="Column/address/Box"]
 layout_mode = 2
-size_flags_horizontal = 3
-tooltip_text = "选择关系预设"
-placeholder = "选择关系预设"
+autowrap_mode = 2
 
-[node name="RelationshipField" type="LineEdit" parent="Column/RelationshipCard/Content"]
-unique_name_in_owner = true
-visible = false
-custom_minimum_size = Vector2(0, 40)
-layout_mode = 2
-theme_type_variation = &"SettingsLineEdit"
-placeholder_text = "输入自定义关系，如：恋人"
-
-[node name="SpeakingStyleHeader" type="HBoxContainer" parent="Column/RelationshipCard/Content"]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="SpeakingStyleLabel" type="Label" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_type_variation = &"SettingsFieldLabel"
-text = "表达风格"
-
-[node name="SpeakingStyleCustomLabel" type="Label" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
-layout_mode = 2
-theme_type_variation = &"SettingsHelpText"
-text = "自定义"
-
-[node name="SpeakingStyleCustomToggle" type="BaseButton" parent="Column/RelationshipCard/Content/SpeakingStyleHeader"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_vertical = 4
-tooltip_text = "开启后可自由输入自定义表达风格"
-toggle_mode = true
-script = ExtResource("6_toggle")
-
-[node name="SpeakingStylePresets" parent="Column/RelationshipCard/Content" instance=ExtResource("3_dropdown")]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 40)
-layout_mode = 2
-size_flags_horizontal = 3
-tooltip_text = "选择表达风格预设"
-placeholder = "选择表达风格预设"
-
-[node name="SpeakingStyleField" type="LineEdit" parent="Column/RelationshipCard/Content"]
-unique_name_in_owner = true
-visible = false
-custom_minimum_size = Vector2(0, 40)
-layout_mode = 2
-theme_type_variation = &"SettingsLineEdit"
-placeholder_text = "输入自定义表达风格，如：元气满满"
-
-[node name="ContextCard" type="PanelContainer" parent="Column"]
+[node name="expression" type="PanelContainer" parent="Column"]
 layout_mode = 2
 theme_type_variation = &"SettingsCard"
 
-[node name="Content" type="VBoxContainer" parent="Column/ContextCard"]
+[node name="Box" type="VBoxContainer" parent="Column/expression"]
 layout_mode = 2
-theme_override_constants/separation = 12
 
-[node name="Title" type="Label" parent="Column/ContextCard/Content"]
+[node name="Title" type="Label" parent="Column/expression/Box"]
 layout_mode = 2
-theme_type_variation = &"SettingsCardTitle"
-text = "补充设定"
+text = "表达习惯"
 
-[node name="PersonalityLabel" type="Label" parent="Column/ContextCard/Content"]
+[node name="Row" type="HBoxContainer" parent="Column/expression/Box"]
 layout_mode = 2
-theme_type_variation = &"SettingsFieldLabel"
-text = "性格关键词"
 
-[node name="PersonalityField" type="TextEdit" parent="Column/ContextCard/Content"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 80)
+[node name="Input" type="LineEdit" parent="Column/expression/Box/Row"]
 layout_mode = 2
-theme_type_variation = &"SettingsTextEdit"
-placeholder_text = "用逗号、顿号或换行分隔"
-wrap_mode = 1
+size_flags_horizontal = 3
+max_length = 500
 
-[node name="CustomContextLabel" type="Label" parent="Column/ContextCard/Content"]
+[node name="Clear" type="Button" parent="Column/expression/Box/Row"]
 layout_mode = 2
-theme_type_variation = &"SettingsFieldLabel"
-text = "补充上下文"
+text = "清除"
 
-[node name="CustomContextField" type="TextEdit" parent="Column/ContextCard/Content"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 120)
+[node name="Again" type="Button" parent="Column/expression/Box/Row"]
 layout_mode = 2
-theme_type_variation = &"SettingsTextEdit"
-placeholder_text = "想让天依了解的相处背景"
-wrap_mode = 1
+text = "重新提出"
 
-[node name="Toast" parent="." instance=ExtResource("4_toast")]
-unique_name_in_owner = true
+[node name="Status" type="Label" parent="Column/expression/Box"]
 layout_mode = 2
+autowrap_mode = 2
+
+[node name="wish" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/wish"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/wish/Box"]
+layout_mode = 2
+text = "与天依的关系 · 相处愿望"
+
+[node name="Row" type="HBoxContainer" parent="Column/wish/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/wish/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/wish/Box/Row"]
+layout_mode = 2
+text = "清除"
+
+[node name="Again" type="Button" parent="Column/wish/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/wish/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="proposal" type="PanelContainer" parent="Column"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+
+[node name="Box" type="VBoxContainer" parent="Column/proposal"]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Column/proposal/Box"]
+layout_mode = 2
+text = "提出新的正式约定"
+
+[node name="Row" type="HBoxContainer" parent="Column/proposal/Box"]
+layout_mode = 2
+
+[node name="Input" type="LineEdit" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 500
+
+[node name="Clear" type="Button" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+text = "解除约定"
+
+[node name="Again" type="Button" parent="Column/proposal/Box/Row"]
+layout_mode = 2
+text = "重新提出"
+
+[node name="Status" type="Label" parent="Column/proposal/Box"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Bubble" type="HBoxContainer" parent="Column"]
+layout_mode = 2
+
+[node name="Avatar" type="TextureRect" parent="Column/Bubble"]
+layout_mode = 2
+texture = ExtResource("3_icon")
+custom_minimum_size = Vector2(44,44)
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Card" type="PanelContainer" parent="Column/Bubble"]
+layout_mode = 2
+theme_type_variation = &"SettingsCard"
+size_flags_horizontal = 3
+
+[node name="Reply" type="Label" parent="Column/Bubble/Card"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Notice" type="Label" parent="Column"]
+layout_mode = 2
+autowrap_mode = 2
+
+[node name="Retry" type="Button" parent="Column"]
+layout_mode = 2
+text = "重新读取并保留草稿"
+
+[node name="Submit" type="Button" parent="Column"]
+layout_mode = 2
+text = "提交本次修改"
