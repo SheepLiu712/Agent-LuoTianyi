@@ -201,3 +201,22 @@ class ImageRequest(BaseModel):
     token: str
     uuid: str
     image_client_path: str = None
+
+
+class PreferenceRead(PreferenceGetRequest):
+    model_config = ConfigDict(extra="forbid")
+    character_id: Literal["luotianyi"]
+
+
+class PreferenceResult(PreferenceRead):
+    request_id: str = Field(pattern="^[a-zA-Z0-9_-]{1,96}$")
+
+
+class PreferenceClear(PreferenceResult):
+    base_revision: str = Field(max_length=64)
+    target: Literal["address", "expression", "wish", "agreement"]
+
+
+class PreferenceSubmit(PreferenceResult):
+    base_revision: str = Field(max_length=64)
+    changes: dict[Literal["address", "expression", "wish", "proposal"], str] = Field(min_length=1, max_length=4)

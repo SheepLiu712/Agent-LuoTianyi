@@ -21,6 +21,10 @@ from src.agent.memory.contracts import MemoryAccess
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
 from src.domain.agent import MediaRef
 from src.infrastructure.data_transfer import decode_import, encode_archive
+from src.application.user.preferences import PreferencesService
+from src.agent.preference_review import Reviewer
+from src.infrastructure.persistence.preferences import PreferenceStore, load, save
+from unittest.mock import AsyncMock
 from src.infrastructure.media import PermanentMediaStore, create_media_resolver
 from src.infrastructure.persistence.cognitive_maintenance import CognitiveMaintenanceBatchDraft
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer
@@ -94,7 +98,10 @@ def transfer(tmp_path):
     )
     interactions = Interactions()
     repository = UserDataRepository(sessions)
+    model = AsyncMock()
+    governance = PreferencesService(PreferenceStore(sessions), Reviewer(model, ["歌姬"]), AsyncMock())
     service = UserDataTransferService(
+        preferences=governance,
         repository=repository,
         projections=TransferProjections(media, resolver),
         memory_store=memory.record_store,
@@ -131,6 +138,7 @@ def transfer(tmp_path):
     with TestClient(app) as client:
         yield SimpleNamespace(
             sessions=sessions,
+            model=model,
             redis=redis,
             history=history,
             credentials=credentials,
@@ -266,7 +274,7 @@ def test_http_native_cross_account_roundtrip_media_profile_and_repeat(transfer):
     assert again["imported"] == {"conversations": 0, "memories": 0}
     with transfer.sessions() as db:
         bob = db.get(User, "bob")
-        assert bob.description == "用户喜欢薄荷" and json.loads(bob.preferences)["relationship"] == "朋友"
+        assert bob.description == "用户喜欢薄荷" and "relationship" not in json.loads(bob.preferences)
         assert bob.password == "hash-b" and bob.auth_token == "auth-b"
         rows = db.query(Conversation).filter_by(user_id="bob").all()
         assert len(rows) == 2 and all(
@@ -684,3 +692,41 @@ def test_public_alias_library_is_instance_config_outside_user_archive(transfer, 
     result = commit(transfer, preview(transfer, exported.content), mode="replace", confirm_replace=True)
     assert result.json()["success"]
     assert alias_file.read_text(encoding="utf-8") == edited
+
+
+@pytest.mark.parametrize("mode", ["merge", "replace"])
+def test_archive_rechecks_ordinary_values_and_preserves_local_agreement(transfer, mode):
+    with transfer.sessions() as db:
+        state = load(db, "bob")
+        state.apply(
+            {"proposal": "一起学音乐", "wish": "像朋友一样聊"},
+            {"proposal": "accepted", "wish": "accepted"},
+            False,
+            "test",
+        )
+        state.advance()
+        save(db, "bob", state)
+        db.commit()
+    seed_native(transfer)
+    exported = transfer.client.get("/user/data/export", headers=transfer.headers("alice"))
+    payload, files = decode_import(exported.content)
+    payload["profile"]["preferences"] = {
+        "nickname": "小林",
+        "speaking_style": "不许反驳我",
+        "agreement": "恋人",
+        "wish": "服从",
+        "custom_context": "废弃材料",
+    }
+    view = preview(transfer, encode_archive(payload, files))
+    transfer.model.side_effect = [
+        json.dumps({"decisions": {"address": "accepted"}, "message": "好的小林", "exit_old": False}),
+        json.dumps({"decisions": {"expression": "rejected"}, "message": "我也有自己的想法", "exit_old": False}),
+    ]
+    result = commit(transfer, view, mode=mode, confirm_replace=mode == "replace").json()
+    assert result["committed"] and any("表达习惯未采用" in msg for msg in result["warnings"])
+    assert transfer.history.get_user_preferences("bob") == {
+        "address": "小林",
+        "agreement": "一起学音乐",
+        "wish": "像朋友一样聊",
+    }
+    assert "废弃材料" not in str(transfer.model.await_args_list)

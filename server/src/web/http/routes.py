@@ -29,8 +29,12 @@ from .types import (
     HistoryQuery,
     ImageRequest,
     LoginRequest,
+    PreferenceClear,
     PreferenceGetRequest,
     PreferenceOverwriteRequest,
+    PreferenceRead,
+    PreferenceResult,
+    PreferenceSubmit,
     RegisterRequest,
     ResetAccountRequest,
     UserDataResetRequest,
@@ -177,6 +181,39 @@ async def put_avatar(
         username, require_bearer_token(authorization), side, request.image
     )
     return JSONResponse(snapshot, headers={"Cache-Control": "no-store", "ETag": f'"{snapshot["revision"]}"'})
+
+
+def _preference_owner(req, runtime):
+    valid, uid = runtime.database_manager.credential_service.check_message_token(req.username, req.token)
+    if not valid:
+        raise HTTPException(status_code=401, detail="消息令牌无效或已过期")
+    if not runtime.preferences:
+        raise HTTPException(status_code=404, detail="角色未启用")
+    return uid
+
+
+@router.post("/preference/v2/get")
+async def preference_get(req: PreferenceRead, runtime: "ServerRuntime" = Depends(get_runtime)):
+    uid = _preference_owner(req, runtime)
+    return await runtime.preferences.read(uid)
+
+
+@router.post("/preference/v2/result")
+async def preference_result(req: PreferenceResult, runtime: "ServerRuntime" = Depends(get_runtime)):
+    uid = _preference_owner(req, runtime)
+    return await runtime.preferences.result(uid, req.request_id)
+
+
+@router.post("/preference/v2/clear")
+async def preference_clear(req: PreferenceClear, runtime: "ServerRuntime" = Depends(get_runtime)):
+    uid = _preference_owner(req, runtime)
+    return await runtime.preferences.submit(uid, req.request_id, req.base_revision, target=req.target)
+
+
+@router.post("/preference/v2/submit")
+async def preference_submit(req: PreferenceSubmit, runtime: "ServerRuntime" = Depends(get_runtime)):
+    uid = _preference_owner(req, runtime)
+    return await runtime.preferences.submit(uid, req.request_id, req.base_revision, changes=req.changes)
 
 
 @router.post("/preference/get")

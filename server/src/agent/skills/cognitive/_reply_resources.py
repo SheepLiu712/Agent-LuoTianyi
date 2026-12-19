@@ -131,19 +131,19 @@ class ReplyResources:
 
     @staticmethod
     def _build_preference_context(user_context: UserContextSnapshot) -> str:
-        preferences = user_context.preferences
-        parts: list[str] = []
-        if preferences.relationship:
-            parts.append(f"用户希望你是他的：{preferences.relationship}")
-        if preferences.speaking_style:
-            parts.append(f"用户希望你的表达风格偏向：{preferences.speaking_style}")
-        if preferences.personality_traits:
-            parts.append(f"用户希望你的性格特点：{'、'.join(preferences.personality_traits)}")
-        if preferences.custom_context:
-            parts.append(f"用户补充的上下文：{preferences.custom_context.replace('我', '用户')}")
-        if preferences.personality_text:
-            parts.append(f"用户补充的偏好：{preferences.personality_text}")
-        return "用户偏好设置：" + "；".join(parts) if parts else ""
+        from src.domain.preferences import GUIDANCE
+
+        prefs = user_context.preferences
+        parts = [GUIDANCE]
+        for name, value in (
+            ("称呼", prefs.address),
+            ("表达习惯", prefs.expression),
+            ("相处愿望", prefs.wish),
+            ("当前正式约定", prefs.agreement),
+        ):
+            if value:
+                parts.append(f"{name}：{value}")
+        return "；".join(parts)
 
     @staticmethod
     def _bounded_int(value: Any, *, default: int, minimum: int, maximum: int) -> int:

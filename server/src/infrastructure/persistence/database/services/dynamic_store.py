@@ -117,9 +117,6 @@ class DynamicStore:
         db.flush()
         return state
 
-    def _get_user_preferences(self, db: Session, user_id: str) -> dict[str, Any]:
-        return self.user_store.get_user_preferences_in_session(db, user_id)
-
     # ── 序列化方法 ───────────────────────────────────────────
 
     def _serialize_dynamic_post(
@@ -860,7 +857,7 @@ class DynamicStore:
                 item = self._serialize_dynamic_post(row, user_names, 0)
                 uid = row.owner_user_id or row.author_id
                 item["username"] = user_names.get(row.author_id, "")
-                item["preferences"] = self._get_user_preferences(db, uid)
+                item["preferences"] = {}
                 item["thread_comments"] = self._list_thread_comments(db, row.id, uid)
                 items.append(item)
             return items
@@ -891,7 +888,7 @@ class DynamicStore:
                 item = self._serialize_dynamic_comment(comment, user_names)
                 item["dynamic"] = self._serialize_dynamic_post(dynamic, user_names, 0)
                 item["username"] = user_names.get(comment.author_id, "")
-                item["preferences"] = self._get_user_preferences(db, comment.owner_user_id)
+                item["preferences"] = {}
                 item["thread_comments"] = self._list_thread_comments(db, dynamic.id, comment.owner_user_id)
                 items.append(item)
             return items

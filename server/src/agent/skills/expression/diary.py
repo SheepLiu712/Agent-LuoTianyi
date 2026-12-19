@@ -47,9 +47,9 @@ class DiarySkill:
                 materials=materials,
                 diary=DiaryGenerationMaterial(
                     local_date.isoformat(),
-                    self._materials._get_user_name(user_id),
+                    self._materials._get_user_name(user_id) if invocation.character_id == "luotianyi" else "你",
                     await self._materials._get_user_description(invocation.character_id, user_id),
-                    self._materials._get_user_preferences(user_id),
+                    self._materials._get_user_preferences(user_id) if invocation.character_id == "luotianyi" else "",
                 ),
             ),
         )

@@ -30,7 +30,7 @@ class Database:
         return "画像"
 
     def get_user_preferences(self, user_id):
-        return {"relationship": "朋友"}
+        return {"wish": "朋友"}
 
     def get_conversation_context_state(self, user_id, *, character_id):
         self.chat_loads += 1
@@ -85,7 +85,7 @@ async def test_create_call_passes_explicit_time_loads_profile_and_uses_ephemeral
     assert database.seed_calls == [("u", "luotianyi", requested_at)]
     assert database.chat_loads == 0
     assert context.user.read().profile.description == "画像"
-    assert context.user.read().preferences == UserPreferences(relationship="朋友")
+    assert context.user.read().preferences == UserPreferences(wish="朋友")
     assert [item.entry_id for item in context.conversation.read().entries] == ["a", "b"]
 
     extra = ConversationEntry("c", datetime(2026, 10, 10, 12, 0, 3), "user", TextContent("新内容"))

@@ -502,7 +502,7 @@ def test_user_interface_dynamic_rejects_bad_token(db_manager: DatabaseManager):
 def test_dynamic_pending_reply_items_include_thread_comments(db_manager: DatabaseManager):
     auth = seed_authenticated_user(db_manager, "threaduser")
 
-    db_manager.conversation_service.save_user_preferences(auth["user_uuid"], {"relationship": "朋友"})
+    # 公开动态不读取私人约定。
     ok, _, created = db_manager.dynamic_store.create_dynamic(
         author_type="user",
         author_id=auth["user_uuid"],
@@ -535,7 +535,7 @@ def test_dynamic_pending_reply_items_include_thread_comments(db_manager: Databas
     pending_posts = db_manager.dynamic_store.list_pending_dynamic_posts_for_reply()
     post_item = next(item for item in pending_posts if item["id"] == dynamic_id)
     assert "user_description" not in post_item
-    assert post_item["preferences"] == {"relationship": "朋友"}
+    assert post_item["preferences"] == {}
     assert [item["content"] for item in post_item["thread_comments"]] == [
         "听起来像一次很有画面的散步。",
         "嗯，而且我想起了以前去海边的事。",
@@ -565,7 +565,7 @@ def test_dynamic_replier_passes_thread_comments_to_llm():
         "author_type": "user",
         "author_name": "Dpon",
         "username": "Dpon",
-        "preferences": {"relationship": "朋友"},
+        "preferences": {},
         "content": "今天去了海边。",
         "thread_comments": [
             {

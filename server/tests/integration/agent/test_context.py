@@ -110,23 +110,17 @@ async def test_userless_context_never_accesses_database(database, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_profile_preferences_persist_without_overwriting_each_other(database, monkeypatch):
-    database.save_user_preferences("u", {"future_field": "保留"})
+    stored = {"wish": "像朋友一样聊", "future_field": "不进入上下文"}
+    monkeypatch.setattr(database, "get_user_preferences", lambda uid: stored)
     contexts = factory(database)
     context = await contexts.create("i", mode=ConversationMode.CHAT, user_id="u")
     await context.user.update_profile(UserProfile("新画像"))
-    preferences = UserPreferences(relationship="朋友", personality_traits=("耐心",))
-    await context.user.update_preferences(preferences)
-    assert context.user.read().profile.description == "新画像"
-    assert database.get_user_preferences("u")["future_field"] == "保留"
+    assert context.user.read().preferences == UserPreferences(wish="像朋友一样聊")
     await context.close()
     restored = await contexts.create("i", mode=ConversationMode.CHAT, user_id="u")
-    assert restored.user.read().preferences == preferences
     assert restored.user.read().profile.description == "新画像"
-    monkeypatch.setattr(database, "save_user_preferences", lambda *args: False)
-    with pytest.raises(RuntimeError):
-        await restored.user.update_preferences(UserPreferences(relationship="失败"))
-    assert restored.user.read().preferences == preferences
-    assert database.get_user_preferences("u")["relationship"] == "朋友"
+    assert restored.user.read().preferences == UserPreferences(wish="像朋友一样聊")
+    await restored.close()
 
 
 @pytest.mark.asyncio

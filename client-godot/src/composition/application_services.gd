@@ -173,7 +173,7 @@ func mount_services(
 
 func create_settings_page() -> Dictionary:
 	var controller := PreferencesController.new(
-		JsonRequest.new(Defaults.DEFAULT_HTTP_TIMEOUT_SECONDS, Defaults.DEFAULT_MAX_BODY_BYTES, log), log
+		JsonRequest.new(35.0, Defaults.DEFAULT_MAX_BODY_BYTES, log), log
 	)
 	var window := SETTINGS_WINDOW_SCENE.instantiate() as SettingsWindow
 	var session: Dictionary = account.get_session()

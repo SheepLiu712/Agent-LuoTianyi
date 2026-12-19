@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import func
 
+from src.infrastructure.persistence import preferences as governed
 from src.infrastructure.persistence.chat_history import begin_write, publish_conversation, reset_history
 from src.infrastructure.persistence.conversation_order import conversation_order_columns
 from src.infrastructure.persistence.database.sql_database import (
@@ -145,7 +146,10 @@ class UserDataRepository:
                 )
                 payload["contexts"] = list(self._context_states(db, user).values())
             if scope in {"memory", "all"}:
-                payload["profile"] = {"description": user.description or "", "preferences": as_json(user.preferences)}
+                payload["profile"] = {
+                    "description": user.description or "",
+                    "preferences": governed.load(db, user_id).ordinary(),
+                }
             payload.update(business_snapshot(db, user_id, scope, _row_dict))
             payload.update(memory_objects=[], memory_acceptances=[])
             return payload
@@ -253,6 +257,7 @@ class UserDataRepository:
         publish=None,
         receipt=None,
         legacy_images=None,
+        preference_update=None,
     ):
         """Apply business rows in one SQL transaction with media publication and a receipt."""
         if type(payload.get("version")) is not int or payload["version"] != 2:
@@ -282,6 +287,8 @@ class UserDataRepository:
             )
             if scope in {"memory", "all"}:
                 self._apply_profile(user, payload["profile"], mode)
+                if preference_update:
+                    self._apply_preferences(db, user_id, *preference_update)
             if scope in {"chat", "all"}:
                 self._apply_contexts(db, user, payload, mode, states, native)
             apply_business(db, payload, parse_time, _row_dict)
@@ -372,8 +379,17 @@ class UserDataRepository:
     def _apply_profile(user, profile, mode):
         if mode == "replace" or not user.description:
             user.description = profile.get("description", "")
-        if mode == "replace" or not as_json(user.preferences):
-            user.preferences = dump_json(profile.get("preferences", {}))
+
+    @staticmethod
+    def _apply_preferences(db, uid, version, updates):
+        state = governed.load(db, uid)
+        if state.revision != version:
+            raise ValueError("PREFERENCE_CONFLICT")
+        for key, value in updates.items():
+            state.set_value(key, value)
+        if updates:
+            state.advance()
+            governed.save(db, uid, state)
 
     @staticmethod
     def _eligible_rows(db, user_id):

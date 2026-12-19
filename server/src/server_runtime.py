@@ -8,24 +8,28 @@ from typing import Final
 from src.adapter.websocket.call_v1 import CallCapabilityStatus, CallWebSocketAdapter, parse_call_transport_enabled
 from src.adapter.websocket.chat import WebSocketAdapter
 from src.adapter.websocket.chat.client_model_executor import ClientLLMExecutor
+from src.agent.preference_review import Reviewer
 from src.agent_runtime import AgentRuntime
 from src.agent_runtime.agent_runtime import clear_agent_runtime
 from src.application.host_context import ServerHostContext
 from src.application.user import UserResetFence, UserResetService
 from src.application.user.agreement_service import AgreementService, prepare_agreements, publish_agreements
 from src.application.user.data_transfer import TransferWorkspace, UserDataTransferService
+from src.application.user.preferences import PreferencesService
 from src.application.user.registration_service import RegistrationService
 from src.domain.stage import StageState
 from src.infrastructure.config.memory_cutover import require_chat_memory
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.media import MediaResolver, PermanentMediaStore, create_media_resolver
 from src.infrastructure.media.legacy_image import LegacyImageReader
+from src.infrastructure.models.preference_model import PreferenceModel
 from src.infrastructure.models.realtime_speech.omni import QwenOmniSessionFactory
 from src.infrastructure.models.service import LLMService
 from src.infrastructure.observability import CallMetrics, ObservabilityService, set_observability_service
 from src.infrastructure.observability.population import PopulationSampler
 from src.infrastructure.persistence.database import DatabaseManager, set_default_database_manager
 from src.infrastructure.persistence.database.sql_database import User
+from src.infrastructure.persistence.preferences import PreferenceStore
 from src.infrastructure.persistence.transfer_projections import TransferProjections
 from src.infrastructure.persistence.user_data_transfer import UserDataRepository
 from src.stage import StageManager, WorldStage
@@ -69,6 +73,7 @@ class ServerRuntime:
     user_reset_fence: UserResetFence | None = None
     realtime_speech_factory: QwenOmniSessionFactory | None = None
     user_reset_service: UserResetService | None = None
+    preferences: PreferencesService | None = None
     user_data_transfer_service: UserDataTransferService | None = None
     _call_transport_requested: bool = field(default=False, repr=False)
     _host_context: ServerHostContext = field(default_factory=ServerHostContext, repr=False)
@@ -263,9 +268,19 @@ class ServerRuntime:
                 call_sessions=database_manager.call_sessions,
                 call_maintenance_batches=database_manager.call_maintenance_batches,
             )
+            narrative = agent_runtime.skills.reply.narratives().get("luotianyi")
+            if narrative:
+                persona = narrative.persona + "\n" + narrative.speaking_style
+                name = config.get("preference_model", "qwen3.8-flash")
+                runtime.preferences = PreferencesService(
+                    PreferenceStore(database_manager.open_sql_session),
+                    Reviewer(PreferenceModel(llm_service.llm_interfaces.get(name)), persona),
+                    runtime.stage_manager.refresh_preferences,
+                )
             transfer_repository = UserDataRepository(database_manager.open_sql_session)
             runtime.user_data_transfer_service = UserDataTransferService(
                 repository=transfer_repository,
+                preferences=runtime.preferences,
                 projections=TransferProjections(
                     media_store,
                     runtime.media_resolver,
@@ -288,6 +303,7 @@ class ServerRuntime:
             await runtime.stage_manager.initialize()
             await runtime.user_data_transfer_service.start()
             runtime._start_background_services()
+
             runtime.user_interface.generate_rsa_keys()
 
             agreement_session = database_manager.open_sql_session()
@@ -343,6 +359,8 @@ class ServerRuntime:
         """启动所有后台服务。"""
         self.ensure_dependencies()
         self.world.start_background_services()
+        if self.preferences:
+            self.preferences.start()
         self.population_sampler = PopulationSampler(self.stage_manager, self.observability)
         self.population_sampler.start()
 
@@ -477,6 +495,7 @@ class ServerRuntime:
                 return
             errors: list[str] = []
             shutdown_steps = (
+                ("preference migration", self.preferences.close if self.preferences else None),
                 (
                     "transfer cleanup",
                     self.user_data_transfer_service.close if self.user_data_transfer_service else None,

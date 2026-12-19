@@ -431,58 +431,43 @@ class NetworkClient(CachedNetworkMixin):
                 "error": f"Connection Error: {exc}",
             }
 
-    def get_preferences(self) -> dict | None:
-        """读取偏好；成功的空偏好返回 {}，读取失败返回 None。"""
+    def _preference_request(self, operation, payload):
         if not self.user_id:
-            return None
-        try:
-            resp = self.session.post(
-                f"{self.base_url}/preference/get",
-                json={"username": self.user_id, "token": self.message_token},
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                preferences = data.get("preferences", data)
-                if not isinstance(preferences, dict):
-                    self.logger.warning("获取偏好设置失败: 响应格式无效")
-                    return None
-                return preferences
-            elif resp.status_code == 401:
-                self.logger.warning("获取偏好设置失败: 未授权")
-                return None
-            else:
-                self.logger.warning(f"获取偏好设置失败: HTTP {resp.status_code}")
-                return None
-        except Exception as exc:
-            self.logger.error(f"获取偏好设置失败: {exc}")
-            return None
+            raise RuntimeError("请先登录")
+        response = self.session.post(
+            f"{self.base_url}/preference/v2/{operation}",
+            json={**payload, "username": self.user_id, "token": self.message_token, "character_id": "luotianyi"},
+            verify=self.verify_ssl,
+            timeout=35,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"偏好请求失败 HTTP {response.status_code}")
+        data = response.json()
+        if not isinstance(data, dict) or not ("code" in data or isinstance(data.get("effective"), dict)):
+            raise ValueError("偏好结果不完整")
+        return data
 
-    def overwrite_preferences(self, preferences: dict) -> dict:
-        """覆盖保存偏好设置到服务器。"""
-        if not self.user_id:
-            return {"status": "error", "message": "Not logged in"}
+    def get_preferences(self):
+        return self._preference_request("get", {})
+
+    def overwrite_preferences(self, preferences):
+        from uuid import uuid4
+        import time
+        from requests import RequestException
+
+        rid = uuid4().hex
+        operation = "clear" if "target" in preferences else "submit"
         try:
-            resp = self.session.post(
-                f"{self.base_url}/preference/overwrite",
-                json={
-                    "username": self.user_id,
-                    "token": self.message_token,
-                    "preferences": preferences,
-                },
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                return resp.json()
-            elif resp.status_code == 401:
-                return {"status": "error", "message": "Unauthorized"}
-            else:
-                return {"status": "error", "message": f"HTTP {resp.status_code}"}
-        except Exception as exc:
-            self.logger.error(f"保存偏好设置失败: {exc}")
-            return {"status": "error", "message": str(exc)}
+            result = self._preference_request(operation, {**preferences, "request_id": rid})
+        except (RequestException, RuntimeError, ValueError):
+            result = {"code": "PROCESSING"}
+        for _ in range(32):
+            if result.get("code") != "PROCESSING":
+                return result
+            result = self._preference_request("result", {"request_id": rid})
+            if result.get("code") == "PROCESSING":
+                time.sleep(1)
+        return result
 
     def get_history(self, count: int, end_index: int) -> Tuple[List[ConversationItem], int]:
         if not self.user_id:

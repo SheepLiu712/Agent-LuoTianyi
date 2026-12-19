@@ -52,27 +52,14 @@ class _Storage:
 
     def load_preferences(self) -> UserPreferences:
         """读取数据库中的最新偏好，不修改其它用户资料。"""
-        data = dict(self.database.get_user_preferences(self.require_user()) or {})
-        return UserPreferences(
-            relationship=data.get("relationship", ""),
-            speaking_style=data.get("speaking_style", ""),
-            personality_traits=tuple(data.get("personality_traits") or ()),
-            custom_context=data.get("custom_context", ""),
-            personality_text=data.get("#sym:personality_text", ""),
-        )
+        if self.identity.character_id != "luotianyi":
+            return UserPreferences()
+        data = self.database.get_user_preferences(self.require_user()) or {}
+        return UserPreferences(**{k: data[k] for k in ("address", "expression", "wish", "agreement") if data.get(k)})
 
     def save_profile(self, profile: UserProfile) -> None:
         if not self.database.update_user_description(self.require_user(), profile.description):
             raise RuntimeError("用户画像保存失败")
-
-    def save_preferences(self, preferences: UserPreferences) -> None:
-        user_id = self.require_user()
-        data = dict(self.database.get_user_preferences(user_id) or {})
-        data.update(asdict(preferences))
-        data["personality_traits"] = list(preferences.personality_traits)
-        data["#sym:personality_text"] = data.pop("personality_text")
-        if not self.database.save_user_preferences(user_id, data):
-            raise RuntimeError("用户偏好保存失败")
 
     def load_conversation(self) -> tuple[ConversationSnapshot, int]:
         if self.identity.user_id is None:

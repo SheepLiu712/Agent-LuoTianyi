@@ -37,7 +37,19 @@ class TransferCommitError(RuntimeError):
 
 
 class UserDataTransferService:
-    def __init__(self, *, repository, projections, interactions, redis, workspace, characters, memory_store=None):
+    def __init__(
+        self,
+        *,
+        repository,
+        projections,
+        interactions,
+        redis,
+        workspace,
+        characters,
+        memory_store=None,
+        preferences=None,
+    ):
+        self._preferences = preferences
         self._repository = repository
         self._projections = projections
         self._memory_store = memory_store
@@ -291,6 +303,9 @@ class UserDataTransferService:
             result.setdefault("warnings", []).append("结果文件未能保存；提交状态和备份编号可通过同一预览重试查询。")
 
     async def _apply(self, user_id, payload, mode, backup_id, preview_id, *, recovery):
+        adjustment = None
+        if payload["scope"] in ("memory", "all") and self._preferences:
+            adjustment = await self._preferences.prepare_import(user_id, payload, mode)
         plan = await self._projections.prepare(user_id, payload)
         receipt = {"preview_id": preview_id, "backup_id": backup_id, "recovery": recovery}
         try:
@@ -302,6 +317,7 @@ class UserDataTransferService:
                 legacy_images=plan.legacy_images,
                 publish=plan.publish,
                 receipt=receipt,
+                preference_update=adjustment,
             )
         except BaseException as error:
             rollback_error = None

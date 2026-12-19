@@ -396,7 +396,13 @@ class UserInterface:
         preferences = server_runtime.database_manager.conversation_service.get_user_preferences(user_uuid)
         if preferences is None:
             raise HTTPException(status_code=404, detail="未找到该用户")
-        return {"preferences": preferences}
+        return {
+            "preferences": {
+                v: preferences[k]
+                for k, v in {"address": "nickname", "expression": "speaking_style"}.items()
+                if k in preferences
+            }
+        }
 
     async def overwrite_preference(
         self,
@@ -409,17 +415,10 @@ class UserInterface:
         )
         if not message_token_valid:
             raise HTTPException(status_code=401, detail="消息令牌无效或已过期")
-        relationship = req.preferences.get("relationship", "")
-        if not isinstance(relationship, str):
-            raise HTTPException(status_code=422, detail="relationship 必须是字符串")
-        if not server_runtime.database_manager.conversation_service.save_user_preferences(user_uuid, req.preferences):
-            raise HTTPException(status_code=404, detail="未找到该用户")
-        if server_runtime.stage_manager is not None:
-            await server_runtime.stage_manager.propose_relationship(
-                user_uuid,
-                relationship,
-            )
-        return {"status": "success", "message": "Preferences overwritten successfully"}
+        raise HTTPException(
+            status_code=426,
+            detail={"code": "UPGRADE_REQUIRED", "source": "system", "message": "请升级客户端后再修改偏好"},
+        )
 
     async def get_history(
         self,

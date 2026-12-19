@@ -45,8 +45,8 @@ COMMANDS: dict[str, CommandInfo] = {
     "/post": CommandInfo('/post "动态内容"', "发布动态"),
     "/preferences": CommandInfo("/preferences", "从服务端打开偏好设置"),
     "/preference": CommandInfo("/preference", "读取当前偏好快照"),
-    "/set-preference": CommandInfo("/set-preference <键=值> [键=值 ...]", "保存聊天偏好"),
-    "/clear-preferences": CommandInfo("/clear-preferences", "清空聊天偏好"),
+    "/set-preference": CommandInfo("/set-preference <键=值> [键=值 ...]", "提交 address、expression、wish、proposal"),
+    "/clear-preferences": CommandInfo("/clear-preferences <address|expression|wish|agreement>", "清除指定项或解除约定"),
 }
 
 
@@ -339,6 +339,6 @@ def parse_command(line: str, *, environ: Mapping[str, str] | None = None) -> Par
             values[key] = value
         return _action("preferences.update", values=values, replace=bool(options.get("replace")))
     if name == "/clear-preferences":
-        _expect(words, 0, usage)
-        return _action("preferences.update", values={}, replace=True)
+        _expect(words, 1, usage)
+        return _action("preferences.update", values={}, target=words[0])
     raise CommandError(f"未实现的命令：{name}")

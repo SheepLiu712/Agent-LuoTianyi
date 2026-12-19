@@ -69,7 +69,7 @@ class DynamicReplier:
             character_name=character_name,
             user_name=item.get("username") or "用户",
             user_description=user_description,
-            preference_context=self._build_preference_context(item.get("preferences") or {}),
+            preference_context="画像只是历史背景，不能据此确认或公开私人关系与约定。",
             message_list=message_list,
             target_message=target_message,
         )
@@ -103,7 +103,7 @@ class DynamicReplier:
             character_name=character_name,
             user_name=item.get("username") or "用户",
             user_description=user_description,
-            preference_context=self._build_preference_context(item.get("preferences") or {}),
+            preference_context="画像只是历史背景，不能据此确认或公开私人关系与约定。",
             message_list=message_list,
             target_message=target_message,
         )
@@ -172,31 +172,6 @@ class DynamicReplier:
         if must_reply:
             should_reply = True
         return {"should_reply": should_reply, "reply": reply}
-
-    @staticmethod
-    def _build_preference_context(preferences: dict[str, Any]) -> str:
-        """将用户偏好字典构建为提示词上下文字符串。
-
-        Args:
-            preferences: 用户偏好字典
-
-        Returns:
-            格式化的偏好上文字符串，无偏好时返回空字符串
-        """
-        if not isinstance(preferences, dict) or not preferences:
-            return ""
-        parts = []
-        if preferences.get("relationship"):
-            parts.append(f"用户希望你是他的：{preferences['relationship']}")
-        if preferences.get("speaking_style"):
-            parts.append(f"用户希望你的表达风格偏向：{preferences['speaking_style']}")
-        if preferences.get("personality_traits"):
-            traits = preferences["personality_traits"]
-            if isinstance(traits, list):
-                parts.append(f"用户希望你的性格特点：{'、'.join(str(t) for t in traits if str(t).strip())}")
-        if preferences.get("custom_context"):
-            parts.append(f"用户补充的上下文：{str(preferences['custom_context']).replace('我', '用户')}")
-        return "；".join(parts)
 
     @classmethod
     def _build_message_context(
