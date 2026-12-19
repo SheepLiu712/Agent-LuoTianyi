@@ -136,3 +136,18 @@ async def test_correction_shortening_to_limit_does_not_require_compression():
     )
     history = ProfileHistory("", ("用户：不是大学生，是教师",))
     assert await UserProfileUpdater(model).update_profile(history, "甲" * 198 + "大学生") == "甲" * 198 + "教师"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("separator", "order"), [("。", [1, 0]), ("，", [0])])
+async def test_valid_correction_does_not_erase_indivisible_history(separator, order):
+    from unittest.mock import AsyncMock
+
+    old = "职业是学生" + separator + "甲" * 195
+    model = Model(
+        result=json.dumps({"correct": [{"old": "学生", "new": "教师", "quote": "不是学生，是教师"}], "add": []})
+    )
+    model.generate_rendered = AsyncMock(return_value=json.dumps({"order": order}))
+    history = ProfileHistory("", ("用户：不是学生，是教师",))
+    assert await UserProfileUpdater(model).update_profile(history, old) == old.replace("学生", "教师")
+    assert model.generate_rendered.await_count == 1
