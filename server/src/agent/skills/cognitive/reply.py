@@ -15,6 +15,7 @@ from src.agent.skills.contracts import (
     SingingResolution,
 )
 from src.domain.model_call import ModelCall
+from src.domain.preferences import address_instruction
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.observability.reply_metrics import mark_chat_generation
 from src.utils.logger import get_logger
@@ -228,6 +229,7 @@ class ReplySkill:
             )
         )
 
+        prompt["address_instruction"] = address_instruction(user.preferences.address)
         prompt["proactive"] = proactive
         prompt["singing_required"] = isinstance(singing_context, SingingResolution) and singing_context.kind == "sing"
         return prompt

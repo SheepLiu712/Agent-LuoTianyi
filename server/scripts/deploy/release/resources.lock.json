@@ -204,17 +204,17 @@
     {
       "path": "res/agent/prompts/realtime_call_prompt.json",
       "size": 2509,
-      "sha256": "b8995d736f7a764d77937504b880d8b4cd77c039ab4c7137962063c57774e555"
+      "sha256": "14b503469cf3c3ab3dd2cbe2f04ab369d32e443e8fee64fb799d758d4b1846c2"
     },
     {
       "path": "res/agent/prompts/reply_glm_v471.json",
-      "size": 9087,
-      "sha256": "98c8be770ddc37abd9ebedfe23096f9434a534d7ff51f3b871e0b8a12e89386b"
+      "size": 9138,
+      "sha256": "4a489a671dc27fb46d527a1731b6f194c82736871b0ad537c42b8f123b4ec840"
     },
     {
       "path": "res/agent/prompts/reply_qwen_v494q_r1.json",
-      "size": 9238,
-      "sha256": "dde3aacd7f12253c0fbb4154f3a6ca554ab6b2c3f3126a7531456b826c1e6cce"
+      "size": 9289,
+      "sha256": "ebda4ea784e05cb4e63467fceeeeb6ea04ae9aefddd37a151a32c38402222f28"
     },
     {
       "path": "res/agent/prompts/return_login_activity_prompt.json",

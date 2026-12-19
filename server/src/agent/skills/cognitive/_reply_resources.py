@@ -136,7 +136,6 @@ class ReplyResources:
         prefs = user_context.preferences
         parts = [GUIDANCE]
         for name, value in (
-            ("称呼", prefs.address),
             ("表达习惯", prefs.expression),
             ("相处愿望", prefs.wish),
             ("当前正式约定", prefs.agreement),
