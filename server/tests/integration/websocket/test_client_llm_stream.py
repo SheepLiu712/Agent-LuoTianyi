@@ -159,3 +159,37 @@ async def test_partial_client_stream_never_restarts_after_failure(failure):
     assert executor._pending == executor._streams == {}
     if failure != "disconnect":
         assert connection.events[-1]["type"] == "llm_cancel"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "code", "hint"),
+    [
+        ("LLM provider returned HTTP 401: secret", "HTTP_ERROR", "401"),
+        ("MODEL_BUSY", "MODEL_BUSY", "繁忙"),
+        ("模型流意外断开", "TRUNCATED_STREAM", "中断"),
+        ("secret", "UNKNOWN", "未知"),
+    ],
+)
+async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint):
+    connection, executor, module = setup()
+    monkeypatch.setattr("src.infrastructure.models.llm.module.get_trace_context", lambda: {"user_id": "u"})
+    records = []
+    monkeypatch.setattr(
+        "src.infrastructure.models.llm.module.get_observability_service",
+        lambda: SimpleNamespace(record_llm_call=lambda **row: records.append(row)),
+    )
+    task = asyncio.create_task(module.generate_rendered("prompt"))
+    await asyncio.wait_for(connection.requested.wait(), 1)
+    request_id = connection.events[0]["payload"]["request_id"]
+    executor.on_llm_response({"request_id": request_id, "error": raw}, connection=connection)
+    with pytest.raises(ClientLLMError) as caught:
+        await task
+    (notice,) = [event["payload"] for event in connection.events if event["type"] == "error"]
+    assert hint in notice["message"] and "未改用" in notice["message"]
+    (record,) = records
+    detail = json.loads(record["error_message"])
+    assert detail["code"] == code and record["interface_name"] == "client" and not record["success"]
+    if hint == "401":
+        assert detail["status"] == 401
+    assert "secret" not in str((notice, record, str(caught.value)))

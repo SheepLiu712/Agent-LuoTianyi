@@ -24,6 +24,7 @@ from src.infrastructure.models.client_execution import (
     _looks_like_key_error,
     build_fallback_notice,
     notify_fallback,
+    stream_response_error,
 )
 from src.utils.logger import get_logger
 
@@ -75,7 +76,7 @@ class ClientLLMExecutor:
         ]:
             _, fut, _owner = self._pending.pop(request_id)
             if not fut.done():
-                fut.set_exception(ClientLLMUnavailable("client disconnected"))
+                fut.set_exception(ClientLLMUnavailable("client disconnected", code="DISCONNECTED"))
         if ws_connection is None or self._user_connections.get(user_id) is ws_connection:
             self._user_connections.pop(user_id, None)
 
@@ -87,7 +88,7 @@ class ClientLLMExecutor:
         try:
             await ws_connection.send(encode_event("error", {"code": "LLM_CLIENT_ERROR", "message": message}))
         except Exception as exc:
-            self.logger.debug(f"Failed to notify user {user_id}: {exc}")
+            self.logger.warning("客户端模型错误通知发送失败 type=%s", type(exc).__name__)
 
     async def delegate(
         self,
@@ -145,23 +146,7 @@ class ClientLLMExecutor:
         event = encode_event("llm_request", payload)
 
         started = time.perf_counter()
-        try:
-            await self._send_request(ws_connection, request_id, event, future)
-            waiter = self._consume_stream(request_id, future, on_delta) if stream else future
-            result = await asyncio.wait_for(waiter, timeout=self.timeout_seconds)
-        except asyncio.TimeoutError:
-            self._pending.pop(request_id, None)
-            raise ClientLLMTimeout(
-                f"llm_request {request_id} timed out after {self.timeout_seconds}s",
-                connection=ws_connection,
-            ) from None
-        finally:
-            self._pending.pop(request_id, None)
-            self._streams.pop(request_id, None)
-            if stream and not future.done():
-                future.cancel()
-                await ws_connection.send(encode_event("llm_cancel", {"request_id": request_id}))
-
+        result = await self._exchange(user_id, ws_connection, request_id, event, future, stream, on_delta)
         if isinstance(result, dict) and result.get("error"):
             raise ClientLLMError(str(result["error"]), connection=ws_connection)
 
@@ -177,6 +162,35 @@ class ClientLLMExecutor:
             "usage": (result or {}).get("usage"),
             "response_time_s": (time.perf_counter() - started),
         }
+
+    async def _exchange(self, user_id, ws_connection, request_id, event, future, stream, on_delta):
+        try:
+            await self._send_request(ws_connection, request_id, event, future)
+            waiter = self._consume_stream(request_id, future, on_delta) if stream else future
+            return await asyncio.wait_for(waiter, timeout=self.timeout_seconds)
+        except asyncio.TimeoutError:
+            self._pending.pop(request_id, None)
+            error = ClientLLMTimeout("等待客户端响应超时", connection=ws_connection, code="TIMEOUT")
+            if stream:
+                await self._notify_stream_error(user_id, ws_connection, error)
+            raise error from None
+        except ClientLLMExecutionError as error:
+            if stream:
+                await self._notify_stream_error(user_id, ws_connection, error)
+            raise
+        finally:
+            self._pending.pop(request_id, None)
+            self._streams.pop(request_id, None)
+            if stream and not future.done():
+                future.cancel()
+                try:
+                    await ws_connection.send(encode_event("llm_cancel", {"request_id": request_id}))
+                except Exception as exc:
+                    self.logger.warning("取消委托通知发送失败 type=%s", type(exc).__name__)
+
+    async def _notify_stream_error(self, user_id, connection, error):
+        reason = "客户端连接已断开" if error.code == "DISCONNECTED" else str(error)
+        await self.notify_user(user_id, f"客户端模型调用失败（{reason}）。本轮未改用服务端模型。", connection)
 
     async def _prepare_request(self, user_id, model_type, stream, prompt, normalized_kind, image_base64):
         try:
@@ -199,7 +213,9 @@ class ClientLLMExecutor:
         # 旧客户端将 prompt 作为单条 system 发送。不能提升其他角色的权限。
         if stream and model_type == "main_chat" and messages and all(m["role"] == "system" for m in messages):
             return "\n\n".join(m["content"] for m in messages)
-        raise ClientLLMError("客户端版本不支持多消息模型委托，请更新客户端", connection=connection)
+        raise ClientLLMError(
+            "客户端版本不支持多消息模型委托，请更新客户端", code="MESSAGES_UNSUPPORTED", connection=connection
+        )
 
     def _delegation_connection(self, user_id, model_type, stream):
         if not model_type:
@@ -211,7 +227,9 @@ class ClientLLMExecutor:
         if model_type not in (mode.get("types") or []):
             return None
         if stream and mode.get("stream") is not True:
-            raise ClientLLMError("客户端版本不支持流式模型委托，请更新客户端", connection=connection)
+            raise ClientLLMError(
+                "客户端版本不支持流式模型委托，请更新客户端", code="STREAM_UNSUPPORTED", connection=connection
+            )
         return connection
 
     async def _consume_stream(self, request_id, future, on_delta):
@@ -228,18 +246,18 @@ class ClientLLMExecutor:
                 receive.cancel()
                 await asyncio.gather(receive, return_exceptions=True)
             if packet.get("error"):
-                raise ClientLLMError(str(packet["error"]))
+                raise stream_response_error(packet["error"])
             if type(packet.get("sequence")) is not int or packet["sequence"] != sequence:
-                raise ClientLLMError("客户端模型流分片序号不连续")
+                raise ClientLLMError("客户端模型流分片序号不连续", code="SEQUENCE")
             sequence += 1
             if packet.get("done") is True:
                 if packet.get("content") != "".join(parts):
-                    raise ClientLLMError("客户端模型流完整文本与分片不一致")
+                    raise ClientLLMError("客户端模型流完整文本与分片不一致", code="CONTENT_MISMATCH")
                 future.set_result(packet)
                 return packet
             delta = packet.get("delta")
             if not isinstance(delta, str) or not delta:
-                raise ClientLLMError("客户端模型流包含无效分片")
+                raise ClientLLMError("客户端模型流包含无效分片", code="INVALID_DELTA")
             parts.append(delta)
             if on_delta is not None:
                 await on_delta(delta)
@@ -253,7 +271,8 @@ class ClientLLMExecutor:
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise ClientLLMUnavailable(
-                f"failed to send llm_request {request_id}: {exc}",
+                "客户端连接发送失败",
+                code="SEND_FAILED",
                 connection=ws_connection,
             ) from exc
 
@@ -279,6 +298,6 @@ class ClientLLMExecutor:
             try:
                 queue.put_nowait(payload)
             except asyncio.QueueFull:
-                future.set_exception(ClientLLMError("客户端模型流缓冲区已满", connection=_owner))
+                future.set_exception(ClientLLMError("客户端模型流缓冲区已满", code="BUFFER_FULL", connection=_owner))
             return
         future.set_result(payload)

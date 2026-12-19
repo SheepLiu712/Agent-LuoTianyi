@@ -3,6 +3,8 @@
 import json
 import re
 
+from src.infrastructure.models.client_execution import ClientLLMExecutionError
+
 
 def provider_status_code(error: BaseException) -> int | None:
     """从供应商异常或其直接原因中读取 HTTP 状态码。"""
@@ -15,6 +17,11 @@ def provider_status_code(error: BaseException) -> int | None:
 
 
 def provider_error_details(error):
+    if isinstance(error, ClientLLMExecutionError):
+        detail = {"code": error.code}
+        if error.status_code is not None:
+            detail["status"] = error.status_code
+        return json.dumps(detail)
     status = provider_status_code(error)
     if getattr(error, "__cause__", None) is not None:
         error = error.__cause__
