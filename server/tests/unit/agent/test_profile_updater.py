@@ -92,3 +92,47 @@ async def test_profile_correction_needs_direct_evidence_and_keeps_distinct_facts
     changes["correct"][0].update(new="室友阿鱼", quote="室友阿鱼")
     model.result = json.dumps(changes)
     assert await updater.update_profile(history, "小禾，学生。") == ""
+
+
+@pytest.mark.asyncio
+async def test_long_profile_without_change_skips_compression_and_warning(caplog, capture_project_log):
+    capture_project_log("UserProfileUpdater")
+    model = Model(result='{"add":[],"correct":[]}')
+    with caplog.at_level("WARNING"):
+        assert await UserProfileUpdater(model).update_profile(ProfileHistory("", ()), "旧事实。" * 60) == ""
+    assert model.calls == 1
+    assert "画像变更无效" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [[2, 1, 0, 3], [99], ["额外编造的事实"]])
+async def test_compression_keeps_verified_correction_and_addition(order):
+    from unittest.mock import AsyncMock
+
+    history = ProfileHistory("", ("用户：我不是学生，我是教师。我喜欢弹琴。",))
+    model = Model(
+        result=json.dumps(
+            {
+                "correct": [{"old": "学生", "new": "教师", "quote": "我不是学生，我是教师"}],
+                "add": [{"new": "喜欢弹琴", "quote": "我喜欢弹琴"}],
+            }
+        )
+    )
+    model.generate_rendered = AsyncMock(return_value=json.dumps({"order": order}))
+    important = "和父亲住在一起，" + "甲" * 92 + "。"
+    old = "职业是学生。" + "乙" * 103 + "。" + important
+    result = await UserProfileUpdater(model).update_profile(history, old)
+    assert model.calls == 1 and model.generate_rendered.await_count == 1
+    if order[0] == 2:
+        assert result == "职业是教师。" + important + "喜欢弹琴"
+    else:
+        assert result == ""
+
+
+@pytest.mark.asyncio
+async def test_correction_shortening_to_limit_does_not_require_compression():
+    model = Model(
+        result=json.dumps({"correct": [{"old": "大学生", "new": "教师", "quote": "不是大学生，是教师"}], "add": []})
+    )
+    history = ProfileHistory("", ("用户：不是大学生，是教师",))
+    assert await UserProfileUpdater(model).update_profile(history, "甲" * 198 + "大学生") == "甲" * 198 + "教师"
