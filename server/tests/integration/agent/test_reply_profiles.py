@@ -11,6 +11,7 @@ from src.agent.context import UserContextSnapshot
 from src.agent.skills.cognitive.reply import ReplySkill
 from src.agent.skills.contracts import SingingCue, SingingResolution, VerifiedSingingSegment
 from src.domain.character import CharacterProfile
+from src.domain.model_call import ModelCall
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.models.service import LLMService
 
@@ -73,6 +74,7 @@ async def test_switch_keeps_messages_and_singing_in_sync(monkeypatch, active, mo
             conversation_history="user: 上次的晚霞",
             memory_hits=["喜欢民谣"],
             proactive=resolution is None,
+            call=ModelCall.chat("r", "u"),
         )
         outputs.append([item async for item in stream])
     assert len(requests) == 2

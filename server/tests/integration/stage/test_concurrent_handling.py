@@ -45,7 +45,7 @@ class _NoReflection:
 
 
 class _NoCompaction:
-    async def compact(self, conversation_context):
+    async def compact(self, conversation_context, *, call):
         return None
 
 
@@ -96,7 +96,7 @@ async def test_real_preprocessing_persists_slow_image_before_fast_text_in_read_o
             return ResolvedMedia(data=b"image", mime_type="image/png")
 
     class Vision:
-        async def generate_response(self, *, image_base64):
+        async def generate_response(self, *, image_base64, call):
             await gate.wait()
             return {"content": "一只白猫"}
 
@@ -166,7 +166,7 @@ async def test_failed_real_image_preprocessing_drops_only_image_and_keeps_writte
             raise RuntimeError("image failed")
 
     class Vision:
-        async def generate_response(self, *, image_base64):
+        async def generate_response(self, *, image_base64, call):
             raise AssertionError("vision must not execute")
 
     handler = ChatPreprocessingHandler(
@@ -507,7 +507,7 @@ async def test_real_agent_delivers_reply_while_threshold_maintenance_is_blocked(
 
     from src.agent.handlers.action.router import ActionRouter
     from src.agent.handlers.stimulus.interaction import InteractionEndingHandler
-    from src.agent.processing.output_drafts import TextFinalDraft, MessageEndDraft
+    from src.agent.processing.output_drafts import MessageEndDraft, TextFinalDraft
 
     def result(action):
         return d.ActionResult(

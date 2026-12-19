@@ -13,6 +13,7 @@ from src.agent.memory import Memory  # noqa: E402
 from src.agent.memory._profile import UserProfileUpdater  # noqa: E402
 from src.agent.memory.contracts import MemoryAccess, ProfileHistory  # noqa: E402
 from src.agent_runtime.character_registry import CharacterRegistry  # noqa: E402
+from src.domain.model_call import ModelCall  # noqa: E402
 from src.infrastructure.models.service import LLMService  # noqa: E402
 from src.infrastructure.persistence.database.redis_buffer import RedisBuffer  # noqa: E402
 from src.infrastructure.persistence.database.services.user_store import UserStore  # noqa: E402
@@ -60,13 +61,14 @@ async def _update_one_user(
         return False
 
     batch_count = (len(conversations) + batch_size - 1) // batch_size
+    call = ModelCall.task(access.user_id)
     current_profile = await memory.get_user_profile(access)
     updated = False
 
     print(f"[{username}] conversations={len(conversations)}, batches={batch_count}")
     for batch_index, batch in enumerate(_chunk_items(conversations, batch_size), start=1):
         history = _build_history(batch, batch_index, batch_count)
-        proposal = await memory.propose_user_profile(access, history, current_profile)
+        proposal = await memory.propose_user_profile(access, history, current_profile, call=call)
         if proposal is None:
             print(f"[{username}] batch {batch_index}/{batch_count}: no update")
             continue

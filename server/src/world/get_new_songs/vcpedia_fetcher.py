@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from src.domain.model_call import ModelCall
 from src.utils.server_paths import resolve_server_path
 
 cwd = os.getcwd()
@@ -70,9 +71,10 @@ class VCPediaFetcher:
         if source is not None:
             try:
                 data, needed, candidates = parse_extraction(source, entity_name)
-                self._supplement(data, needed, candidates, source, title)
+                call = ModelCall.task()
+                self._supplement(data, needed, candidates, source, title, call=call)
                 if data["type"] == "Song":
-                    data["short_summary"] = self._summarize(data)
+                    data["short_summary"] = self._summarize(data, call=call)
                     if needed["lyrics"]:
                         self.logger.warning(f"No complete single lyric version for {entity_name}; not submitting song")
                         return None
@@ -82,7 +84,7 @@ class VCPediaFetcher:
 
         return None
 
-    def _supplement(self, data, needed, candidates, source, title):
+    def _supplement(self, data, needed, candidates, source, title, *, call: ModelCall):
         # 开关仅控制可选片段 POST 和模型调用，不禁止正常详情 GET。
         merge_fragments = bool(self.config.get("merge_rendered_fragments", True))
         wants_llm = self.use_llm and self.extraction_llm_module is not None
@@ -98,12 +100,12 @@ class VCPediaFetcher:
                 candidates=candidates,
             )
             if wants_llm and any(needed.values()):
-                self._extract_missing(data, needed, materials)
+                self._extract_missing(data, needed, materials, call=call)
 
     @staticmethod
-    def _call_model(module, **kwargs):
+    def _call_model(module, *, call: ModelCall, **kwargs):
         def run():
-            return asyncio.run(module.generate_response(**kwargs))
+            return asyncio.run(module.generate_response(call=call, **kwargs))
 
         try:
             asyncio.get_running_loop()
@@ -112,13 +114,14 @@ class VCPediaFetcher:
         with ThreadPoolExecutor(max_workers=1) as executor:
             return executor.submit(run).result()
 
-    def _extract_missing(self, data, needed, materials):
+    def _extract_missing(self, data, needed, materials, *, call: ModelCall):
         requested = {**needed, "lyrics": needed["lyrics"] and bool(materials.get("lyrics"))}
         if not any(requested.values()):
             return
         try:
             result = self._call_model(
                 self.extraction_llm_module,
+                call=call,
                 song_data=json.dumps(data, ensure_ascii=False, default=str),
                 needed=json.dumps(requested, ensure_ascii=False),
                 materials=json.dumps(materials, ensure_ascii=False),
@@ -130,10 +133,12 @@ class VCPediaFetcher:
         except Exception as exc:
             self.logger.warning(f"Optional VCPedia extraction failed: {exc}")
 
-    def _summarize(self, data):
+    def _summarize(self, data, *, call: ModelCall):
         if self.use_llm and self.llm_module is not None:
             try:
-                result = self._call_model(self.llm_module, song_data=json.dumps(data, ensure_ascii=False, default=str))
+                result = self._call_model(
+                    self.llm_module, call=call, song_data=json.dumps(data, ensure_ascii=False, default=str)
+                )
                 if isinstance(result, str) and result.strip():
                     return convert_text(result.strip())
             except Exception as exc:

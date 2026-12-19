@@ -4,6 +4,7 @@ from src.agent.skills.cognitive._reply_resources import (
     DEFAULT_LLM_FAILURE_RESPONSE,
     ReplyResources,
 )
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.interface import LLMContentInspectionError
 
 
@@ -47,7 +48,7 @@ async def test_transient_llm_failure_retries_then_returns_response():
     llm = SequenceLLM(TimeoutError("first attempt timed out"), "[中性]现在可以回复了")
     chat = build_main_chat(llm)
 
-    response = await chat._call_llm(reply_topic="hello")
+    response = await chat._call_llm(reply_topic="hello", call=ModelCall.task())
 
     assert response == "[中性]现在可以回复了"
     assert llm.calls == 2
@@ -60,7 +61,7 @@ async def test_exhausted_llm_failure_has_bounded_attempts_and_non_empty_fallback
     llm = SequenceLLM(TimeoutError("timeout"), RuntimeError("provider unavailable"))
     chat = build_main_chat(llm)
 
-    response = await chat._call_llm(reply_topic="hello")
+    response = await chat._call_llm(reply_topic="hello", call=ModelCall.task())
 
     assert llm.calls == 2
     assert response == DEFAULT_LLM_FAILURE_RESPONSE
@@ -74,7 +75,7 @@ async def test_empty_llm_responses_are_retried_then_use_non_empty_fallback():
     llm = SequenceLLM("", "   ")
     chat = build_main_chat(llm)
 
-    response = await chat._call_llm(reply_topic="hello")
+    response = await chat._call_llm(reply_topic="hello", call=ModelCall.task())
 
     assert llm.calls == 2
     assert response == DEFAULT_LLM_FAILURE_RESPONSE
@@ -88,7 +89,7 @@ async def test_content_inspection_failure_is_not_retried():
     )
     chat = build_main_chat(llm)
 
-    response = await chat._call_llm(reply_topic="hello")
+    response = await chat._call_llm(reply_topic="hello", call=ModelCall.task())
 
     assert llm.calls == 1
     assert response == "[中性]这个话题不太合适，我们聊点别的吧"

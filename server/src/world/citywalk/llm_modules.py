@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from src.domain.model_call import ModelCall
+
 
 @dataclass
 class _Message:
@@ -24,7 +26,9 @@ class _ChatCompletions:
     def __init__(self, owner: "CitywalkLLMModules") -> None:
         self._owner = owner
 
-    def create(self, *, messages: List[Dict[str, Any]], response_format: Dict[str, Any] | None = None, **_: Any) -> _Response:
+    def create(
+        self, *, messages: List[Dict[str, Any]], response_format: Dict[str, Any] | None = None, **_: Any
+    ) -> _Response:
         system_prompt, user_prompt, image_url = self._split_messages(messages)
         if image_url:
             content = self._owner.generate_vlm(prompt=user_prompt or system_prompt, image_url=image_url)
@@ -75,22 +79,31 @@ class CitywalkLLMModules:
         self.text_module = text_module
         self.vlm_module = vlm_module
         self.chat = _Chat(self)
+        self._call = ModelCall.task()
+
+    def new_session(self) -> "CitywalkLLMModules":
+        """每次漫步共享模型资源，独立追踪文字和图片请求。"""
+        return CitywalkLLMModules(self.json_module, self.text_module, self.vlm_module)
 
     def generate_json(self, *, system_prompt: str, user_prompt: str) -> str:
         if self.json_module is None:
             raise RuntimeError("citywalk JSON LLM module is unavailable")
-        return self._run(self.json_module.generate_response(system_prompt=system_prompt, user_prompt=user_prompt))
+        return self._run(
+            self.json_module.generate_response(call=self._call, system_prompt=system_prompt, user_prompt=user_prompt)
+        )
 
     def generate_text(self, *, system_prompt: str, user_prompt: str) -> str:
         module = self.text_module or self.json_module
         if module is None:
             raise RuntimeError("citywalk text LLM module is unavailable")
-        return self._run(module.generate_response(system_prompt=system_prompt, user_prompt=user_prompt))
+        return self._run(
+            module.generate_response(call=self._call, system_prompt=system_prompt, user_prompt=user_prompt)
+        )
 
     def generate_vlm(self, *, prompt: str, image_url: str) -> str:
         if self.vlm_module is None:
             raise RuntimeError("citywalk VLM module is unavailable")
-        response = self._run(self.vlm_module.generate_response(image_url, prompt=prompt))
+        response = self._run(self.vlm_module.generate_response(image_url, call=self._call, prompt=prompt))
         return (response or {}).get("content", "") if isinstance(response, dict) else str(response)
 
     @staticmethod

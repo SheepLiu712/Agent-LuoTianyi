@@ -35,6 +35,7 @@ from src.agent.skills.expression.singing import EmptySongAudioError, SingingSkil
 from src.agent_runtime.character_registry import CharacterRegistry
 from src.agent_runtime.chat_memory import _reply_counter
 from src.domain.agent import CancellationToken
+from src.domain.model_call import ModelCall
 from src.infrastructure.config.skills import SkillsConfig
 from src.infrastructure.models.llm.errors import provider_status_code
 from src.infrastructure.models.service import LLMService
@@ -473,7 +474,9 @@ async def _run_catalog_probe(args, config, cases, version):
         shutil.copytree(source, library)
         library_sha = _library_digest(library)
         singing = SingingSkill({"characters": {args.character_id: {**settings, "resource_path": str(library)}}})
-        invocation = SkillInvocation(args.character_id, None, "memory-acceptance-probe", CancellationToken())
+        invocation = SkillInvocation(
+            args.character_id, ModelCall.task(), "memory-acceptance-probe", CancellationToken()
+        )
         catalog = singing.catalog(invocation)
         if args.command == "singing-plan":
             return await _run_singing_plan(args, config, cases, version, singing, invocation, catalog, library_sha)

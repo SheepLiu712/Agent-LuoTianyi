@@ -8,6 +8,7 @@ from support.context_support import entry, factory
 
 from src.agent.context import ConversationMode
 from src.agent.skills.cognitive_maintenance._compaction import _ConversationCompaction
+from src.domain.model_call import ModelCall
 
 # Pytest registers this imported fixture; an assignment avoids shadowing an import in test arguments.
 database = context_support.database
@@ -40,11 +41,11 @@ async def test_skill_generates_result_without_mutating_context(database, keep):
     compactor = skill(llm, keep)
     context = await factory(database).create("i", mode=ConversationMode.CHAT, user_id="u")
     await context.conversation.append((entry(1), entry(2)))
-    assert await compactor.compact(context.conversation) is None
+    assert await compactor.compact(context.conversation, call=ModelCall.task()) is None
     assert llm.calls == []
     await context.conversation.append((entry(3),))
     before = context.conversation.read()
-    result = await compactor.compact(context.conversation)
+    result = await compactor.compact(context.conversation, call=ModelCall.task())
     assert result.covered_entry_ids == (("1", "2") if keep else ("1", "2", "3"))
     assert result.summary.text == "新总结"
     assert ("消息3" in llm.calls[0]["recent_conversation"]) is (keep == 0)
@@ -65,7 +66,7 @@ async def test_model_failure_does_not_write(database, failure):
     await context.conversation.append((entry(1), entry(2), entry(3)))
     before = context.conversation.read()
     with pytest.raises((ValueError, RuntimeError)):
-        await skill(Failed()).compact(context.conversation)
+        await skill(Failed()).compact(context.conversation, call=ModelCall.task())
     assert context.conversation.read() == before
 
 
@@ -85,7 +86,10 @@ async def test_shared_skill_keeps_concurrent_contexts_separate(database):
     )
     await a.conversation.append((entry(1), entry(2), entry(3)))
     await b.conversation.append((entry(4), entry(5), entry(6)))
-    ra, rb = await asyncio.gather(compactor.compact(a.conversation), compactor.compact(b.conversation))
+    ra, rb = await asyncio.gather(
+        compactor.compact(a.conversation, call=ModelCall.task()),
+        compactor.compact(b.conversation, call=ModelCall.task()),
+    )
     assert ra.covered_entry_ids == ("1", "2")
     assert rb.covered_entry_ids == ("4", "5")
     assert "消息4" not in ra.summary.text
@@ -130,7 +134,7 @@ async def test_append_while_skill_generates_summary_survives_application(databas
 
     context = await factory(database).create("i", mode=ConversationMode.CHAT, user_id="u")
     await context.conversation.append((entry(1), entry(2), entry(3)))
-    task = asyncio.create_task(skill(Paused()).compact(context.conversation))
+    task = asyncio.create_task(skill(Paused()).compact(context.conversation, call=ModelCall.task()))
     await asyncio.wait_for(started.wait(), 5)
     await context.conversation.append((entry(4),))
     proceed.set()

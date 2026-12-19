@@ -45,6 +45,7 @@ class ThresholdMaintenance:
                 if token.is_cancelled:
                     continue
                 self.execution = d.ExecutionContext(
+                    chat_request=True,
                     execution_id=str(uuid4()),
                     interaction_id=self.stage.interaction_id,
                     current_interaction_revision=self.stage._revision,

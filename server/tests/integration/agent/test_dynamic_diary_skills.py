@@ -216,6 +216,8 @@ async def test_private_thread_and_diary_materials_are_scoped_by_user_role_and_da
         session.commit()
     caller = invocation(user_id="user-1")
     draft = await diary.generate(caller, local_date=date(2026, 11, 3))
+    call = models.calls[-1][1]["call"]
+    assert call == caller.model_call and not call.allow_client and call.user_id == "user-1"
     material = models.calls[-1][1]["conversation_materials"]
     assert "应当使用的材料" in material
     assert not any(text in material for text in ("其他角色材料", "其他用户材料", "其他日期材料"))

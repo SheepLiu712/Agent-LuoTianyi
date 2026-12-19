@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
+from src.domain.model_call import chat_trace_id as chat_trace_id
 from src.infrastructure.observability import get_observability_service
 from src.infrastructure.observability.stage_timing import trace_timing
 from src.utils.logger import get_logger
@@ -31,10 +32,6 @@ def record_duration(identity, name, start, end=None, status="success", **metadat
         )
     except Exception as error:
         get_logger(__name__).warning("Reply timing persistence failed type=%s", type(error).__name__)
-
-
-def chat_trace_id(request_id: str) -> str:
-    return f"chat:{request_id}"
 
 
 class ChatReplyTiming:

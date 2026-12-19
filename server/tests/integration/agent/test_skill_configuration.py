@@ -11,6 +11,7 @@ from src.agent.context import UserContextSnapshot
 from src.agent.skills.cognitive.reply import ReplySkill
 from src.agent_runtime.agent_runtime import AgentRuntime
 from src.domain.character import CharacterProfile
+from src.domain.model_call import ModelCall
 from src.infrastructure.config.model_editor import apply_llm_config_draft, build_llm_config_view
 from src.infrastructure.config.skills import SkillsConfig
 
@@ -57,7 +58,9 @@ async def test_two_characters_use_their_own_model_and_persona(tmp_path):
     )
 
     async def collect(key):
-        async with aclosing(skill.generate(key, reply_topic=key, user_context=UserContextSnapshot())) as stream:
+        async with aclosing(
+            skill.generate(key, reply_topic=key, user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u"))
+        ) as stream:
             return "".join([draft.content async for draft in stream])
 
     assert await asyncio.gather(collect("甲"), collect("乙")) == ["模型甲：甲，甲。", "模型乙：乙，乙。"]

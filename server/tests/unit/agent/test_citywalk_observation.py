@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from support.dynamic_skill import make_dynamic
 
 import src.domain.agent as d
 from src.agent.handlers.action.dynamic import PublishDynamicHandler
@@ -14,7 +15,6 @@ from src.agent.handlers.stimulus.citywalk import CitywalkObservationHandler
 from src.agent.handlers.stimulus.world_activity import WorldActivityHandler
 from src.agent.processing.plan_emitter import PlanEmitter
 from src.agent.skills.contracts import CharacterNarrative
-from support.dynamic_skill import make_dynamic
 
 BODY = "今天在武康路散步，风很舒服。"
 
@@ -213,6 +213,7 @@ async def test_publish_dynamic_handler_reports_committed_effect():
         allow_comment=True,
     )
     context = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="e",
         interaction_id="i",
         current_interaction_revision=1,
@@ -242,6 +243,7 @@ async def test_publish_dynamic_handler_reports_failure_without_effect():
         allow_comment=True,
     )
     context = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="e",
         interaction_id="i",
         current_interaction_revision=1,
@@ -271,6 +273,7 @@ async def test_publish_dynamic_handler_honours_cancellation():
     cancellation = d.CancellationToken()
     cancellation.cancel(d.CancellationReason.SUPERSEDED)
     context = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="e",
         interaction_id="i",
         current_interaction_revision=1,

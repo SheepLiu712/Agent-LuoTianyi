@@ -29,7 +29,7 @@ class Execution:
     ) -> None:
         """绑定门面、完整计划、执行上下文和本次输出接收器。"""
         self.agent: Agent = agent
-        self.plan, self.context, self.sink = plan, context, sink
+        self.plan, self.context, self.sink = plan, replace(context, origin_request_id=plan.origin_request_id), sink
         self.results: list[d.ActionResult] = []
         self.next_sequence = 0
         self.output_started = False

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.interface import OpenAIAPIInterface, RequestsAPIInterface
 from src.infrastructure.models.llm.module import LLMModule
 
@@ -58,7 +59,7 @@ async def test_provider_stream_is_incremental_and_closes_on_all_exits(monkeypatc
         parts.append(text)
         first.set()
 
-    task = asyncio.create_task(module.generate_response(on_delta=delta))
+    task = asyncio.create_task(module.generate_response(call=ModelCall.task(), on_delta=delta))
     await asyncio.wait_for(first.wait(), 1)
     assert not task.done()
     assert parts == ["first"]
@@ -84,12 +85,12 @@ async def test_provider_stream_is_incremental_and_closes_on_all_exits(monkeypatc
 async def test_provider_error_records_diagnostics_without_format_error_or_content(
     monkeypatch, tmp_path, caplog, capture_project_log, status
 ):
+    from src.infrastructure.models.llm.errors import ProviderStreamError
     from src.infrastructure.observability import (
         ObservabilityService,
         get_observability_service,
         set_observability_service,
     )
-    from src.infrastructure.models.llm.errors import ProviderStreamError
 
     payload = {
         "error": {
@@ -119,7 +120,9 @@ async def test_provider_error_records_diagnostics_without_format_error_or_conten
     set_observability_service(store)
     try:
         with pytest.raises(ProviderStreamError if status == 200 else httpx.HTTPStatusError):
-            await module.generate_response()
+            await module.generate_response(
+                call=ModelCall.task(),
+            )
         row = store._query_all("SELECT * FROM llm_call_metrics")[0]
         assert row["success"] == 0
         assert "provider-request-123" in row["error_message"] and payload["error"]["code"] in row["error_message"]

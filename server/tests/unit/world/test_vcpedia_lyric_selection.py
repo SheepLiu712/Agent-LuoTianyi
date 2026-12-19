@@ -22,7 +22,7 @@ class Model:
         self.answer = answer
         self.calls = []
 
-    async def generate_response(self, **variables):
+    async def generate_response(self, *, call, **variables):
         self.calls.append({key: json.loads(value) for key, value in variables.items()})
         if isinstance(self.answer, Exception):
             raise self.answer

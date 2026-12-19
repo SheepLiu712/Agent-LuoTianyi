@@ -2,6 +2,7 @@
 
 import src.domain.agent as d
 from src.agent.skills import SkillInvocation
+from src.domain.model_call import ModelCall
 
 
 def invocation(
@@ -12,7 +13,7 @@ def invocation(
 ) -> SkillInvocation:
     return SkillInvocation(
         character_id=character_id,
-        user_id=user_id,
+        model_call=ModelCall.task(user_id),
         interaction_id=interaction_id,
         cancellation=cancellation or d.CancellationToken(),
     )

@@ -343,7 +343,7 @@ async def test_ending_timeout_cleanup_failure_keeps_real_agent_handoff_owned(
             await fail_on_cancel()
 
     class ProfileMemory:
-        async def propose_user_profile(self, access, history, current_profile):
+        async def propose_user_profile(self, access, history, current_profile, *, call):
             await fail_on_cancel()
 
     async def fail_summary(**kwargs):

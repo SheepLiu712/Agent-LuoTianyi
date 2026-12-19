@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from src.domain.model_call import ModelCall
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ class SongEmotionTagger:
             return []
         try:
             response = await self.llm.generate_response(
+                call=ModelCall.task(),
                 mode=mode,
                 song_name=song_name or "无",
                 content=content or "无",

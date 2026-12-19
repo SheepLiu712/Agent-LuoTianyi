@@ -151,6 +151,7 @@ class DynamicSkill:
                 raise RuntimeError("agent_runtime.skills.dynamic.diary_composer 未配置")
             material = request.diary
             text = await self._diary_model.generate_response(
+                call=invocation.model_call,
                 character_name=narrative.name,
                 character_persona=narrative.persona,
                 speaking_style=narrative.speaking_style,
@@ -162,6 +163,7 @@ class DynamicSkill:
             )
         else:
             text = await self._operations.generate_world_dynamic_content(
+                call=invocation.model_call,
                 character_name=narrative.name,
                 character_persona=narrative.persona,
                 speaking_style=narrative.speaking_style,
@@ -204,12 +206,12 @@ class DynamicSkill:
         name = self._narratives[invocation.character_id].name
         if target_id == post.message_id:
             body = await self._operations.replier.generate_reply_for_post(
-                item, character_name=name, user_description=user_description
+                item, call=invocation.model_call, character_name=name, user_description=user_description
             )
             should_reply = True
         else:
             decision = await self._operations.replier.generate_reply_for_comment(
-                item, character_name=name, user_description=user_description
+                item, call=invocation.model_call, character_name=name, user_description=user_description
             )
             should_reply, body = decision["should_reply"], decision["reply"]
         if not should_reply:

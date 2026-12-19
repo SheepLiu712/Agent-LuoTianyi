@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 
 from src.domain.agent import CancellationToken
+from src.domain.model_call import ModelCall
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,9 +19,13 @@ class SkillInvocation:
     """
 
     character_id: str
-    user_id: str | None
+    model_call: ModelCall
     interaction_id: str
     cancellation: CancellationToken
+
+    @property
+    def user_id(self) -> str | None:
+        return self.model_call.user_id
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -29,8 +34,8 @@ class SkillInvocation:
         ):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} 不能为空")
-        if self.user_id is not None and (not isinstance(self.user_id, str) or not self.user_id.strip()):
-            raise ValueError("user_id 不能为空字符串")
+        if not isinstance(self.model_call, ModelCall):
+            raise TypeError("技能需要显式的模型调用归属")
         if not isinstance(self.cancellation, CancellationToken):
             raise TypeError("cancellation 必须是 CancellationToken")
 

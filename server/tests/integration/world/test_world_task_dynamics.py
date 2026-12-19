@@ -213,6 +213,7 @@ def test_citywalk_completion_accepts_experience_before_dynamic(
         PublishDynamicHandler("luotianyi", publishing).realize(
             plan.actions[0],
             d.ExecutionContext(
+                origin_request_id="request",
                 execution_id="e",
                 interaction_id="wi",
                 current_interaction_revision=1,
@@ -394,6 +395,7 @@ def test_learn_song_task_publishes_global_dynamic(db_manager: DatabaseManager, s
                 PublishDynamicHandler("luotianyi", publishing).realize(
                     plan.actions[0],
                     d.ExecutionContext(
+                        origin_request_id="request",
                         execution_id="e",
                         interaction_id="wi",
                         current_interaction_revision=1,

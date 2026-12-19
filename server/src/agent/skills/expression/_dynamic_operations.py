@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
+from src.domain.model_call import ModelCall
 from src.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ class DynamicOperations:
     async def generate_world_dynamic_content(
         self,
         *,
+        call: ModelCall,
         character_name: str,
         character_persona: str,
         speaking_style: str,
@@ -107,6 +109,7 @@ class DynamicOperations:
         if self._dynamic_composer is None:
             raise RuntimeError("agent_runtime.skills.dynamic.dynamic_composer 未配置")
         response = await self._dynamic_composer.generate_response(
+            call=call,
             character_name=character_name,
             character_persona=character_persona,
             speaking_style=speaking_style,

@@ -14,6 +14,7 @@ from src.agent.handlers.stimulus.router import StimulusRouter
 from src.agent.skills.cognitive import ImageUnderstandingSkill, JargonRecognitionSkill
 from src.agent.skills.cognitive.audio_understanding import AudioUnderstandingResult
 from src.agent.skills.cognitive.song_entity_linker import SongEntityLinker
+from src.domain.model_call import ModelCall
 from src.infrastructure.media import MediaResolutionError, ResolvedMedia
 
 
@@ -45,8 +46,9 @@ class _ImageUnderstanding:
         self.description = description
         self.calls = []
 
-    async def generate_response(self, *, image_base64):
+    async def generate_response(self, *, image_base64, call):
         self.calls.append(image_base64)
+        self.call = call
         return {"content": self.description}
 
 
@@ -59,7 +61,7 @@ class _Conversation:
 
 
 class _AudioUnderstanding:
-    async def understand(self, media_ref, *, owner_user_id):
+    async def understand(self, media_ref, *, owner_user_id, call):
         assert owner_user_id == "u"
         return (
             ResolvedMedia(data=b"audio", mime_type="audio/mp4"),
@@ -188,7 +190,9 @@ async def test_image_is_one_user_conversation_with_agent_only_description_text()
     runtime = Agent(character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.IMAGE_MESSAGE, handler)]))
     ctx = context()
 
-    report = await runtime.handle_stimulus(image_request(), Sink(), context=ctx)
+    incoming = image_request()
+    report = await runtime.handle_stimulus(incoming, Sink(), context=ctx)
+    assert understanding.call == ModelCall.chat(incoming.request_id, "u")
 
     assert resolver.refs == [(d.MediaRef(media_id="image"), "u")]
     assert understanding.calls == ["data:image/png;base64,aW1hZ2U="]
@@ -316,3 +320,20 @@ def test_jargon_recognition_preserves_song_lyric_and_unrelated_text_behavior(tmp
     assert skill.recognize("请唱《权御天下》") == ("《权御天下》是一首歌",)
     assert skill.recognize("蒹葭苍苍") == ("蒹葭苍苍",)
     assert skill.recognize("今天天气很好") == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [None, "other"])
+async def test_missing_or_conflicting_identity_rejects_image_before_media_lookup(owner):
+    resolver = _Resolver()
+    understanding = _ImageUnderstanding()
+    handler = ChatPreprocessingHandler(
+        _Understanding(),
+        ImageUnderstandingSkill(
+            {}, resolver, llm_service=SimpleNamespace(register_vlm_module=lambda *args: understanding)
+        ),
+    )
+    runtime = Agent(character_id="luotianyi", stimulus_router=StimulusRouter([(d.StimulusKind.IMAGE_MESSAGE, handler)]))
+    with pytest.raises(ValueError, match="context does not match request"):
+        await runtime.handle_stimulus(image_request(), Sink(), context=context(user_id=owner))
+    assert resolver.refs == [] and understanding.calls == []

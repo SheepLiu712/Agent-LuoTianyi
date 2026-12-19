@@ -29,6 +29,8 @@ class ExecutionContext(_Value):
     interaction_id: str
     current_interaction_revision: int
     cancellation: CancellationToken
+    origin_request_id: str | None = None
+    chat_request: bool = False
     interaction_context: object | None = None
     call_output_permit: CallOutputPermit | None = None
     call_maintenance_snapshot: CallMaintenanceSnapshot | None = None

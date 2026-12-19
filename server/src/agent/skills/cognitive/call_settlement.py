@@ -123,7 +123,7 @@ class CallSummarySkill:
             return CallSummaryResult(CallSummaryStatus.FAILED)
         try:
             # 模型适配器拥有既有的有限重试和指数退避。
-            response = await model.generate_response(completed_turns=turns)
+            response = await model.generate_response(call=invocation.model_call, completed_turns=turns)
             summary = response.strip() if isinstance(response, str) else ""
             if summary and len(summary) <= 200:
                 return CallSummaryResult(CallSummaryStatus.GENERATED, summary)

@@ -1,9 +1,9 @@
 from typing import Any, Dict
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.client_execution import ClientLLMExecutionError, ClientModelExecutor, notify_fallback
 from src.infrastructure.models.llm.prompts import PromptTemplate
 from src.infrastructure.models.vlm.interface import VLMAPIInterface
-from src.infrastructure.observability import get_trace_context
 from src.utils.logger import get_logger
 
 
@@ -30,7 +30,7 @@ class VLMModule:
 
         self.params = module_config.get("params", vlm_config.get("params", {}))
 
-    async def generate_response(self, image_base64: str, **kwargs) -> dict:
+    async def generate_response(self, image_base64: str, *, call: ModelCall, **kwargs) -> dict:
         """生成 VLM 响应，返回完整字典（含 content / usage / response_time_s）
 
         :param image_base64: 图片的 Base64 数据 URI 或可访问的图片 URL
@@ -47,14 +47,15 @@ class VLMModule:
             request_kwargs["response_format"] = {"type": "json_object"}
         response = await self._generate(
             prompt,
+            call=call,
             image_base64=image_base64,
             request_kwargs=request_kwargs,
         )
-        token_usage = response.get("usage", {})
+        token_usage = response.get("usage") or {}
         self.logger.debug(
-            f"Token usage - Prompt: {token_usage.get('prompt_tokens', 0)}, "
-            f"Completion: {token_usage.get('completion_tokens', 0)}, "
-            f"Total: {token_usage.get('total_tokens', 0)}"
+            f"Token usage - Prompt: {token_usage.get('prompt_tokens')}, "
+            f"Completion: {token_usage.get('completion_tokens')}, "
+            f"Total: {token_usage.get('total_tokens')}"
             f" | Response time: {response.get('response_time_s', 'N/A')}s"
         )
         return response
@@ -63,15 +64,15 @@ class VLMModule:
         self,
         prompt: str,
         *,
+        call: ModelCall,
         image_base64: str,
         request_kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
         """优先按客户端模型类型委托；未配置/未启用时用服务端接口直连。"""
-        if self.client_model_type and self.client_llm_executor is not None:
-            user_id = get_trace_context().get("user_id")
+        if call.allow_client and self.client_model_type and self.client_llm_executor is not None:
             try:
                 response = await self.client_llm_executor.delegate(
-                    user_id,
+                    call=call,
                     module=self.name,
                     model_type=self.client_model_type,
                     model_kind="vlm",
@@ -85,9 +86,9 @@ class VLMModule:
                 self.logger.warning(
                     "Client delegation failed for module %s: %s; falling back to server interface",
                     self.name,
-                    exc,
+                    type(exc).__name__,
                 )
-                await notify_fallback(self.client_llm_executor, user_id, self.name, exc)
+                await notify_fallback(self.client_llm_executor, call.user_id, self.name, exc)
                 response = None
             if response is not None:
                 return response

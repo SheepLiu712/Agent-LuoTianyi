@@ -1241,8 +1241,9 @@ def test_unmatched_song_stops_normally_and_does_not_retry(monkeypatch, tmp_path,
     module = run_song_workflow.download_qq_song
     songs = [] if outcome == "empty" else [{"title": "完全不同", "singer": [{"name": "洛天依"}]}]
     payload = {"code": 0, "request": {"code": 0, "data": {"body": {"song": {"list": songs}}}}}
-    monkeypatch.setattr(module.requests, "post", lambda *a, **k: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: payload))
+    monkeypatch.setattr(
+        module.requests, "post", lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+    )
     output = tmp_path / "outputs"
     monkeypatch.setattr(sys, "argv", ["run_song_workflow.py", "测试歌曲", "--output_dir", str(output)])
     run_song_workflow.main()
@@ -1268,14 +1269,20 @@ def test_unmatched_song_stops_normally_and_does_not_retry(monkeypatch, tmp_path,
     assert learner.try_learn_pending().abandoned == []
 
 
-@pytest.mark.parametrize("payload", [
-    {"code": 1},
-    {"code": 0, "request": {"code": 2001}},
-    {"code": 0, "request": {"code": 0, "data": {}}},
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"code": 1},
+        {"code": 0, "request": {"code": 2001}},
+        {"code": 0, "request": {"code": 0, "data": {}}},
+    ],
+)
 def test_search_failure_is_not_reported_as_song_absent(monkeypatch, payload):
-    monkeypatch.setattr(download_qq_song.requests, "post", lambda *a, **k: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: payload))
+    monkeypatch.setattr(
+        download_qq_song.requests,
+        "post",
+        lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload),
+    )
     with pytest.raises(RuntimeError):
         download_qq_song.qq_search_songs("测试歌曲")
 
@@ -1320,7 +1327,7 @@ def test_song_workflow_resumes_with_managed_segmentation(monkeypatch, tmp_path, 
         status.mark_completed(step)
     calls = []
 
-    async def segment(*, lyrics):
+    async def segment(*, lyrics, call):
         calls.append(lyrics)
         if failure == "SL091":
             monkeypatch.setattr(make_llm_lrc, "time", SimpleNamespace(monotonic=lambda: float("inf")))

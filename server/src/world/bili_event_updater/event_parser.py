@@ -5,13 +5,15 @@ import base64
 import json
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import requests
 
+from src.domain.model_call import ModelCall
 from src.infrastructure.persistence.database.event_models import UnifiedEventType
-from .types import OfficialDynamic
 from src.utils.logger import get_logger
+
+from .types import OfficialDynamic
 
 if TYPE_CHECKING:
     from src.infrastructure.models.llm.module import LLMModule
@@ -52,8 +54,9 @@ class EventParser:
             if not resp.content:
                 return None
 
-            from PIL import Image, ImageOps
             import io
+
+            from PIL import Image, ImageOps
 
             original_max_pixels = Image.MAX_IMAGE_PIXELS
             Image.MAX_IMAGE_PIXELS = None
@@ -98,6 +101,7 @@ class EventParser:
         if self._is_merchandise_only(content):
             return []
 
+        call = ModelCall.task()
         prompt_vars = {
             "today": datetime.now().strftime("%Y-%m-%d"),
             "publish_time": raw_item.publish_time,
@@ -110,11 +114,11 @@ class EventParser:
             image_b64 = await asyncio.to_thread(self._download_image_to_base64, images[0])
             if image_b64:
                 attempted_model = True
-                resp = await self.vlm_module.generate_response(image_b64, **prompt_vars)
+                resp = await self.vlm_module.generate_response(image_b64, call=call, **prompt_vars)
                 result = (resp or {}).get("content", "") if isinstance(resp, dict) else str(resp)
         if not result and self.llm_module is not None:
             attempted_model = True
-            result = await self.llm_module.generate_response(**prompt_vars)
+            result = await self.llm_module.generate_response(call=call, **prompt_vars)
 
         if not result:
             if attempted_model:

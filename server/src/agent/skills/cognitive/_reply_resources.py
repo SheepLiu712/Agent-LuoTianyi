@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.agent.context.models import UserContextSnapshot
 from src.domain import CharacterProfile
+from src.domain.model_call import ModelCall
 from src.infrastructure.models.llm.interface import LLMContentInspectionError
 from src.infrastructure.models.llm.module import LLMModule
 from src.utils.logger import get_logger
@@ -86,7 +87,7 @@ class ReplyResources:
             tone_mapper=self._get_expressions_and_tts_tone,
         )
 
-    async def _call_llm(self, **kwargs) -> str:
+    async def _call_llm(self, *, call: ModelCall, **kwargs) -> str:
         max_attempts = getattr(
             self,
             "llm_failure_max_attempts",
@@ -105,7 +106,7 @@ class ReplyResources:
 
         for attempt in range(1, max_attempts + 1):
             try:
-                response = await self.llm.generate_response(**kwargs)
+                response = await self.llm.generate_response(call=call, **kwargs)
                 if isinstance(response, str) and response.strip():
                     return response
                 raise RuntimeError("LLM returned an empty response")

@@ -47,6 +47,7 @@ def _say_action() -> d.Say:
 
 def _execution_context(cancellation: d.CancellationToken) -> d.ExecutionContext:
     return d.ExecutionContext(
+        origin_request_id="request",
         execution_id="execution",
         interaction_id="interaction",
         current_interaction_revision=1,

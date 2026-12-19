@@ -7,16 +7,16 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from support.dynamic_skill import make_dynamic
+from support.skill_support import invocation
 
 import src.domain.agent as d
 from src.agent.handlers.action.song_learning import RequestSongLearningHandler
 from src.agent.handlers.stimulus.song_learned import SongLearnedHandler
 from src.agent.processing.plan_emitter import PlanEmitter
-from src.agent.skills.memory_write import MemoryWriteResult, MemoryWriteStatus
 from src.agent.skills.contracts import CharacterNarrative
-from support.dynamic_skill import make_dynamic
 from src.agent.skills.expression.song_learning import SongLearningTasks
-from support.skill_support import invocation
+from src.agent.skills.memory_write import MemoryWriteResult, MemoryWriteStatus
 
 BODY = "今天学会了《Song A》，好想唱给你听！"
 
@@ -210,6 +210,7 @@ def execution_context(cancelled=False):
     if cancelled:
         token.cancel(d.CancellationReason.SUPERSEDED)
     return d.ExecutionContext(
+        origin_request_id="request",
         execution_id="e",
         interaction_id="i",
         current_interaction_revision=1,

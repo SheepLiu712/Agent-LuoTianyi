@@ -24,6 +24,7 @@ from src.agent.memory.contracts import (
 from src.agent.skills.contracts import SkillInvocation
 from src.domain.agent import CancellationToken, SongKnowledgeDiscovered
 from src.domain.dynamic_access import DynamicSourceUnavailable
+from src.domain.model_call import ModelCall
 from src.infrastructure.persistence.chat_rounds import FrozenRoundWrite
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
@@ -98,7 +99,7 @@ class MemoryWriteSkill:
     async def recover_dynamic_writes(self, character_id: str) -> None:
         pending = await asyncio.to_thread(self._dynamics.pending_character_memory, character_id)
         for kind, target_id, user_id in pending:
-            invocation = SkillInvocation(character_id, user_id, target_id, CancellationToken())
+            invocation = SkillInvocation(character_id, ModelCall.task(user_id), target_id, CancellationToken())
             try:
                 await self.write_dynamic(invocation, kind, target_id)
             except DynamicSourceUnavailable as error:

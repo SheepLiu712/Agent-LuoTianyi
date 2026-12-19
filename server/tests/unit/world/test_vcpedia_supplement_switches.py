@@ -46,7 +46,7 @@ class FakeExtractionModule:
         self.answer = answer
         self.calls = []
 
-    async def generate_response(self, **kwargs):
+    async def generate_response(self, *, call, **kwargs):
         self.calls.append(kwargs)
         return self.answer
 
@@ -165,7 +165,7 @@ class RecordingModel:
         self.response = response
         self.calls = []
 
-    async def generate_response(self, **kwargs):
+    async def generate_response(self, *, call, **kwargs):
         self.events.append(self.label)
         self.calls.append(kwargs)
         if isinstance(self.response, Exception):

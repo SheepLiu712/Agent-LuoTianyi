@@ -105,9 +105,9 @@ class SingingPlanner:
                 raise ValueError(message)
             return None
         if attempt == 1:
-            return await self._module.generate_response(**prompt)
+            return await self._module.generate_response(call=invocation.model_call, **prompt)
         try:
-            return await self._module.generate_response(**prompt)
+            return await self._module.generate_response(call=invocation.model_call, **prompt)
         except Exception as error:
             get_logger(__name__).error(
                 "重新选歌请求失败 character=%s error_type=%s", invocation.character_id, type(error).__name__

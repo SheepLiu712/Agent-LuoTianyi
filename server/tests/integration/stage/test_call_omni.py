@@ -922,6 +922,7 @@ async def test_late_final_transcript_still_arms_proactive_after_reply_realized(c
 
 def _lookup_execution(context):
     return d.ExecutionContext(
+        origin_request_id="lookup",
         execution_id=str(uuid4()),
         interaction_id=context.identity.interaction_id,
         current_interaction_revision=0,

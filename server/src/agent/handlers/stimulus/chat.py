@@ -111,6 +111,7 @@ class ChatPreprocessingHandler:
                 media, description = await self._image_understanding.understand(
                     stimulus.media_ref,
                     owner_user_id=owner_user_id,
+                    call=handling_invocation(request, plans.context, allow_client=True).model_call,
                 )
                 machine_text = f"[图片理解]: {description}"
                 terms = self._text_understanding.recognize(machine_text)
@@ -137,6 +138,7 @@ class ChatPreprocessingHandler:
                 media, status, result = await self._audio_understanding.understand(
                     stimulus.media_ref,
                     owner_user_id=owner_user_id,
+                    call=handling_invocation(request, plans.context, allow_client=True).model_call,
                 )
                 audio = AudioContent(
                     media_id=stimulus.media_ref.media_id,
@@ -237,7 +239,7 @@ class ChatReplyHandler:
         )
 
     async def _reply_to_batch(self, request, plans, pending, reply_topic) -> None:
-        invocation = handling_invocation(request, plans.context)
+        invocation = handling_invocation(request, plans.context, allow_client=True)
         invocation.require_user_id()
         snapshot = plans.context.conversation.read()
         user = plans.context.user.read()
@@ -308,6 +310,7 @@ class ChatReplyHandler:
 
         stream = self._skills.reply.generate(
             invocation.character_id,
+            call=invocation.model_call,
             user_context=user,
             reply_topic=topic,
             conversation_history=history,

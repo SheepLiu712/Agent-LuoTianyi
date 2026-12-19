@@ -171,13 +171,18 @@ async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path)
             return ()
 
     class Vision:
-        async def understand(self, media_ref, *, owner_user_id):
+        async def understand(self, media_ref, *, owner_user_id, call):
             index = int(media_ref.media_id)
             await gates[index].wait()
             return SimpleNamespace(mime_type="image/png"), f"image{index}"
 
     handler = ChatPreprocessingHandler(Terms(), Vision())
-    plans = SimpleNamespace(context=SimpleNamespace(conversation=Conversation()))
+    plans = SimpleNamespace(
+        context=SimpleNamespace(
+            conversation=Conversation(),
+            identity=SimpleNamespace(user_id="user", character_id="luotianyi", interaction_id="i"),
+        )
+    )
     stamp = datetime(2026, 10, 9, 10, tzinfo=timezone.utc)
     tasks = []
     try:
@@ -190,7 +195,10 @@ async def test_slow_images_and_fast_text_keep_sql_and_context_in_order(tmp_path)
                 ConversationItem("", "2026-10-09 10:00:00", "user", "image", "", {"media_id": str(index)}),
             )
             accepted_stimulus = replace(
-                incoming.stimulus, message_uuid=receipt.message_uuid, history_epoch=receipt.history_epoch
+                incoming.stimulus,
+                user_id="user",
+                message_uuid=receipt.message_uuid,
+                history_epoch=receipt.history_epoch,
             )
             incoming = replace(
                 incoming,

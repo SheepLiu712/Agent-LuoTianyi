@@ -64,6 +64,7 @@ async def test_finalize_maintains_then_summarizes_with_three_level_fallback(
     snapshot = _snapshot(turns=(CallFinalTurn(1, "fact", CallReplyStatus.NOT_STARTED, None),))
     action = d.FinalizeCall(action_id="finalize", user_id="user", final_snapshot=snapshot)
     execution = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="execution",
         interaction_id="call",
         current_interaction_revision=0,
@@ -113,6 +114,7 @@ async def test_finalize_does_not_report_generated_summary_when_context_commit_fa
 
     monkeypatch.setattr(conversation, "update_call_working_summary", failed_commit)
     execution = d.ExecutionContext(
+        origin_request_id="request",
         execution_id="execution",
         interaction_id="call",
         current_interaction_revision=0,

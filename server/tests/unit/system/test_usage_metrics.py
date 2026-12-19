@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.domain.model_call import ModelCall
 from src.domain.stage.lifecycle import StageLifecycleState
 from src.infrastructure.observability import (
     ObservabilityService,
@@ -252,7 +253,7 @@ async def test_real_tts_stream_lock_wait_and_worker_metrics(metrics, tmp_path):
     first_token, second_token = CancellationToken(), CancellationToken()
 
     async def speak(user, token):
-        invocation = SkillInvocation("tianyi", user, "interaction", token)
+        invocation = SkillInvocation("tianyi", ModelCall.task(user), "interaction", token)
         async with aclosing(skill.speak(invocation, text="正文不应落库", tone=Tone(value="normal"))) as stream:
             return [chunk.data async for chunk in stream]
 
@@ -353,7 +354,10 @@ async def test_chat_model_first_draft_and_output_acceptance_have_distinct_bounda
     skill._count_tokens = len
     with reply_metrics.chat_reply_scope(timing):
         drafts = [
-            draft async for draft in skill.generate("tianyi", reply_topic="话题", user_context=UserContextSnapshot())
+            draft
+            async for draft in skill.generate(
+                "tianyi", reply_topic="话题", user_context=UserContextSnapshot(), call=ModelCall.chat("r", "u")
+            )
         ]
     assert len(drafts) == 1
     clock[0] = 30

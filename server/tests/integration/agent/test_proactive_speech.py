@@ -14,6 +14,7 @@ from src.agent.handlers.action.router import ActionRouter
 from src.agent.handlers.stimulus.proactive_speech import ProactiveSpeechHandler
 from src.agent.handlers.stimulus.router import StimulusRouter
 from src.domain.agent.due_events import DueEvent
+from src.domain.model_call import ModelCall
 from tests.integration.agent.test_topic_reply_pipeline import context, pipeline
 
 
@@ -99,6 +100,7 @@ async def generate(events, *, failure=False):
         ),
         Sink(),
     )
+    assert calls[0]["call"] == ModelCall.chat(req.request_id, "u")
     return calls[0], result
 
 
