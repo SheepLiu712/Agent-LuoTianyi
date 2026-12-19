@@ -70,12 +70,13 @@ _MOBILE_ERRORS = {
 }
 
 
-def stream_response_error(raw: object) -> ClientLLMError:
+def stream_response_error(raw: object, status: object) -> ClientLLMError:
     """仅保留已知分类或 HTTP 状态，丢弃客户端自由文本。"""
     text = raw.removeprefix("Error: ") if isinstance(raw, str) else ""
     match = re.match(r"^(?:LLM provider returned )?HTTP ([45][0-9]{2})(?:$|[: ])", text)
     if match:
         status = int(match[1])
+    if type(status) is int and 400 <= status <= 599:
         reason = {
             401: "认证失败，请检查密钥",
             403: "访问被拒绝，请检查账号权限",

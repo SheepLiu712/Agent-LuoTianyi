@@ -166,6 +166,7 @@ async def test_partial_client_stream_never_restarts_after_failure(failure):
     ("raw", "code", "hint"),
     [
         ("LLM provider returned HTTP 401: secret", "HTTP_ERROR", "401"),
+        ({"error": "HTTP_ERROR", "status": 429, "detail": "secret", "trace_id": "secret"}, "HTTP_ERROR", "429"),
         ("MODEL_BUSY", "MODEL_BUSY", "繁忙"),
         ("模型流意外断开", "TRUNCATED_STREAM", "中断"),
         ("secret", "UNKNOWN", "未知"),
@@ -182,7 +183,8 @@ async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint
     task = asyncio.create_task(module.generate_rendered("prompt"))
     await asyncio.wait_for(connection.requested.wait(), 1)
     request_id = connection.events[0]["payload"]["request_id"]
-    executor.on_llm_response({"request_id": request_id, "error": raw}, connection=connection)
+    packet = raw if isinstance(raw, dict) else {"error": raw}
+    executor.on_llm_response({"request_id": request_id, **packet}, connection=connection)
     with pytest.raises(ClientLLMError) as caught:
         await task
     (notice,) = [event["payload"] for event in connection.events if event["type"] == "error"]
@@ -190,6 +192,6 @@ async def test_stream_error_is_private_and_terminal(monkeypatch, raw, code, hint
     (record,) = records
     detail = json.loads(record["error_message"])
     assert detail["code"] == code and record["interface_name"] == "client" and not record["success"]
-    if hint == "401":
-        assert detail["status"] == 401
+    if hint.isdigit():
+        assert detail["status"] == int(hint)
     assert "secret" not in str((notice, record, str(caught.value)))

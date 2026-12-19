@@ -246,7 +246,7 @@ class ClientLLMExecutor:
                 receive.cancel()
                 await asyncio.gather(receive, return_exceptions=True)
             if packet.get("error"):
-                raise stream_response_error(packet["error"])
+                raise stream_response_error(packet["error"], packet.get("status"))
             if type(packet.get("sequence")) is not int or packet["sequence"] != sequence:
                 raise ClientLLMError("客户端模型流分片序号不连续", code="SEQUENCE")
             sequence += 1
