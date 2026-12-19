@@ -5,6 +5,7 @@ signal message_audio_changed(id: String, state: Dictionary)
 signal message_image_changed(id: String, state: Dictionary)
 signal user_audio_changed(id: String, state: Dictionary)
 signal message_changed
+signal model_error_reported(message: String)
 signal state_changed(state: Dictionary)
 signal expression_requested(command: String)
 signal mouth_changed(value: float)
@@ -883,6 +884,13 @@ func _processing_failed(payload: Dictionary) -> void:
 	_on_system_error_reported(str(payload.get("code", CODE_PROCESSING_FAILED)))
 
 
+func _on_model_error_reported(message: String) -> void:
+	_logger.record_as("business", "message_error", {
+		"code": "LLM_CLIENT_ERROR", "phase": "error", "level": ModuleLogger.LEVEL_ERROR,
+	})
+	model_error_reported.emit(message)
+
+
 func _on_system_error_reported(code: String, reply_id: String = "", detail: String = "") -> void:
 	var fields := {"code": code, "detail": detail, "phase": "error", "level": ModuleLogger.LEVEL_ERROR}
 	if not reply_id.is_empty():
@@ -1399,6 +1407,7 @@ func _bind_transport() -> void:
 	_transport.receipt_received.connect(_delivery.on_transport_receipt_received_async)
 	_transport.event_received.connect(_on_transport_event_received)
 	_transport.system_error_reported.connect(_on_system_error_reported)
+	_transport.model_error_reported.connect(_on_model_error_reported)
 
 
 func _bind_history() -> void:

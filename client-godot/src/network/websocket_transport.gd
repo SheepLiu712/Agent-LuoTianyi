@@ -14,6 +14,7 @@ signal delivery_changed(id: String, state: String, code: String)
 signal receipt_received(id: String, receipt: Dictionary)
 signal event_received(event: Dictionary)
 signal system_error_reported(code: String)
+signal model_error_reported(message: String)
 
 enum Phase {
 	IDLE,
@@ -723,9 +724,19 @@ func _dispatch_event(event: Dictionary, now: int) -> void:
 		if reply_to is String:
 			_outbox.acknowledge(str(reply_to), payload, now)
 	elif event_type == "error":
-		system_error_reported.emit(_error_code(payload, "SERVER_ERROR"))
+		_dispatch_error(payload)
 	else:
 		event_received.emit(event.duplicate(true))
+
+
+func _dispatch_error(payload: Dictionary) -> void:
+	var code := _error_code(payload, "SERVER_ERROR")
+	if code != "LLM_CLIENT_ERROR":
+		system_error_reported.emit(code)
+		return
+	# 仅采用服务端给用户的提示，detail 可能含供应商原始响应。
+	var message: Variant = payload.get("message")
+	model_error_reported.emit(LogSchema.sanitize_text(message, 512) if message is String else "")
 
 
 func _send_pending(now: int) -> void:

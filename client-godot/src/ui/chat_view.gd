@@ -528,6 +528,7 @@ func _initialize() -> void:
 	_session.message_image_changed.connect(_on_session_message_image_changed)
 	_session.message_changed.connect(_on_session_message_changed)
 	_session.state_changed.connect(_on_session_state_changed)
+	_session.model_error_reported.connect(_on_model_error_reported)
 	_on_session_user_avatar_changed(_session.get_user_avatar())
 	_on_session_agent_avatar_changed(_session.get_agent_avatar())
 	_restore_drafts()
@@ -1134,6 +1135,11 @@ func _confirm_reset_history() -> void:
 	dialog.popup_centered()
 
 
+func _on_model_error_reported(message: String) -> void:
+	var text := "客户端模型调用失败，请检查模型设置和本地日志。" if message.is_empty() else message
+	ErrorDialog.present(self, text, "客户端模型调用失败")
+
+
 func _announce_chat_code(code: String) -> void:
 	if code.is_empty():
 		_last_error_code = ""
@@ -1215,6 +1221,7 @@ func _disconnect_session_signals() -> void:
 	_session.message_image_changed.disconnect(_on_session_message_image_changed)
 	_session.message_changed.disconnect(_on_session_message_changed)
 	_session.state_changed.disconnect(_on_session_state_changed)
+	_session.model_error_reported.disconnect(_on_model_error_reported)
 
 
 func _get_connection_phase(state: Dictionary) -> int:
