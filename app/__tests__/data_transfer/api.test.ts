@@ -112,6 +112,20 @@ it('异常HTTP的恢复备份仍携带到页面；拒绝缺字段的成功结果
   await expect(commitImport(session, 'preview-1', 'merge', false)).rejects.toBeInstanceOf(DataTransferError);
 });
 
+it.each([
+  ['TRANSFER_DATA_JSON_TOO_LARGE', '256 MiB'],
+  ['Archive member exceeds the size limit', '旧版服务器'],
+  ['private detail', '服务器无法提供备份'],
+])('导出失败时只展示已知原因并清除错误文件 %s', async (code, expected) => {
+  const uri = 'file:///cache/error.zip';
+  downloadAsync.mockResolvedValueOnce({ status: 400, uri });
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(JSON.stringify({ detail: { code } }));
+  await expect(downloadExport(session, 'all', 'zip')).rejects.toMatchObject({
+    status: 400, message: expect.stringContaining(expected),
+  });
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true });
+});
+
 it('导出冲突从下载的响应正文取回原预览编号、范围和备份', async () => {
   const uri = 'file:///cache/conflict.json';
   downloadAsync.mockResolvedValue({ status: 409, uri });

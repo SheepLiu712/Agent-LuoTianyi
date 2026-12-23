@@ -138,6 +138,24 @@ def _zip(members):
     return output.getvalue()
 
 
+def test_only_root_data_json_has_a_larger_limit(payload, monkeypatch):
+    monkeypatch.setattr(_archive, "MAX_ENTRY_BYTES", 1024)
+    archive = transfer.encode_archive(payload, {})
+    with zipfile.ZipFile(io.BytesIO(archive)) as package:
+        size = package.getinfo("data.json").file_size
+    assert size > 1024
+    with pytest.raises(transfer.TransferFormatError, match="Archive member exceeds"):
+        transfer.decode_import(_package(payload, extra={"media/data.json": b"x" * 1025}))
+    monkeypatch.setattr(_archive, "MAX_DATA_JSON_BYTES", size)
+    assert transfer.encode_archive(payload, {}) == archive
+    transfer.decode_import(archive)
+    monkeypatch.setattr(_archive, "MAX_DATA_JSON_BYTES", size - 1)
+    with pytest.raises(transfer.TransferFormatError, match="TRANSFER_DATA_JSON_TOO_LARGE"):
+        transfer.encode_archive(payload, {}, file_backed=True)
+    with pytest.raises(transfer.TransferFormatError, match="TRANSFER_DATA_JSON_TOO_LARGE"):
+        transfer.decode_import(archive)
+
+
 def test_native_round_trip_keeps_unicode_metadata_contexts_memory_graph_and_bytes(payload):
     payload["source_format"] = "generic"
     files = _with_media(payload)

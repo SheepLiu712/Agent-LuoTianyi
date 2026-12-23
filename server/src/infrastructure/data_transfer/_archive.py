@@ -12,6 +12,7 @@ from ._blob import FileBlob, content_bytes, content_chunks, content_digest
 from ._schema import (
     FORMAT,
     MAX_ARCHIVE_ENTRIES,
+    MAX_DATA_JSON_BYTES,
     MAX_ENTRY_BYTES,
     MAX_EXPANDED_BYTES,
     MAX_UPLOAD_BYTES,
@@ -39,6 +40,14 @@ def _path(name):
     return unicodedata.normalize("NFKC", path).casefold()
 
 
+def _check_member_size(name, size):
+    # 仅根目录的结构化数据合并了聊天和记忆。媒体、清单和其他条目仍受原上限约束。
+    if name == "data.json":
+        require(size <= MAX_DATA_JSON_BYTES, "TRANSFER_DATA_JSON_TOO_LARGE")
+    else:
+        require(size <= MAX_ENTRY_BYTES, "Archive member exceeds the size limit")
+
+
 def _member(info):
     _path(info.orig_filename)
     require(info.filename == info.orig_filename, "Truncated archive member path")
@@ -48,7 +57,7 @@ def _member(info):
     require(file_type in allowed, "Archive links and special files are forbidden")
     require(not info.flag_bits & 1, "Encrypted archive members are unsupported")
     require(info.compress_type in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}, "Unsupported archive compression")
-    require(info.file_size <= MAX_ENTRY_BYTES, "Archive member exceeds the size limit")
+    _check_member_size(info.filename, info.file_size)
     require(not info.is_dir() or info.file_size == 0, "Invalid directory member")
 
 
@@ -80,11 +89,8 @@ def _read_members(archive, file_backed=False):
                         "Invalid archive member size",
                     )
             else:
-                data = stream.read(min(MAX_ENTRY_BYTES, MAX_EXPANDED_BYTES - expanded) + 1)
-        require(
-            len(data) == info.file_size and len(data) <= MAX_ENTRY_BYTES,
-            "Invalid archive member size",
-        )
+                data = stream.read(info.file_size + 1)
+        require(len(data) == info.file_size, "Invalid archive member size")
         expanded += len(data)
         require(expanded <= MAX_EXPANDED_BYTES, "Archive exceeds the expanded size limit")
         members[info.filename] = data.seal() if isinstance(data, FileBlob) else data
@@ -196,10 +202,8 @@ def encode_archive(payload, files, *, file_backed=False):
     }
     members["manifest.json"] = json_bytes(manifest)
     require(len(members) <= MAX_ARCHIVE_ENTRIES, "Archive contains too many entries")
-    require(
-        all(len(data) <= MAX_ENTRY_BYTES for data in members.values()),
-        "Archive member exceeds the size limit",
-    )
+    for name, data in members.items():
+        _check_member_size(name, len(data))
     require(
         sum(map(len, members.values())) <= MAX_EXPANDED_BYTES,
         "Archive exceeds the expanded size limit",
