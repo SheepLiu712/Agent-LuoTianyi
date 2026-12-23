@@ -6,6 +6,7 @@ from ._blob import FileBlob
 from ._render import render_readable as _render_readable
 from ._schema import (
     MAX_ARCHIVE_ENTRIES,
+    MAX_DATA_JSON_BYTES,
     MAX_ENTRY_BYTES,
     MAX_EXPANDED_BYTES,
     MAX_UPLOAD_BYTES,
@@ -17,6 +18,7 @@ from ._v2 import apply_v2_scope
 
 __all__ = [
     "MAX_ARCHIVE_ENTRIES",
+    "MAX_DATA_JSON_BYTES",
     "MAX_ENTRY_BYTES",
     "MAX_EXPANDED_BYTES",
     "MAX_UPLOAD_BYTES",

@@ -190,6 +190,32 @@ interface TransferFile {
   mimeType: string;
 }
 
+const archiveErrors = new Map<string, string>([
+  ['TRANSFER_DATA_JSON_TOO_LARGE', '聊天和记忆数据文件 data.json 超过 256 MiB。请联系管理员协助迁移。'],
+  ['Archive member exceeds the size limit', '备份中有文件超过服务器限制。旧版服务器限制每个文件为 64 MiB，请联系管理员检查版本。'],
+  ['Archive exceeds the upload size limit', '压缩包超过 1 GiB，请缩小导出范围。'],
+  ['Archive exceeds the expanded size limit', '解压后的数据超过 2 GiB，请缩小导出范围。'],
+  ['Archive contains too many entries', '备份文件和目录超过 4096 项，请缩小导出范围。'],
+  ['TRANSFER_MEDIA_TOTAL_TOO_LARGE', '媒体文件总量超过服务器限制，请联系管理员协助迁移。'],
+  ['Invalid media file or size', '媒体文件无效或单个文件超过 64 MiB。'],
+  ['TRANSFER_MEDIA_REFERENCE_CONFLICT', '媒体引用冲突，请联系管理员检查媒体记录。'],
+]);
+
+async function downloadBadRequest(uri: string) {
+  const info = await FileSystem.getInfoAsync(uri).catch(() => undefined);
+  let message: string | undefined;
+  if (info?.exists && !info.isDirectory && info.size <= 64 * 1024) {
+    const body = await FileSystem.readAsStringAsync(uri).catch(() => '');
+    try {
+      const detail = JSON.parse(body)?.detail;
+      message = archiveErrors.get(typeof detail === 'string' ? detail : detail?.code);
+    } catch {
+      // 代理可能返回 HTML，不能把响应正文显示给用户。
+    }
+  }
+  return new DataTransferError(message ?? '服务器无法提供备份，请联系管理员检查数据（HTTP 400）。', 400);
+}
+
 async function downloadFile(session: AccountSession, path: string, name: string, format: ExportFormat): Promise<TransferFile> {
   if (!FileSystem.cacheDirectory) throw new DataTransferError('应用缓存不可用，无法下载文件。');
   const directory = `${FileSystem.cacheDirectory}data-transfer/`;
@@ -203,6 +229,7 @@ async function downloadFile(session: AccountSession, path: string, name: string,
     const response = await task.downloadAsync();
     if (!response) throw new DataTransferError('文件下载未完成，请重试。');
     downloadedUri = response.uri ?? uri;
+    if (response.status === 400) throw await downloadBadRequest(downloadedUri);
     if (response.status === 409) {
       const body = await FileSystem.readAsStringAsync(downloadedUri).catch(() => '');
       parseResponse<never>(body, response.status);

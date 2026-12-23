@@ -17,6 +17,16 @@ from ..utils.http_client import HttpClientFactory
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
+_ARCHIVE_ERRORS = {
+    "TRANSFER_DATA_JSON_TOO_LARGE": "聊天和记忆数据文件 data.json 超过 256 MiB。请联系管理员协助迁移。",
+    "Archive member exceeds the size limit": "备份中有文件超过服务器限制。旧版服务器限制每个文件为 64 MiB，请联系管理员检查版本。",
+    "Archive exceeds the upload size limit": "压缩包超过 1 GiB，请缩小导出范围。",
+    "Archive exceeds the expanded size limit": "解压后的数据超过 2 GiB，请缩小导出范围。",
+    "Archive contains too many entries": "备份文件和目录超过 4096 项，请缩小导出范围。",
+    "TRANSFER_MEDIA_TOTAL_TOO_LARGE": "媒体文件总量超过服务器限制，请联系管理员协助迁移。",
+    "Invalid media file or size": "媒体文件无效或单个文件超过 64 MiB。",
+    "TRANSFER_MEDIA_REFERENCE_CONFLICT": "媒体引用冲突，请联系管理员检查媒体记录。",
+}
 _CHUNK_SIZE = 64 * 1024
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 _RESERVED_NAMES = {
@@ -354,7 +364,7 @@ class DataTransferRequest:
                     data.update(preview_id=server_detail.get("preview_id"), scope=server_detail.get("scope"))
                 server_detail = data.get("code")
             if isinstance(server_detail, str):
-                detail += f"：{server_detail}"
+                detail += f"：{_ARCHIVE_ERRORS.get(server_detail, server_detail)}"
         except (ValueError, AttributeError):
             pass
         return False, detail, data

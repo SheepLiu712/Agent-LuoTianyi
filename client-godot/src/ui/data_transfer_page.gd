@@ -64,6 +64,16 @@ const FORMAT_LABELS := {
 	ExportFormat.TEXT: "纯文本 TXT",
 }
 const MODE_LABELS := {ImportMode.MERGE: "合并（保留现有内容）", ImportMode.REPLACE: "替换（覆盖所选范围）"}
+const ARCHIVE_ERRORS := {
+	"TRANSFER_DATA_JSON_TOO_LARGE": "聊天和记忆数据文件 data.json 超过 256 MiB。请联系管理员协助迁移。",
+	"Archive member exceeds the size limit": "备份中有文件超过服务器限制。旧版服务器限制每个文件为 64 MiB，请联系管理员检查版本。",
+	"Archive exceeds the upload size limit": "压缩包超过 1 GiB，请缩小导出范围。",
+	"Archive exceeds the expanded size limit": "解压后的数据超过 2 GiB，请缩小导出范围。",
+	"Archive contains too many entries": "备份文件和目录超过 4096 项，请缩小导出范围。",
+	"TRANSFER_MEDIA_TOTAL_TOO_LARGE": "媒体文件总量超过服务器限制，请联系管理员协助迁移。",
+	"Invalid media file or size": "媒体文件无效或单个文件超过 64 MiB。",
+	"TRANSFER_MEDIA_REFERENCE_CONFLICT": "媒体引用冲突，请联系管理员检查媒体记录。",
+}
 const ERROR_MESSAGES := {
 	"DESTINATION_EXISTS": "保存位置已存在，请选择新的文件名或目录。",
 	"PARENT_MISSING": "保存位置不存在，请重新选择。",
@@ -444,7 +454,8 @@ func _apply_export_result(result: Dictionary, epoch: int) -> void:
 	elif code == TransferError.CANCELLED:
 		_set_status(_export_status, "导出已取消。")
 	else:
-		_set_status(_export_status, "导出失败：%s" % _format_error_message(code), StatusKind.ERROR)
+		var reason := str(ARCHIVE_ERRORS.get(result.get("detail", ""), _format_error_message(code)))
+		_set_status(_export_status, "导出失败：%s" % reason, StatusKind.ERROR)
 	_refresh_controls()
 
 
