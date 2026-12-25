@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import delete, event, update
+
 from src.agent.memory import Memory, MemorySearchConfig, serialize_candidates
 from src.agent.memory.contracts import (
     ExcludedMemory,
@@ -36,7 +37,7 @@ from tests.integration.persistence.test_memory_v1_write import (
     dynamic_input,
     round_input,
     song_input,
-    songs_backend,
+    songs_backend,  # noqa: F401
     walk_material,
 )  # noqa: F401
 from tests.integration.persistence.test_memory_v1_write import setup as database  # noqa: F401
@@ -154,8 +155,18 @@ async def test_merged_rerank_payload_is_bounded_before_calling_model(backend):
     await bounded.select(ACCESS, (left,), CONTEXT, BUDGET)
     rerank.assert_awaited_once()
     rerank.reset_mock()
-    with pytest.raises(ValueError, match="max_rerank_input_tokens"):
-        await bounded.select(ACCESS, (left, right), CONTEXT, BUDGET)
+    result = await bounded.select(ACCESS, (left, right), CONTEXT, BUDGET)
+    assert texts(result) == texts(right)
+    assert result.excluded == (ExcludedMemory(left.items[0].materials[0].content_ref, "budget"),)
+    assert rerank.call_args.args == (model_query, (docs[1],))
+
+    # 多次命中的旧话题优先于只命中一次的新话题。
+    result = await bounded.select(ACCESS, (left,) * 16 + (right,), CONTEXT, BUDGET)
+    assert texts(result) == texts(left)
+    rerank.reset_mock()
+    long_query = replace(CONTEXT, reply_text="长" * single_limit)
+    empty = await bounded.select(ACCESS, (left, right), long_query, BUDGET)
+    assert not empty.items and [entry.reason for entry in empty.excluded] == ["budget", "budget"]
     rerank.assert_not_awaited()
 
     # 新候选自身可容纳时，上一轮的引用不能挤掉新内容或导致回复失败。
@@ -166,6 +177,23 @@ async def test_merged_rerank_payload_is_bounded_before_calling_model(backend):
     assert texts(selected) == texts(left)
     assert selected.excluded == (ExcludedMemory(old, "budget"),)
     rerank.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_seventeen_inputs_keep_whole_facts_and_skip_oversized_group(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    for index in range(17):
+        await memory.write(ACCESS, fact(f"topic-{index}", f"答辩{index:02}" + "材料" * (300 if index == 16 else 30)))
+    found = await memory.search(ACCESS, query(), max_candidates=40, association="reply")
+    batches = tuple(MemoryCandidates((item,)) for item in sorted(found.items, key=lambda i: i.materials[0].text))
+    assert len(batches) == 17
+    bounded = configure(max_rerank_input_tokens=300)
+    result = await bounded.select(ACCESS, batches, CONTEXT, BUDGET)
+    model_query, docs = rerank.call_args.args
+    assert len(model_query) + sum(map(len, docs)) <= 300
+    assert texts(result) == texts(batches[14]) + texts(batches[15])
+    assert len([item for item in result.excluded if item.reason == "budget"]) == 15
 
 
 @pytest.mark.asyncio
@@ -379,7 +407,7 @@ async def test_missing_reranker_does_not_fall_back_to_recall_order(database):  #
         await reader.select(ACCESS, (batch,), CONTEXT, BUDGET)
 
 
-async def test_select_deduplicates_real_lyric_windows_without_restoring_truncation(songs_backend):
+async def test_select_deduplicates_real_lyric_windows_without_restoring_truncation(songs_backend):  # noqa: F811
     original, _, _, _ = songs_backend
     lyrics = "北斗星下的纸飞机" * 100
     await original.write(ACCESS, song_input(lyrics=lyrics))

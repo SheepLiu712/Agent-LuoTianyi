@@ -266,11 +266,11 @@ def test_concurrent_client_reply_routes_and_metrics(component_server, legacy):
             if legacy and user == users[0]:
                 assert "messages" not in request
                 prompt = request["prompt"]
-                assert prompt.startswith("reply_glm_v471\n\n")
+                assert prompt.startswith("reply_qwen_v494q_r1\n\n")
             else:
                 assert "prompt" not in request
                 assert [m["role"] for m in request["messages"]] == ["system", "system"]
-                assert request["messages"][0]["content"] == "reply_glm_v471"
+                assert request["messages"][0]["content"] == "reply_qwen_v494q_r1"
                 prompt = request["messages"][1]["content"]
             assert [u for u in users if markers[u] in prompt] == [user]
             answer = f"[中性]收到{user}"

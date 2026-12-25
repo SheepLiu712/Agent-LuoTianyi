@@ -295,6 +295,36 @@ async def recheck_dynamic_groups(store, reader, access, groups, units, excluded)
     return tuple(updated)
 
 
+def _rank_groups(candidates, units):
+    """同组每条输入仅计最佳名次，融合得分相同优先最近输入。"""
+    owners = {ref: i for i, unit in enumerate(units) for ref in _content_refs(unit)}
+    scores = [0.0] * len(units)
+    latest = [0] * len(units)
+    for index, batch in enumerate(candidates):
+        seen = set()
+        for rank, item in enumerate(batch.items, 1):
+            owner = owners.get(item.materials[0].content_ref)
+            if owner is not None and owner not in seen:
+                scores[owner] += 1 / (60 + rank)
+                latest[owner] = index
+                seen.add(owner)
+    return sorted(range(len(units)), key=lambda i: (scores[i], latest[i]), reverse=True)
+
+
+def _fit_groups(candidates, groups, units, texts, remaining, excluded, config):
+    """按整组分配重排额度，保留原始顺序，让模型索引与权限复核一一对应。"""
+    kept = set()
+    for i in _rank_groups(candidates, units):
+        size = _token_count(texts[i], config)
+        if size <= remaining:
+            kept.add(i)
+            remaining -= size
+        else:
+            excluded.extend(ExcludedMemory(ref, "budget") for ref in _content_refs(units[i]))
+    indices = sorted(kept)
+    return tuple(groups[i] for i in indices), tuple(units[i] for i in indices), tuple(texts[i] for i in indices)
+
+
 def _rerank_input(groups, query, config):
     units = tuple(_merge(group) for group in groups)
     texts = tuple(_json([{"speaker": entry.speaker, "text": entry.text} for entry in unit.materials]) for unit in units)
@@ -419,7 +449,10 @@ async def select(
             return SelectedMemories((), tuple(excluded), 0, source_truncated)
         units, texts, fits = _rerank_input(groups, query, config)
     if not fits:
-        raise ValueError("assembled rerank input exceeds max_rerank_input_tokens")
+        remaining = config.max_rerank_input_tokens - _token_count(query, config)
+        groups, units, texts = _fit_groups(candidates, groups, units, texts, remaining, excluded, config)
+        if not units:
+            return SelectedMemories((), tuple(excluded), 0, source_truncated)
     hits = await reranker.rerank(query, texts)
     result = _apply_budget(units, hits, excluded.copy(), source_truncated, budget, config)
     peers = (
