@@ -375,7 +375,7 @@
                 }
             },
             "reply": {
-                "active_profile": "glm_v471",
+                "active_profile": "qwen_v494q_r1",
                 "profiles": {
                     "glm_v471": {
                         "llm_module": {

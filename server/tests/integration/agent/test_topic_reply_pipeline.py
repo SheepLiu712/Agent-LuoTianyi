@@ -573,9 +573,7 @@ async def test_streamed_cue_orders_song_and_followup_without_reading_lyrics(libr
         "[开心]好呀。\n<sing song='歌曲乙'/>",
         "[开心]好呀。<sing/>",
         "[开心]好呀。\n<sing/>歌词",
-        "[开心]歌曲甲歌词\n<sing/>",
         "[开心]好呀。\n<sing/>\n[中性]唱了《歌曲甲》",
-        "[开心]好呀。\n<sing/>\n[中性]歌曲甲歌词",
     ],
 )
 async def test_invalid_singing_stream_never_emits_song_or_buffered_followup(library, body):
@@ -585,6 +583,22 @@ async def test_invalid_singing_stream_never_emits_song_or_buffered_followup(libr
     assert status == d.HandlingRequestStatus.FAILED
     assert all(isinstance(a, d.Say) and a.sound_content == "好呀。" for a in actions)
     assert all(entry.content.text == "好呀。" for entry in entries)
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("[开心]歌曲甲歌词\n<sing/>\n[中性]听完了。", ["听完了。"]),
+        ("[开心]好呀。\n<sing/>\n[中性]歌曲甲歌词", ["好呀。"]),
+    ],
+)
+async def test_singing_filters_lyrics_and_preserves_valid_cue(library, body, expected):
+    skills, _, _ = pipeline(library, structured({"kind": "sing", "song_id": "歌曲甲"}))
+    skills.reply._resources["luotianyi"].llm = module(CharacterStream(body))
+    status, actions, _ = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.COMPLETED
+    assert sum(isinstance(action, d.Sing) for action in actions) == 1
+    assert [action.sound_content for action in actions if isinstance(action, d.Say)] == expected
 
 
 async def test_normal_chat_can_quote_lyrics_but_cannot_schedule_a_song(library):
@@ -608,7 +622,9 @@ async def test_singing_rejects_spoken_lyrics_from_another_segment(tmp_path, spee
     config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     skills, _, _ = pipeline(singing(tmp_path, EmotionModels()), structured({"kind": "sing", "song_id": "歌曲甲"}))
     skills.reply._resources["luotianyi"].llm = module(CharacterStream(f"[开心]{speech}\n<sing/>"))
-    assert await run_handler(skills) == (d.HandlingRequestStatus.FAILED, [], [])
+    status, actions, _ = await run_handler(skills)
+    assert status == d.HandlingRequestStatus.COMPLETED
+    assert len(actions) == 1 and isinstance(actions[0], d.Sing)
 
 
 async def test_cancellation_after_cue_keeps_only_delivered_intro(library):

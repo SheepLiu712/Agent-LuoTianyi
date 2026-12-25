@@ -341,7 +341,8 @@ class ChatReplyHandler:
         drafts = await self._reply.deliver(request, plans, generate, prefix="r", sources=pending, round_id=round_id)
         plans.check_active()
         if resolution is not None and resolution.kind in ("sing", "request_learning"):
-            if not any(
+            # 已验真的演唱本身可交付，歌词过滤后可以只唱不说。学歌仍需文字答复。
+            if resolution.kind == "request_learning" and not any(
                 draft.content.strip() and draft.sound_content.strip() for draft in (*drafts, *(after_song or ()))
             ):
                 get_logger(__name__).error("唱歌请求缺少可交付的文字回复 request_id=%s", request.request_id)

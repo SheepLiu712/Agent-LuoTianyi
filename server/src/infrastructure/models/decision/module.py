@@ -32,7 +32,10 @@ class DecisionModule:
                 extra={"decision_metrics": {"module": self.name, **asdict(response)}},
             )
             return response.choice
-        except (Exception, asyncio.CancelledError) as exc:
+        except asyncio.CancelledError:
+            logger.debug("决策调用取消 module=%s", self.name)
+            raise
+        except Exception as exc:
             logger.error("决策调用失败 module=%s error=%s", self.name, type(exc).__name__)
             raise
 

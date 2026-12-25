@@ -32,6 +32,9 @@ class EmbeddingModule:
             if not isinstance(texts, list) or any(not isinstance(text, str) for text in texts):
                 raise TypeError("嵌入输入必须为字符串列表")
             return await self.interface.aembed_documents(texts)
-        except (Exception, asyncio.CancelledError) as exc:
+        except asyncio.CancelledError:
+            logger.debug("嵌入调用取消 module=%s", self.name)
+            raise
+        except Exception as exc:
             logger.error("嵌入调用失败 module=%s error=%s", self.name, type(exc).__name__)
             raise

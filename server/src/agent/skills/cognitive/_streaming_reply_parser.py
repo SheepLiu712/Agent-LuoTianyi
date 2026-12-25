@@ -22,6 +22,8 @@ class _SingingProtocol:
     def __init__(self, segment: VerifiedSingingSegment | None):
         self.required = segment is not None
         self.seen = False
+        self.has_speech = False
+        self.suppress = False
         self.lines = set()
         self.pending = []
         self.tail = ""
@@ -40,6 +42,7 @@ class _SingingProtocol:
         if not self.required or self.seen:
             raise ValueError("未授权或重复的演唱占位符")
         self.seen = True
+        self.suppress = False
         return SingingCue()
 
     def drain(self):
@@ -50,12 +53,19 @@ class _SingingProtocol:
     def accept(self, draft):
         if not self.required:
             return (draft,)
+        self.has_speech = True
         text = _normalized(draft.sound_content)
         if re.search(r"唱了\s*《[^》]+》", draft.content):
             raise ValueError("普通文字不得伪造演唱记录")
+        if self.suppress:
+            return ()
         combined = self.tail + text
         if text in self.lines or not self.fragments.isdisjoint(_fragments(combined)):
-            raise ValueError("演唱回复的普通文字包含歌曲歌词")
+            # 不朗读疑似歌词或后续残句，独立的演唱占位符仍须通过原有校验。
+            self.suppress = True
+            self.pending.clear()
+            self.tail = ""
+            return ()
 
         # 情绪标签可能把歌词切为多条草稿。只暂存与潜在歌词前缀重叠的草稿。
         self.tail = next(
@@ -194,4 +204,7 @@ class StreamingReplyParser:
             raise ValueError("回复以未闭合的动作描述结束")
         if not self._started:
             raise ValueError("回复缺少情绪标识符")
-        return (*tail, *self._flush_text(), *self._singing.drain())
+        final = self._flush_text()
+        if self._singing.required and not self._singing.has_speech:
+            raise ValueError("演唱回复缺少文字内容")
+        return (*tail, *final, *self._singing.drain())
