@@ -425,7 +425,7 @@ async def test_select_deduplicates_real_lyric_windows_without_restoring_truncati
         store=original._store,
         character_ids=frozenset({"luotianyi"}),
         search_config=MemorySearchConfig(len, max_returned_tokens=500),
-        reranker=RerankModule("Memory", provider),
+        reranker=RerankModule("Memory", interface),
     )
     clipped = await memory.search(ACCESS, request, max_candidates=1)
     assert clipped.truncated and clipped.items[0].content_kind == "lyrics"
@@ -686,3 +686,22 @@ async def test_identical_documents_share_scoring_but_preserve_original_objects_a
     finally:
         set_observability_service(previous)
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_reused_scores_neither_expand_input_budget_nor_bypass_final_limit(backend):
+    configure, _, rerank = backend
+    memory = configure()
+    for key in ("one", "two"):
+        await memory.write(ACCESS, fact(key, "答辩同文"))
+    batch = await memory.search(ACCESS, query(), max_candidates=2)
+    first, second = batch.items
+    limited = await memory.select(ACCESS, (batch,), CONTEXT, MemoryBudget(1, 20000))
+    assert [item.object.ref for item in limited.items] == [first.object.ref]
+    assert limited.excluded == (ExcludedMemory(second.materials[0].content_ref, "budget"),)
+    model_query, (doc,) = rerank.call_args.args
+    bounded = configure(max_rerank_input_tokens=len(model_query) + len(doc))
+    result = await bounded.select(ACCESS, (batch,), CONTEXT, BUDGET)
+    assert [item.object.ref for item in result.items] == [first.object.ref]
+    assert result.excluded == limited.excluded
+    assert rerank.await_count == 2
