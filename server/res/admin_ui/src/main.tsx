@@ -20,7 +20,19 @@ type LatencySummary = {
   max_ms: number;
 };
 
+type ProviderSummary = {
+  kind: string; model: string; attempts: number; succeeded: number; cancelled: number; unfinished: number;
+  network_errors: number; http_errors: number; response_errors: number; missing_usage: number;
+  input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; total_tokens: number | null;
+};
+type ProviderRequest = {
+  attempt_id: string; started_at: string; model: string; module: string | null; kind: string;
+  status: string; http_status: number | null; error_type: string | null; request_id: string | null;
+  response_id: string | null; total_tokens: number | null;
+};
 type LlmSummary = {
+  provider_requests?: ProviderSummary[];
+  recent_provider_requests?: ProviderRequest[];
   window_type: 'days' | 'recent';
   window_days?: number;
   recent_limit?: number;
@@ -669,7 +681,7 @@ function LlmPage() {
   const [window, setWindow] = useState('24h');
   const [hover, setHover] = useState<number | null>(null);
   const { data, error, loading } = usePolling<UsageSummary>(`/admin/api/metrics/usage?window=${window}`, 60000);
-  const { data: modules } = usePolling<LlmSummary>(`/admin/api/llm/summary?days=${window === '24h' ? 1 : 7}`, 60000);
+  const { data: modules, error: providerError } = usePolling<LlmSummary>(`/admin/api/llm/summary?days=${window === '24h' ? 1 : 7}`, 60000);
   const latest = data?.latest_population;
   const stale = latest && Date.now() - Date.parse(latest.sampled_at) > 10 * 60 * 1000;
   const selected = hover === null ? null : data?.rows[hover];
@@ -695,7 +707,45 @@ function LlmPage() {
       {(['online', 'calls', 'tokens'] as const).map(metric => <UsageChart key={metric} rows={data?.rows || []}
         metric={metric} selected={hover} onSelect={setHover} />)}
     </Panel>
+    <Panel title="服务端供应商请求">
+      <p className="metrics-note">按发起时间统计文本、向量化、重排和决策请求。每次重试单独计数，不含客户端代执行。
+        未结算包括进行中和中断后未写回的请求。用量仅汇总已知值，不能直接当作账单。</p>
+      {providerError ? <p role="alert">供应商请求统计加载失败</p> : modules && <ProviderTables data={modules} />}
+    </Panel>
     <Panel title="模块统计"><div className="table-overflow"><LlmModuleTable rows={modules?.by_module || []} /></div></Panel>
+  </>;
+}
+
+const providerStates: Record<string, string> = {
+  started: '未结算', success: '成功', cancelled: '取消', network_error: '网络失败',
+  http_error: 'HTTP 失败', response_error: '响应异常',
+};
+const providerKinds: Record<string, string> = { llm: '文本', embedding: '向量化', rerank: '重排', decision: '决策' };
+const knownTokens = (value: number | null) => value == null ? '—' : formatNumber(value);
+
+function ProviderTables({ data }: { data: LlmSummary }) {
+  if (!data.provider_requests?.length) return <p>当前时间范围暂无服务端请求记录。</p>;
+  return <>
+    <div className="table-overflow"><table>
+      <thead><tr>{['类别','模型','请求','成功','取消','网络失败','HTTP 失败','响应异常','未结算','缺用量','输入','其中缓存','输出','已知总量'].map(label =>
+        <th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{data.provider_requests.map(r => <tr key={r.kind + ':' + r.model}>
+        <td>{providerKinds[r.kind] || r.kind}</td><td>{r.model}</td>
+        {[r.attempts,r.succeeded,r.cancelled,r.network_errors,r.http_errors,r.response_errors,r.unfinished,r.missing_usage,
+          r.input_tokens,r.cached_tokens,r.output_tokens,r.total_tokens].map((v,i) => <td key={i}>{knownTokens(v)}</td>)}
+      </tr>)}</tbody>
+    </table></div>
+    <details><summary>最近 50 次请求（北京时间）</summary>
+      <div className="table-overflow"><table>
+        <thead><tr>{['发起时间','模型','模块','状态','HTTP','错误类型','总量','供应商请求编号','响应编号'].map(label =>
+          <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{data.recent_provider_requests?.map(r => <tr key={r.attempt_id}>
+          <td>{formatShanghaiTime(r.started_at)}</td><td>{r.model}</td><td>{r.module || providerKinds[r.kind]}</td>
+          <td>{providerStates[r.status] || r.status}</td><td>{r.http_status ?? '—'}</td><td>{r.error_type ?? '—'}</td>
+          <td>{knownTokens(r.total_tokens)}</td><td>{r.request_id ?? '—'}</td><td>{r.response_id ?? '—'}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
   </>;
 }
 

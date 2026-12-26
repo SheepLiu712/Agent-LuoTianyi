@@ -2,6 +2,7 @@
 
 import asyncio
 
+from src.infrastructure.models.metering import model_origin
 from src.utils.logger import get_logger
 
 from .interface import EmbeddingClient
@@ -31,7 +32,8 @@ class EmbeddingModule:
         try:
             if not isinstance(texts, list) or any(not isinstance(text, str) for text in texts):
                 raise TypeError("嵌入输入必须为字符串列表")
-            return await self.interface.aembed_documents(texts)
+            with model_origin(self.name):
+                return await self.interface.aembed_documents(texts)
         except asyncio.CancelledError:
             logger.debug("嵌入调用取消 module=%s", self.name)
             raise

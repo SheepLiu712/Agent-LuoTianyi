@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import asdict
 
+from src.infrastructure.models.metering import model_origin
 from src.utils.logger import get_logger
 
 from .interface import DecisionAPIInterface
@@ -23,7 +24,8 @@ class DecisionModule:
         """从 2 至 255 个不同非空选项中选择，返回从零开始的编号。"""
         try:
             validate_choice(state, choices)
-            response = await self.interface.choose(state, choices)
+            with model_origin(self.name):
+                response = await self.interface.choose(state, choices)
             if type(response.choice) is not int or not 0 <= response.choice < len(choices):
                 raise ValueError("决策模块收到非法选项编号")
             logger.info(

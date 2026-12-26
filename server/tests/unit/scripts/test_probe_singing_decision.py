@@ -14,7 +14,8 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 
 
 def _args(tmp_path, monkeypatch, expected, *, baseline=None):
-    monkeypatch.setenv("QWEN_API_KEY", "do-not-write-this-key")
+    monkeypatch.setenv("QWEN_API_KEY", "production-key")
+    monkeypatch.setenv("QWEN_EVAL_API_KEY", "do-not-write-this-key")
     monkeypatch.setenv("BAILIAN_DECISION_ENDPOINT", "https://example.test/compatible-mode/v1/systemone")
     cases = tmp_path / "cases.json"
     cases.write_text(
@@ -132,6 +133,15 @@ async def test_historical_binary_baseline_aligns_original_inputs_only(tmp_path, 
     assert comparison["missing_from_current"] == []
     assert len(comparison["missing_from_baseline"]) == 3
     assert all(set(pair["values"]) == {"wants_singing"} for pair in comparison["matched"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["", "production-key"])
+async def test_probe_refuses_missing_or_shared_key(tmp_path, monkeypatch, key):
+    args = _args(tmp_path, monkeypatch, [0])
+    monkeypatch.setenv("QWEN_EVAL_API_KEY", key)
+    with pytest.raises(ValueError, match="QWEN_EVAL_API_KEY"):
+        await probe.run(args)
 
 
 @pytest.mark.asyncio

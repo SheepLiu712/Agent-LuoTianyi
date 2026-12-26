@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from src.infrastructure.models.metering import provider_attempt
+
 
 @dataclass(frozen=True)
 class DecisionResponse:
@@ -61,16 +63,20 @@ class BailianDecisionInterface:
             },
         }
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await asyncio.wait_for(
-                client.post(
-                    self.endpoint,
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json=payload,
-                ),
-                timeout=self.timeout,
-            )
-        response.raise_for_status()
-        return parse_response(response.json(), len(choices), self.model, (time.perf_counter() - started) * 1000)
+            with provider_attempt("decision", self.model) as report:
+                response = await asyncio.wait_for(
+                    client.post(
+                        self.endpoint,
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json=payload,
+                    ),
+                    timeout=self.timeout,
+                )
+                report.headers(response)
+                response.raise_for_status()
+                data = response.json()
+                report.body(data)
+                return parse_response(data, len(choices), self.model, (time.perf_counter() - started) * 1000)
 
 
 def required(config: dict[str, Any], name: str) -> str:

@@ -7,6 +7,7 @@ from src.infrastructure.models.client_execution import ClientLLMExecutionError, 
 from src.infrastructure.models.llm.errors import provider_error_details
 from src.infrastructure.models.llm.interface import LLMAPIInterface
 from src.infrastructure.models.llm.prompts import Prompt, RenderedPrompt
+from src.infrastructure.models.metering import model_origin
 from src.infrastructure.observability import get_observability_service
 from src.utils.logger import get_logger
 
@@ -61,11 +62,12 @@ class LLMModule:
         }
         started = time.perf_counter()
         try:
-            response = (
-                await self._generate_stream(prompt, on_delta, metadata, call)
-                if self.stream
-                else await self._generate(prompt, metadata, call)
-            )
+            with model_origin(self.name, call.trace_id):
+                response = (
+                    await self._generate_stream(prompt, on_delta, metadata, call)
+                    if self.stream
+                    else await self._generate(prompt, metadata, call)
+                )
             latency_ms = (time.perf_counter() - started) * 1000.0
             self._recent_response = response  # 存储最近一次的响应结果
             token_usage = response.get("usage", {}) or {}

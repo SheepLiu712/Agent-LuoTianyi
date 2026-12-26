@@ -27,6 +27,7 @@ from scripts._probe_report import (
     validate_sampling,
     write_report,
 )
+from scripts._probe_keys import evaluation_config, evaluation_key, require_probe_key
 from src.agent.skills.cognitive.singing_decision import SingingDecisionSkill
 from src.infrastructure.models.service import LLMService
 from src.utils.helpers import apply_env_variables
@@ -53,12 +54,13 @@ class MetricsCapture(logging.Handler):
 
 def _config(args):
     if args.config:
-        config = apply_env_variables(json.loads(args.config.read_text(encoding="utf-8")))
+        config = apply_env_variables(evaluation_config(json.loads(args.config.read_text(encoding="utf-8"))))
         name = config["agent_runtime"]["skills"]["singing_decision"]["decision"]["name"]
         interface = config["llm_service"]["available_decision_models"][name].copy()
     else:
         name = "singing"
-        interface = {"api_key": os.environ["QWEN_API_KEY"], "model": "decision-model", "timeout_seconds": 30}
+        interface = {"api_key": evaluation_key(), "model": "decision-model", "timeout_seconds": 30}
+    require_probe_key(interface)
     endpoint = args.endpoint or (
         interface.get("endpoint") if args.config else os.environ.get("BAILIAN_DECISION_ENDPOINT")
     )

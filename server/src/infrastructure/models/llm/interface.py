@@ -18,6 +18,7 @@ import requests
 from openai import OpenAI
 
 from src.infrastructure.models.llm.prompts import RenderedPrompt
+from src.infrastructure.models.metering import provider_attempt
 from src.infrastructure.models.response_parsing import extract_openai_response
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
@@ -210,11 +211,14 @@ class OpenAIAPIInterface(LLMAPIInterface):
                     )
 
                 # 放入线程池执行
-                ret = await complete_owned(asyncio.to_thread(_do_request, build_messages(prompt, "system"), use_json))
+                messages = build_messages(prompt, "system")
+                with provider_attempt("llm", self.model) as report:
+                    ret = await complete_owned(asyncio.to_thread(_do_request, messages, use_json))
 
-                elapsed = time.time() - st_time
-                extracted = self._extract_content(ret, elapsed=elapsed)
-                return extracted
+                    report.body(ret)
+                    elapsed = time.time() - st_time
+                    extracted = self._extract_content(ret, elapsed=elapsed)
+                    return extracted
 
             except Exception as e:
                 last_exception = e
@@ -340,12 +344,15 @@ class RequestsAPIInterface(LLMAPIInterface):
                 def _do_request():
                     return requests.post(self.url, headers=self.headers, json=payload, timeout=self.request_timeout)
 
-                ret = await complete_owned(asyncio.to_thread(_do_request))
-                if not 200 <= ret.status_code < 300:
-                    raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
-                elapsed = time.time() - st_time
-                extracted = self._extract_content(ret, elapsed=elapsed)
-                return extracted
+                with provider_attempt("llm", self.model) as report:
+                    ret = await complete_owned(asyncio.to_thread(_do_request))
+                    report.headers(ret)
+                    if not 200 <= ret.status_code < 300:
+                        raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
+                    report.body(ret.json())
+                    elapsed = time.time() - st_time
+                    extracted = self._extract_content(ret, elapsed=elapsed)
+                    return extracted
 
             except Exception as e:
                 last_exception = e

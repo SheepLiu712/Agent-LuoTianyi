@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 
+from src.infrastructure.models.metering import provider_attempt
+
 
 class EmbeddingUnavailable(RuntimeError):
     """Provider failure; safe diagnostic contains no input or credentials."""
@@ -81,16 +83,18 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
             for attempt in range(1, self.max_attempts + 1):
                 state["attempts"] = attempt
                 try:
-                    response = await asyncio.wait_for(
-                        client.post(
-                            self.base_url + "/embeddings",
-                            headers={"Authorization": f"Bearer {self.api_key}"},
-                            json={"model": self.model, "input": texts},
-                        ),
-                        timeout=self.request_timeout,
-                    )
-                    response.raise_for_status()
-                    return self._vectors(response, len(texts))
+                    with provider_attempt("embedding", self.model) as report:
+                        response = await asyncio.wait_for(
+                            client.post(
+                                self.base_url + "/embeddings",
+                                headers={"Authorization": f"Bearer {self.api_key}"},
+                                json={"model": self.model, "input": texts},
+                            ),
+                            timeout=self.request_timeout,
+                        )
+                        report.headers(response)
+                        response.raise_for_status()
+                        return self._vectors(response, len(texts), report)
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
                     failure = EmbeddingUnavailable("http_status", attempts=attempt, status_code=status)
@@ -104,9 +108,11 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _vectors(response, count):
+    def _vectors(response, count, report):
         try:
-            rows = sorted(response.json()["data"], key=lambda row: row["index"])
+            data = response.json()
+            report.body(data)
+            rows = sorted(data["data"], key=lambda row: row["index"])
             if [row["index"] for row in rows] != list(range(count)):
                 raise ValueError("embedding count or index mismatch")
             vectors = [row["embedding"] for row in rows]
