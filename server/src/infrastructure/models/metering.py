@@ -123,7 +123,7 @@ def _write(operation, *args):
 
 
 @contextmanager
-def provider_attempt(kind, model, *, deadline=None):
+def provider_attempt(kind, model, *, timeout_event=None):
     store = get_observability_service()
     report = Report()
     if store is None:
@@ -136,11 +136,7 @@ def provider_attempt(kind, model, *, deadline=None):
         yield report
     except BaseException as error:
         report.count_input_only(kind)
-        if (
-            isinstance(error, asyncio.CancelledError)
-            and deadline is not None
-            and asyncio.get_running_loop().time() >= deadline
-        ):
+        if isinstance(error, asyncio.CancelledError) and timeout_event is not None and timeout_event.is_set():
             error = asyncio.TimeoutError()
         status = _status(error, report)
         _write(store.finish_provider_request, key, _now(), status, type(error).__name__, report)

@@ -3,6 +3,7 @@
 import asyncio
 import math
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 import httpx
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
@@ -72,18 +73,27 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         """异步生成同序文本向量；保留既有超时和有限重试策略。"""
         if not texts:
             return []
-        state = {"attempts": 0, "deadline": asyncio.get_running_loop().time() + self.total_timeout}
+        state = {"attempts": 0, "timeout": asyncio.Event()}
+        task = asyncio.create_task(self._request(texts, state))
         try:
-            return await asyncio.wait_for(self._request(texts, state), timeout=self.total_timeout)
-        except asyncio.TimeoutError as exc:
-            raise EmbeddingUnavailable("total_timeout", attempts=state["attempts"]) from exc
+            done, _ = await asyncio.wait({task}, timeout=self.total_timeout)
+            if done:
+                return task.result()
+            # 在取消前明确标记来源，避免依赖事件循环的时钟精度。
+            state["timeout"].set()
+            raise EmbeddingUnavailable("total_timeout", attempts=state["attempts"])
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     async def _request(self, texts, state):
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for attempt in range(1, self.max_attempts + 1):
                 state["attempts"] = attempt
                 try:
-                    with provider_attempt("embedding", self.model, deadline=state["deadline"]) as report:
+                    with provider_attempt("embedding", self.model, timeout_event=state["timeout"]) as report:
                         response = await asyncio.wait_for(
                             client.post(
                                 self.base_url + "/embeddings",
