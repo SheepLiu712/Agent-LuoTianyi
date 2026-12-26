@@ -2,15 +2,19 @@
 
 import asyncio
 import json
+import sqlite3
+import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import requests
 
 from src.domain.model_call import ModelCall
 from src.infrastructure.models.decision.interface import BailianDecisionInterface
-from src.infrastructure.models.embedding.siliconflow import SiliconFlowEmbeddings
-from src.infrastructure.models.llm.interface import OpenAIAPIInterface
+from src.infrastructure.models.embedding.siliconflow import EmbeddingUnavailable, SiliconFlowEmbeddings
+from src.infrastructure.models.llm.interface import OpenAIAPIInterface, RequestsAPIInterface
+from src.infrastructure.models.metering import MeteringError
 from src.infrastructure.models.llm.module import LLMModule
 from src.infrastructure.models.rerank import BailianRerankInterface
 from src.infrastructure.observability import ObservabilityService, get_observability_service, set_observability_service
@@ -128,3 +132,59 @@ async def test_rerank_usage_survives_invalid_result_and_transport_errors(monkeyp
         await model.rerank("q", ("doc",))
     (row,) = metrics.get_llm_summary()["provider_requests"]
     assert (row["attempts"], row["network_errors"], row["response_errors"], row["total_tokens"]) == (2, 1, 1, 21)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_completed_request_keeps_usage_on_cancel_and_never_retries_local_write(monkeypatch, metrics, cancel):
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    def send(*args, **kwargs):
+        calls.append(1)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+        return httpx.Response(
+            200,
+            headers={"x-request-id": "known"},
+            json={
+                "id": "response",
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 12},
+            },
+        )
+
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(requests, "post", send)
+    model = RequestsAPIInterface({"api_key": "test", "max_retries": 2})
+    task = asyncio.create_task(model.generate_response("prompt"))
+    await asyncio.wait_for(entered.wait(), 2)
+    if cancel:
+        task.cancel()
+    else:
+        monkeypatch.setattr(metrics, "finish_provider_request", locked)
+    release.set()
+    with pytest.raises(asyncio.CancelledError if cancel else MeteringError):
+        await task
+    assert len(calls) == 1
+    (item,) = metrics.get_llm_summary()["recent_provider_requests"]
+    if cancel:
+        assert (item["status"], item["request_id"], item["total_tokens"]) == ("cancelled", "known", 12)
+    else:
+        assert item["status"] == "started"
+
+
+@pytest.mark.asyncio
+async def test_embedding_total_timeout_is_not_an_external_cancel(monkeypatch, metrics):
+    async def send(request):
+        await asyncio.Event().wait()
+
+    transport(monkeypatch, send)
+    model = SiliconFlowEmbeddings(api_key="test", total_timeout_seconds=0.1)
+    with pytest.raises(EmbeddingUnavailable, match="total_timeout"):
+        await model.aembed_documents(["text"])
+    (row,) = metrics.get_llm_summary()["provider_requests"]
+    assert (row["attempts"], row["network_errors"], row["cancelled"]) == (1, 1, 0)

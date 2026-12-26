@@ -111,8 +111,19 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+class MeteringError(RuntimeError):
+    """本地统计写入失败，禁止因此重发模型请求。"""
+
+
+def _write(operation, *args):
+    try:
+        operation(*args)
+    except Exception as exc:
+        raise MeteringError("供应商请求计量写入失败") from exc
+
+
 @contextmanager
-def provider_attempt(kind, model):
+def provider_attempt(kind, model, *, deadline=None):
     store = get_observability_service()
     report = Report()
     if store is None:
@@ -120,14 +131,20 @@ def provider_attempt(kind, model):
         return
     module, trace = _origin.get()
     key = uuid4().hex
-    store.start_provider_request(key, _now(), kind, model, module, trace or get_trace_context()["trace_id"])
+    _write(store.start_provider_request, key, _now(), kind, model, module, trace or get_trace_context()["trace_id"])
     try:
         yield report
     except BaseException as error:
         report.count_input_only(kind)
+        if (
+            isinstance(error, asyncio.CancelledError)
+            and deadline is not None
+            and asyncio.get_running_loop().time() >= deadline
+        ):
+            error = asyncio.TimeoutError()
         status = _status(error, report)
-        store.finish_provider_request(key, _now(), status, type(error).__name__, report)
+        _write(store.finish_provider_request, key, _now(), status, type(error).__name__, report)
         raise
     else:
         report.count_input_only(kind)
-        store.finish_provider_request(key, _now(), "success", None, report)
+        _write(store.finish_provider_request, key, _now(), "success", None, report)

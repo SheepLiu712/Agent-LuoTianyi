@@ -72,7 +72,7 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         """异步生成同序文本向量；保留既有超时和有限重试策略。"""
         if not texts:
             return []
-        state = {"attempts": 0}
+        state = {"attempts": 0, "deadline": asyncio.get_running_loop().time() + self.total_timeout}
         try:
             return await asyncio.wait_for(self._request(texts, state), timeout=self.total_timeout)
         except asyncio.TimeoutError as exc:
@@ -83,7 +83,7 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
             for attempt in range(1, self.max_attempts + 1):
                 state["attempts"] = attempt
                 try:
-                    with provider_attempt("embedding", self.model) as report:
+                    with provider_attempt("embedding", self.model, deadline=state["deadline"]) as report:
                         response = await asyncio.wait_for(
                             client.post(
                                 self.base_url + "/embeddings",
