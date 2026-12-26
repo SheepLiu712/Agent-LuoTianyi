@@ -364,6 +364,7 @@ class ObservabilityService(UsageMetricsStore, ProviderMetrics):
             "window_type": "days",
             "window_days": days,
             "provider_requests": self.provider_summary(since),
+            "rerank": self.rerank_summary(since),
             "recent_provider_requests": self.recent_provider_requests(since),
             "totals": self._summarize_llm_metric_rows(rows),
             "by_module": self._summarize_llm_rows_by_module(rows),
@@ -675,6 +676,11 @@ class ObservabilityService(UsageMetricsStore, ProviderMetrics):
         if self.retention_days <= 0:
             return
         cutoff = self._since_iso(self.retention_days)
+        self._execute(
+            "DELETE FROM rerank_metrics WHERE attempt_id IN "
+            "(SELECT attempt_id FROM provider_requests WHERE started_at<?)",
+            (cutoff,),
+        )
         for table, column in (
             ("llm_call_metrics", "ts"),
             ("provider_requests", "started_at"),

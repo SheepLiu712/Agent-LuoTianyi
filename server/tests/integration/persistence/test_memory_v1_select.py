@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import delete, event, update
 
@@ -19,7 +20,8 @@ from src.agent.memory.contracts import (
     MemorySelectionContext,
     MemorySourceRef,
 )
-from src.infrastructure.models.rerank import RerankHit, RerankModule
+from src.infrastructure.models.rerank import BailianRerankInterface, RerankHit, RerankModule
+from src.infrastructure.observability import ObservabilityService, get_observability_service, set_observability_service
 from src.infrastructure.persistence.database.sql_database import DynamicComment, DynamicPost
 from src.infrastructure.persistence.memory.schema import acceptances, chunks, contents, objects
 from tests.integration.agent.test_dynamic_operations import db_manager  # noqa: F401
@@ -56,12 +58,12 @@ def backend(database):  # noqa: F811
 
     interface.rerank.side_effect = rank
 
-    def configure(*, dynamic_permissions=None, **limits):
+    def configure(*, dynamic_permissions=None, provider=interface, **limits):
         return Memory(
             store=original._store,
             character_ids=frozenset({"luotianyi", "other"}),
             search_config=MemorySearchConfig(count_tokens=len, **limits),
-            reranker=RerankModule("Memory", interface),
+            reranker=RerankModule("Memory", provider),
             dynamic_permissions=dynamic_permissions,
         )
 
@@ -423,7 +425,7 @@ async def test_select_deduplicates_real_lyric_windows_without_restoring_truncati
         store=original._store,
         character_ids=frozenset({"luotianyi"}),
         search_config=MemorySearchConfig(len, max_returned_tokens=500),
-        reranker=RerankModule("Memory", interface),
+        reranker=RerankModule("Memory", provider),
     )
     clipped = await memory.search(ACCESS, request, max_candidates=1)
     assert clipped.truncated and clipped.items[0].content_kind == "lyrics"
@@ -630,3 +632,57 @@ async def test_reply_does_not_expand_previous_only_or_restore_clipped_peer(backe
     result = await memory.select(ACCESS, (supplied,), recent, BUDGET)
     assert texts(result) == texts(carried)
     assert result.source_truncated
+
+
+@pytest.mark.asyncio
+async def test_identical_documents_share_scoring_but_preserve_original_objects_and_metrics(
+    backend, tmp_path, monkeypatch
+):
+    configure, _, _ = backend
+    provider = BailianRerankInterface(
+        dict(endpoint="https://example.test/rank", model="rank", api_key="test", timeout_seconds=2)
+    )
+    memory = configure(provider=provider)
+    for key, text in (("one", "答辩同文"), ("two", "答辩同文"), ("other", "答辩不同")):
+        await memory.write(ACCESS, fact(key, text))
+    batch = await memory.search(ACCESS, query(), max_candidates=5)
+    same = [i for i in batch.items if i.materials[0].text == "答辩同文"]
+    (other,) = [i for i in batch.items if i not in same]
+    batch = replace(batch, items=(same[0], other, same[1]))
+    assert "counts" not in serialize_candidates(batch)
+    sent = []
+
+    def send(request):
+        payload = json.loads(request.content)
+        docs = payload["input"]["documents"]
+        sent.append([json.loads(doc)[0]["text"] for doc in docs])
+        assert payload["parameters"]["top_n"] == 2
+        return httpx.Response(
+            200,
+            json={
+                "request_id": "bill-1",
+                "usage": {"total_tokens": 71},
+                "output": {"results": [{"index": 0, "relevance_score": 0.75}]},
+            },
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(send), **kw))
+    previous = get_observability_service()
+    store = ObservabilityService({"db_path": str(tmp_path / "metrics.sqlite")})
+    set_observability_service(store)
+    try:
+        result = await memory.select(ACCESS, (batch,), CONTEXT, BUDGET)
+        assert sent == [["答辩同文", "答辩不同"]]
+        assert [i.object.ref for i in result.items] == [i.object.ref for i in same]
+        assert result.excluded == (ExcludedMemory(other.materials[0].content_ref, "irrelevant"),)
+        summary = store.get_llm_summary()["rerank"]
+        (row,) = summary["recent"]
+        assert (row["grouped"], row["documents"], row["duplicates"], row["direct"]) == (3, 2, 1, 3)
+        assert (row["selected"], row["materials"], row["original_ranks"]) == (2, 2, [1, 3])
+        assert row["prompt_chars"] == result.token_count
+        assert row["request_id"] == "bill-1" and summary["input_tokens"] == 71
+        assert "答辩" not in json.dumps(summary, ensure_ascii=False)
+    finally:
+        set_observability_service(previous)
+        store.close()

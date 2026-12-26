@@ -1947,3 +1947,30 @@ async def test_singing_reply_freezes_formal_text_and_song_for_recovery(setup, tm
     restarted.write.assert_awaited_once()
     assert restarted.write.call_args.args[1] == frozen
     assert not restarted.model.prompts
+
+
+async def test_rerank_uses_two_completed_rounds_and_preserves_full_history_for_reply_and_exclusion(setup):
+    configure, _ = setup
+    env, _ = configure()
+    ctx, _ = await write_round(env)
+    access = env.write.call_args.args[0]
+    await env.memory.write(access, fact("fresh", "答辩额外材料"))
+    for text in ("第二轮答辩", "第三轮答辩"):
+        await env.deliver(await env.batch(ctx, text, "继续"), ctx)
+    req = await env.batch(ctx, "答辩额外材料", "本轮问题")
+    before = ctx.conversation.read().entries
+    await env.deliver(req, ctx)
+    query_body = json.loads(env.rerank.call_args.args[0])
+    assert query_body["reply_text"] == "答辩额外材料\n本轮问题"
+    assert [m["text"] for m in query_body["recent_materials"]] == [
+        "第二轮答辩",
+        "继续",
+        *SAY,
+        "第三轮答辩",
+        "继续",
+        *SAY,
+    ]
+    _, context, _ = last_selection(env)
+    assert [ref.record_id for ref in context.present_source_refs] == [e.entry_id for e in before]
+    assert QUESTION[0] in env.model.prompts[-1]["conversation_history"]
+    assert all(m["text"] not in QUESTION for item in selected_prompt(env) for m in item["materials"])

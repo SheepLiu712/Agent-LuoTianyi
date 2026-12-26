@@ -4,13 +4,14 @@ import json
 from dataclasses import asdict, replace
 
 from src.domain.dynamic_access import DynamicDenial
-from src.infrastructure.models.rerank import RerankModule, RerankResponse
+from src.infrastructure.models.rerank import RerankHit, RerankModule, RerankResponse
+from src.infrastructure.observability.rerank_metrics import RerankMetrics, measure_rerank
 from src.infrastructure.persistence.memory.records import ContentRow, ObjectRow
 from src.infrastructure.persistence.memory.store import MemoryStore
 
 from ._dynamic import dynamic_denials, dynamic_order
 from ._input import identifier, material, source
-from ._presentation import MemorySearchConfig, candidate, citywalk_order
+from ._presentation import MemorySearchConfig, candidate, citywalk_order, render_selected
 from ._query import ALL_SCOPES, content_visible, object_visible
 from ._retrieval import context_by_hit, permitted, require_ready
 from .contracts import (
@@ -137,20 +138,22 @@ def _group(
     contents: dict[str, ContentRow],
     present: set[tuple[str, str]],
     denials: dict[str, DynamicDenial],
-) -> tuple[tuple[tuple[MemoryCandidate, ...], ...], list[ExcludedMemory]]:
+) -> tuple[tuple[tuple[MemoryCandidate, ...], ...], list[ExcludedMemory], int]:
     by_content, excluded = _group_by_content(items, objects, contents, denials)
     groups = {}
+    removed = 0
     for ref, supplied in by_content.items():
         row = contents[ref.node_id]
         obj = objects[row["object_id"]]
         stored = candidate(row, obj)
         kept = _merge_supplied(supplied, stored, row, present)
+        removed += max(len(item.materials) for item in supplied) - len(kept.materials)
         if not kept.materials:
             excluded.append(ExcludedMemory(ref, "already_in_context"))
             continue
         key = (obj["source_namespace"], obj["source_record_id"]) if obj["kind"] == "dynamic_thread" else obj["id"]
         groups.setdefault(key, []).append((selection_order(obj, row), kept))
-    return tuple(_ordered_group(entries, excluded) for entries in groups.values()), excluded
+    return tuple(_ordered_group(entries, excluded) for entries in groups.values()), excluded, removed
 
 
 def _group_by_content(items, objects, contents, denials):
@@ -426,7 +429,7 @@ async def select(
     contents = {row["id"]: row for row in content_rows}
     denials = await selection_denials(dynamic_permissions, access, requested, objects, contents)
     carried, denied = _previous_candidates(context.previous_content_refs, fresh, objects, contents, denials)
-    groups, excluded = _group(items + carried, objects, contents, present, denials)
+    groups, excluded, removed = _group(items + carried, objects, contents, present, denials)
     excluded.extend(denied)
     if not groups:
         return SelectedMemories((), tuple(excluded), 0, source_truncated)
@@ -442,7 +445,7 @@ async def select(
     units, texts, fits = _rerank_input(groups, query, config)
     if not fits and carried:
         # 预算不足时不挤占新召回的额度，也不拆分同一活动的关联材料。
-        groups, excluded = _group(items, objects, contents, present, denials)
+        groups, excluded, removed = _group(items, objects, contents, present, denials)
         excluded.extend(denied)
         excluded.extend(ExcludedMemory(item.materials[0].content_ref, "budget") for item in carried)
         if not groups:
@@ -453,15 +456,66 @@ async def select(
         groups, units, texts = _fit_groups(candidates, groups, units, texts, remaining, excluded, config)
         if not units:
             return SelectedMemories((), tuple(excluded), 0, source_truncated)
-    hits = await reranker.rerank(query, texts)
-    result = _apply_budget(units, hits, excluded.copy(), source_truncated, budget, config)
-    peers = (
-        await _chat_peers(store, access, result.items, present, fresh, requested)
-        if context.complete_chat_rounds
-        else {}
+    documents = tuple(dict.fromkeys(texts))
+    metrics = _input_metrics(candidates, units, context, query, documents, removed, fresh)
+    with measure_rerank(metrics):
+        hits = await reranker.rerank(query, documents)
+        if len(documents) != len(texts):
+            hits = _expand_scores(texts, documents, hits)
+        result = _apply_budget(units, hits, excluded.copy(), source_truncated, budget, config)
+        peers = (
+            await _chat_peers(store, access, result.items, present, fresh, requested)
+            if context.complete_chat_rounds
+            else {}
+        )
+        # 补齐可能等待磁盘读取，动态权限复核留在最后一次异步操作。
+        verified = await recheck_dynamic_groups(store, dynamic_permissions, access, groups, units, excluded)
+        if verified is not units:
+            result = _apply_budget(verified, hits, excluded, source_truncated, budget, config)
+        result = _fill_chat_rounds(result, peers, budget, config) if peers else result
+        _record_selection(metrics, candidates, result)
+        return result
+
+
+def _expand_scores(texts, documents, hits):
+    # 同一请求内完全相同的评分输入共用分数。缺失项仍缺失，同分按原候选次序。
+    scores = {documents[hit.index]: hit.score for hit in hits}
+    return tuple(RerankHit(i, scores[text]) for i, text in enumerate(texts) if text in scores)
+
+
+def _input_metrics(candidates, units, context, query, documents, removed, fresh):
+    history = [{"speaker": entry.speaker, "text": entry.text} for entry in context.recent_materials]
+    inherited = sum(ref.node_id not in fresh for unit in units for ref in _content_refs(unit))
+    return RerankMetrics(
+        batches=len(candidates),
+        vector=sum(batch.counts.vector for batch in candidates),
+        keyword=sum(batch.counts.keyword for batch in candidates),
+        fused=sum(batch.counts.fused for batch in candidates),
+        direct=sum(batch.counts.direct for batch in candidates),
+        candidates=sum(len(batch.items) for batch in candidates),
+        inherited=inherited,
+        recent_excluded=removed,
+        grouped=len(units),
+        documents=len(documents),
+        duplicates=len(units) - len(documents),
+        query_chars=len(query),
+        topic_chars=len(context.reply_text),
+        history_chars=len(_json(history)),
+        profile_chars=len(context.user_profile),
+        document_chars=sum(map(len, documents)),
     )
-    # 补齐可能等待磁盘读取，动态权限复核留在最后一次异步操作。
-    verified = await recheck_dynamic_groups(store, dynamic_permissions, access, groups, units, excluded)
-    if verified is not units:
-        result = _apply_budget(verified, hits, excluded, source_truncated, budget, config)
-    return _fill_chat_rounds(result, peers, budget, config) if peers else result
+
+
+def _record_selection(metrics, candidates, result):
+    ranks = {}
+    for batch in candidates:
+        for rank, item in enumerate(batch.items, 1):
+            ref = item.materials[0].content_ref
+            ranks[ref] = min(rank, ranks.get(ref, rank))
+    metrics.original_ranks = tuple(
+        min((ranks[ref] for ref in _content_refs(unit) if ref in ranks), default=None) for unit in result.items
+    )
+    metrics.selected = len(result.items)
+    metrics.materials = sum(len(unit.materials) for unit in result.items)
+    metrics.selection_units = result.token_count
+    metrics.prompt_chars = len("\n".join(render_selected(result)))
