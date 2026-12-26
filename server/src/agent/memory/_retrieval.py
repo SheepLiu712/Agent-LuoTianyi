@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from dataclasses import replace
 
 from src.infrastructure.persistence.memory.errors import IndexConfigurationConflict
 from src.infrastructure.persistence.memory.records import MemorySnapshot, SearchScope, SearchSnapshot
@@ -12,7 +13,7 @@ from ._aliases import term_pattern
 from ._dynamic import dynamic_allowed, dynamic_order
 from ._presentation import MemorySearchConfig, candidate, citywalk_order, limit_candidates
 from ._query import content_visible, matches, object_visible
-from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery
+from .contracts import DynamicPermissionReader, MemoryAccess, MemoryCandidates, MemoryNodeRef, MemoryQuery, RecallCounts
 
 logger = get_logger(__name__)
 
@@ -98,9 +99,9 @@ def exact_content_ids(query: MemoryQuery, seeds: dict, maximum: int) -> list[str
     return [node["id"] for node in ordered[:maximum]]
 
 
-async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) -> list[str]:
+async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) -> tuple[list[str], RecallCounts]:
     if not query.text.strip():
-        return exact_content_ids(query, seeds, maximum)
+        return exact_content_ids(query, seeds, maximum), RecallCounts()
     text = query.text.strip()
     exact = exact_song_names(seeds, text)
     full_names = [key for key in exact if text in seeds[key]["content"].splitlines()]
@@ -110,24 +111,24 @@ async def direct_hits(store, query, expanded, seeds, chunks, maximum, config) ->
         return await merge_exact_names(store, expanded, seeds, chunks, full_names, maximum, config)
     # 一段歌词本身可能包含歌名。完整匹配该段正文时依然优先召回歌词窗口。
     lyric_ids = {key for key, node in seeds.items() if node["content_kind"] == "lyrics" and text in node["content"]}
-    direct = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
+    direct, counts = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
     direct = [key for key in direct if key not in exact]
     lyric_hits = [key for key in direct if key in lyric_ids]
-    return (lyric_hits + exact + [key for key in direct if key not in lyric_ids])[:maximum]
+    return (lyric_hits + exact + [key for key in direct if key not in lyric_ids])[:maximum], counts
 
 
-async def ranked_content(store, expanded, chunks, pool) -> list[str]:
+async def ranked_content(store, expanded, chunks, pool) -> tuple[list[str], RecallCounts]:
     vector, keyword = await store.recall(expanded, chunks, pool, pool)
     ranked = fused(vector, keyword, pool * 2)
     logger.debug("memory dual-channel vector=%s keyword=%s direct=%s", vector, keyword, ranked)
-    return await store.resolve_ranked(ranked)
+    return await store.resolve_ranked(ranked), RecallCounts(len(vector), len(keyword), len(ranked))
 
 
-async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> list[str]:
+async def merge_exact_names(store, expanded, seeds, chunks, names, maximum, config) -> tuple[list[str], RecallCounts]:
     named_objects = {seeds[key]["object_id"] for key in names}
-    ranked = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
+    ranked, counts = await ranked_content(store, expanded, chunks, max(config.pool_size, maximum))
     other = (key for key in ranked if key not in seeds or seeds[key]["object_id"] not in named_objects)
-    return list(dict.fromkeys([*names, *other]))[:maximum]
+    return list(dict.fromkeys([*names, *other]))[:maximum], counts
 
 
 def dynamic_context(node, members, character_id):
@@ -211,7 +212,7 @@ async def retrieve(
     chunks.update(require_ready(snapshot, seeds))
     if not query.text.strip():
         await store.verify_ready(set(seeds))
-    direct = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
+    direct, counts = await direct_hits(store, query, expanded, seeds, chunks, maximum, config)
     latest = await store.read_recalled(
         set(direct), include_related=association in ("context", "reply"), event_id=query.event_id
     )
@@ -239,7 +240,8 @@ async def retrieve(
     if not query.text.strip() or query.event_id is not None:
         validate_exact_target(query, objects, direct)
     items = [candidate(verified[key], objects[verified[key]["object_id"]]) for key in result_ids]
-    return limit_candidates(items, config, association)
+    result = limit_candidates(items, config, association)
+    return replace(result, counts=replace(counts, direct=len(set(direct))))
 
 
 def authorized_context(direct, related, permitted_ids, *, log_paths=False):

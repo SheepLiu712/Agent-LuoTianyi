@@ -13,6 +13,7 @@ import openai
 import requests
 
 from src.infrastructure.observability import get_observability_service, get_trace_context
+from src.infrastructure.observability.rerank_metrics import bind_rerank_attempt
 
 _origin = ContextVar("provider_origin", default=(None, None))
 
@@ -132,6 +133,8 @@ def provider_attempt(kind, model, *, timeout_event=None):
     module, trace = _origin.get()
     key = uuid4().hex
     _write(store.start_provider_request, key, _now(), kind, model, module, trace or get_trace_context()["trace_id"])
+    if kind == "rerank":
+        bind_rerank_attempt(store, key)
     try:
         yield report
     except BaseException as error:

@@ -6,7 +6,14 @@ from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from .contracts import MemoryCandidate, MemoryCandidates, MemoryContentView, MemoryNodeRef, MemoryObjectView
+from .contracts import (
+    MemoryCandidate,
+    MemoryCandidates,
+    MemoryContentView,
+    MemoryNodeRef,
+    MemoryObjectView,
+    SelectedMemories,
+)
 
 
 @dataclass(frozen=True)
@@ -39,11 +46,19 @@ class MemorySearchConfig:
 
 def serialize_candidates(result: MemoryCandidates) -> str:
     """回复编排可复用的 JSON 文本；计数包含身份标签、作者与截断标记。"""
-    return _serialize(result)
+    # 诊断计数随批次交接，不进入候选正文及原有容量计算。
+    body = asdict(result)
+    del body["counts"]
+    return _serialize(body)
 
 
-def _serialize(result: MemoryCandidates | MemoryCandidate) -> str:
-    return json.dumps(asdict(result), ensure_ascii=False, separators=(",", ":"), default=lambda d: d.isoformat())
+def _serialize(result: dict | MemoryCandidate) -> str:
+    return json.dumps(
+        asdict(result) if isinstance(result, MemoryCandidate) else result,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=lambda d: d.isoformat(),
+    )
 
 
 def candidate(node: dict, obj: dict) -> MemoryCandidate:
@@ -166,3 +181,21 @@ def _longest_prefix(item: MemoryCandidate, head: str, tail: str, config: MemoryS
         if fits(part):
             return part
     return None
+
+
+def render_selected(selected: SelectedMemories) -> list[str]:
+    lines = []
+    if selected.source_truncated:
+        lines.append("本次记忆召回有截断或缺项，仅提供可用片段；不要声称内容完整或据此断定没有相关记忆。")
+    if any(item.reason == "budget" for item in selected.excluded):
+        lines.append("回复记忆预算省略了部分相关材料。请勿据此断定没有相关记忆或宣称材料完整。")
+    if selected.items:
+        lines.append(
+            json.dumps(
+                {"items": [asdict(item) for item in selected.items], "source_truncated": selected.source_truncated},
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=lambda value: value.isoformat(),
+            )
+        )
+    return lines

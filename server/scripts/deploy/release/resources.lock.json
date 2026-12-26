@@ -7,14 +7,14 @@
       "sha256": "4a937e9032adeaf837318edf930465786790277a5491c1521237a2e35385b306"
     },
     {
-      "path": "res/admin_ui/admin_static/assets/index-DgVRhNds.js",
-      "size": 251203,
-      "sha256": "213297030680899de191661d000051794053ce53c12939aa0e12277f7ab81f1f"
+      "path": "res/admin_ui/admin_static/assets/index-B0F2w0Za.js",
+      "size": 253782,
+      "sha256": "581291834e94d0a518ab10275e832c78d589e6cc048dfa29da823434b1989747"
     },
     {
       "path": "res/admin_ui/admin_static/index.html",
       "size": 435,
-      "sha256": "c2ea8c8ab8d32379c39cddfa1172d62f6016ae7ba2c4f49d752a0cdba9926c2e"
+      "sha256": "b7ceaa07f97609fd48653353a164b10bb0f595cbea863a3153adb3d33d7d3709"
     },
     {
       "path": "res/agent/persona/llm_tones_mapping.json",

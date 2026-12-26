@@ -1,6 +1,6 @@
 """记忆写入、检索和选择的公开契约。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal, Protocol
 
@@ -187,10 +187,19 @@ class MemoryCandidate:
 
 
 @dataclass(frozen=True)
+class RecallCounts:
+    vector: int = 0
+    keyword: int = 0
+    fused: int = 0
+    direct: int = 0
+
+
+@dataclass(frozen=True)
 class MemoryCandidates:
     items: tuple[MemoryCandidate, ...]
     truncated: bool = False
     truncation_reasons: tuple[Literal["node_limit", "token_limit"], ...] = ()
+    counts: RecallCounts = field(default_factory=RecallCounts, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

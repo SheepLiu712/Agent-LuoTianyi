@@ -1,5 +1,7 @@
 """服务端供应商请求账本。一次业务调用可能有零次、一次或多次请求。"""
 
+import json
+
 
 class ProviderMetrics:
     def initialize_provider_metrics(self):
@@ -13,6 +15,39 @@ class ProviderMetrics:
             )
         """)
         self._execute("CREATE INDEX IF NOT EXISTS provider_time ON provider_requests(started_at)")
+
+        self._execute("""
+            CREATE TABLE IF NOT EXISTS rerank_metrics (
+                attempt_id TEXT PRIMARY KEY, metrics_json TEXT NOT NULL
+            )
+        """)
+
+    def record_rerank(self, key, metrics):
+        self._execute("INSERT INTO rerank_metrics VALUES (?,?)", (key, json.dumps(metrics)))
+
+    def rerank_summary(self, since):
+        query = """FROM provider_requests p JOIN rerank_metrics m USING(attempt_id)
+                   WHERE p.started_at>=? AND p.kind='rerank'"""
+        totals = self._query_one(
+            """SELECT count(*) AS attempts, sum(coalesce(p.input_tokens,p.total_tokens)) AS input_tokens,
+               count(coalesce(p.input_tokens,p.total_tokens)) AS reported,
+               sum(json_extract(metrics_json,'$.documents')) AS documents,
+               sum(json_extract(metrics_json,'$.duplicates')) AS duplicates,
+               avg(json_extract(metrics_json,'$.selected')) AS avg_selected,
+               avg(json_extract(metrics_json,'$.prompt_chars')) AS avg_prompt_chars,
+               count(json_extract(metrics_json,'$.selected')) AS completed """ + query,
+            (since,),
+        )
+        rows = self._query_all(
+            """SELECT p.attempt_id,p.started_at,p.request_id,p.model,p.status,
+                      coalesce(p.input_tokens,p.total_tokens) AS input_tokens,m.metrics_json """
+            + query
+            + " ORDER BY p.started_at DESC LIMIT 50",
+            (since,),
+        )
+        for row in rows:
+            row.update(json.loads(row.pop("metrics_json")))
+        return {**totals, "recent": rows}
 
     def start_provider_request(self, attempt_id, started_at, kind, model, module, trace_id):
         self._execute(

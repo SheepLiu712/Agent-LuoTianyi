@@ -305,6 +305,23 @@ def selected_refs(selected: SelectedMemories) -> tuple[MemoryNodeRef, ...]:
     )
 
 
+def _recent_rounds(materials):
+    """仅取最近两组用户消息及其回复。末尾尚未回复的输入由 topic 单独提供。"""
+    end = len(materials)
+    while end and materials[end - 1].speaker == "user":
+        end -= 1
+    start = end
+    for _ in range(2):
+        boundary = start
+        while start and materials[start - 1].speaker == "character":
+            start -= 1
+        if not start:
+            return materials[boundary:end]
+        while start and materials[start - 1].speaker == "user":
+            start -= 1
+    return materials[start:end]
+
+
 def _selection_context(
     invocation: SkillInvocation, topic: str, snapshot: ConversationSnapshot, user: UserContextSnapshot
 ) -> MemorySelectionContext:
@@ -325,7 +342,11 @@ def _selection_context(
         if entry.source in speakers and entry.content.text.strip()
     )
     return MemorySelectionContext(
-        topic, recent, tuple(entry.source_ref for entry in recent), user.profile.description, complete_chat_rounds=True
+        topic,
+        _recent_rounds(recent),
+        tuple(entry.source_ref for entry in recent),
+        user.profile.description,
+        complete_chat_rounds=True,
     )
 
 

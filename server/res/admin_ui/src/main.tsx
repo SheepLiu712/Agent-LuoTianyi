@@ -30,7 +30,20 @@ type ProviderRequest = {
   status: string; http_status: number | null; error_type: string | null; request_id: string | null;
   response_id: string | null; total_tokens: number | null;
 };
+type RerankRow = {
+  attempt_id: string; started_at: string; request_id: string | null; model: string; status: string; input_tokens: number | null;
+  batches: number; vector: number; keyword: number; fused: number; direct: number; candidates: number;
+  inherited: number; recent_excluded: number; grouped: number; duplicates: number; documents: number;
+  topic_chars: number; history_chars: number; profile_chars: number; query_chars: number; document_chars: number;
+  selected: number | null; materials: number | null; selection_units: number | null; prompt_chars: number | null;
+  original_ranks: (number | null)[] | null;
+};
+type RerankSummary = {
+  attempts: number; completed: number; documents: number; duplicates: number; reported: number;
+  input_tokens: number | null; avg_selected: number | null; avg_prompt_chars: number | null; recent: RerankRow[];
+};
 type LlmSummary = {
+  rerank?: RerankSummary;
   provider_requests?: ProviderSummary[];
   recent_provider_requests?: ProviderRequest[];
   window_type: 'days' | 'recent';
@@ -712,6 +725,7 @@ function LlmPage() {
         未结算包括进行中和中断后未写回的请求。用量仅汇总已知值，不能直接当作账单。</p>
       {providerError ? <p role="alert">供应商请求统计加载失败</p> : modules && <ProviderTables data={modules} />}
     </Panel>
+    {modules?.rerank && <Panel title="记忆重排"><RerankTable data={modules.rerank} /></Panel>}
     <Panel title="模块统计"><div className="table-overflow"><LlmModuleTable rows={modules?.by_module || []} /></div></Panel>
   </>;
 }
@@ -743,6 +757,34 @@ function ProviderTables({ data }: { data: LlmSummary }) {
           <td>{formatShanghaiTime(r.started_at)}</td><td>{r.model}</td><td>{r.module || providerKinds[r.kind]}</td>
           <td>{providerStates[r.status] || r.status}</td><td>{r.http_status ?? '—'}</td><td>{r.error_type ?? '—'}</td>
           <td>{knownTokens(r.total_tokens)}</td><td>{r.request_id ?? '—'}</td><td>{r.response_id ?? '—'}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
+  </>;
+}
+
+function RerankTable({ data }: { data: RerankSummary }) {
+  if (!data.attempts) return <p>当前时间范围暂无重排明细。</p>;
+  return <>
+    <p>共 {data.attempts} 次重排，平均每次提交 {(data.documents / data.attempts).toFixed(1)} 份文档，
+      累计复用 {data.duplicates} 份评分。{data.completed} 次完成筛选，平均入选 {data.avg_selected?.toFixed(1) ?? '—'} 个对象，
+      记忆提示平均 {data.avg_prompt_chars?.toFixed(0) ?? '—'} 字符。</p>
+    <p className="metrics-note">已返回用量 {data.reported} 次，输入共 {knownTokens(data.input_tokens)} Token。
+      只统计启用明细后的请求。字符数与供应商 Token 分开计算。原排名按入选顺序列出各对象在各召回批次中的最佳位置。</p>
+    <details><summary>最近 50 次重排（北京时间）</summary>
+      <div className="table-overflow"><table>
+        <thead><tr>{['发起时间','状态','分组','复用','发送','输入 Token','入选对象','入选材料','原排名','记忆提示字符',
+          '查询字符','话题字符','近期对话字符','画像字符','文档字符','批次','向量','关键词','融合','直接命中','返回节点',
+          '继承节点','排除近期材料','预算用量','模型','供应商请求编号'].map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{data.recent.map(r => <tr key={r.attempt_id}>
+          <td>{formatShanghaiTime(r.started_at)}</td><td>{providerStates[r.status] || r.status}</td>
+          <td>{r.grouped}</td><td>{r.duplicates}</td><td>{r.documents}</td><td>{knownTokens(r.input_tokens)}</td>
+          <td>{r.selected ?? '—'}</td><td>{r.materials ?? '—'}</td>
+          <td>{r.original_ranks?.map(rank => rank ?? '无').join('、') || '—'}</td><td>{r.prompt_chars ?? '—'}</td>
+          <td>{r.query_chars}</td><td>{r.topic_chars}</td><td>{r.history_chars}</td><td>{r.profile_chars}</td>
+          <td>{r.document_chars}</td><td>{r.batches}</td><td>{r.vector}</td><td>{r.keyword}</td><td>{r.fused}</td>
+          <td>{r.direct}</td><td>{r.candidates}</td><td>{r.inherited}</td><td>{r.recent_excluded}</td>
+          <td>{r.selection_units ?? '—'}</td><td>{r.model}</td><td>{r.request_id ?? '—'}</td>
         </tr>)}</tbody>
       </table></div>
     </details>
