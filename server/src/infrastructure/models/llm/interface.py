@@ -18,6 +18,7 @@ import requests
 from openai import OpenAI
 
 from src.infrastructure.models.llm.prompts import RenderedPrompt
+from src.infrastructure.models.metering import MeteringError, provider_attempt
 from src.infrastructure.models.response_parsing import extract_openai_response
 from src.utils.logger import get_logger
 from src.utils.owned_operation import complete_owned
@@ -199,8 +200,8 @@ class OpenAIAPIInterface(LLMAPIInterface):
                 st_time = time.time()
 
                 # 定义一个同步函数来执行实际的阻塞调用
-                def _do_request(messages: List, use_json: bool):
-                    return client.chat.completions.create(
+                def _do_request(messages: List, report):
+                    result = client.chat.completions.create(
                         messages=messages,
                         model=self.model,
                         max_tokens=params.get("max_tokens", self.default_parameters.get("max_tokens", 8192)),
@@ -209,13 +210,19 @@ class OpenAIAPIInterface(LLMAPIInterface):
                         **kwargs,
                     )
 
+                    report.body(result)
+                    return result
+
                 # 放入线程池执行
-                ret = await complete_owned(asyncio.to_thread(_do_request, build_messages(prompt, "system"), use_json))
+                messages = build_messages(prompt, "system")
+                with provider_attempt("llm", self.model) as report:
+                    ret = await complete_owned(asyncio.to_thread(_do_request, messages, report))
+                    elapsed = time.time() - st_time
+                    extracted = self._extract_content(ret, elapsed=elapsed)
+                    return extracted
 
-                elapsed = time.time() - st_time
-                extracted = self._extract_content(ret, elapsed=elapsed)
-                return extracted
-
+            except MeteringError:
+                raise
             except Exception as e:
                 last_exception = e
                 error_type, detail = type(e).__name__, provider_error_details(e)
@@ -323,6 +330,14 @@ class RequestsAPIInterface(LLMAPIInterface):
             payload["response_format"] = {"type": "json_object"}
         return stream_completion(self.url, self.api_key, payload, self.request_timeout)
 
+    def _post(self, payload, report):
+        ret = requests.post(self.url, headers=self.headers, json=payload, timeout=self.request_timeout)
+        report.headers(ret)
+        if not 200 <= ret.status_code < 300:
+            raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
+        report.body(ret.json())
+        return ret
+
     async def generate_response(self, prompt: RenderedPrompt, use_json: bool = False, **kwargs) -> Dict[str, Any]:
         # 实现调用SiliconFlow API生成响应的逻辑
         if not self.api_key:
@@ -337,16 +352,14 @@ class RequestsAPIInterface(LLMAPIInterface):
             try:
                 st_time = time.time()
 
-                def _do_request():
-                    return requests.post(self.url, headers=self.headers, json=payload, timeout=self.request_timeout)
+                with provider_attempt("llm", self.model) as report:
+                    ret = await complete_owned(asyncio.to_thread(self._post, payload, report))
+                    elapsed = time.time() - st_time
+                    extracted = self._extract_content(ret, elapsed=elapsed)
+                    return extracted
 
-                ret = await complete_owned(asyncio.to_thread(_do_request))
-                if not 200 <= ret.status_code < 300:
-                    raise requests.HTTPError(f"供应商请求失败 HTTP {ret.status_code}", response=ret)
-                elapsed = time.time() - st_time
-                extracted = self._extract_content(ret, elapsed=elapsed)
-                return extracted
-
+            except MeteringError:
+                raise
             except Exception as e:
                 last_exception = e
                 error_type, detail = type(e).__name__, provider_error_details(e)

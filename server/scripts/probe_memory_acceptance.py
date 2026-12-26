@@ -27,6 +27,7 @@ from scripts._probe_report import (
     validate_sampling,
     write_report,
 )
+from scripts._probe_keys import evaluation_config, require_probe_key
 from src.agent.context.models import UserContextSnapshot, UserProfile
 from src.agent.skills.cognitive.reply import ReplySkill
 from src.agent.skills.cognitive.singing_planner import SingingPlanner
@@ -308,6 +309,8 @@ def _llm_service(config, module_config, *, offline=False):
     name = module_config["llm"]["name"]
     llm = config["llm_service"]
     interface = llm["available_llms"][name]
+    if not offline:
+        require_probe_key(interface)
     selected = {**interface, "api_key": "offline-capacity-probe"} if offline else interface
     prompt_manager = {
         "template_dir": str(resolve_server_path(llm["prompt_manager"]["template_dir"])),
@@ -487,6 +490,7 @@ async def _run_rerank(args, config, cases, version):
     settings = config["agent_runtime"]["chat_memory"]
     name = settings["rerank"]["name"]
     interface = config["llm_service"]["available_rerankers"][name]
+    require_probe_key(interface)
     service = LLMService({"available_rerankers": {name: interface}})
     module = service.register_rerank_module("memory-acceptance-probe", settings)
     report = new_report(
@@ -540,7 +544,11 @@ async def run(args):
     _validate_cases(args.command, cases)
     baseline = read_baseline(args.baseline) if args.baseline else None
     config = ServerPaths.from_environment().resolve_config(
-        apply_env_variables(json.loads(args.config.read_text(encoding="utf-8")))
+        apply_env_variables(
+            evaluation_config(
+                json.loads(args.config.read_text(encoding="utf-8")), offline=args.command == "reply-capacity"
+            )
+        )
     )
     execute = _run_rerank if args.command == "rerank" else _run_catalog_probe
     report = await execute(args, config, cases, version)

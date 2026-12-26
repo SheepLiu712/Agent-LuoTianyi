@@ -14,6 +14,7 @@ from sqlalchemy import create_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts._probe_keys import evaluation_key
 from src.agent.memory import Memory, MemorySearchConfig
 from src.agent.memory.contracts import MemoryAccess, MemoryInput, MemoryQuery, MemorySourceRef, TextMemoryMaterial
 from src.infrastructure.models.service import LLMService
@@ -42,7 +43,7 @@ async def run(args) -> dict:
             "available_embeddings": {
                 "probe": {
                     "model": config.embedding_model,
-                    "api_key": os.environ["QWEN_API_KEY"],
+                    "api_key": evaluation_key(),
                     "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
                     "max_attempts": 1,
                 }

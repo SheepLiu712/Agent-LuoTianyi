@@ -1,5 +1,6 @@
 """统一注册的重排模块，校验发送的文本与返回的编号和分数。"""
 
+from src.infrastructure.models.metering import model_origin
 from src.utils.logger import get_logger
 
 from .interface import RerankAPIInterface, RerankResponse, validate_hits
@@ -20,7 +21,8 @@ class RerankModule:
         if not isinstance(texts, tuple) or not texts or any(not isinstance(t, str) or not t.strip() for t in texts):
             raise ValueError("重排材料必须为非空字符串组成的非空元组")
         try:
-            hits = await self.interface.rerank(query, texts)
+            with model_origin(self.name):
+                hits = await self.interface.rerank(query, texts)
             validate_hits(hits, len(texts))
         except Exception as exc:
             logger.error("重排调用失败 module=%s error=%s", self.name, type(exc).__name__)

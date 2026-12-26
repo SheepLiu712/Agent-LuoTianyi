@@ -3,9 +3,12 @@
 import asyncio
 import math
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 import httpx
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+
+from src.infrastructure.models.metering import provider_attempt
 
 
 class EmbeddingUnavailable(RuntimeError):
@@ -70,27 +73,38 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         """异步生成同序文本向量；保留既有超时和有限重试策略。"""
         if not texts:
             return []
-        state = {"attempts": 0}
+        state = {"attempts": 0, "timeout": asyncio.Event()}
+        task = asyncio.create_task(self._request(texts, state))
         try:
-            return await asyncio.wait_for(self._request(texts, state), timeout=self.total_timeout)
-        except asyncio.TimeoutError as exc:
-            raise EmbeddingUnavailable("total_timeout", attempts=state["attempts"]) from exc
+            done, _ = await asyncio.wait({task}, timeout=self.total_timeout)
+            if done:
+                return task.result()
+            # 在取消前明确标记来源，避免依赖事件循环的时钟精度。
+            state["timeout"].set()
+            raise EmbeddingUnavailable("total_timeout", attempts=state["attempts"])
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     async def _request(self, texts, state):
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for attempt in range(1, self.max_attempts + 1):
                 state["attempts"] = attempt
                 try:
-                    response = await asyncio.wait_for(
-                        client.post(
-                            self.base_url + "/embeddings",
-                            headers={"Authorization": f"Bearer {self.api_key}"},
-                            json={"model": self.model, "input": texts},
-                        ),
-                        timeout=self.request_timeout,
-                    )
-                    response.raise_for_status()
-                    return self._vectors(response, len(texts))
+                    with provider_attempt("embedding", self.model, timeout_event=state["timeout"]) as report:
+                        response = await asyncio.wait_for(
+                            client.post(
+                                self.base_url + "/embeddings",
+                                headers={"Authorization": f"Bearer {self.api_key}"},
+                                json={"model": self.model, "input": texts},
+                            ),
+                            timeout=self.request_timeout,
+                        )
+                        report.headers(response)
+                        response.raise_for_status()
+                        return self._vectors(response, len(texts), report)
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
                     failure = EmbeddingUnavailable("http_status", attempts=attempt, status_code=status)
@@ -104,9 +118,11 @@ class SiliconFlowEmbeddings(EmbeddingFunction):
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _vectors(response, count):
+    def _vectors(response, count, report):
         try:
-            rows = sorted(response.json()["data"], key=lambda row: row["index"])
+            data = response.json()
+            report.body(data)
+            rows = sorted(data["data"], key=lambda row: row["index"])
             if [row["index"] for row in rows] != list(range(count)):
                 raise ValueError("embedding count or index mismatch")
             vectors = [row["embedding"] for row in rows]

@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from src.infrastructure.models.metering import provider_attempt
+
 
 @dataclass(frozen=True)
 class RerankHit:
@@ -45,12 +47,16 @@ class BailianRerankInterface:
             "parameters": {"top_n": len(texts), "return_documents": False},
         }
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await asyncio.wait_for(
-                client.post(self.endpoint, headers={"Authorization": f"Bearer {self.api_key}"}, json=payload),
-                timeout=self.timeout,
-            )
-            response.raise_for_status()
-        return _parse_response(response.json(), len(texts))
+            with provider_attempt("rerank", self.model) as report:
+                response = await asyncio.wait_for(
+                    client.post(self.endpoint, headers={"Authorization": f"Bearer {self.api_key}"}, json=payload),
+                    timeout=self.timeout,
+                )
+                report.headers(response)
+                response.raise_for_status()
+                data = response.json()
+                report.body(data)
+                return _parse_response(data, len(texts))
 
 
 def _required(config: dict[str, Any], name: str) -> str:

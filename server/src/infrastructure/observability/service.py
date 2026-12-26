@@ -17,6 +17,7 @@ from uuid import uuid4
 from src.utils.server_paths import ServerPaths
 
 from .metric_writer import MetricWriter
+from .provider_metrics import ProviderMetrics
 from .usage_metrics import UsageMetricsStore
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
@@ -113,7 +114,7 @@ class SpanTimer:
         )
 
 
-class ObservabilityService(UsageMetricsStore):
+class ObservabilityService(UsageMetricsStore, ProviderMetrics):
     """SQLite-backed first-phase metrics store for the admin console."""
 
     def __init__(self, config: Dict[str, Any] | None = None, *, base_dir: str | Path | None = None) -> None:
@@ -137,6 +138,7 @@ class ObservabilityService(UsageMetricsStore):
             raise
         self._initialize_schema()
         self.initialize_usage_schema()
+        self.initialize_provider_metrics()
         self._metrics_writer = MetricWriter(self._metric_transaction)
 
     def close(self) -> None:
@@ -361,6 +363,8 @@ class ObservabilityService(UsageMetricsStore):
         return {
             "window_type": "days",
             "window_days": days,
+            "provider_requests": self.provider_summary(since),
+            "recent_provider_requests": self.recent_provider_requests(since),
             "totals": self._summarize_llm_metric_rows(rows),
             "by_module": self._summarize_llm_rows_by_module(rows),
             "time_buckets": self._summarize_llm_rows_by_time_bucket(rows, bucket_hours=bucket_hours),
@@ -673,6 +677,7 @@ class ObservabilityService(UsageMetricsStore):
         cutoff = self._since_iso(self.retention_days)
         for table, column in (
             ("llm_call_metrics", "ts"),
+            ("provider_requests", "started_at"),
             ("pipeline_spans", "start_ts"),
             ("admin_log_events", "ts"),
             ("stage_population_samples", "sampled_at"),

@@ -125,6 +125,9 @@ async def test_provider_error_records_diagnostics_without_format_error_or_conten
             )
         row = store._query_all("SELECT * FROM llm_call_metrics")[0]
         assert row["success"] == 0
+        (attempt,) = store.get_llm_summary()["recent_provider_requests"]
+        assert attempt["request_id"] == "provider-request-123"
+        assert attempt["status"] == ("response_error" if status == 200 else "http_error")
         assert "provider-request-123" in row["error_message"] and payload["error"]["code"] in row["error_message"]
         rendered = " ".join(record.getMessage() for record in caplog.records)
         assert "provider-request-123" in rendered and payload["error"]["code"] in rendered
